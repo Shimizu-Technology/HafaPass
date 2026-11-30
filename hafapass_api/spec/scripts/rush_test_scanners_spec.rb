@@ -213,6 +213,21 @@ RSpec.describe RushTest::ScannerProvisioner do
     expect(OrganizationAuthorization.allowed?(user: dash_user, organization: org, permission: :scan, event: event)).to be(true)
   end
 
+  it "matches the full run tag during teardown so copa does not delete copa-east" do
+    store = {}
+    provisioner = described_class.new(clerk_client: stub_clerk_client(store: store))
+
+    copa = provisioner.seed!(count: 1, event_ids: [event.id], run_tag: "copa")
+    east = provisioner.seed!(count: 1, event_ids: [event.id], run_tag: "copa-east")
+
+    teardown = provisioner.teardown!(run_tag: "copa")
+
+    expect(teardown[:deleted]).to eq([copa[:scanners][0][:clerk_user_id]])
+    expect(store.keys).to eq([east[:scanners][0][:clerk_user_id]])
+    east_user = User.find(east[:scanners][0][:user_id])
+    expect(OrganizationAuthorization.allowed?(user: east_user, organization: org, permission: :scan, event: event)).to be(true)
+  end
+
   it "continues teardown after a Clerk API error and still revokes access for confirmed deletions" do
     store = {}
     provisioner = described_class.new(clerk_client: stub_clerk_client(store: store))

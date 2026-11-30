@@ -108,13 +108,19 @@ module RushTest
     def teardown!(clerk_user_ids: [], run_tag: nil)
       ids = Array(clerk_user_ids).map { |value| value.to_s.strip }.reject(&:empty?).uniq
       if ids.empty?
-        pattern = if run_tag.to_s.strip.empty?
-          "load-scanner-%+clerk_test@example.com"
+        if run_tag.to_s.strip.empty?
+          ids = User.where("email LIKE ?", "load-scanner-%+clerk_test@example.com").pluck(:clerk_id).compact.uniq
         else
-          escaped_tag = ActiveRecord::Base.sanitize_sql_like(sanitize_tag(run_tag))
-          "load-scanner-#{escaped_tag}-%+clerk_test@example.com"
+          tag = sanitize_tag(run_tag)
+          escaped_tag = ActiveRecord::Base.sanitize_sql_like(tag)
+          # LIKE narrows the scan; the exact match keeps tag "copa" from also
+          # matching "copa-east-1" (only the numeric slot may follow the tag).
+          exact = /\Aload-scanner-#{Regexp.escape(tag)}-\d+\+clerk_test@example\.com\z/i
+          ids = User.where("email LIKE ?", "load-scanner-#{escaped_tag}-%+clerk_test@example.com")
+            .pluck(:email, :clerk_id)
+            .select { |email, clerk_id| clerk_id.present? && exact.match?(email) }
+            .map(&:last).uniq
         end
-        ids = User.where("email LIKE ?", pattern).pluck(:clerk_id).compact.uniq
       end
 
       deleted = []
