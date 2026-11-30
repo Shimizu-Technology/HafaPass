@@ -114,7 +114,8 @@ Extra guards: `HAFAPASS_RUSH_TARGET=<host>` must equal the `BASE_URL` host when 
 - `rush_free_order_success`: `> 0` (when `free_saturation` runs)
 - `rush_paid_hold_success`: `> 0` (when `paid_holds` runs)
 - `rush_throttled_429`: `0`
-- `rush_server_errors_5xx`: `0`
+- `rush_server_errors_5xx`: `0` (HTTP 500–599)
+- `rush_network_errors`: `0` (HTTP status `0` timeouts/resets/connection failures, tagged with `error_code`)
 - `rush_events_index_latency`: `p(95) <= 300ms`
 - `rush_free_order_latency` / `rush_paid_hold_latency`: `p(95) <= 1500ms`
 
@@ -202,7 +203,7 @@ CLERK_SECRET_KEY=sk_test_... CLERK_USER_IDS=user_1,user_2,... \
 
 - Latency Trends (ms): `scanner_register_latency`, `scanner_manifest_latency`, `scanner_scan_latency`, `scanner_sync_latency`, `scanner_offline_sync_latency`, `scanner_token_mint_latency`.
 - Failure Rates: `scanner_register_failed`, `scanner_manifest_failed`, `scanner_scan_failed`, `scanner_sync_failed`, `scanner_token_mint_failed` (all `rate==0`).
-- Integrity & HTTP thresholds: `http_req_failed == 0`, `scanner_unexpected_4xx == 0`, `scanner_throttled_429 == 0`, `scanner_server_errors_5xx == 0`, `scanner_double_admissions == 0`, plus non-zero manifests, admissions, blocked duplicates, offline batches, and (when `EXPECT_RE_ENTRY=true`) exits and re-entries. `consistency_check.rb` also verifies zero consecutive accepted admissions without an intervening exit or reversal in PostgreSQL.
+- Integrity & HTTP thresholds: `http_req_failed == 0`, `scanner_unexpected_4xx == 0`, `scanner_throttled_429 == 0`, `scanner_server_errors_5xx == 0` (HTTP 500–599), `scanner_network_errors == 0` (status `0`, tagged with `error_code`), `scanner_double_admissions == 0`, `scanner_unexpected_scan_outcomes == 0`, `scanner_unexpected_sync_outcomes == 0`, plus non-zero manifests, admissions, blocked duplicates, offline batches (completed and flushed within a single iteration), and (when `EXPECT_RE_ENTRY=true`) exits and re-entries. `consistency_check.rb` also verifies zero consecutive accepted admissions without an intervening exit or reversal in PostgreSQL.
 
 ---
 

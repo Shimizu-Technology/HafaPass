@@ -119,7 +119,7 @@ class CollectResults(unittest.TestCase):
     summary = {
         "scenario": "paid_holds", "profile": "burst",
         "counts": {"free_order_success": 0, "free_order_clean_422": 0, "paid_hold_success": 200, "paid_hold_clean_422": 40,
-                   "unexpected_422": 0, "payment_resume_success": 0, "throttled_429": 0, "server_errors_5xx": 0},
+                   "unexpected_422": 0, "payment_resume_success": 0, "throttled_429": 0, "server_errors_5xx": 0, "network_errors": 0},
         "latencies_ms": {"events_index": None, "event_show": None, "free_order": None, "payment_resume": None,
                          "paid_hold": {"p50_ms": 400.0, "p95_ms": 1400.0, "p99_ms": 1600.0, "max_ms": 1700.0}},
     }
@@ -137,7 +137,7 @@ class CollectResults(unittest.TestCase):
         self.assertEqual(collect_results.overall(collect_results.evaluate(slow)), "FAIL")
 
     def test_any_throttle_or_server_error_fails(self):
-        for key in ("throttled_429", "server_errors_5xx", "unexpected_422"):
+        for key in ("throttled_429", "server_errors_5xx", "network_errors", "unexpected_422"):
             with self.subTest(key=key):
                 bad = {**self.summary, "counts": {**self.summary["counts"], key: 1}}
                 self.assertEqual(collect_results.overall(collect_results.evaluate(bad)), "FAIL")
@@ -220,11 +220,16 @@ class CollectScannerResults(unittest.TestCase):
             "re_entry_success": 5,
             "offline_batches": 10,
             "offline_actions": 30,
+            "offline_actions_buffered": 30,
+            "unflushed_offline_actions": 0,
             "token_refreshes": 15,
             "double_admissions": 0,
+            "unexpected_scan_outcomes": 0,
+            "unexpected_sync_outcomes": 0,
             "unexpected_4xx": 0,
             "throttled_429": 0,
             "server_errors_5xx": 0,
+            "network_errors": 0,
         },
         "rates": {
             "register_failed": 0,
@@ -257,10 +262,34 @@ class CollectScannerResults(unittest.TestCase):
         self.assertEqual(collect_results.overall(combined), "PASS")
 
     def test_double_admission_or_http_errors_fail(self):
-        for key in ("double_admissions", "unexpected_4xx", "throttled_429", "server_errors_5xx"):
+        for key in (
+            "double_admissions",
+            "unexpected_scan_outcomes",
+            "unexpected_sync_outcomes",
+            "unflushed_offline_actions",
+            "unexpected_4xx",
+            "throttled_429",
+            "server_errors_5xx",
+            "network_errors",
+        ):
             with self.subTest(key=key):
                 bad = {**self.scanner_summary, "counts": {**self.scanner_summary["counts"], key: 1}}
                 self.assertEqual(collect_results.overall(collect_results.evaluate(scanners=bad)), "FAIL")
+
+    def test_5xx_and_network_errors_are_reported_as_separate_rows(self):
+        bad_net = {**self.scanner_summary, "counts": {**self.scanner_summary["counts"], "network_errors": 4, "server_errors_5xx": 0}}
+        rows = collect_results.evaluate(scanners=bad_net)
+        statuses = self.statuses(rows)
+        self.assertEqual(statuses["Scanner 5xx server errors"], "PASS")
+        self.assertEqual(statuses["Scanner network errors (status 0)"], "FAIL")
+        self.assertEqual(collect_results.overall(rows), "FAIL")
+
+        bad_502 = {**self.scanner_summary, "counts": {**self.scanner_summary["counts"], "network_errors": 0, "server_errors_5xx": 2}}
+        rows_502 = collect_results.evaluate(scanners=bad_502)
+        statuses_502 = self.statuses(rows_502)
+        self.assertEqual(statuses_502["Scanner 5xx server errors"], "FAIL")
+        self.assertEqual(statuses_502["Scanner network errors (status 0)"], "PASS")
+        self.assertEqual(collect_results.overall(rows_502), "FAIL")
 
     def test_nonzero_endpoint_failure_rate_fails(self):
         for key in ("manifest_failed", "scan_failed", "sync_failed", "register_failed", "token_mint_failed"):

@@ -68,7 +68,8 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
         rows.append(row("Clean sold-out refusals (422)", refused, "info", "INFO"))
         rows.append(row("Unexpected 422", counts.get("unexpected_422", 0), "0", verdict(counts.get("unexpected_422", 0) == 0)))
         rows.append(row("429 throttled", counts.get("throttled_429", 0), "0", verdict(counts.get("throttled_429", 0) == 0)))
-        rows.append(row("5xx / network errors", counts.get("server_errors_5xx", 0), "0", verdict(counts.get("server_errors_5xx", 0) == 0)))
+        rows.append(row("5xx server errors", counts.get("server_errors_5xx", 0), "0", verdict(counts.get("server_errors_5xx", 0) == 0)))
+        rows.append(row("Network errors (status 0)", counts.get("network_errors", 0), "0", verdict(counts.get("network_errors", 0) == 0)))
         for key, label in (("free_order", "Free order"), ("paid_hold", "Paid order (hold)")):
             block = latency(k6, key)
             if block:
@@ -99,6 +100,8 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
         rows.append(row("Scanner admissions accepted", scounts.get("admit_success", 0), "> 0", verdict(scounts.get("admit_success", 0) > 0)))
         rows.append(row("Scanner duplicates blocked", scounts.get("duplicate_blocked", 0), "> 0", verdict(scounts.get("duplicate_blocked", 0) > 0)))
         rows.append(row("Scanner double admissions", scounts.get("double_admissions", 0), "0", verdict(scounts.get("double_admissions", 0) == 0)))
+        if "unexpected_scan_outcomes" in scounts:
+            rows.append(row("Scanner unexpected scan outcomes", scounts["unexpected_scan_outcomes"], "0", verdict(scounts["unexpected_scan_outcomes"] == 0)))
         if "unexpected_sync_outcomes" in scounts:
             rows.append(row("Scanner unexpected sync outcomes", scounts["unexpected_sync_outcomes"], "0", verdict(scounts["unexpected_sync_outcomes"] == 0)))
         if expect_re_entry:
@@ -111,9 +114,12 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
         rows.append(row("Scanner offline sync batches (actions)",
                         f"{scounts.get('offline_batches', 0)} ({scounts.get('offline_actions', 0)})",
                         "batches > 0", verdict(scounts.get("offline_batches", 0) > 0)))
+        if "unflushed_offline_actions" in scounts:
+            rows.append(row("Scanner unflushed offline actions", scounts["unflushed_offline_actions"], "0", verdict(scounts["unflushed_offline_actions"] == 0)))
         rows.append(row("Scanner unexpected 4xx", scounts.get("unexpected_4xx", 0), "0", verdict(scounts.get("unexpected_4xx", 0) == 0)))
         rows.append(row("Scanner 429 throttled", scounts.get("throttled_429", 0), "0", verdict(scounts.get("throttled_429", 0) == 0)))
-        rows.append(row("Scanner 5xx / network errors", scounts.get("server_errors_5xx", 0), "0", verdict(scounts.get("server_errors_5xx", 0) == 0)))
+        rows.append(row("Scanner 5xx server errors", scounts.get("server_errors_5xx", 0), "0", verdict(scounts.get("server_errors_5xx", 0) == 0)))
+        rows.append(row("Scanner network errors (status 0)", scounts.get("network_errors", 0), "0", verdict(scounts.get("network_errors", 0) == 0)))
         for key, label in (("manifest_failed", "Scanner manifest failure rate"),
                            ("scan_failed", "Scanner scan failure rate"),
                            ("sync_failed", "Scanner sync failure rate"),

@@ -53,10 +53,15 @@ export function fail(message) { throw new Error('K6_FAIL: ' + message) }
 export function sleep() {}
 class Metric {
   constructor(name) { this.name = name }
-  add(val) {
+  add(val, tags) {
     globalThis.__metrics = globalThis.__metrics || {}
     globalThis.__metrics[this.name] = globalThis.__metrics[this.name] || []
     globalThis.__metrics[this.name].push(val)
+    if (tags) {
+      globalThis.__metricTags = globalThis.__metricTags || {}
+      globalThis.__metricTags[this.name] = globalThis.__metricTags[this.name] || []
+      globalThis.__metricTags[this.name].push(tags)
+    }
   }
 }
 export class Counter extends Metric {}
@@ -93,6 +98,7 @@ async function loadPatched(code, env, mocks = {}) {
   globalThis.__ITER = 0
   globalThis.__networkCalls = 0
   globalThis.__metrics = {}
+  globalThis.__metricTags = {}
   globalThis.__mockGet = mocks.get || null
   globalThis.__mockPost = mocks.post || null
   return import(`${pathToFileURL(file).href}?c=${counter}`)
@@ -154,8 +160,9 @@ const base = { ISOLATED_LOAD_TARGET_ACK: ACK, BASE_URL: 'https://rush-copy.onren
 {
   const { options } = await load({ ...base, SCENARIO: 'paid_holds', PROFILE: 'ramp', PAID_EVENT_SLUG: 'p', PAID_TICKET_TYPE_ID: '2' })
   const t = options.thresholds
-  record('thresholds unchanged (zero 429/5xx/unexpected 422, order p95 <= 1500, listing p95 <= 300 when free runs)',
-    t.rush_throttled_429[0] === 'count==0' && t.rush_server_errors_5xx[0] === 'count==0' && t.rush_unexpected_422[0] === 'count==0' &&
+  record('thresholds enforce zero 429/5xx/network/unexpected 422, order p95 <= 1500, listing p95 <= 300 when free runs',
+    t.rush_throttled_429[0] === 'count==0' && t.rush_server_errors_5xx[0] === 'count==0' &&
+      t.rush_network_errors[0] === 'count==0' && t.rush_unexpected_422[0] === 'count==0' &&
       t.rush_paid_hold_latency[0] === 'p(95)<=1500' && !('rush_events_index_latency' in t),
     JSON.stringify(t))
 }
@@ -226,11 +233,13 @@ const scannerBase = {
   record('scanners: constant-vus executor honours SCANNER_VUS and SCANNER_DURATION',
     s.executor === 'constant-vus' && s.exec === 'scannerLoop' && s.vus === 5 && s.duration === '90s',
     JSON.stringify(s))
-  record('scanners: thresholds enforce zero unexpected 4xx/5xx, zero double admissions, zero unexpected sync outcomes, zero endpoint failures',
+  record('scanners: thresholds enforce zero unexpected 4xx/5xx/network, zero double admissions, zero unexpected scan/sync outcomes, zero endpoint failures',
     t.http_req_failed[0] === 'rate==0' &&
       t.scanner_unexpected_4xx[0] === 'count==0' &&
       t.scanner_server_errors_5xx[0] === 'count==0' &&
+      t.scanner_network_errors[0] === 'count==0' &&
       t.scanner_double_admissions[0] === 'count==0' &&
+      t.scanner_unexpected_scan_outcomes[0] === 'count==0' &&
       t.scanner_unexpected_sync_outcomes[0] === 'count==0' &&
       t.scanner_manifest_failed[0] === 'rate==0' &&
       t.scanner_scan_failed[0] === 'rate==0' &&
@@ -308,10 +317,19 @@ await expectScannerRefusal(
     JSON.stringify(data))
 }
 
-// --- copa_scanners.js: sync outcome accounting & sequence ordering -----------
-function makeScannerMockServer({ ticketCount = 20, overrideSync = null, failSyncOnceAt = null, manifestProvider = null } = {}) {
-  let serverLastSeq = 0
+// --- copa_scanners.js: sync outcome accounting, interleaving, errors & offline flush ---
+function makeScannerMockServer({
+  ticketCount = 20,
+  overrideScan = null,
+  overrideSync = null,
+  failScanOnceAt = null,
+  failSyncOnceAt = null,
+  manifestProvider = null,
+} = {}) {
+  let nextDeviceId = 100
+  const deviceLastSeq = new Map()
   let seqViolation = null
+  let scanCalls = 0
   let syncCalls = 0
   const ticketStates = new Map()
   const tickets = []
@@ -321,6 +339,13 @@ function makeScannerMockServer({ ticketCount = 20, overrideSync = null, failSync
     ticketStates.set(i, 'valid')
   }
   const syncLog = []
+  const scanLog = []
+
+  function deviceIdFromUrl(url) {
+    const match = String(url).match(/\/scanner_devices\/(\d+)\//)
+    return match ? Number(match[1]) : 101
+  }
+
   const mocks = {
     get(url) {
       if (url.endsWith('/config')) {
@@ -356,113 +381,378 @@ function makeScannerMockServer({ ticketCount = 20, overrideSync = null, failSync
         return { status: 200, timings: { duration: 1 }, json: () => ({ jwt: 'eyJ.stub.jwt' }) }
       }
       if (url.endsWith('/scanner_devices')) {
-        return { status: 201, timings: { duration: 1 }, json: () => ({ id: 101, last_sequence: 0 }) }
+        nextDeviceId += 1
+        deviceLastSeq.set(nextDeviceId, 0)
+        return { status: 201, timings: { duration: 1 }, json: () => ({ id: nextDeviceId, last_sequence: 0 }) }
       }
       if (url.endsWith('/scan')) {
+        scanCalls += 1
+        const devId = deviceIdFromUrl(url)
+        scanLog.push({ call: scanCalls, deviceId: devId, ticket_id: body.ticket_id, kind: body.kind })
+        if (failScanOnceAt && scanCalls === failScanOnceAt.at) {
+          return failScanOnceAt.response
+        }
+        if (overrideScan) {
+          const custom = overrideScan({ call: scanCalls, deviceId: devId, body, ticketStates })
+          if (custom) return { status: 200, timings: { duration: 1 }, json: () => custom }
+        }
         const st = ticketStates.get(body.ticket_id) || 'valid'
         if (body.kind === 'exit') {
-          return { status: 200, timings: { duration: 1 }, json: () => (st === 'inside' ? { status: 'ready' } : { status: 'rejected', reason_code: 'not_inside' }) }
+          return {
+            status: 200,
+            timings: { duration: 1 },
+            json: () => (st === 'inside'
+              ? { status: 'ready', verification_required: false, action_kind: 'exit' }
+              : { status: 'rejected', reason_code: 'not_inside' }),
+          }
         }
         if (st === 'inside') {
           return { status: 200, timings: { duration: 1 }, json: () => ({ status: 'rejected', reason_code: 'already_inside' }) }
         }
-        return { status: 200, timings: { duration: 1 }, json: () => ({ status: 'ready' }) }
+        if (st === 'exited') {
+          return { status: 200, timings: { duration: 1 }, json: () => ({ status: 'ready', verification_required: false, re_entry: true, re_entry_number: 1 }) }
+        }
+        return { status: 200, timings: { duration: 1 }, json: () => ({ status: 'ready', verification_required: false, re_entry: false, re_entry_number: 0 }) }
       }
       if (url.endsWith('/sync')) {
         syncCalls += 1
-        if (failSyncOnceAt && syncCalls === failSyncOnceAt) {
-          return { status: 503, timings: { duration: 1 }, json: () => ({ error: 'transient unavailable' }) }
+        const devId = deviceIdFromUrl(url)
+        if (failSyncOnceAt) {
+          const triggerAt = typeof failSyncOnceAt === 'number' ? failSyncOnceAt : failSyncOnceAt.at
+          if (syncCalls === triggerAt) {
+            return typeof failSyncOnceAt === 'number'
+              ? { status: 503, timings: { duration: 1 }, json: () => ({ error: 'transient unavailable' }) }
+              : failSyncOnceAt.response
+          }
         }
         const actions = body.actions || []
         const seqs = actions.map(a => a.sequence)
-        syncLog.push({ call: syncCalls, sequences: seqs, sources: actions.map(a => a.source), lastBefore: serverLastSeq })
+        const serverLastSeq = deviceLastSeq.get(devId) || 0
+        syncLog.push({ call: syncCalls, deviceId: devId, sequences: seqs, sources: actions.map(a => a.source), ticketIds: actions.map(a => a.ticket_id), lastBefore: serverLastSeq })
         for (const seq of seqs) {
           if (seq <= serverLastSeq) {
-            seqViolation = `sequence ${seq} <= server last_sequence ${serverLastSeq} on sync #${syncCalls}`
+            seqViolation = `device ${devId}: sequence ${seq} <= server last_sequence ${serverLastSeq} on sync #${syncCalls}`
             return { status: 422, timings: { duration: 1 }, json: () => ({ error: 'Device sequence has already been synchronized' }) }
           }
         }
-        serverLastSeq = Math.max(serverLastSeq, ...seqs)
+        deviceLastSeq.set(devId, Math.max(serverLastSeq, ...seqs))
         const results = actions.map(a => {
           if (overrideSync) {
-            const custom = overrideSync(a, ticketStates)
-            if (custom) return { action_uuid: a.action_uuid, ...custom }
+            const custom = overrideSync(a, ticketStates, syncCalls)
+            if (custom) return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, ...custom }
           }
           const st = ticketStates.get(a.ticket_id) || 'valid'
           if (a.kind === 'exit') {
             if (st === 'inside') {
               ticketStates.set(a.ticket_id, 'exited')
-              return { action_uuid: a.action_uuid, result: 'accepted', reason_code: 'exited' }
+              return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, result: 'accepted', reason_code: 'exited' }
             }
-            return { action_uuid: a.action_uuid, result: 'conflict', reason_code: 'not_inside' }
+            return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, result: 'conflict', reason_code: 'not_inside' }
           }
           if (st === 'valid') {
             ticketStates.set(a.ticket_id, 'inside')
-            return { action_uuid: a.action_uuid, result: 'accepted', reason_code: 'admitted' }
+            return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, result: 'accepted', reason_code: 'admitted' }
           }
           if (st === 'exited') {
             ticketStates.set(a.ticket_id, 'inside')
-            return { action_uuid: a.action_uuid, result: 'accepted', reason_code: 're_entered' }
+            return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, result: 'accepted', reason_code: 're_entered' }
           }
-          return { action_uuid: a.action_uuid, result: 'conflict', reason_code: 'already_inside' }
+          return { action_uuid: a.action_uuid, ticket_id: a.ticket_id, kind: a.kind, result: 'conflict', reason_code: 'already_inside' }
         })
         return { status: 200, timings: { duration: 1 }, json: () => ({ results }) }
       }
       return { status: 404, timings: { duration: 1 }, json: () => ({}) }
     },
   }
-  return { mocks, getSeqViolation: () => seqViolation, syncLog }
+  return { mocks, getSeqViolation: () => seqViolation, syncLog, scanLog, ticketStates }
+}
+
+function metricSum(name) {
+  return (globalThis.__metrics[name] || []).reduce((acc, v) => acc + Number(v || 0), 0)
+}
+
+function buildHandleSummaryData(metricsMap) {
+  const metrics = {}
+  for (const [name, vals] of Object.entries(metricsMap || {})) {
+    const count = vals.reduce((acc, v) => acc + (typeof v === 'boolean' ? (v ? 1 : 0) : Number(v || 0)), 0)
+    const rate = vals.length > 0 ? vals.filter(Boolean).length / vals.length : 0
+    metrics[name] = { values: { count, rate } }
+  }
+  return { metrics }
 }
 
 {
-  // Full multi-phase loop: admit, duplicate, exit, re-entry, offline batch with strict sequence order.
+  // Full multi-phase loop: admit, duplicate, exit, re-entry, offline batch with strict sequence order,
+  // and zero stranded buffered offline actions at the end of every iteration.
   const srv = makeScannerMockServer({ ticketCount: 25 })
   const mod = await loadScanner({ ...scannerBase, SCANNER_VUS: '1', SCANNER_SESSIONS: 'sess_1', OFFLINE_BATCH_SIZE: '3' }, srv.mocks)
   const data = mod.setup()
-  for (let i = 0; i < 18; i += 1) mod.scannerLoop(data)
+  let strandedAfterIter = false
+  for (let i = 0; i < 18; i += 1) {
+    mod.scannerLoop(data)
+    if (metricSum('scanner_offline_actions_buffered') !== metricSum('scanner_offline_actions')) {
+      strandedAfterIter = true
+    }
+  }
   const m = globalThis.__metrics
+  const scanFailures = (m.scanner_scan_failed || []).filter(Boolean).length
   const syncFailures = (m.scanner_sync_failed || []).filter(Boolean).length
-  const unexpectedOutcomes = (m.scanner_unexpected_sync_outcomes || []).length
+  const unexpectedScan = (m.scanner_unexpected_scan_outcomes || []).length
+  const unexpectedSync = (m.scanner_unexpected_sync_outcomes || []).length
   const ok = !srv.getSeqViolation() &&
+    !strandedAfterIter &&
+    scanFailures === 0 &&
     syncFailures === 0 &&
-    unexpectedOutcomes === 0 &&
-    (m.scanner_admit_success || []).length > 0 &&
-    (m.scanner_duplicate_blocked || []).length > 0 &&
-    (m.scanner_exit_success || []).length > 0 &&
-    (m.scanner_re_entry_success || []).length > 0 &&
-    (m.scanner_offline_batches || []).length > 0
-  record('scanners: multi-phase loop maintains strict sequence order and clean outcomes', ok,
-    srv.getSeqViolation() || JSON.stringify({ syncFailures, unexpectedOutcomes, syncLog: srv.syncLog }))
+    unexpectedScan === 0 &&
+    unexpectedSync === 0 &&
+    metricSum('scanner_admit_success') > 0 &&
+    metricSum('scanner_duplicate_blocked') > 0 &&
+    metricSum('scanner_exit_success') > 0 &&
+    metricSum('scanner_re_entry_success') > 0 &&
+    metricSum('scanner_offline_batches') > 0 &&
+    metricSum('scanner_offline_actions') === metricSum('scanner_offline_actions_buffered')
+  record('scanners: multi-phase loop maintains strict sequence order, clean outcomes, and zero stranded offline actions', ok,
+    srv.getSeqViolation() || JSON.stringify({ strandedAfterIter, scanFailures, syncFailures, unexpectedScan, unexpectedSync }))
 }
 
 {
-  // Partial offline batch (no-action offline slot + transient 503 on flush): must never send a higher-sequence online action first.
-  let manifestFetches = 0
+  // Offline batch flush failure (503) leaves buffered actions reported as unflushed until retry succeeds,
+  // and retry never violates device sequence order.
   const srv = makeScannerMockServer({
-    ticketCount: 10,
-    failSyncOnceAt: 5, // fails first offline batch flush, forcing retry before online phase 0
-    manifestProvider: (tickets, ticketStates) => {
-      manifestFetches += 1
-      // First manifest exposes only 1 valid ticket + 1 already-inside ticket so an offline slot can have a partial batch.
-      if (manifestFetches === 1) {
-        return [
-          { ...tickets[0], state: 'valid', occupancy_state: 'outside' },
-          { ...tickets[1], state: 'admitted', occupancy_state: 'inside' },
-        ]
-      }
-      return tickets.map(t => ({
-        ...t,
-        state: ticketStates.get(t.ticket_id) === 'valid' ? 'valid' : 'admitted',
-        occupancy_state: ticketStates.get(t.ticket_id) === 'inside' ? 'inside' : 'outside',
-      }))
-    },
+    ticketCount: 12,
+    failSyncOnceAt: 6, // sync #6 is the first offline batch flush (iter 6: phase 4)
   })
   const mod = await loadScanner({ ...scannerBase, SCANNER_VUS: '1', SCANNER_SESSIONS: 'sess_1', OFFLINE_BATCH_SIZE: '3' }, srv.mocks)
   const data = mod.setup()
-  for (let i = 0; i < 16; i += 1) mod.scannerLoop(data)
-  record('scanners: partial offline batch and flush retry never violate device sequence order',
-    !srv.getSeqViolation() && srv.syncLog.length >= 6,
-    srv.getSeqViolation() || JSON.stringify(srv.syncLog))
+  for (let i = 0; i < 6; i += 1) mod.scannerLoop(data)
+  const midSummary = JSON.parse(mod.handleSummary(buildHandleSummaryData(globalThis.__metrics)).stdout)
+  const unflushedBeforeRetry = midSummary.counts.unflushed_offline_actions
+  for (let i = 0; i < 6; i += 1) mod.scannerLoop(data)
+  const endSummary = JSON.parse(mod.handleSummary(buildHandleSummaryData(globalThis.__metrics)).stdout)
+  record('scanners: failed offline flush reports unflushed_offline_actions and retries without sequence violation',
+    !srv.getSeqViolation() && unflushedBeforeRetry === 3 && endSummary.counts.unflushed_offline_actions === 0 && srv.syncLog.length >= 7,
+    srv.getSeqViolation() || JSON.stringify({ unflushedBeforeRetry, endCounts: endSummary.counts, syncCalls: srv.syncLog.length }))
+}
+
+{
+  // Finding 1 regression: HTTP-200 business rejections AFTER an initially successful cycle must still fail.
+  // First 6 iterations complete a full successful cycle (admit, dup, exit, re-entry, admit, offline batch).
+  const lateRejectionCases = [
+    {
+      name: 'late /scan fresh admit manifest_not_found',
+      injectAfterIters: 6,
+      extraIters: 1,
+      overrideScan: ({ body }) => (body.kind === 'admit' ? { status: 'rejected', reason_code: 'manifest_not_found' } : null),
+      expectScanFail: true,
+    },
+    {
+      name: 'late /scan duplicate manifest_not_found',
+      injectAfterIters: 7,
+      extraIters: 1,
+      overrideScan: ({ body }) => (body.kind === 'admit' ? { status: 'rejected', reason_code: 'manifest_not_found' } : null),
+      expectScanFail: true,
+    },
+    {
+      name: 'late /scan duplicate returns ready (double admission)',
+      injectAfterIters: 7,
+      extraIters: 1,
+      overrideScan: ({ body }) => (body.kind === 'admit' ? { status: 'ready' } : null),
+      expectScanFail: true,
+      expectDoubleAdmission: true,
+    },
+    {
+      name: 'late /scan exit manifest_not_found',
+      injectAfterIters: 8,
+      extraIters: 1,
+      overrideScan: ({ body }) => (body.kind === 'exit' ? { status: 'rejected', reason_code: 'manifest_not_found' } : null),
+      expectScanFail: true,
+    },
+    {
+      name: 'late /scan pending re-entry manifest_not_found',
+      injectAfterIters: 9,
+      extraIters: 1,
+      overrideScan: ({ body }) => (body.kind === 'admit' ? { status: 'rejected', reason_code: 'manifest_not_found' } : null),
+      expectScanFail: true,
+    },
+    {
+      name: 'late /sync online manifest_not_found',
+      injectAfterIters: 6,
+      extraIters: 1,
+      overrideSync: () => ({ result: 'rejected', reason_code: 'manifest_not_found' }),
+      expectSyncFail: true,
+    },
+    {
+      name: 'late /sync offline batch manifest_not_found',
+      injectAfterIters: 11,
+      extraIters: 1,
+      overrideSync: a => (a.source === 'offline' ? { result: 'rejected', reason_code: 'manifest_not_found' } : null),
+      expectSyncFail: true,
+    },
+  ]
+
+  for (const tc of lateRejectionCases) {
+    let active = false
+    const srv = makeScannerMockServer({
+      ticketCount: 30,
+      overrideScan: tc.overrideScan ? ctx => (active ? tc.overrideScan(ctx) : null) : null,
+      overrideSync: tc.overrideSync ? (a, states, n) => (active ? tc.overrideSync(a, states, n) : null) : null,
+    })
+    const mod = await loadScanner({ ...scannerBase, SCANNER_VUS: '1', SCANNER_SESSIONS: 'sess_1', OFFLINE_BATCH_SIZE: '3' }, srv.mocks)
+    const data = mod.setup()
+    for (let i = 0; i < tc.injectAfterIters; i += 1) mod.scannerLoop(data)
+    const cleanBefore =
+      (globalThis.__metrics.scanner_scan_failed || []).filter(Boolean).length === 0 &&
+      (globalThis.__metrics.scanner_sync_failed || []).filter(Boolean).length === 0 &&
+      metricSum('scanner_admit_success') > 0 &&
+      metricSum('scanner_duplicate_blocked') > 0 &&
+      metricSum('scanner_exit_success') > 0 &&
+      metricSum('scanner_re_entry_success') > 0 &&
+      metricSum('scanner_offline_batches') > 0
+    active = true
+    for (let i = 0; i < tc.extraIters; i += 1) mod.scannerLoop(data)
+
+    const m = globalThis.__metrics
+    const scanFailCount = (m.scanner_scan_failed || []).filter(Boolean).length
+    const syncFailCount = (m.scanner_sync_failed || []).filter(Boolean).length
+    const unexpectedScan = metricSum('scanner_unexpected_scan_outcomes')
+    const unexpectedSync = metricSum('scanner_unexpected_sync_outcomes')
+    const doubles = metricSum('scanner_double_admissions')
+    const ok = cleanBefore &&
+      (!tc.expectScanFail || (scanFailCount > 0 && unexpectedScan > 0)) &&
+      (!tc.expectSyncFail || (syncFailCount > 0 && unexpectedSync > 0)) &&
+      (!tc.expectDoubleAdmission || doubles > 0)
+    record(`scanners: post-cycle HTTP-200 rejection fails (${tc.name})`, ok,
+      JSON.stringify({ cleanBefore, scanFailCount, syncFailCount, unexpectedScan, unexpectedSync, doubles }))
+  }
+}
+
+{
+  // Finding 2 regression: two-VU interleaving with stale manifests and overflow consumption
+  // must not cause cross-scanner re-entry false failures.
+  const srv = makeScannerMockServer({
+    ticketCount: 12,
+    // Keep manifest permanently frozen at the initial snapshot (all valid) to maximize stale-manifest races!
+    manifestProvider: tickets => tickets.map(t => ({ ...t, state: 'valid', occupancy_state: 'outside' })),
+  })
+  const mod = await loadScanner({
+    ...scannerBase,
+    SCANNER_VUS: '2',
+    SCANNER_SESSIONS: 'sess_1,sess_2',
+    OFFLINE_BATCH_SIZE: '3',
+    MANIFEST_REFRESH_SECONDS: '999',
+  }, srv.mocks)
+  const data = mod.setup()
+
+  // Interleave VU 1 and VU 2 aggressively: VU 2 runs ahead into overflow tickets right after VU 1 exits.
+  const schedule = [1, 2, 1, 2, 1, 2, 2, 2, 2, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]
+  for (const vu of schedule) {
+    globalThis.__VU = vu
+    mod.scannerLoop(data)
+  }
+  globalThis.__VU = 1
+
+  const m = globalThis.__metrics
+  const scanFailures = (m.scanner_scan_failed || []).filter(Boolean).length
+  const syncFailures = (m.scanner_sync_failed || []).filter(Boolean).length
+  const unexpectedScan = metricSum('scanner_unexpected_scan_outcomes')
+  const unexpectedSync = metricSum('scanner_unexpected_sync_outcomes')
+  const doubles = metricSum('scanner_double_admissions')
+  // Confirm VU 2 (device 102) actually touched overflow (even) tickets owned by VU 1 without touching reserved ones (2, 6, 10).
+  const vu2TouchedTickets = new Set([
+    ...srv.scanLog.filter(e => e.deviceId === 102).map(e => e.ticket_id),
+    ...srv.syncLog.filter(e => e.deviceId === 102).flatMap(e => e.ticketIds),
+  ])
+  const vu2TouchedReservedVu1 = [2, 6, 10].some(id => vu2TouchedTickets.has(id))
+  const vu2TouchedOverflowVu1 = [4, 8, 12].some(id => vu2TouchedTickets.has(id))
+  const ok = !srv.getSeqViolation() &&
+    scanFailures === 0 &&
+    syncFailures === 0 &&
+    unexpectedScan === 0 &&
+    unexpectedSync === 0 &&
+    doubles === 0 &&
+    !vu2TouchedReservedVu1 &&
+    vu2TouchedOverflowVu1 &&
+    metricSum('scanner_admit_success') > 0 &&
+    metricSum('scanner_duplicate_blocked') > 0 &&
+    metricSum('scanner_exit_success') > 0 &&
+    metricSum('scanner_re_entry_success') > 0 &&
+    metricSum('scanner_offline_batches') > 0
+  record('scanners: 2-VU interleaving with stale manifests reserves re-entry tickets and produces zero false failures', ok,
+    srv.getSeqViolation() || JSON.stringify({
+      scanFailures, syncFailures, unexpectedScan, unexpectedSync, doubles,
+      vu2TouchedReservedVu1, vu2TouchedOverflowVu1, vu2Tickets: [...vu2TouchedTickets],
+    }))
+}
+
+{
+  // Finding 3 regression (scanners): status 0 records scanner_network_errors (with error_code tag) and NOT 5xx;
+  // HTTP 502 records scanner_server_errors_5xx and NOT scanner_network_errors.
+  const srvNet = makeScannerMockServer({
+    ticketCount: 10,
+    failScanOnceAt: { at: 1, response: { status: 0, error_code: 1050, timings: { duration: 1 }, json: () => null } },
+  })
+  const modNet = await loadScanner({ ...scannerBase, SCANNER_VUS: '1', SCANNER_SESSIONS: 'sess_1' }, srvNet.mocks)
+  modNet.scannerLoop(modNet.setup())
+  const netTags = globalThis.__metricTags.scanner_network_errors || []
+  const netSummary = JSON.parse(modNet.handleSummary(buildHandleSummaryData(globalThis.__metrics)).stdout)
+  record('scanners: status 0 increments scanner_network_errors with error_code tag, not scanner_server_errors_5xx',
+    metricSum('scanner_network_errors') === 1 &&
+      metricSum('scanner_server_errors_5xx') === 0 &&
+      netTags.length === 1 && netTags[0].error_code === '1050' &&
+      netSummary.counts.network_errors === 1 && netSummary.counts.server_errors_5xx === 0,
+    JSON.stringify({ net: metricSum('scanner_network_errors'), s5xx: metricSum('scanner_server_errors_5xx'), netTags, counts: netSummary.counts }))
+
+  const srv502 = makeScannerMockServer({
+    ticketCount: 10,
+    failScanOnceAt: { at: 1, response: { status: 502, timings: { duration: 1 }, json: () => ({ error: 'bad gateway' }) } },
+  })
+  const mod502 = await loadScanner({ ...scannerBase, SCANNER_VUS: '1', SCANNER_SESSIONS: 'sess_1' }, srv502.mocks)
+  mod502.scannerLoop(mod502.setup())
+  const s502Summary = JSON.parse(mod502.handleSummary(buildHandleSummaryData(globalThis.__metrics)).stdout)
+  record('scanners: HTTP 502 increments scanner_server_errors_5xx, not scanner_network_errors',
+    metricSum('scanner_server_errors_5xx') === 1 &&
+      metricSum('scanner_network_errors') === 0 &&
+      s502Summary.counts.server_errors_5xx === 1 && s502Summary.counts.network_errors === 0,
+    JSON.stringify({ net: metricSum('scanner_network_errors'), s5xx: metricSum('scanner_server_errors_5xx'), counts: s502Summary.counts }))
+}
+
+{
+  // Finding 3 regression (buyers): fd_championship_rush.js separates status 0 from HTTP 502.
+  function makeBuyerMocks(orderResponse) {
+    return {
+      get: url => {
+        if (url.endsWith('/config')) return { status: 200, timings: { duration: 1 }, json: () => ({ payment_mode: 'simulate', environment: 'staging', buyer_terms_version: 'v1' }) }
+        if (url.includes('/api/v1/events?')) return { status: 200, timings: { duration: 1 }, json: () => ({ events: [] }) }
+        return {
+          status: 200,
+          timings: { duration: 1 },
+          json: () => ({
+            id: 9,
+            title: '[LOAD TEST] Rush',
+            status: 'published',
+            assigned_seating: false,
+            organizer: { slug: 'rush-org' },
+            ticket_types: [{ id: 1, price_cents: 0, current_price_cents: 0, on_sale: true }],
+          }),
+        }
+      },
+      post: () => orderResponse,
+    }
+  }
+
+  const modNet = await load({ ...base }, makeBuyerMocks({ status: 0, error_code: 1211, timings: { duration: 1 }, json: () => null }))
+  modNet.freeSaturation(modNet.setup())
+  const buyerNetTags = globalThis.__metricTags.rush_network_errors || []
+  record('buyers: status 0 increments rush_network_errors with error_code tag, not rush_server_errors_5xx',
+    metricSum('rush_network_errors') === 1 && metricSum('rush_server_errors_5xx') === 0 &&
+      buyerNetTags.length === 1 && buyerNetTags[0].error_code === '1211',
+    JSON.stringify({ net: metricSum('rush_network_errors'), s5xx: metricSum('rush_server_errors_5xx'), buyerNetTags }))
+
+  const mod502 = await load({ ...base }, makeBuyerMocks({ status: 502, timings: { duration: 1 }, json: () => ({ error: 'bad gateway' }) }))
+  mod502.freeSaturation(mod502.setup())
+  record('buyers: HTTP 502 increments rush_server_errors_5xx, not rush_network_errors',
+    metricSum('rush_server_errors_5xx') === 1 && metricSum('rush_network_errors') === 0,
+    JSON.stringify({ net: metricSum('rush_network_errors'), s5xx: metricSum('rush_server_errors_5xx') }))
 }
 
 {

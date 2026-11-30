@@ -58,7 +58,9 @@ const tokenMintFailed = new Rate('scanner_token_mint_failed')
 const unexpected4xx = new Counter('scanner_unexpected_4xx')
 const throttled429 = new Counter('scanner_throttled_429')
 const serverErrors5xx = new Counter('scanner_server_errors_5xx')
+const networkErrors = new Counter('scanner_network_errors')
 const doubleAdmissions = new Counter('scanner_double_admissions')
+const unexpectedScanOutcomes = new Counter('scanner_unexpected_scan_outcomes')
 const unexpectedSyncOutcomes = new Counter('scanner_unexpected_sync_outcomes')
 const manifestFetches = new Counter('scanner_manifest_fetches')
 const admitSuccess = new Counter('scanner_admit_success')
@@ -67,6 +69,7 @@ const exitSuccess = new Counter('scanner_exit_success')
 const reEntrySuccess = new Counter('scanner_re_entry_success')
 const offlineBatches = new Counter('scanner_offline_batches')
 const offlineActions = new Counter('scanner_offline_actions')
+const offlineActionsBuffered = new Counter('scanner_offline_actions_buffered')
 const tokenRefreshes = new Counter('scanner_token_refreshes')
 
 const DUPLICATE_REASON_CODES = new Set(['already_inside', 'already_admitted'])
@@ -81,7 +84,9 @@ const thresholds = {
   scanner_unexpected_4xx: ['count==0'],
   scanner_throttled_429: ['count==0'],
   scanner_server_errors_5xx: ['count==0'],
+  scanner_network_errors: ['count==0'],
   scanner_double_admissions: ['count==0'],
+  scanner_unexpected_scan_outcomes: ['count==0'],
   scanner_unexpected_sync_outcomes: ['count==0'],
   scanner_manifest_fetches: ['count>0'],
   scanner_admit_success: ['count>0'],
@@ -151,13 +156,27 @@ function validateClerkApiUrl(url) {
   if (!allowed) fail(`Refusing unexpected CLERK_API_URL host "${host}".`)
 }
 
-function recordApiFailure(response, rateMetric, expectedStatuses) {
+function recordHttpStatus(response, expectedStatuses) {
   const ok = expectedStatuses.includes(response.status)
   if (response.status === 429) throttled429.add(1)
   if (!ok && response.status >= 400 && response.status < 500) unexpected4xx.add(1)
-  if (response.status >= 500 || response.status === 0) serverErrors5xx.add(1)
-  rateMetric.add(!ok)
+  if (response.status === 0) {
+    const errorCode = response.error_code !== undefined && response.error_code !== null && String(response.error_code) !== ''
+      ? String(response.error_code)
+      : 'unknown'
+    networkErrors.add(1, { error_code: errorCode })
+  } else if (response.status >= 500 && response.status < 600) {
+    serverErrors5xx.add(1)
+  }
   return ok
+}
+
+function safeJson(response) {
+  try {
+    return response.json()
+  } catch (_err) {
+    return null
+  }
 }
 
 function createClerkSession(userId) {
@@ -275,8 +294,13 @@ export function setup() {
   }
 }
 
-// Per-VU persistent state across constant-vus iterations.
-let vuState = null
+// Per-VU persistent state across constant-vus iterations (keyed by __VU so multi-VU harnesses stay isolated too).
+const vuStates = {}
+
+function isReentryReservedTicket(ticketId, vus) {
+  if (vus <= 1) return true
+  return Math.floor((ticketId - 1) / vus) % 2 === 0
+}
 
 function initVuState(data) {
   const vuIndex = (__VU - 1) % data.sessions.length
@@ -295,6 +319,7 @@ function initVuState(data) {
     laneTickets: [],
     overflowTickets: [],
     claimedIds: new Set(),
+    reentryAdmitted: [],
     admittedLane: [],
     knownInside: [],
     exitedPendingReentry: null,
@@ -342,15 +367,17 @@ function registerDevice(data, state) {
     },
   )
   registerLatency.add(res.timings.duration)
-  const ok = recordApiFailure(res, registerFailed, [201])
-  check(res, { 'scanner device registered (201)': () => ok })
-  if (!ok) return false
+  const httpOk = recordHttpStatus(res, [201])
+  const body = httpOk ? safeJson(res) : null
+  const valid = Boolean(httpOk && body && Number.isInteger(Number(body.id)) && Number(body.id) > 0)
+  registerFailed.add(!valid)
+  check(res, { 'scanner device registered (201)': () => valid })
+  if (!valid) return false
 
-  const body = res.json()
   state.deviceId = body.id
   state.sequence = Number(body.last_sequence || 0)
   state.lastSyncedSequence = state.sequence
-  return Boolean(state.deviceId)
+  return true
 }
 
 function fetchManifest(data, state) {
@@ -364,30 +391,35 @@ function fetchManifest(data, state) {
     },
   )
   manifestLatency.add(res.timings.duration)
-  const ok = recordApiFailure(res, manifestFailed, [200])
-  check(res, { 'scanner manifest fetched (200)': () => ok })
-  if (!ok) return false
+  const httpOk = recordHttpStatus(res, [200])
+  const envelope = httpOk ? safeJson(res) : null
+  const payload = envelope && envelope.payload
+  const valid = Boolean(httpOk && payload && Number(payload.version) > 0 && Array.isArray(payload.tickets))
+  manifestFailed.add(!valid)
+  check(res, { 'scanner manifest fetched (200)': () => valid })
+  if (!valid) return false
 
   manifestFetches.add(1)
-  const envelope = res.json()
-  const payload = envelope && envelope.payload
-  if (!payload) return false
-
   state.manifestVersion = Number(payload.version || 0)
   const generatedMs = Date.parse(payload.generated_at || '')
   state.manifestGeneratedAtMs = Number.isFinite(generatedMs) ? generatedMs : Date.now()
   state.manifestFetchedAtMs = Date.now()
   state.reEntryMode = (payload.event && payload.event.re_entry_mode) || 'off'
 
-  const tickets = Array.isArray(payload.tickets) ? payload.tickets : []
-  const lane = []
+  const tickets = payload.tickets
+  const reentryLane = []
+  const regularLane = []
   const overflow = []
   const inside = []
 
   for (let i = 0; i < tickets.length; i += 1) {
     const t = tickets[i]
-    const entry = { ticket_id: Number(t.ticket_id), credential_hash: String(t.credential_hash || '') }
-    if (!entry.ticket_id || !entry.credential_hash) continue
+    const ticketId = Number(t.ticket_id)
+    const credentialHash = String(t.credential_hash || '')
+    if (!ticketId || !credentialHash) continue
+
+    const reentryReserved = isReentryReservedTicket(ticketId, data.scannerVus)
+    const entry = { ticket_id: ticketId, credential_hash: credentialHash, reentryReserved }
 
     const isInside = t.occupancy_state === 'inside' || t.state === 'admitted'
     if (isInside && state.admittedLane.every(item => item.ticket_id !== entry.ticket_id)) {
@@ -395,14 +427,20 @@ function fetchManifest(data, state) {
     }
     if (t.state === 'valid' && !state.claimedIds.has(entry.ticket_id)) {
       if (entry.ticket_id % data.scannerVus === state.vuIndex) {
-        lane.push(entry)
-      } else {
+        if (reentryReserved) {
+          reentryLane.push(entry)
+        } else {
+          regularLane.push(entry)
+        }
+      } else if (!reentryReserved) {
+        // Reserve re-entry exercise tickets exclusively for their owning VU so another
+        // VU on a stale manifest can never steal a re-entry or trigger false failures.
         overflow.push(entry)
       }
     }
   }
 
-  state.laneTickets = lane
+  state.laneTickets = reentryLane.concat(regularLane)
   state.overflowTickets = overflow
   if (inside.length > 0) {
     state.knownInside = state.admittedLane.concat(inside.slice(0, 20))
@@ -410,7 +448,55 @@ function fetchManifest(data, state) {
   return true
 }
 
-function previewScan(data, state, ticket, kind) {
+function classifyPreviewResponse(body, expectedMode) {
+  if (!body || typeof body !== 'object' || typeof body.status !== 'string') {
+    return { valid: false, outcome: 'malformed', doubleAdmission: false }
+  }
+  const status = body.status
+  const reasonCode = String(body.reason_code || '')
+
+  if (expectedMode === 'fresh_admit') {
+    if (status === 'ready') {
+      if (body.re_entry === true) return { valid: false, outcome: 'unexpected_re_entry', doubleAdmission: false }
+      return { valid: true, outcome: 'ready', doubleAdmission: false }
+    }
+    if (status === 'verification_required') {
+      return { valid: true, outcome: 'verification_required', doubleAdmission: false }
+    }
+    if (status === 'rejected' && DUPLICATE_REASON_CODES.has(reasonCode)) {
+      return { valid: true, outcome: 'duplicate', doubleAdmission: false }
+    }
+    return { valid: false, outcome: status, doubleAdmission: false }
+  }
+
+  if (expectedMode === 'duplicate') {
+    if (status === 'rejected' && DUPLICATE_REASON_CODES.has(reasonCode)) {
+      return { valid: true, outcome: 'duplicate', doubleAdmission: false }
+    }
+    if (status === 'ready' || status === 'verification_required') {
+      return { valid: false, outcome: status, doubleAdmission: true }
+    }
+    return { valid: false, outcome: status, doubleAdmission: false }
+  }
+
+  if (expectedMode === 'exit') {
+    if (status === 'ready' && (!body.action_kind || body.action_kind === 'exit')) {
+      return { valid: true, outcome: 'ready', doubleAdmission: false }
+    }
+    return { valid: false, outcome: status, doubleAdmission: false }
+  }
+
+  if (expectedMode === 're_entry') {
+    if (status === 'ready' && body.re_entry !== false) {
+      return { valid: true, outcome: 'ready', doubleAdmission: false }
+    }
+    return { valid: false, outcome: status, doubleAdmission: false }
+  }
+
+  return { valid: false, outcome: status, doubleAdmission: false }
+}
+
+function previewScan(data, state, ticket, kind, expectedMode) {
   const token = ensureToken(state)
   if (!token) return null
   const payload = JSON.stringify({
@@ -428,10 +514,30 @@ function previewScan(data, state, ticket, kind) {
     },
   )
   scanLatency.add(res.timings.duration)
-  const ok = recordApiFailure(res, scanFailed, [200])
-  check(res, { 'scanner preview scan returns 200': () => ok })
-  if (!ok) return null
-  return res.json()
+  const httpOk = recordHttpStatus(res, [200])
+  if (!httpOk) {
+    scanFailed.add(true)
+    check(res, { 'scanner preview scan returns expected outcome': () => false })
+    return null
+  }
+
+  const body = safeJson(res)
+  const classification = classifyPreviewResponse(body, expectedMode)
+  if (!classification.valid) {
+    if (classification.doubleAdmission) doubleAdmissions.add(1)
+    unexpectedScanOutcomes.add(1, {
+      mode: expectedMode,
+      status: String((body && body.status) || 'malformed'),
+      reason_code: String((body && body.reason_code) || 'none'),
+    })
+    scanFailed.add(true)
+    check(res, { 'scanner preview scan returns expected outcome': () => false })
+    return null
+  }
+
+  scanFailed.add(false)
+  check(res, { 'scanner preview scan returns expected outcome': () => true })
+  return { outcome: classification.outcome, body }
 }
 
 function postSync(data, state, actions, isOfflineBatch) {
@@ -448,7 +554,7 @@ function postSync(data, state, actions, isOfflineBatch) {
   }
 
   const token = ensureToken(state)
-  if (!token) return null
+  if (!token) return { httpOk: false, allValid: false }
 
   const wireActions = actions.map(item => ({
     action_uuid: item.action_uuid,
@@ -472,65 +578,102 @@ function postSync(data, state, actions, isOfflineBatch) {
   )
   syncLatency.add(res.timings.duration)
   if (isOfflineBatch) offlineSyncLatency.add(res.timings.duration)
-  const ok = recordApiFailure(res, syncFailed, [200])
-  check(res, { 'scanner sync returns 200': () => ok })
-  if (!ok) return null
+  const httpOk = recordHttpStatus(res, [200])
+  if (!httpOk) {
+    syncFailed.add(true)
+    check(res, { 'scanner sync returns expected outcomes': () => false })
+    return { httpOk: false, allValid: false }
+  }
 
   state.lastSyncedSequence = Math.max(state.lastSyncedSequence, maxSeq)
-  const body = res.json()
+  const body = safeJson(res)
+  if (!body || !Array.isArray(body.results)) {
+    unexpectedSyncOutcomes.add(1, { reason_code: 'malformed_sync_body' })
+    syncFailed.add(true)
+    check(res, { 'scanner sync returns expected outcomes': () => false })
+    return { httpOk: true, allValid: false }
+  }
+
   if (isOfflineBatch) {
     offlineBatches.add(1)
     offlineActions.add(wireActions.length)
   }
-  return Array.isArray(body && body.results) ? body.results : []
+
+  const allValid = handleSyncResults(state, actions, body.results)
+  syncFailed.add(!allValid)
+  check(res, { 'scanner sync returns expected outcomes': () => allValid })
+  return { httpOk: true, allValid }
 }
 
 function popFreshTicket(state) {
   if (state.laneTickets.length > 0) {
     const ticket = state.laneTickets.shift()
     state.claimedIds.add(ticket.ticket_id)
-    return { ticket, ownLane: true }
+    return { ticket, ownLane: true, reentryReserved: Boolean(ticket.reentryReserved) }
   }
   if (state.overflowTickets.length > 0) {
     const ticket = state.overflowTickets.shift()
     state.claimedIds.add(ticket.ticket_id)
-    return { ticket, ownLane: false }
+    return { ticket, ownLane: false, reentryReserved: false }
   }
   return null
 }
 
-function pickDuplicateTicket(state) {
+function pickDuplicateTicket(state, offset = 0) {
   if (state.admittedLane.length > 0) {
-    return state.admittedLane[state.step % state.admittedLane.length]
+    return state.admittedLane[(state.step + offset) % state.admittedLane.length]
   }
   return null
 }
 
 function handleSyncResults(state, sentActions, results) {
+  let allValid = true
   const byUuid = {}
+  const expectedUuids = new Set(sentActions.map(item => item.action_uuid))
+
   for (let i = 0; i < results.length; i += 1) {
-    byUuid[results[i].action_uuid] = results[i]
+    const item = results[i]
+    const uuid = item && item.action_uuid
+    if (!uuid || !expectedUuids.has(uuid) || Object.prototype.hasOwnProperty.call(byUuid, uuid)) {
+      unexpectedSyncOutcomes.add(1, { reason_code: 'unexpected_result_entry' })
+      allValid = false
+      continue
+    }
+    byUuid[uuid] = item
   }
 
   for (let i = 0; i < sentActions.length; i += 1) {
     const sent = sentActions[i]
     const outcome = byUuid[sent.action_uuid]
-    if (!outcome) {
-      unexpectedSyncOutcomes.add(1)
-      syncFailed.add(true)
+    if (!outcome || typeof outcome !== 'object') {
+      unexpectedSyncOutcomes.add(1, { reason_code: 'missing_result' })
+      allValid = false
       continue
     }
+    if (outcome.ticket_id !== undefined && outcome.ticket_id !== null && Number(outcome.ticket_id) !== sent.ticket_id) {
+      unexpectedSyncOutcomes.add(1, { reason_code: 'ticket_id_mismatch' })
+      allValid = false
+      continue
+    }
+    if (outcome.kind !== undefined && outcome.kind !== null && outcome.kind !== sent.kind) {
+      unexpectedSyncOutcomes.add(1, { reason_code: 'kind_mismatch' })
+      allValid = false
+      continue
+    }
+
+    const resultTag = String(outcome.result || 'missing')
+    const reasonTag = String(outcome.reason_code || 'none')
 
     if (sent._expectDuplicate) {
       if (outcome.result === 'accepted') {
         doubleAdmissions.add(1)
-        unexpectedSyncOutcomes.add(1)
-        syncFailed.add(true)
+        unexpectedSyncOutcomes.add(1, { result: resultTag, reason_code: reasonTag })
+        allValid = false
       } else if (outcome.result === 'conflict' && DUPLICATE_REASON_CODES.has(outcome.reason_code)) {
         duplicateBlocked.add(1)
       } else {
-        unexpectedSyncOutcomes.add(1)
-        syncFailed.add(true)
+        unexpectedSyncOutcomes.add(1, { result: resultTag, reason_code: reasonTag })
+        allValid = false
       }
       continue
     }
@@ -538,12 +681,13 @@ function handleSyncResults(state, sentActions, results) {
     if (sent.kind === 'exit') {
       if (outcome.result === 'accepted' && outcome.reason_code === 'exited') {
         exitSuccess.add(1)
+        state.reentryAdmitted = state.reentryAdmitted.filter(item => item.ticket_id !== sent._ticket.ticket_id)
         state.admittedLane = state.admittedLane.filter(item => item.ticket_id !== sent._ticket.ticket_id)
         state.knownInside = state.knownInside.filter(item => item.ticket_id !== sent._ticket.ticket_id)
         state.exitedPendingReentry = sent._ticket
       } else {
-        unexpectedSyncOutcomes.add(1)
-        syncFailed.add(true)
+        unexpectedSyncOutcomes.add(1, { result: resultTag, reason_code: reasonTag })
+        allValid = false
       }
       continue
     }
@@ -552,42 +696,53 @@ function handleSyncResults(state, sentActions, results) {
       if (outcome.result === 'accepted' && outcome.reason_code === 're_entered') {
         reEntrySuccess.add(1)
         state.exitedPendingReentry = null
+        if (sent._reentryReserved) state.reentryAdmitted.push(sent._ticket)
         state.admittedLane.push(sent._ticket)
         state.knownInside.push(sent._ticket)
       } else {
         state.exitedPendingReentry = null
-        unexpectedSyncOutcomes.add(1)
-        syncFailed.add(true)
+        unexpectedSyncOutcomes.add(1, { result: resultTag, reason_code: reasonTag })
+        allValid = false
       }
       continue
     }
 
-    // Normal admit
+    // Normal admit (online or offline)
     if (outcome.result === 'accepted' && outcome.reason_code === 'admitted') {
       admitSuccess.add(1)
+      if (sent._reentryReserved) state.reentryAdmitted.push(sent._ticket)
       if (sent._ownLane) state.admittedLane.push(sent._ticket)
       state.knownInside.push(sent._ticket)
     } else if (outcome.result === 'conflict' && DUPLICATE_REASON_CODES.has(outcome.reason_code)) {
       duplicateBlocked.add(1)
       state.knownInside.push(sent._ticket)
     } else {
-      unexpectedSyncOutcomes.add(1)
-      syncFailed.add(true)
+      unexpectedSyncOutcomes.add(1, { result: resultTag, reason_code: reasonTag })
+      allValid = false
     }
   }
+
+  return allValid
 }
 
 function flushOfflineBuffer(data, state) {
   if (state.offlineBuffer.length === 0) return true
   const batch = state.offlineBuffer
-  const results = postSync(data, state, batch, true)
-  if (!results) return false
+  const res = postSync(data, state, batch, true)
+  if (!res.httpOk) return false
   state.offlineBuffer = []
-  handleSyncResults(state, batch, results)
-  return true
+  return res.allValid
 }
 
-function buildAction(state, ticket, { kind, source, confirmed = false, expectDuplicate = false, expectReEntry = false, ownLane = false }) {
+function buildAction(state, ticket, {
+  kind,
+  source,
+  confirmed = false,
+  expectDuplicate = false,
+  expectReEntry = false,
+  ownLane = false,
+  reentryReserved = false,
+}) {
   state.sequence += 1
   return {
     action_uuid: nextActionUuid(kind, state.sequence),
@@ -603,6 +758,7 @@ function buildAction(state, ticket, { kind, source, confirmed = false, expectDup
     _expectDuplicate: expectDuplicate,
     _expectReEntry: expectReEntry,
     _ownLane: ownLane,
+    _reentryReserved: reentryReserved,
   }
 }
 
@@ -613,8 +769,8 @@ function sleepDoorCadence() {
 }
 
 export function scannerLoop(data) {
-  if (!vuState) vuState = initVuState(data)
-  const state = vuState
+  if (!vuStates[__VU]) vuStates[__VU] = initVuState(data)
+  const state = vuStates[__VU]
 
   if (!state.deviceId) {
     if (!registerDevice(data, state)) {
@@ -624,7 +780,7 @@ export function scannerLoop(data) {
     fetchManifest(data, state)
   }
 
-  // Refresh manifest periodically (never while buffering an offline batch, and respecting >=6s cooldown).
+  // Refresh manifest periodically (never while an offline batch awaits retry, and respecting >=6s cooldown).
   const now = Date.now()
   const manifestAgeMs = now - state.manifestFetchedAtMs
   const needsTickets = state.laneTickets.length === 0 && state.overflowTickets.length === 0
@@ -632,24 +788,33 @@ export function scannerLoop(data) {
     fetchManifest(data, state)
   }
 
-  // If no tickets have been issued by buyers yet (and nothing is buffered), wait politely and re-check manifest.
-  if (state.offlineBuffer.length === 0 && state.laneTickets.length === 0 && state.overflowTickets.length === 0 && state.admittedLane.length === 0 && state.knownInside.length === 0 && !state.exitedPendingReentry) {
+  // Never send an online action while lower-sequence offline actions remain buffered (e.g. after a transient sync failure).
+  if (state.offlineBuffer.length > 0) {
+    flushOfflineBuffer(data, state)
+    sleepDoorCadence()
+    return
+  }
+
+  // If no tickets have been issued by buyers yet, wait politely and re-check manifest.
+  if (state.laneTickets.length === 0 && state.overflowTickets.length === 0 && state.admittedLane.length === 0 && state.knownInside.length === 0 && !state.exitedPendingReentry) {
     sleep(Math.max(2, Math.min(scanIntervalMaxS, 6)))
     return
   }
 
-  const cycleLength = 4 + offlineBatchSize
-  const phase = state.step % cycleLength
-
-  // Always finish a pending re-entry first (only when offline buffer is empty) so
-  // the ticket returns inside cleanly without shifting the phase alignment.
-  if (state.exitedPendingReentry && state.offlineBuffer.length === 0) {
+  // Always finish a pending re-entry first so the ticket returns inside cleanly
+  // without shifting the phase alignment.
+  if (state.exitedPendingReentry) {
     const ticket = state.exitedPendingReentry
-    const preview = previewScan(data, state, ticket, 'admit')
-    if (preview && preview.status === 'ready') {
-      const action = buildAction(state, ticket, { kind: 'admit', source: 'online', expectReEntry: true, ownLane: true })
-      const results = postSync(data, state, [action], false)
-      if (results) handleSyncResults(state, [action], results)
+    const preview = previewScan(data, state, ticket, 'admit', 're_entry')
+    if (preview && preview.outcome === 'ready') {
+      const action = buildAction(state, ticket, {
+        kind: 'admit',
+        source: 'online',
+        expectReEntry: true,
+        ownLane: true,
+        reentryReserved: true,
+      })
+      postSync(data, state, [action], false)
     } else {
       state.exitedPendingReentry = null
     }
@@ -657,40 +822,45 @@ export function scannerLoop(data) {
     return
   }
 
-  // Never send an online action while lower-sequence offline actions remain buffered.
-  if (phase < 4 && state.offlineBuffer.length > 0) {
-    flushOfflineBuffer(data, state)
-    sleepDoorCadence()
-    return
-  }
-
+  const cycleLength = 5
+  const phase = state.step % cycleLength
   state.step += 1
 
-  // Offline burst phases: buffer up to OFFLINE_BATCH_SIZE actions, flushing when full or
-  // at the end of the offline window so partial batches never trail online actions.
-  if (phase >= 4) {
-    const isLastOfflineSlot = phase === cycleLength - 1 || state.offlineBuffer.length + 1 >= offlineBatchSize
-    let action = null
-    if (isLastOfflineSlot) {
-      const dup = pickDuplicateTicket(state)
-      if (dup) {
-        action = buildAction(state, dup, { kind: 'admit', source: 'offline', expectDuplicate: true })
-      }
-    }
-    if (!action) {
-      const fresh = popFreshTicket(state)
-      if (fresh) {
-        action = buildAction(state, fresh.ticket, { kind: 'admit', source: 'offline', ownLane: fresh.ownLane })
-      } else {
-        const dup = pickDuplicateTicket(state)
+  // Phase 4: complete an entire offline burst within one iteration so k6 gracefulStop
+  // finishes the /sync flush cleanly and duration expiry never strands buffered actions.
+  if (phase === 4) {
+    for (let slot = 0; slot < offlineBatchSize; slot += 1) {
+      const isLastOfflineSlot = slot === offlineBatchSize - 1
+      let action = null
+      if (isLastOfflineSlot) {
+        const dup = pickDuplicateTicket(state, slot)
         if (dup) {
           action = buildAction(state, dup, { kind: 'admit', source: 'offline', expectDuplicate: true })
         }
       }
-    }
+      if (!action) {
+        const fresh = popFreshTicket(state)
+        if (fresh) {
+          action = buildAction(state, fresh.ticket, {
+            kind: 'admit',
+            source: 'offline',
+            ownLane: fresh.ownLane,
+            reentryReserved: fresh.reentryReserved,
+          })
+        } else {
+          const dup = pickDuplicateTicket(state, slot)
+          if (dup) {
+            action = buildAction(state, dup, { kind: 'admit', source: 'offline', expectDuplicate: true })
+          }
+        }
+      }
 
-    if (action) state.offlineBuffer.push(action)
-    if (state.offlineBuffer.length >= offlineBatchSize || (phase === cycleLength - 1 && state.offlineBuffer.length > 0)) {
+      if (action) {
+        state.offlineBuffer.push(action)
+        offlineActionsBuffered.add(1)
+      }
+    }
+    if (state.offlineBuffer.length > 0) {
       flushOfflineBuffer(data, state)
     }
     sleepDoorCadence()
@@ -701,55 +871,54 @@ export function scannerLoop(data) {
   if (phase === 1) {
     const dup = pickDuplicateTicket(state)
     if (dup) {
-      const preview = previewScan(data, state, dup, 'admit')
-      if (preview && preview.status === 'ready') {
-        doubleAdmissions.add(1)
-      }
+      previewScan(data, state, dup, 'admit', 'duplicate')
       const action = buildAction(state, dup, { kind: 'admit', source: 'online', expectDuplicate: true })
-      const results = postSync(data, state, [action], false)
-      if (results) handleSyncResults(state, [action], results)
+      postSync(data, state, [action], false)
       sleepDoorCadence()
       return
     }
   }
 
-  // Phase 2: online exit (when re_entry_mode === 'exit_scan' and we have an admitted own-lane ticket).
-  if (phase === 2 && state.reEntryMode === 'exit_scan' && state.admittedLane.length > 0) {
-    const ticket = state.admittedLane[0]
-    const preview = previewScan(data, state, ticket, 'exit')
-    if (preview && preview.status === 'ready') {
-      const action = buildAction(state, ticket, { kind: 'exit', source: 'online', ownLane: true })
-      const results = postSync(data, state, [action], false)
-      if (results) handleSyncResults(state, [action], results)
-      sleepDoorCadence()
-      return
+  // Phase 2: online exit (when re_entry_mode === 'exit_scan' and we have an admitted re-entry-reserved ticket).
+  if (phase === 2 && state.reEntryMode === 'exit_scan' && state.reentryAdmitted.length > 0) {
+    const ticket = state.reentryAdmitted[0]
+    const preview = previewScan(data, state, ticket, 'exit', 'exit')
+    if (preview && preview.outcome === 'ready') {
+      const action = buildAction(state, ticket, {
+        kind: 'exit',
+        source: 'online',
+        ownLane: true,
+        reentryReserved: true,
+      })
+      postSync(data, state, [action], false)
     }
+    sleepDoorCadence()
+    return
   }
 
   // Default online admit (or duplicate fallback once all tickets in manifest have been admitted).
   const fresh = popFreshTicket(state)
   if (fresh) {
-    const preview = previewScan(data, state, fresh.ticket, 'admit')
-    if (preview && (preview.status === 'ready' || preview.status === 'verification_required')) {
+    const preview = previewScan(data, state, fresh.ticket, 'admit', 'fresh_admit')
+    if (preview && (preview.outcome === 'ready' || preview.outcome === 'verification_required')) {
       const action = buildAction(state, fresh.ticket, {
         kind: 'admit',
         source: 'online',
-        confirmed: preview.status === 'verification_required',
+        confirmed: preview.outcome === 'verification_required',
         ownLane: fresh.ownLane,
+        reentryReserved: fresh.reentryReserved,
       })
-      const results = postSync(data, state, [action], false)
-      if (results) handleSyncResults(state, [action], results)
-    } else if (preview && preview.status === 'rejected' && DUPLICATE_REASON_CODES.has(preview.reason_code)) {
+      postSync(data, state, [action], false)
+    } else if (preview && preview.outcome === 'duplicate') {
       duplicateBlocked.add(1)
       state.knownInside.push(fresh.ticket)
     }
   } else {
     const dup = pickDuplicateTicket(state)
     if (dup) {
-      previewScan(data, state, dup, 'admit')
+      previewScan(data, state, dup, 'admit', 'duplicate')
       const action = buildAction(state, dup, { kind: 'admit', source: 'online', expectDuplicate: true })
-      const results = postSync(data, state, [action], false)
-      if (results) handleSyncResults(state, [action], results)
+      postSync(data, state, [action], false)
     }
   }
 
@@ -779,6 +948,8 @@ function metricLatency(data, name) {
 }
 
 export function handleSummary(data) {
+  const bufferedOfflineActions = metricCount(data, 'scanner_offline_actions_buffered')
+  const syncedOfflineActions = metricCount(data, 'scanner_offline_actions')
   const summary = {
     scenario: 'copa_scanners',
     scanner_vus: scannerVus,
@@ -791,13 +962,17 @@ export function handleSummary(data) {
       exit_success: metricCount(data, 'scanner_exit_success'),
       re_entry_success: metricCount(data, 'scanner_re_entry_success'),
       offline_batches: metricCount(data, 'scanner_offline_batches'),
-      offline_actions: metricCount(data, 'scanner_offline_actions'),
+      offline_actions: syncedOfflineActions,
+      offline_actions_buffered: bufferedOfflineActions,
+      unflushed_offline_actions: Math.max(0, bufferedOfflineActions - syncedOfflineActions),
       token_refreshes: metricCount(data, 'scanner_token_refreshes'),
       double_admissions: metricCount(data, 'scanner_double_admissions'),
+      unexpected_scan_outcomes: metricCount(data, 'scanner_unexpected_scan_outcomes'),
       unexpected_sync_outcomes: metricCount(data, 'scanner_unexpected_sync_outcomes'),
       unexpected_4xx: metricCount(data, 'scanner_unexpected_4xx'),
       throttled_429: metricCount(data, 'scanner_throttled_429'),
       server_errors_5xx: metricCount(data, 'scanner_server_errors_5xx'),
+      network_errors: metricCount(data, 'scanner_network_errors'),
     },
     rates: {
       register_failed: metricRate(data, 'scanner_register_failed'),

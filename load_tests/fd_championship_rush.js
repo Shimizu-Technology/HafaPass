@@ -71,6 +71,7 @@ const unexpected422 = new Counter('rush_unexpected_422')
 const paymentResumeSuccess = new Counter('rush_payment_resume_success')
 const throttled429 = new Counter('rush_throttled_429')
 const serverErrors5xx = new Counter('rush_server_errors_5xx')
+const networkErrors = new Counter('rush_network_errors')
 const unexpectedErrors = new Rate('rush_unexpected_errors')
 
 const INVENTORY_EXHAUSTION_ERROR_RE = /sold out|only \d+ .*(?:remain|available)|not enough|insufficient|capacity|no tickets available/i
@@ -137,6 +138,7 @@ const thresholds = {
   rush_unexpected_422: ['count==0'],
   rush_throttled_429: ['count==0'],
   rush_server_errors_5xx: ['count==0'],
+  rush_network_errors: ['count==0'],
 }
 if (runFree) {
   thresholds.rush_events_index_latency = ['p(95)<=300']
@@ -206,7 +208,14 @@ function buildCheckoutKey(prefix) {
 
 function recordHttpStatus(response, expectedStatuses) {
   if (response.status === 429) throttled429.add(1)
-  if (response.status >= 500 || response.status === 0) serverErrors5xx.add(1)
+  if (response.status === 0) {
+    const errorCode = response.error_code !== undefined && response.error_code !== null && String(response.error_code) !== ''
+      ? String(response.error_code)
+      : 'unknown'
+    networkErrors.add(1, { error_code: errorCode })
+  } else if (response.status >= 500 && response.status < 600) {
+    serverErrors5xx.add(1)
+  }
   const ok = expectedStatuses.includes(response.status)
   unexpectedErrors.add(!ok)
   return ok
@@ -476,6 +485,7 @@ export function handleSummary(data) {
       payment_resume_success: metricCount(data, 'rush_payment_resume_success'),
       throttled_429: metricCount(data, 'rush_throttled_429'),
       server_errors_5xx: metricCount(data, 'rush_server_errors_5xx'),
+      network_errors: metricCount(data, 'rush_network_errors'),
       ...(profile === 'ramp' ? { dropped_iterations: metricCount(data, 'dropped_iterations') } : {}),
     },
     latencies_ms: {
