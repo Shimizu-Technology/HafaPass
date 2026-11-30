@@ -81,6 +81,11 @@ module RushTest
         env[key].to_s.match?(/\A(?:sk|rk|pk)_live_/)
       end
       problems << "live Stripe credentials present (#{live_keys.join(', ')})" unless live_keys.empty?
+
+      live_clerk = %w[CLERK_SECRET_KEY CLERK_PUBLISHABLE_KEY].select do |key|
+        env[key].to_s.match?(/\A(?:sk|pk)_live_/)
+      end
+      problems << "live Clerk credentials present (#{live_clerk.join(', ')})" unless live_clerk.empty?
       problems
     end
 

@@ -3,20 +3,21 @@
 This directory contains k6 load-rehearsal scripts for HåfaPass:
 
 - `fd_championship_rush.js`: FD Alumni Championship rush rehearsal (cached public events browse + optional distribution link + free checkout saturation and/or paid hold creation + payment resume).
+- `copa_scanners.js`: Door-scanner traffic for the Copa rush rehearsal (3–5 signed-in staff devices registering, fetching signed manifests, scanning buyer-issued tickets at a realistic 3–5 s door cadence, exercising duplicates, exit/re-entry, and periodic offline batch syncs, while refreshing Clerk dev session JWTs every 40 s).
 - `gate_f_onsale.js`: Gate F general-admission on-sale and assigned-seat contention harness (see `docs/GATE_F_VALIDATION_EVIDENCE.md`).
 
 ## Safety Rails
 
-**Enforced by both `fd_championship_rush.js` and `gate_f_onsale.js`:**
+**Enforced by `fd_championship_rush.js`, `copa_scanners.js`, and `gate_f_onsale.js`:**
 
 1. **Explicit acknowledgement.** You must pass `ISOLATED_LOAD_TARGET_ACK=I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT`.
 2. **`[LOAD TEST]` fixture guard.** Target event titles must start with `[LOAD TEST]`, be `published`, general admission (for GA checkout), and have no required registration questions or waivers.
 
-**Enforced additionally by `fd_championship_rush.js`:**
+**Enforced additionally by `fd_championship_rush.js` and `copa_scanners.js`:**
 
-1. **Production host denylist.** Hard-refuses production hostnames (`*.hafapass.com`, `hafapass-api.onrender.com`, after stripping any `userinfo@` prefix and trailing dot).
-2. **Non-live payment mode check.** Queries `/api/v1/config` and hard-refuses any API reporting `payment_mode == "live"`.
-3. **Strict `422` validation & non-zero success gates.** Only genuine inventory-exhaustion `422` responses count as clean sold-outs; all other `422` responses fail `rush_unexpected_422 == 0`, and enabled scenarios must create at least one order (`count > 0`).
+1. **Production host denylist.** Hard-refuses production hostnames (`*.hafapass.com`, `hafapass-api.onrender.com`, `*.shimizu-technology.com`, `hafapass.netlify.app`, plus `HAFAPASS_PRODUCTION_HOSTS`, after stripping any `userinfo@` prefix and trailing dot).
+2. **Non-live, non-production config check.** Queries `/api/v1/config` and hard-refuses any API reporting `payment_mode == "live"` or `environment == "production"` (`copa_scanners.js` requires `environment == "staging"`).
+3. **Strict failure & integrity gates.** `fd_championship_rush.js` accepts only genuine inventory-exhaustion `422`s and fails on any other `422`, `429`, or `5xx`. `copa_scanners.js` additionally refuses any `sk_live_` Clerk key and fails on any unexpected `4xx`, `5xx`, endpoint failure rate > 0, or double admission.
 
 ---
 
@@ -113,7 +114,8 @@ Extra guards: `HAFAPASS_RUSH_TARGET=<host>` must equal the `BASE_URL` host when 
 - `rush_free_order_success`: `> 0` (when `free_saturation` runs)
 - `rush_paid_hold_success`: `> 0` (when `paid_holds` runs)
 - `rush_throttled_429`: `0`
-- `rush_server_errors_5xx`: `0`
+- `rush_server_errors_5xx`: `0` (HTTP 500–599)
+- `rush_network_errors`: `0` (HTTP status `0` timeouts/resets/connection failures, tagged with `error_code`)
 - `rush_events_index_latency`: `p(95) <= 300ms`
 - `rush_free_order_latency` / `rush_paid_hold_latency`: `p(95) <= 1500ms`
 
@@ -133,6 +135,75 @@ k6 run load_tests/fd_championship_rush.js
 ```
 
 Each virtual buyer requests the listing, the event page and an order with no pause between them, so all 600 orders arrive within about a second. That is harsher than a real sales open.
+
+---
+
+## Running `copa_scanners.js` (Door Scanners Alongside the Buyer Rush)
+
+`copa_scanners.js` is a standalone k6 script meant to run concurrently alongside `fd_championship_rush.js` (in a second terminal or background job). Keeping it separate composes better than embedding scanners inside `fd_championship_rush.js` because:
+
+- Buyer bursts finish in 5–15 seconds, while door scanners run continuously (60–180+ seconds) to register devices before the burst, refresh manifests as buyer orders complete, exercise Clerk's ~40 s JWT refresh, run duplicates + exit/re-entry, and flush offline batches.
+- Distributed rehearsals run buyers from 2–3 networks while 3–5 door scanners stay in one venue-like client process.
+- Buyer-only runs never need `CLERK_SECRET_KEY`, and k6 exit statuses / `http_req_failed` stay clearly separated per role.
+
+### 1. Seed scanner staff and Clerk dev sessions (isolated copy shell)
+
+`seed_fixture.rb` enables `re_entry_mode: "exit_scan"` by default so exit and re-entry work on every seeded `[LOAD TEST]` event. Next, run `seed_scanners.rb` in the isolated copy shell (`hafapass_api/`):
+
+```bash
+HAFAPASS_RUSH_TARGET=<host> RUSH_EVENT_IDS=<ids> SCANNER_COUNT=5 \
+  bin/rails runner script/rush_test/seed_scanners.rb
+```
+
+It verifies `RushTest::Guard` (staging, `*rush*staging*` DB, matching target, no real data, no live keys), creates `SCANNER_COUNT` synthetic users (`load-scanner-<tag>-<i>+clerk_test@example.com`) and active sessions in the Clerk **development** instance (`sk_test_...` only), grants `:scanner` organization membership and event staff assignments on the seeded `[LOAD TEST]` events, and prints `k6_env` (`ORGANIZATION_ID`, `SCANNER_EVENT_SLUG`, `SCANNER_SESSIONS`, `SCANNER_VUS`) plus `teardown_env` (`CLERK_USER_IDS`).
+
+### 2. Run door scanners alongside the buyer rush (laptop)
+
+Start scanners right before (or alongside) `scripts/rush_test/run_k6.sh`:
+
+```bash
+export HAFAPASS_RUSH_TARGET=<host>
+export ISOLATED_LOAD_TARGET_ACK=I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT
+export CLERK_SECRET_KEY=sk_test_...          # Clerk dev instance secret key; sk_live_ is refused
+export ORGANIZATION_ID=...                   # from seed_scanners.rb
+export SCANNER_EVENT_SLUG=...                # [LOAD TEST] event slug where buyers create orders
+export SCANNER_SESSIONS=sess_1,sess_2,...    # comma-separated Clerk session IDs
+export SCANNER_VUS=5                         # default: count of SCANNER_SESSIONS (or 5)
+export SCANNER_DURATION=90s                  # default: 90s
+export RUN_LABEL=copa-1
+scripts/rush_test/run_scanners.sh
+```
+
+Optional tuning env vars: `SCAN_INTERVAL_MIN_S` (`3`), `SCAN_INTERVAL_MAX_S` (`5`), `TOKEN_REFRESH_SECONDS` (`40`, Clerk session JWTs expire in ~60 s), `MANIFEST_REFRESH_SECONDS` (`15`, clamped `>= 6` to stay under the `12/min` per-user manifest limit), `OFFLINE_BATCH_SIZE` (`3`), `EXPECT_RE_ENTRY` (`true`; set `false` only for `re_entry_mode=off` fixtures), `CLERK_USER_IDS` (fallback if `SCANNER_SESSIONS` is omitted — `setup()` creates sessions via `POST /v1/sessions`), `FORWARDED_PROTO=https` (local staging Puma only).
+
+### 3. Collect combined verdict & tear down Clerk test users
+
+Pass `--scanners` and `--scanner-times` to `collect_results.py`:
+
+```bash
+python3 scripts/rush_test/collect_results.py \
+  --k6 rush-results/copa-1.summary.json --times rush-results/copa-1.times.json \
+  --scanners rush-results/copa-1.scanners.summary.json --scanner-times rush-results/copa-1.scanners.times.json \
+  --consistency consistency.json
+```
+
+Delete the synthetic Clerk users after the rehearsal (either from the Render shell or directly from your laptop):
+
+```bash
+# Render shell (also revokes DB memberships, assignments and scanner devices):
+HAFAPASS_RUSH_TARGET=<host> CLERK_USER_IDS=user_1,user_2,... \
+  bin/rails runner script/rush_test/teardown_scanners.rb
+
+# Or from your laptop (deletes only users carrying load-scanner-*+clerk_test@example.com + hafapass_rush_test metadata):
+CLERK_SECRET_KEY=sk_test_... CLERK_USER_IDS=user_1,user_2,... \
+  python3 scripts/rush_test/teardown_clerk_scanners.py
+```
+
+### Scanner Metrics & Thresholds
+
+- Latency Trends (ms): `scanner_register_latency`, `scanner_manifest_latency`, `scanner_scan_latency`, `scanner_sync_latency`, `scanner_offline_sync_latency`, `scanner_token_mint_latency`.
+- Failure Rates: `scanner_register_failed`, `scanner_manifest_failed`, `scanner_scan_failed`, `scanner_sync_failed`, `scanner_token_mint_failed` (all `rate==0`).
+- Integrity & HTTP thresholds: `http_req_failed == 0`, `scanner_unexpected_4xx == 0`, `scanner_throttled_429 == 0`, `scanner_server_errors_5xx == 0` (HTTP 500–599), `scanner_network_errors == 0` (status `0`, tagged with `error_code`), `scanner_double_admissions == 0`, `scanner_unexpected_scan_outcomes == 0`, `scanner_unexpected_sync_outcomes == 0`, plus non-zero manifests, admissions, blocked duplicates, offline batches (completed and flushed within a single iteration), and (when `EXPECT_RE_ENTRY=true`) exits and re-entries. `consistency_check.rb` also verifies zero consecutive accepted admissions without an intervening exit or reversal in PostgreSQL.
 
 ---
 

@@ -14,7 +14,8 @@
 #
 # Optional environment: RUSH_RUN_LABEL (default: timestamp), FREE_CAPACITY (200),
 # PAID_CAPACITY (200), PAYMENT_MODE (simulate | test; test needs the Stripe rehearsal
-# configuration and is what makes paid_holds call Stripe's test API).
+# configuration and is what makes paid_holds call Stripe's test API),
+# RE_ENTRY_MODE (exit_scan | off; default exit_scan so scanner exit/re-entry runs work).
 require "json"
 require_relative "guard"
 
@@ -26,7 +27,9 @@ label = label.gsub(/[^A-Za-z0-9 _-]/, "")[0, 40]
 free_capacity = Integer(ENV.fetch("FREE_CAPACITY", "200"))
 paid_capacity = Integer(ENV.fetch("PAID_CAPACITY", "200"))
 payment_mode = ENV.fetch("PAYMENT_MODE", "simulate")
+re_entry_mode = ENV.fetch("RE_ENTRY_MODE", "exit_scan")
 abort "PAYMENT_MODE must be simulate or test" unless %w[simulate test].include?(payment_mode)
+abort "RE_ENTRY_MODE must be exit_scan or off" unless %w[exit_scan off].include?(re_entry_mode)
 abort "PAYMENT_MODE=test needs HAFAPASS_PROVIDER_REHEARSAL=true with PROVIDER_REHEARSAL_SERVICES including stripe" if payment_mode == "test" && !ProviderRehearsal.stripe_enabled?
 abort "FREE_CAPACITY and PAID_CAPACITY must be 1..5000" unless [free_capacity, paid_capacity].all? { |value| value.between?(1, 5000) }
 abort "This run label already has fixtures; pick another RUSH_RUN_LABEL" if Event.where("title LIKE ?", "%#{label}").exists?
@@ -71,7 +74,8 @@ ActiveRecord::Base.transaction do
 
   base = { organizer_profile: profile, organization: org, description: "Hosted rush fixture", short_description: "rush",
            venue_name: "Rush Venue", venue_address: "1 Rush Rd", venue_city: "Hagatna", timezone: "Pacific/Guam",
-           status: :published, published_at: Time.current, category: :sports, age_restriction: :all_ages }
+           status: :published, published_at: Time.current, category: :sports, age_restriction: :all_ages,
+           re_entry_mode: re_entry_mode }
   start = 9.days.from_now.change(hour: 19)
   times = { starts_at: start, ends_at: start + 3.hours, doors_open_at: start - 30.minutes }
 
@@ -88,10 +92,13 @@ ActiveRecord::Base.transaction do
   puts JSON.pretty_generate(
     label: label,
     payment_mode: payment_mode,
+    re_entry_mode: re_entry_mode,
+    organization_id: org.id,
     k6_env: {
       ORG_SLUG: org.slug,
-      EVENT_SLUG: free_event.slug, TICKET_TYPE_ID: free_type.id,
-      PAID_EVENT_SLUG: paid_event.slug, PAID_TICKET_TYPE_ID: adult.id
+      ORGANIZATION_ID: org.id,
+      EVENT_SLUG: free_event.slug, EVENT_ID: free_event.id, TICKET_TYPE_ID: free_type.id,
+      PAID_EVENT_SLUG: paid_event.slug, PAID_EVENT_ID: paid_event.id, PAID_TICKET_TYPE_ID: adult.id
     },
     consistency_env: { RUSH_EVENT_IDS: [free_event.id, paid_event.id].join(",") },
     capacity: { free: free_capacity, paid_adult: paid_capacity },

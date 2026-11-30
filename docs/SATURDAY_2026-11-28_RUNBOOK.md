@@ -235,15 +235,23 @@ In the Render shell of the copy (working directory `/app`). `HAFAPASS_RUSH_TARGE
 ```sh
 HAFAPASS_RUSH_TARGET=<host> RUSH_RUN_LABEL=burst-1 bin/rails runner script/rush_test/seed_fixture.rb
 ```
-It prints the `k6_env` values and the `RUSH_EVENT_IDS` for the run. Each run label creates new events (free capacity 200 and paid capacity 200 by default; override with `FREE_CAPACITY`, `PAID_CAPACITY`), so every run starts from untouched inventory. For the Stripe test run add `PAYMENT_MODE=test` once rehearsal is configured. Seed one label per scenario.
+It prints the `k6_env` values and the `RUSH_EVENT_IDS` for the run. Each run label creates new events (free capacity 200 and paid capacity 200 by default, with `re_entry_mode=exit_scan` so exit/re-entry scanning works; override with `FREE_CAPACITY`, `PAID_CAPACITY`, `RE_ENTRY_MODE`), so every run starts from untouched inventory. For the Stripe test run add `PAYMENT_MODE=test` once rehearsal is configured. Seed one label per scenario.
+
+To also drive 3–5 signed-in door scanners during the rush (needs real Clerk **development** keys on the copy, D7):
+```sh
+HAFAPASS_RUSH_TARGET=<host> RUSH_EVENT_IDS=<ids> SCANNER_COUNT=5 \
+  bin/rails runner script/rush_test/seed_scanners.rb
+```
+It creates 5 synthetic Clerk dev users and active sessions, assigns them `:scanner` access on the `[LOAD TEST]` events, and prints `k6_env` (`ORGANIZATION_ID`, `SCANNER_EVENT_SLUG`, `SCANNER_SESSIONS`, `SCANNER_VUS`) and `teardown_env` (`CLERK_USER_IDS`).
 
 ### Teardown
 
-1. Render: delete the web service. Billing stops at deletion.
-2. Neon: delete the project (or leave it idle; check the plan).
-3. Clerk dev instance, Sentry project or filters, Stripe test webhook endpoint: remove what you created.
-4. Search the dashboards for anything named `rush`, `copy` or `staging` you do not recognize.
-5. Keep `rush-results/` and the filled sheet.
+1. Delete the synthetic Clerk scanner users (Render shell: `HAFAPASS_RUSH_TARGET=<host> CLERK_USER_IDS=... bin/rails runner script/rush_test/teardown_scanners.rb`, or laptop: `CLERK_SECRET_KEY=sk_test_... CLERK_USER_IDS=... python3 scripts/rush_test/teardown_clerk_scanners.py`).
+2. Render: delete the web service. Billing stops at deletion.
+3. Neon: delete the project (or leave it idle; check the plan).
+4. Clerk dev instance, Sentry project or filters, Stripe test webhook endpoint: remove what you created.
+5. Search the dashboards for anything named `rush`, `copy` or `staging` you do not recognize.
+6. Keep `rush-results/` and the filled sheet.
 
 ### Cost note (verify on Saturday; Leon decides)
 
@@ -304,6 +312,16 @@ export ORG_SLUG=... PAID_EVENT_SLUG=... PAID_TICKET_TYPE_ID=... PAID_VUS=200
 export SHARED_NAT=true
 scripts/rush_test/run_k6.sh
 ```
+To run 3–5 door scanners concurrently alongside a buyer run that issues tickets (`free_saturation` or `paid_holds` in `simulate` mode), start `run_scanners.sh` in a second terminal with the values from `seed_scanners.rb` (mints fresh Clerk JWTs every 40 s, fetches manifests, scans at 1 per 3–5 s, exercises duplicates, exit/re-entry and offline sync batches). Set `SCANNER_EVENT_SLUG` to the slug of the event receiving tickets from the buyer run (`PAID_EVENT_SLUG` for `paid_holds`, or `EVENT_SLUG` for `free_saturation`) — do not assume the default `SCANNER_EVENT_SLUG` printed by `seed_scanners.rb` matches, because `seed_scanners.rb` always exports the lowest-ID selected event unless you scoped it with `RUSH_EVENT_IDS=<single event id>`. If you only have the event ID, look up its slug from the `seed_fixture.rb` output or in the Render shell via `bin/rails runner 'puts Event.find(<event_id>).slug'`:
+```sh
+export HAFAPASS_RUSH_TARGET=<host>
+export ISOLATED_LOAD_TARGET_ACK=I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT
+export CLERK_SECRET_KEY=sk_test_...
+export ORGANIZATION_ID=... SCANNER_SESSIONS=sess_1,... SCANNER_VUS=5
+export SCANNER_EVENT_SLUG="$PAID_EVENT_SLUG"   # use "$EVENT_SLUG" for free_saturation
+export SCANNER_DURATION=90s RUN_LABEL=copa-1
+scripts/rush_test/run_scanners.sh
+```
 Scenarios and profiles:
 
 | Run | `SCENARIO` | `PROFILE` | Sizing |
@@ -339,10 +357,12 @@ Read-only. Exit status 1 means a check failed, including an empty event selectio
 
 **Bring the three JSON files to your laptop.** The Render shell has no file transfer, and `/tmp` is wiped by any redeploy or restart, so do this before the next deploy. In the Render shell run `cat /tmp/consistency.json`, select the output and save it on your laptop as `consistency.json` in the folder you run the collector from; do the same for `/tmp/pg.json` → `pg.json` and `/tmp/rtt.json` → `rtt.json`. (`pg.json` and `rtt.json` are optional: leave out `--sampler` or `--rtt` if you did not run those steps.) The collector reads exactly these local names. The k6 files are already on your laptop in `rush-results/`.
 
-Then, on your laptop:
+Then, on your laptop (include `--scanners` and `--scanner-times` when scanners ran):
 ```sh
 python3 scripts/rush_test/collect_results.py --k6 rush-results/paid-burst-1.summary.json \
-  --times rush-results/paid-burst-1.times.json --consistency consistency.json --sampler pg.json --rtt rtt.json
+  --times rush-results/paid-burst-1.times.json \
+  --scanners rush-results/copa-1.scanners.summary.json --scanner-times rush-results/copa-1.scanners.times.json \
+  --consistency consistency.json --sampler pg.json --rtt rtt.json
 ```
 It prints the filled rows and the verdict against the targets, and exits 1 when the verdict is FAIL. A missing `.summary.json`, a nonzero k6 exit status, k6's own failed thresholds, dropped ramp iterations or zero accepted orders each show as a FAIL row (`run_k6.sh` deletes the old summary before every run, so a stale file cannot pass). Paste into the results sheet.
 
