@@ -49,14 +49,36 @@ if [[ -z "$k6_bin" ]]; then
   if command -v k6 >/dev/null 2>&1; then k6_bin="$(command -v k6)"; else k6_bin="$(mise exec k6@2.4.0 -- which k6)"; fi
 fi
 
-vus="${SCANNER_VUS:-5}"
+vus="$(python3 -c '
+import os
+explicit = os.environ.get("SCANNER_VUS", "").strip()
+if explicit:
+    print(explicit)
+else:
+    sessions = [item.strip() for item in os.environ.get("SCANNER_SESSIONS", "").split(",") if item.strip()]
+    users = [item.strip() for item in os.environ.get("CLERK_USER_IDS", "").split(",") if item.strip()]
+    print(len(sessions) or len(users) or 5)
+')"
 duration="${SCANNER_DURATION:-90s}"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "k6 scanners start $started  vus=$vus duration=$duration label=$label target=$HAFAPASS_RUSH_TARGET"
 status=0
 "$k6_bin" run "$repo/load_tests/copa_scanners.js" || status=$?
 ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printf '{"label":"%s","scenario":"copa_scanners","scanner_vus":%s,"duration":"%s","started_utc":"%s","ended_utc":"%s","k6_exit_status":%s}\n' \
-  "$label" "$vus" "$duration" "$started" "$ended" "$status" > "$results_dir/$label.scanners.times.json"
+python3 -c '
+import json, sys
+label, vus_raw, duration, started, ended, status_raw = sys.argv[1:7]
+vus_val = int(vus_raw) if vus_raw.isdigit() else vus_raw
+payload = {
+    "label": label,
+    "scenario": "copa_scanners",
+    "scanner_vus": vus_val,
+    "duration": duration,
+    "started_utc": started,
+    "ended_utc": ended,
+    "k6_exit_status": int(status_raw),
+}
+print(json.dumps(payload, separators=(",", ":")))
+' "$label" "$vus" "$duration" "$started" "$ended" "$status" > "$results_dir/$label.scanners.times.json"
 echo "k6 scanners end   $ended  exit=$status (summary: $SUMMARY_OUT)"
 exit "$status"

@@ -59,6 +59,7 @@ const unexpected4xx = new Counter('scanner_unexpected_4xx')
 const throttled429 = new Counter('scanner_throttled_429')
 const serverErrors5xx = new Counter('scanner_server_errors_5xx')
 const doubleAdmissions = new Counter('scanner_double_admissions')
+const unexpectedSyncOutcomes = new Counter('scanner_unexpected_sync_outcomes')
 const manifestFetches = new Counter('scanner_manifest_fetches')
 const admitSuccess = new Counter('scanner_admit_success')
 const duplicateBlocked = new Counter('scanner_duplicate_blocked')
@@ -81,6 +82,7 @@ const thresholds = {
   scanner_throttled_429: ['count==0'],
   scanner_server_errors_5xx: ['count==0'],
   scanner_double_admissions: ['count==0'],
+  scanner_unexpected_sync_outcomes: ['count==0'],
   scanner_manifest_fetches: ['count>0'],
   scanner_admit_success: ['count>0'],
   scanner_duplicate_blocked: ['count>0'],
@@ -239,12 +241,12 @@ export function setup() {
   if (String(config.payment_mode || '').toLowerCase() === 'live') {
     fail('Refusing to run load test against an environment in live payment_mode.')
   }
-  const reportedEnv = String(config.environment || '').toLowerCase()
+  const reportedEnv = String(config.environment || '').trim().toLowerCase()
   if (reportedEnv === 'production') {
     fail('Refusing to run load test against production environment.')
   }
-  if (reportedEnv && reportedEnv !== 'staging') {
-    fail(`Refusing to run load test against non-staging environment "${reportedEnv}".`)
+  if (reportedEnv !== 'staging') {
+    fail(`Refusing to run load test unless /api/v1/config reports environment "staging" (got "${reportedEnv || 'missing'}").`)
   }
 
   const eventRes = http.get(`${baseUrl}/api/v1/events/${encodeURIComponent(eventSlug)}`, {
@@ -285,6 +287,7 @@ function initVuState(data) {
     tokenMintedAtMs: 0,
     deviceId: null,
     sequence: 0,
+    lastSyncedSequence: 0,
     manifestVersion: 0,
     manifestGeneratedAtMs: 0,
     manifestFetchedAtMs: 0,
@@ -346,6 +349,7 @@ function registerDevice(data, state) {
   const body = res.json()
   state.deviceId = body.id
   state.sequence = Number(body.last_sequence || 0)
+  state.lastSyncedSequence = state.sequence
   return Boolean(state.deviceId)
 }
 
@@ -431,6 +435,18 @@ function previewScan(data, state, ticket, kind) {
 }
 
 function postSync(data, state, actions, isOfflineBatch) {
+  if (!isOfflineBatch && state.offlineBuffer.length > 0) {
+    fail(`Invariant violation: attempted online sync while ${state.offlineBuffer.length} offline actions remain buffered.`)
+  }
+  let maxSeq = state.lastSyncedSequence
+  for (let i = 0; i < actions.length; i += 1) {
+    const seq = actions[i].sequence
+    if (seq <= state.lastSyncedSequence) {
+      fail(`Invariant violation: action sequence ${seq} is not greater than lastSyncedSequence ${state.lastSyncedSequence}.`)
+    }
+    if (seq > maxSeq) maxSeq = seq
+  }
+
   const token = ensureToken(state)
   if (!token) return null
 
@@ -460,6 +476,7 @@ function postSync(data, state, actions, isOfflineBatch) {
   check(res, { 'scanner sync returns 200': () => ok })
   if (!ok) return null
 
+  state.lastSyncedSequence = Math.max(state.lastSyncedSequence, maxSeq)
   const body = res.json()
   if (isOfflineBatch) {
     offlineBatches.add(1)
@@ -499,6 +516,7 @@ function handleSyncResults(state, sentActions, results) {
     const sent = sentActions[i]
     const outcome = byUuid[sent.action_uuid]
     if (!outcome) {
+      unexpectedSyncOutcomes.add(1)
       syncFailed.add(true)
       continue
     }
@@ -506,8 +524,13 @@ function handleSyncResults(state, sentActions, results) {
     if (sent._expectDuplicate) {
       if (outcome.result === 'accepted') {
         doubleAdmissions.add(1)
+        unexpectedSyncOutcomes.add(1)
+        syncFailed.add(true)
       } else if (outcome.result === 'conflict' && DUPLICATE_REASON_CODES.has(outcome.reason_code)) {
         duplicateBlocked.add(1)
+      } else {
+        unexpectedSyncOutcomes.add(1)
+        syncFailed.add(true)
       }
       continue
     }
@@ -518,6 +541,9 @@ function handleSyncResults(state, sentActions, results) {
         state.admittedLane = state.admittedLane.filter(item => item.ticket_id !== sent._ticket.ticket_id)
         state.knownInside = state.knownInside.filter(item => item.ticket_id !== sent._ticket.ticket_id)
         state.exitedPendingReentry = sent._ticket
+      } else {
+        unexpectedSyncOutcomes.add(1)
+        syncFailed.add(true)
       }
       continue
     }
@@ -528,20 +554,37 @@ function handleSyncResults(state, sentActions, results) {
         state.exitedPendingReentry = null
         state.admittedLane.push(sent._ticket)
         state.knownInside.push(sent._ticket)
+      } else {
+        state.exitedPendingReentry = null
+        unexpectedSyncOutcomes.add(1)
+        syncFailed.add(true)
       }
       continue
     }
 
     // Normal admit
-    if (outcome.result === 'accepted') {
+    if (outcome.result === 'accepted' && outcome.reason_code === 'admitted') {
       admitSuccess.add(1)
       if (sent._ownLane) state.admittedLane.push(sent._ticket)
       state.knownInside.push(sent._ticket)
     } else if (outcome.result === 'conflict' && DUPLICATE_REASON_CODES.has(outcome.reason_code)) {
       duplicateBlocked.add(1)
       state.knownInside.push(sent._ticket)
+    } else {
+      unexpectedSyncOutcomes.add(1)
+      syncFailed.add(true)
     }
   }
+}
+
+function flushOfflineBuffer(data, state) {
+  if (state.offlineBuffer.length === 0) return true
+  const batch = state.offlineBuffer
+  const results = postSync(data, state, batch, true)
+  if (!results) return false
+  state.offlineBuffer = []
+  handleSyncResults(state, batch, results)
+  return true
 }
 
 function buildAction(state, ticket, { kind, source, confirmed = false, expectDuplicate = false, expectReEntry = false, ownLane = false }) {
@@ -589,17 +632,17 @@ export function scannerLoop(data) {
     fetchManifest(data, state)
   }
 
-  // If no tickets have been issued by buyers yet, wait politely and re-check manifest.
-  if (state.laneTickets.length === 0 && state.overflowTickets.length === 0 && state.admittedLane.length === 0 && state.knownInside.length === 0 && !state.exitedPendingReentry) {
+  // If no tickets have been issued by buyers yet (and nothing is buffered), wait politely and re-check manifest.
+  if (state.offlineBuffer.length === 0 && state.laneTickets.length === 0 && state.overflowTickets.length === 0 && state.admittedLane.length === 0 && state.knownInside.length === 0 && !state.exitedPendingReentry) {
     sleep(Math.max(2, Math.min(scanIntervalMaxS, 6)))
     return
   }
 
   const cycleLength = 4 + offlineBatchSize
   const phase = state.step % cycleLength
-  state.step += 1
 
-  // Always finish a pending re-entry first so the ticket returns inside cleanly.
+  // Always finish a pending re-entry first (only when offline buffer is empty) so
+  // the ticket returns inside cleanly without shifting the phase alignment.
   if (state.exitedPendingReentry && state.offlineBuffer.length === 0) {
     const ticket = state.exitedPendingReentry
     const preview = previewScan(data, state, ticket, 'admit')
@@ -607,14 +650,26 @@ export function scannerLoop(data) {
       const action = buildAction(state, ticket, { kind: 'admit', source: 'online', expectReEntry: true, ownLane: true })
       const results = postSync(data, state, [action], false)
       if (results) handleSyncResults(state, [action], results)
+    } else {
+      state.exitedPendingReentry = null
     }
     sleepDoorCadence()
     return
   }
 
-  // Offline burst phases: buffer OFFLINE_BATCH_SIZE actions, then flush in a single /sync call.
+  // Never send an online action while lower-sequence offline actions remain buffered.
+  if (phase < 4 && state.offlineBuffer.length > 0) {
+    flushOfflineBuffer(data, state)
+    sleepDoorCadence()
+    return
+  }
+
+  state.step += 1
+
+  // Offline burst phases: buffer up to OFFLINE_BATCH_SIZE actions, flushing when full or
+  // at the end of the offline window so partial batches never trail online actions.
   if (phase >= 4) {
-    const isLastOfflineSlot = state.offlineBuffer.length + 1 >= offlineBatchSize
+    const isLastOfflineSlot = phase === cycleLength - 1 || state.offlineBuffer.length + 1 >= offlineBatchSize
     let action = null
     if (isLastOfflineSlot) {
       const dup = pickDuplicateTicket(state)
@@ -635,11 +690,8 @@ export function scannerLoop(data) {
     }
 
     if (action) state.offlineBuffer.push(action)
-    if (state.offlineBuffer.length >= offlineBatchSize) {
-      const batch = state.offlineBuffer
-      state.offlineBuffer = []
-      const results = postSync(data, state, batch, true)
-      if (results) handleSyncResults(state, batch, results)
+    if (state.offlineBuffer.length >= offlineBatchSize || (phase === cycleLength - 1 && state.offlineBuffer.length > 0)) {
+      flushOfflineBuffer(data, state)
     }
     sleepDoorCadence()
     return
@@ -742,6 +794,7 @@ export function handleSummary(data) {
       offline_actions: metricCount(data, 'scanner_offline_actions'),
       token_refreshes: metricCount(data, 'scanner_token_refreshes'),
       double_admissions: metricCount(data, 'scanner_double_admissions'),
+      unexpected_sync_outcomes: metricCount(data, 'scanner_unexpected_sync_outcomes'),
       unexpected_4xx: metricCount(data, 'scanner_unexpected_4xx'),
       throttled_429: metricCount(data, 'scanner_throttled_429'),
       server_errors_5xx: metricCount(data, 'scanner_server_errors_5xx'),

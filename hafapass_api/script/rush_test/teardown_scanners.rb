@@ -27,4 +27,4 @@ provisioner = RushTest::ScannerProvisioner.new(clerk_client: client)
 result = provisioner.teardown!(clerk_user_ids: clerk_user_ids, run_tag: run_tag)
 
 puts JSON.pretty_generate(result)
-exit(result[:refused].empty? ? 0 : 1)
+exit(result[:refused].empty? && result[:errors].empty? ? 0 : 1)

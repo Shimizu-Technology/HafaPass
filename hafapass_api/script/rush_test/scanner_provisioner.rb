@@ -108,13 +108,19 @@ module RushTest
     def teardown!(clerk_user_ids: [], run_tag: nil)
       ids = Array(clerk_user_ids).map { |value| value.to_s.strip }.reject(&:empty?).uniq
       if ids.empty?
-        pattern = run_tag.to_s.strip.empty? ? "load-scanner-%+clerk_test@example.com" : "load-scanner-#{sanitize_tag(run_tag)}-%+clerk_test@example.com"
+        pattern = if run_tag.to_s.strip.empty?
+          "load-scanner-%+clerk_test@example.com"
+        else
+          escaped_tag = ActiveRecord::Base.sanitize_sql_like(sanitize_tag(run_tag))
+          "load-scanner-#{escaped_tag}-%+clerk_test@example.com"
+        end
         ids = User.where("email LIKE ?", pattern).pluck(:clerk_id).compact.uniq
       end
 
       deleted = []
       not_found = []
       refused = []
+      errors = []
 
       ids.each do |clerk_id|
         result = @clerk_client.delete_test_user(user_id: clerk_id)
@@ -125,6 +131,8 @@ module RushTest
         end
       rescue ClerkDevClient::RefusedError => e
         refused << { clerk_user_id: clerk_id, error: e.message }
+      rescue ClerkDevClient::ApiError, Timeout::Error, SocketError, IOError, SystemCallError => e
+        errors << { clerk_user_id: clerk_id, error: e.message }
       end
 
       # Revoke scanner access in the isolated DB while preserving User and
@@ -148,6 +156,7 @@ module RushTest
         deleted: deleted,
         not_found: not_found,
         refused: refused,
+        errors: errors,
         revoked_db_users: revoked_db_users
       }
     end

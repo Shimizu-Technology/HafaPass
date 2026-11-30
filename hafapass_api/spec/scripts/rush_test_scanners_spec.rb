@@ -193,4 +193,61 @@ RSpec.describe RushTest::ScannerProvisioner do
     expect(store).to be_empty
     expect(User.where("email LIKE ?", "load-scanner-partial-%")).to be_empty
   end
+
+  it "escapes underscore wildcards in run_tag during teardown so copa_1 does not delete copa-1" do
+    store = {}
+    provisioner = described_class.new(clerk_client: stub_clerk_client(store: store))
+
+    under = provisioner.seed!(count: 1, event_ids: [event.id], run_tag: "copa_1")
+    dash = provisioner.seed!(count: 1, event_ids: [event.id], run_tag: "copa-1")
+
+    teardown = provisioner.teardown!(run_tag: "copa_1")
+
+    expect(teardown[:deleted]).to eq([under[:scanners][0][:clerk_user_id]])
+    expect(teardown[:errors]).to be_empty
+    expect(store.keys).to eq([dash[:scanners][0][:clerk_user_id]])
+
+    under_user = User.find(under[:scanners][0][:user_id])
+    dash_user = User.find(dash[:scanners][0][:user_id])
+    expect(OrganizationAuthorization.allowed?(user: under_user, organization: org, permission: :scan, event: event)).to be(false)
+    expect(OrganizationAuthorization.allowed?(user: dash_user, organization: org, permission: :scan, event: event)).to be(true)
+  end
+
+  it "continues teardown after a Clerk API error and still revokes access for confirmed deletions" do
+    store = {}
+    provisioner = described_class.new(clerk_client: stub_clerk_client(store: store))
+    seeded = provisioner.seed!(count: 3, event_ids: [event.id], run_tag: "partialtd")
+    uids = seeded[:scanners].map { |entry| entry[:clerk_user_id] }
+    failing_uid = uids[1]
+
+    flaky_client = RushTest::ClerkDevClient.new(
+      secret_key: "sk_test_0123456789abcdef",
+      http_requester: lambda do |method:, uri:, headers:, body:|
+        uid = uri.path.delete_prefix("/v1/users/")
+        if method == :delete && uid == failing_uid
+          [503, JSON.generate(message: "service unavailable")]
+        elsif method == :get
+          store.key?(uid) ? [200, JSON.generate(store[uid])] : [404, "{}"]
+        elsif method == :delete
+          store.delete(uid) ? [200, JSON.generate(id: uid, deleted: true)] : [404, "{}"]
+        else
+          [404, "{}"]
+        end
+      end
+    )
+
+    flaky_provisioner = described_class.new(clerk_client: flaky_client)
+    teardown = flaky_provisioner.teardown!(clerk_user_ids: uids)
+
+    expect(teardown[:deleted]).to eq([uids[0], uids[2]])
+    expect(teardown[:refused]).to be_empty
+    expect(teardown[:errors].size).to eq(1)
+    expect(teardown[:errors][0][:clerk_user_id]).to eq(failing_uid)
+    expect(teardown[:errors][0][:error]).to include("HTTP 503")
+    expect(teardown[:revoked_db_users]).to eq(2)
+
+    expect(OrganizationAuthorization.allowed?(user: User.find(seeded[:scanners][0][:user_id]), organization: org, permission: :scan, event: event)).to be(false)
+    expect(OrganizationAuthorization.allowed?(user: User.find(seeded[:scanners][1][:user_id]), organization: org, permission: :scan, event: event)).to be(true)
+    expect(OrganizationAuthorization.allowed?(user: User.find(seeded[:scanners][2][:user_id]), organization: org, permission: :scan, event: event)).to be(false)
+  end
 end

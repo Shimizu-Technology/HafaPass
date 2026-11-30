@@ -312,12 +312,13 @@ export ORG_SLUG=... PAID_EVENT_SLUG=... PAID_TICKET_TYPE_ID=... PAID_VUS=200
 export SHARED_NAT=true
 scripts/rush_test/run_k6.sh
 ```
-To run 3–5 door scanners concurrently alongside a buyer run that issues tickets (`free_saturation` or `paid_holds` in `simulate` mode), start `run_scanners.sh` in a second terminal with the values from `seed_scanners.rb` (mints fresh Clerk JWTs every 40 s, fetches manifests, scans at 1 per 3–5 s, exercises duplicates, exit/re-entry and offline sync batches):
+To run 3–5 door scanners concurrently alongside a buyer run that issues tickets (`free_saturation` or `paid_holds` in `simulate` mode), start `run_scanners.sh` in a second terminal with the values from `seed_scanners.rb` (mints fresh Clerk JWTs every 40 s, fetches manifests, scans at 1 per 3–5 s, exercises duplicates, exit/re-entry and offline sync batches). Set `SCANNER_EVENT_SLUG` to the slug of the event receiving tickets from the buyer run (`PAID_EVENT_SLUG` for `paid_holds`, or `EVENT_SLUG` for `free_saturation`) — do not assume the default `SCANNER_EVENT_SLUG` printed by `seed_scanners.rb` matches, because `seed_scanners.rb` always exports the lowest-ID selected event unless you scoped it with `RUSH_EVENT_IDS=<single event id>`. If you only have the event ID, look up its slug from the `seed_fixture.rb` output or in the Render shell via `bin/rails runner 'puts Event.find(<event_id>).slug'`:
 ```sh
 export HAFAPASS_RUSH_TARGET=<host>
 export ISOLATED_LOAD_TARGET_ACK=I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT
 export CLERK_SECRET_KEY=sk_test_...
-export ORGANIZATION_ID=... SCANNER_EVENT_SLUG=... SCANNER_SESSIONS=sess_1,... SCANNER_VUS=5
+export ORGANIZATION_ID=... SCANNER_SESSIONS=sess_1,... SCANNER_VUS=5
+export SCANNER_EVENT_SLUG="$PAID_EVENT_SLUG"   # use "$EVENT_SLUG" for free_saturation
 export SCANNER_DURATION=90s RUN_LABEL=copa-1
 scripts/rush_test/run_scanners.sh
 ```

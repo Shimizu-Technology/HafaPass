@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -286,16 +287,35 @@ class CollectScannerResults(unittest.TestCase):
             self.assertIn("Scanners `copa-1`", buf.getvalue())
             self.assertIn("Automated verdict: PASS", buf.getvalue())
 
+    def test_scanner_times_only_fails_without_summary(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as buf:
+            times = Path(tmp) / "t.json"
+            times.write_text(json.dumps({"label": "copa-1", "scanner_vus": 5, "duration": "90s",
+                                         "started_utc": "a", "ended_utc": "b", "k6_exit_status": 0}))
+            rc = collect_results.main(["--scanner-times", str(times)])
+            self.assertEqual(rc, 1)
+            self.assertIn("Scanner summary", buf.getvalue())
+            self.assertIn("Automated verdict: FAIL", buf.getvalue())
+
+    def test_empty_scanner_summary_fails_alone_and_with_buyer_results(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as buf:
+            empty_scanner = Path(tmp) / "empty.json"
+            buyer_summary = Path(tmp) / "buyer.json"
+            empty_scanner.write_text("{}")
+            buyer_summary.write_text(json.dumps({**CollectResults.summary, "thresholds_passed": True}))
+            self.assertEqual(collect_results.main(["--scanners", str(empty_scanner)]), 1)
+            self.assertEqual(collect_results.main(["--k6", str(buyer_summary), "--scanners", str(empty_scanner)]), 1)
+            self.assertIn("Automated verdict: FAIL", buf.getvalue())
+
+    def test_unexpected_sync_outcomes_fails(self):
+        bad = {**self.scanner_summary, "counts": {**self.scanner_summary["counts"], "unexpected_sync_outcomes": 1}}
+        rows = collect_results.evaluate(scanners=bad)
+        self.assertEqual(self.statuses(rows)["Scanner unexpected sync outcomes"], "FAIL")
+        self.assertEqual(collect_results.overall(rows), "FAIL")
+
 
 class RunScannersScript(unittest.TestCase):
-    def test_refuses_live_clerk_key_before_preflight(self):
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_"))}
-        env.update({"CLERK_SECRET_KEY": "sk_live_prodsecret", "HAFAPASS_RUSH_TARGET": "rush-copy.onrender.com"})
-        result = subprocess.run(["bash", str(RUSH / "run_scanners.sh")], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("sk_live_", result.stderr)
-
-    def test_stale_scanner_summary_is_removed_on_k6_failure(self):
+    def _run_with_stubs(self, extra_env, k6_exit=99):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
@@ -307,12 +327,12 @@ case "$*" in
   *) echo '{"title":"[LOAD TEST] Copa Rush Free r1"}' ;;
 esac
 ''')
-            write_stub(bin_dir, "fake-k6", 'if [ "$1" = "version" ]; then echo "k6 fake"; exit 0; fi\nexit 99\n')
+            write_stub(bin_dir, "fake-k6", f'if [ "$1" = "version" ]; then echo "k6 fake"; exit 0; fi\nexit {k6_exit}\n')
             results = Path(tmp) / "results"
             results.mkdir()
             stale = results / "s1.scanners.summary.json"
             stale.write_text('{"thresholds_passed": true}')
-            env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_"))}
+            env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_", "SCANNER_"))}
             env.update({
                 "PATH": f"{bin_dir}:{env['PATH']}",
                 "K6_BIN": str(bin_dir / "fake-k6"),
@@ -323,11 +343,40 @@ esac
                 "RESULTS_DIR": str(results),
                 "RUN_LABEL": "s1",
             })
+            env.update(extra_env)
             result = subprocess.run(["bash", str(RUSH / "run_scanners.sh")], env=env, capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
-            self.assertFalse(stale.exists(), "stale scanner summary survived a failed run")
             times = json.loads((results / "s1.scanners.times.json").read_text())
-            self.assertEqual(times["k6_exit_status"], 99)
+            return result, stale.exists(), times
+
+    def test_refuses_live_clerk_key_before_preflight(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_"))}
+        env.update({"CLERK_SECRET_KEY": "sk_live_prodsecret", "HAFAPASS_RUSH_TARGET": "rush-copy.onrender.com"})
+        result = subprocess.run(["bash", str(RUSH / "run_scanners.sh")], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("sk_live_", result.stderr)
+
+    def test_stale_scanner_summary_is_removed_on_k6_failure(self):
+        result, stale_exists, times = self._run_with_stubs({}, k6_exit=99)
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertFalse(stale_exists, "stale scanner summary survived a failed run")
+        self.assertEqual(times["k6_exit_status"], 99)
+        self.assertEqual(times["scanner_vus"], 5)
+
+    def test_default_vus_matches_sessions_then_users_then_five(self):
+        _, _, times_sessions = self._run_with_stubs({"SCANNER_SESSIONS": "sess_1,sess_2,sess_3"}, k6_exit=0)
+        self.assertEqual(times_sessions["scanner_vus"], 3)
+
+        _, _, times_users = self._run_with_stubs({"CLERK_USER_IDS": "user_1,user_2"}, k6_exit=0)
+        self.assertEqual(times_users["scanner_vus"], 2)
+
+        _, _, times_explicit = self._run_with_stubs({"SCANNER_SESSIONS": "sess_1,sess_2,sess_3", "SCANNER_VUS": "2"}, k6_exit=0)
+        self.assertEqual(times_explicit["scanner_vus"], 2)
+
+    def test_invalid_scanner_vus_writes_valid_json_with_exit_status(self):
+        result, _, times = self._run_with_stubs({"SCANNER_VUS": "abc"}, k6_exit=99)
+        self.assertEqual(result.returncode, 99)
+        self.assertEqual(times["scanner_vus"], "abc")
+        self.assertEqual(times["k6_exit_status"], 99)
 
 
 class TeardownClerkScanners(unittest.TestCase):
@@ -360,6 +409,41 @@ class TeardownClerkScanners(unittest.TestCase):
         self.assertEqual(len(result["refused"]), 1)
         self.assertEqual(result["refused"][0]["clerk_user_id"], "user_real")
         self.assertNotIn(("DELETE", "https://api.clerk.com/v1/users/user_real"), calls)
+
+    def test_transport_failure_on_get_or_delete_continues_remaining_users(self):
+        def synthetic_user(uid):
+            return json.dumps({
+                "id": uid,
+                "email_addresses": [{"email_address": f"load-scanner-r1-{uid}+clerk_test@example.com"}],
+                "public_metadata": {"hafapass_rush_test": True},
+            })
+
+        def stub(method, url, _headers):
+            uid = url.rsplit("/", 1)[-1]
+            if uid == "user_get_err":
+                raise urllib.error.URLError("timed out on get")
+            if uid == "user_del_err":
+                if method == "GET":
+                    return 200, synthetic_user(uid)
+                raise urllib.error.URLError("connection reset on delete")
+            if uid == "user_missing":
+                return 404, "{}"
+            if method == "GET":
+                return 200, synthetic_user(uid)
+            return 200, json.dumps({"id": uid, "deleted": True})
+
+        result = teardown_clerk.delete_clerk_users(
+            ["user_1", "user_get_err", "user_del_err", "user_2", "user_missing"],
+            "sk_test_0123456789abcdef",
+            requester=stub,
+        )
+        self.assertEqual(result["deleted"], ["user_1", "user_2"])
+        self.assertEqual(result["not_found"], ["user_missing"])
+        self.assertEqual(result["refused"], [])
+        self.assertEqual(
+            [(err["clerk_user_id"], err["step"]) for err in result["errors"]],
+            [("user_get_err", "get"), ("user_del_err", "delete")],
+        )
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")

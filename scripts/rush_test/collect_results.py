@@ -48,7 +48,7 @@ def latency(summary, key):
 
 
 def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_missing=None,
-             scanners=None, scanner_times=None, scanners_missing=None):
+             scanners=None, scanner_times=None, scanners_missing=None, scanners_requested=False):
     rows = []
     if k6_missing:
         rows.append(row("k6 summary file", f"missing: {k6_missing}", "present (run_k6.sh deletes the old one before each run)", "FAIL"))
@@ -82,12 +82,15 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
             block = latency(k6, key)
             if block:
                 rows.append(row(f"{label} p50 / p95 / p99 (ms)", f"{block['p50_ms']} / {block['p95_ms']} / {block['p99_ms']}", "info", "INFO"))
+    scanner_reporting_requested = (
+        scanners_requested or (scanners is not None) or (scanner_times is not None) or bool(scanners_missing)
+    )
     if scanners_missing:
         rows.append(row("Scanner summary file", f"missing: {scanners_missing}", "present (run_scanners.sh deletes the old one before each run)", "FAIL"))
     if scanner_times is not None and "k6_exit_status" in scanner_times:
         status = scanner_times["k6_exit_status"]
         rows.append(row("Scanner k6 exit status", status, "0", verdict(status == 0)))
-    if scanners:
+    if isinstance(scanners, dict) and scanners:
         if "thresholds_passed" in scanners:
             rows.append(row("Scanner k6 thresholds passed", scanners["thresholds_passed"], "true", verdict(scanners["thresholds_passed"] is True)))
         scounts = scanners.get("counts", {})
@@ -96,6 +99,8 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
         rows.append(row("Scanner admissions accepted", scounts.get("admit_success", 0), "> 0", verdict(scounts.get("admit_success", 0) > 0)))
         rows.append(row("Scanner duplicates blocked", scounts.get("duplicate_blocked", 0), "> 0", verdict(scounts.get("duplicate_blocked", 0) > 0)))
         rows.append(row("Scanner double admissions", scounts.get("double_admissions", 0), "0", verdict(scounts.get("double_admissions", 0) == 0)))
+        if "unexpected_sync_outcomes" in scounts:
+            rows.append(row("Scanner unexpected sync outcomes", scounts["unexpected_sync_outcomes"], "0", verdict(scounts["unexpected_sync_outcomes"] == 0)))
         if expect_re_entry:
             rows.append(row("Scanner exits / re-entries accepted",
                             f"{scounts.get('exit_success', 0)} / {scounts.get('re_entry_success', 0)}",
@@ -128,6 +133,8 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
                 rows.append(row(f"{label} p50 / p95 / p99 (ms)", f"{block['p50_ms']} / {block['p95_ms']} / {block['p99_ms']}", "info", "INFO"))
         rows.append(row("Scanner manifests / Clerk token refreshes",
                         f"{scounts.get('manifest_fetches', 0)} / {scounts.get('token_refreshes', 0)}", "info", "INFO"))
+    elif scanner_reporting_requested and not scanners_missing:
+        rows.append(row("Scanner summary", "missing or empty", "nonempty scanner summary JSON", "FAIL"))
     if consistency:
         for check in consistency.get("checks", []):
             rows.append(row(check["name"], check["value"], "pass", verdict(check["pass"])))
@@ -197,6 +204,7 @@ def main(argv=None):
         k6, load(args.consistency), load(args.sampler), load(args.rtt),
         times=times, k6_missing=k6_missing,
         scanners=scanners, scanner_times=scanner_times, scanners_missing=scanners_missing,
+        scanners_requested=bool(args.scanners or args.scanner_times),
     )
     print(render(rows, times, k6, scanner_times=scanner_times, scanners=scanners))
     return 1 if overall(rows) == "FAIL" else 0

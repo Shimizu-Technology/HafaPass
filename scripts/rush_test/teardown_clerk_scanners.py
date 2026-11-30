@@ -87,7 +87,11 @@ def delete_clerk_users(user_ids, secret_key, api_base=DEFAULT_CLERK_API, request
     for uid in ids:
         encoded = urllib.parse.quote(uid, safe="")
         url = f"{base}/users/{encoded}"
-        status, body = requester("GET", url, headers)
+        try:
+            status, body = requester("GET", url, headers)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            errors.append({"clerk_user_id": uid, "step": "get", "error": str(exc)})
+            continue
         if status == 404:
             not_found.append(uid)
             continue
@@ -103,7 +107,11 @@ def delete_clerk_users(user_ids, secret_key, api_base=DEFAULT_CLERK_API, request
             refused.append({"clerk_user_id": uid, "error": "missing load-scanner synthetic marker"})
             continue
 
-        del_status, _del_body = requester("DELETE", url, headers)
+        try:
+            del_status, _del_body = requester("DELETE", url, headers)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            errors.append({"clerk_user_id": uid, "step": "delete", "error": str(exc)})
+            continue
         if del_status == 404:
             not_found.append(uid)
         elif 200 <= del_status < 300:
