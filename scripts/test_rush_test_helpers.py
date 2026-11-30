@@ -18,6 +18,10 @@ spec = importlib.util.spec_from_file_location("collect_results", RUSH / "collect
 collect_results = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collect_results)
 
+teardown_spec = importlib.util.spec_from_file_location("teardown_clerk_scanners", RUSH / "teardown_clerk_scanners.py")
+teardown_clerk = importlib.util.module_from_spec(teardown_spec)
+teardown_spec.loader.exec_module(teardown_clerk)
+
 
 def write_stub(directory, name, body):
     path = Path(directory) / name
@@ -199,6 +203,163 @@ class CollectResults(unittest.TestCase):
         text = collect_results.render(collect_results.evaluate(self.summary), {"label": "x", "started_utc": "a", "ended_utc": "b", "k6_exit_status": 0}, self.summary)
         self.assertIn("| Criterion | Measured | Target | Verdict |", text)
         self.assertIn("Automated verdict: PASS", text)
+
+
+class CollectScannerResults(unittest.TestCase):
+    scanner_summary = {
+        "scenario": "copa_scanners",
+        "scanner_vus": 5,
+        "duration": "90s",
+        "expect_re_entry": True,
+        "counts": {
+            "manifest_fetches": 25,
+            "admit_success": 60,
+            "duplicate_blocked": 15,
+            "exit_success": 5,
+            "re_entry_success": 5,
+            "offline_batches": 10,
+            "offline_actions": 30,
+            "token_refreshes": 15,
+            "double_admissions": 0,
+            "unexpected_4xx": 0,
+            "throttled_429": 0,
+            "server_errors_5xx": 0,
+        },
+        "rates": {
+            "register_failed": 0,
+            "manifest_failed": 0,
+            "scan_failed": 0,
+            "sync_failed": 0,
+            "token_mint_failed": 0,
+        },
+        "latencies_ms": {
+            "register": {"p50_ms": 40.0, "p95_ms": 90.0, "p99_ms": 110.0, "max_ms": 120.0},
+            "manifest": {"p50_ms": 120.0, "p95_ms": 280.0, "p99_ms": 350.0, "max_ms": 400.0},
+            "scan": {"p50_ms": 35.0, "p95_ms": 75.0, "p99_ms": 95.0, "max_ms": 110.0},
+            "sync": {"p50_ms": 60.0, "p95_ms": 140.0, "p99_ms": 180.0, "max_ms": 210.0},
+            "offline_sync": {"p50_ms": 90.0, "p95_ms": 200.0, "p99_ms": 240.0, "max_ms": 260.0},
+            "token_mint": {"p50_ms": 150.0, "p95_ms": 260.0, "p99_ms": 300.0, "max_ms": 320.0},
+        },
+        "thresholds_passed": True,
+    }
+
+    def statuses(self, rows):
+        return {item["name"]: item["status"] for item in rows}
+
+    def test_clean_scanners_pass_alone_and_combined(self):
+        rows = collect_results.evaluate(scanners=self.scanner_summary, scanner_times={"k6_exit_status": 0})
+        self.assertEqual(collect_results.overall(rows), "PASS")
+        self.assertEqual(self.statuses(rows)["Scanner double admissions"], "PASS")
+        self.assertEqual(self.statuses(rows)["Scanner manifest p50 / p95 / p99 (ms)"], "INFO")
+
+        combined = collect_results.evaluate(CollectResults.summary, scanners=self.scanner_summary)
+        self.assertEqual(collect_results.overall(combined), "PASS")
+
+    def test_double_admission_or_http_errors_fail(self):
+        for key in ("double_admissions", "unexpected_4xx", "throttled_429", "server_errors_5xx"):
+            with self.subTest(key=key):
+                bad = {**self.scanner_summary, "counts": {**self.scanner_summary["counts"], key: 1}}
+                self.assertEqual(collect_results.overall(collect_results.evaluate(scanners=bad)), "FAIL")
+
+    def test_nonzero_endpoint_failure_rate_fails(self):
+        for key in ("manifest_failed", "scan_failed", "sync_failed", "register_failed", "token_mint_failed"):
+            with self.subTest(key=key):
+                bad = {**self.scanner_summary, "rates": {**self.scanner_summary["rates"], key: 0.05}}
+                self.assertEqual(collect_results.overall(collect_results.evaluate(scanners=bad)), "FAIL")
+
+    def test_missing_scanners_summary_and_nonzero_exit_fail(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(collect_results.main(["--scanners", str(Path(tmp) / "absent.json")]), 1)
+        rows = collect_results.evaluate(scanners=self.scanner_summary, scanner_times={"k6_exit_status": 99})
+        self.assertEqual(self.statuses(rows)["Scanner k6 exit status"], "FAIL")
+        self.assertEqual(collect_results.overall(rows), "FAIL")
+
+    def test_cli_with_scanners_and_scanner_times_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as buf:
+            summary = Path(tmp) / "s.json"
+            times = Path(tmp) / "t.json"
+            summary.write_text(json.dumps(self.scanner_summary))
+            times.write_text(json.dumps({"label": "copa-1", "scanner_vus": 5, "duration": "90s",
+                                         "started_utc": "a", "ended_utc": "b", "k6_exit_status": 0}))
+            rc = collect_results.main(["--scanners", str(summary), "--scanner-times", str(times)])
+            self.assertEqual(rc, 0)
+            self.assertIn("Scanners `copa-1`", buf.getvalue())
+            self.assertIn("Automated verdict: PASS", buf.getvalue())
+
+
+class RunScannersScript(unittest.TestCase):
+    def test_refuses_live_clerk_key_before_preflight(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_"))}
+        env.update({"CLERK_SECRET_KEY": "sk_live_prodsecret", "HAFAPASS_RUSH_TARGET": "rush-copy.onrender.com"})
+        result = subprocess.run(["bash", str(RUSH / "run_scanners.sh")], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("sk_live_", result.stderr)
+
+    def test_stale_scanner_summary_is_removed_on_k6_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            write_stub(bin_dir, "curl", r'''
+case "$*" in
+  *"-w"*) printf 200; exit 0 ;;
+  *"/api/v1/health"*) echo '{"status":"ok","revision":"0123456789abcdef0123456789abcdef01234567"}' ;;
+  *"/api/v1/config"*) echo '{"payment_mode":"simulate","environment":"staging"}' ;;
+  *) echo '{"title":"[LOAD TEST] Copa Rush Free r1"}' ;;
+esac
+''')
+            write_stub(bin_dir, "fake-k6", 'if [ "$1" = "version" ]; then echo "k6 fake"; exit 0; fi\nexit 99\n')
+            results = Path(tmp) / "results"
+            results.mkdir()
+            stale = results / "s1.scanners.summary.json"
+            stale.write_text('{"thresholds_passed": true}')
+            env = {key: value for key, value in os.environ.items() if not key.startswith(("HAFAPASS_", "BASE_URL", "CLERK_"))}
+            env.update({
+                "PATH": f"{bin_dir}:{env['PATH']}",
+                "K6_BIN": str(bin_dir / "fake-k6"),
+                "HAFAPASS_RUSH_TARGET": "rush-copy.onrender.com",
+                "ISOLATED_LOAD_TARGET_ACK": "I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT",
+                "CLERK_SECRET_KEY": "sk_test_0123456789abcdef",
+                "SCANNER_EVENT_SLUG": "load-test-copa-rush-free-r1",
+                "RESULTS_DIR": str(results),
+                "RUN_LABEL": "s1",
+            })
+            result = subprocess.run(["bash", str(RUSH / "run_scanners.sh")], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+            self.assertFalse(stale.exists(), "stale scanner summary survived a failed run")
+            times = json.loads((results / "s1.scanners.times.json").read_text())
+            self.assertEqual(times["k6_exit_status"], 99)
+
+
+class TeardownClerkScanners(unittest.TestCase):
+    def test_refuses_sk_live_key_without_http_calls(self):
+        called = []
+        with self.assertRaises(teardown_clerk.RefusedError):
+            teardown_clerk.delete_clerk_users(["user_1"], "sk_live_abc", requester=lambda *a: called.append(a))
+        self.assertEqual(called, [])
+
+    def test_refuses_non_synthetic_user_and_deletes_marked_synthetic_user(self):
+        calls = []
+
+        def stub(method, url, _headers):
+            calls.append((method, url))
+            if url.endswith("/user_real"):
+                return 200, json.dumps({"id": "user_real", "email_addresses": [{"email_address": "person@gmail.com"}], "public_metadata": {}})
+            if url.endswith("/user_syn"):
+                if method == "GET":
+                    return 200, json.dumps({
+                        "id": "user_syn",
+                        "email_addresses": [{"email_address": "load-scanner-r1-1+clerk_test@example.com"}],
+                        "public_metadata": {"hafapass_rush_test": True},
+                    })
+                return 200, json.dumps({"id": "user_syn", "deleted": True})
+            return 404, "{}"
+
+        result = teardown_clerk.delete_clerk_users(["user_real", "user_syn", "user_missing"], "sk_test_0123456789abcdef", requester=stub)
+        self.assertEqual(result["deleted"], ["user_syn"])
+        self.assertEqual(result["not_found"], ["user_missing"])
+        self.assertEqual(len(result["refused"]), 1)
+        self.assertEqual(result["refused"][0]["clerk_user_id"], "user_real")
+        self.assertNotIn(("DELETE", "https://api.clerk.com/v1/users/user_real"), calls)
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")

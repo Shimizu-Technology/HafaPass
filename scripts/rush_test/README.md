@@ -18,14 +18,18 @@ The Render image contains only `hafapass_api/`, so anything that runs on the cop
 | --- | --- | --- |
 | `init_empty_db.sh` | laptop | Loads the committed schema into a new empty Neon database (`db:schema:load`); refuses non-empty databases |
 | `preflight.sh` | laptop | Read-only checks of the copy before load (revision, config, readiness, fixtures, k6) |
-| `run_k6.sh` | laptop | Preflight, then k6 with `SCENARIO` and `PROFILE`; writes summary and start/end times |
-| `check_k6_script.mjs` | anywhere | Offline self-check of the k6 script (burst/ramp shapes, host guards). Needs Node, uses `k6 inspect` too if k6 is on `PATH` or `K6_BIN` |
-| `collect_results.py` | laptop | Fills the automated rows of the results sheet from the files above |
+| `run_k6.sh` | laptop | Preflight, then k6 buyers (`fd_championship_rush.js`) with `SCENARIO` and `PROFILE`; writes summary and start/end times |
+| `run_scanners.sh` | laptop | Refuses `sk_live_`, runs preflight, then k6 door scanners (`copa_scanners.js`); writes `.scanners.summary.json` and `.scanners.times.json` |
+| `teardown_clerk_scanners.py` | laptop | Deletes synthetic `load-scanner-*+clerk_test@example.com` users from the Clerk dev instance (refuses `sk_live_` and non-synthetic users) |
+| `check_k6_script.mjs` | anywhere | Offline self-check of both `fd_championship_rush.js` and `copa_scanners.js` (executor shapes, thresholds, host/key/config guards, plus `k6 inspect`) |
+| `collect_results.py` | laptop | Fills the automated rows of the results sheet from buyer (`--k6`), scanner (`--scanners`), consistency, sampler and RTT JSON files |
 | `consistency.sql` | Neon SQL editor | Read-only oversell, hold, queue and connection queries |
 | `local_stage_env.sh` | local only | Exports a production-mode local environment with throwaway secrets (never real ones) |
 | `fake_sentry_sink.py` | local only | Local stand-in for Sentry's ingest endpoint, to prove which workers report |
-| `hafapass_api/script/rush_test/seed_fixture.rb` | Render shell | Seeds a free and a paid `[LOAD TEST]` event per run label |
-| `.../consistency_check.rb` | Render shell | Read-only checks; exit 1 on failure; writes JSON |
+| `hafapass_api/script/rush_test/seed_fixture.rb` | Render shell | Seeds a free and a paid `[LOAD TEST]` event per run label (default `re_entry_mode=exit_scan`) |
+| `.../seed_scanners.rb` | Render shell | Seeds N synthetic scanner staff users (default 5) in the isolated DB + Clerk dev instance and prints `k6_env` / `teardown_env` |
+| `.../teardown_scanners.rb` | Render shell | Deletes synthetic Clerk dev scanner users and revokes their DB scanner access while preserving `admission_actions` |
+| `.../consistency_check.rb` | Render shell | Read-only checks (including zero double admissions); exit 1 on failure; writes JSON |
 | `.../neon_rtt.rb` | Render shell | Round-trip time to Neon (pooled and direct) |
 | `.../pg_sampler.rb` | Render shell | Samples `pg_stat_activity` during the run |
 | `.../proc_sampler.rb` | Render shell | CPU and memory per Puma process and cgroup |

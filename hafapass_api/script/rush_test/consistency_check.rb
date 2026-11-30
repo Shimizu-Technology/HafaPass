@@ -131,6 +131,41 @@ conn.transaction do
   real_sent = one.call("SELECT COUNT(*) FROM message_deliveries WHERE provider ILIKE '%resend%' AND status IN (1, 4)")
   add.call("no email accepted by a real provider (resend, status sent/delivered)", real_sent, real_sent.zero?)
 
+  # Scanner admissions consistency: no ticket may have two consecutive accepted admits
+  # on the same occupancy_day without an intervening accepted exit or reversal (off / exit_scan).
+  double_admissions = one.call(<<~SQL)
+    WITH ordered AS (
+      SELECT a.event_id, a.ticket_id, a.kind,
+             LAG(a.kind) OVER (PARTITION BY a.ticket_id, a.occupancy_day ORDER BY a.id) AS prev_kind
+      FROM admission_actions a
+      JOIN events e ON e.id = a.event_id
+      WHERE #{scope}
+        AND a.result = 0
+        AND a.kind IN (0, 1, 2)
+        AND e.re_entry_mode IN ('off', 'exit_scan')
+    )
+    SELECT COUNT(*) FROM ordered WHERE kind = 0 AND prev_kind = 0
+  SQL
+  add.call("admissions: zero double admissions (consecutive accepted admits without exit/reversal)",
+    double_admissions, double_admissions.zero?)
+
+  admissions_summary = rows.call(<<~SQL)
+    SELECT e.id AS event_id, e.re_entry_mode,
+           (SELECT COUNT(*) FROM scanner_devices sd WHERE sd.event_id = e.id)::int AS scanner_devices,
+           COUNT(a.id) FILTER (WHERE a.kind = 0 AND a.result = 0 AND a.reason_code = 'admitted')::int AS admits,
+           COUNT(a.id) FILTER (WHERE a.kind = 0 AND a.result = 0 AND a.reason_code = 're_entered')::int AS re_entries,
+           COUNT(a.id) FILTER (WHERE a.kind = 2 AND a.result = 0)::int AS exits,
+           COUNT(a.id) FILTER (WHERE a.result = 2)::int AS conflicts,
+           COUNT(a.id) FILTER (WHERE a.result = 1)::int AS rejected,
+           COUNT(a.id) FILTER (WHERE a.source = 1)::int AS offline_actions
+    FROM events e
+    LEFT JOIN admission_actions a ON a.event_id = e.id
+    WHERE #{scope}
+    GROUP BY e.id, e.re_entry_mode
+    ORDER BY e.id
+  SQL
+  report[:tables][:admissions_summary] = admissions_summary
+
   report[:tables][:public_cache_generation] = rows.call("SELECT name, value FROM public_cache_generations")
 end
 

@@ -57,6 +57,11 @@ RSpec.describe RushTest::Guard do
       expect(described_class.violations(env: safe_env.merge("STRIPE_LIVE_SECRET_KEY" => "x"), rails_env: "staging").join).to include("live Stripe")
       expect(described_class.violations(env: safe_env.merge("STRIPE_TEST_SECRET_KEY" => "sk_live_abc"), rails_env: "staging").join).to include("live Stripe")
     end
+
+    it "refuses live Clerk credentials in any slot" do
+      expect(described_class.violations(env: safe_env.merge("CLERK_SECRET_KEY" => "sk_live_abc"), rails_env: "staging").join).to include("live Clerk")
+      expect(described_class.violations(env: safe_env.merge("CLERK_PUBLISHABLE_KEY" => "pk_live_abc"), rails_env: "staging").join).to include("live Clerk")
+    end
   end
 
   describe ".check_environment!" do
@@ -65,8 +70,8 @@ RSpec.describe RushTest::Guard do
         .to raise_error(RushTest::Refused, /RAILS_ENV must be staging.*HAFAPASS_RUSH_TARGET is not set/m)
     end
 
-    it "stops the seed, consistency, RTT and sampler scripts in the test environment" do
-      %w[seed_fixture consistency_check neon_rtt pg_sampler].each do |script|
+    it "stops the seed, scanner, consistency, RTT and sampler scripts in the test environment" do
+      %w[seed_fixture seed_scanners teardown_scanners consistency_check neon_rtt pg_sampler].each do |script|
         expect { load Rails.root.join("script/rush_test/#{script}.rb").to_s }.to raise_error(RushTest::Refused, /RAILS_ENV must be staging/), script
       end
     end

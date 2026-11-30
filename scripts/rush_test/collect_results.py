@@ -2,18 +2,22 @@
 """Turn the files a rush run leaves behind into the automated rows of RESULTS_TEMPLATE.md.
 
 Inputs (all optional, pass what you have; every file is plain JSON written by this folder's tools):
-  --k6          rush-results/<label>.summary.json   (k6 handleSummary output; a path that does not exist is a FAIL)
-  --times       rush-results/<label>.times.json     (run_k6.sh start/end, UTC)
-  --consistency consistency.json                    (script/rush_test/consistency_check.rb, RUSH_OUT=...)
-  --sampler     pg_sampler.json                     (script/rush_test/pg_sampler.rb, RUSH_OUT=...)
-  --rtt         neon_rtt.json                       (script/rush_test/neon_rtt.rb, RUSH_OUT=...)
+  --k6            rush-results/<label>.summary.json           (k6 buyer handleSummary output; missing path is a FAIL)
+  --times         rush-results/<label>.times.json             (run_k6.sh start/end, UTC)
+  --scanners      rush-results/<label>.scanners.summary.json  (k6 copa_scanners.js output; missing path is a FAIL)
+  --scanner-times rush-results/<label>.scanners.times.json    (run_scanners.sh start/end, UTC)
+  --consistency   consistency.json                            (script/rush_test/consistency_check.rb, RUSH_OUT=...)
+  --sampler       pg_sampler.json                             (script/rush_test/pg_sampler.rb, RUSH_OUT=...)
+  --rtt           neon_rtt.json                               (script/rush_test/neon_rtt.rb, RUSH_OUT=...)
 
 Prints Markdown with a PASS/FAIL/INFO verdict per criterion. Targets are PR #232's:
-order p95 <= 1500 ms, listing p95 <= 300 ms, no oversell, no 429/5xx/unexpected 422.
+order p95 <= 1500 ms, listing p95 <= 300 ms, no oversell, no 429/5xx/unexpected 422,
+and for door scanners: zero unexpected 4xx/5xx, zero endpoint failures, zero double admissions.
 It reads files only; it never contacts anything.
 
   python3 scripts/rush_test/collect_results.py --k6 rush-results/paid-burst-1.summary.json \
-      --times rush-results/paid-burst-1.times.json --consistency consistency.json > results-paid-burst-1.md
+      --times rush-results/paid-burst-1.times.json --scanners rush-results/copa-1.scanners.summary.json \
+      --consistency consistency.json > results-copa-1.md
 """
 import argparse
 import json
@@ -43,7 +47,8 @@ def latency(summary, key):
     return block if block else None
 
 
-def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_missing=None):
+def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_missing=None,
+             scanners=None, scanner_times=None, scanners_missing=None):
     rows = []
     if k6_missing:
         rows.append(row("k6 summary file", f"missing: {k6_missing}", "present (run_k6.sh deletes the old one before each run)", "FAIL"))
@@ -77,6 +82,52 @@ def evaluate(k6=None, consistency=None, sampler=None, rtt=None, times=None, k6_m
             block = latency(k6, key)
             if block:
                 rows.append(row(f"{label} p50 / p95 / p99 (ms)", f"{block['p50_ms']} / {block['p95_ms']} / {block['p99_ms']}", "info", "INFO"))
+    if scanners_missing:
+        rows.append(row("Scanner summary file", f"missing: {scanners_missing}", "present (run_scanners.sh deletes the old one before each run)", "FAIL"))
+    if scanner_times is not None and "k6_exit_status" in scanner_times:
+        status = scanner_times["k6_exit_status"]
+        rows.append(row("Scanner k6 exit status", status, "0", verdict(status == 0)))
+    if scanners:
+        if "thresholds_passed" in scanners:
+            rows.append(row("Scanner k6 thresholds passed", scanners["thresholds_passed"], "true", verdict(scanners["thresholds_passed"] is True)))
+        scounts = scanners.get("counts", {})
+        srates = scanners.get("rates", {})
+        expect_re_entry = scanners.get("expect_re_entry", True)
+        rows.append(row("Scanner admissions accepted", scounts.get("admit_success", 0), "> 0", verdict(scounts.get("admit_success", 0) > 0)))
+        rows.append(row("Scanner duplicates blocked", scounts.get("duplicate_blocked", 0), "> 0", verdict(scounts.get("duplicate_blocked", 0) > 0)))
+        rows.append(row("Scanner double admissions", scounts.get("double_admissions", 0), "0", verdict(scounts.get("double_admissions", 0) == 0)))
+        if expect_re_entry:
+            rows.append(row("Scanner exits / re-entries accepted",
+                            f"{scounts.get('exit_success', 0)} / {scounts.get('re_entry_success', 0)}",
+                            "both > 0", verdict(scounts.get("exit_success", 0) > 0 and scounts.get("re_entry_success", 0) > 0)))
+        else:
+            rows.append(row("Scanner exits / re-entries accepted",
+                            f"{scounts.get('exit_success', 0)} / {scounts.get('re_entry_success', 0)}", "info", "INFO"))
+        rows.append(row("Scanner offline sync batches (actions)",
+                        f"{scounts.get('offline_batches', 0)} ({scounts.get('offline_actions', 0)})",
+                        "batches > 0", verdict(scounts.get("offline_batches", 0) > 0)))
+        rows.append(row("Scanner unexpected 4xx", scounts.get("unexpected_4xx", 0), "0", verdict(scounts.get("unexpected_4xx", 0) == 0)))
+        rows.append(row("Scanner 429 throttled", scounts.get("throttled_429", 0), "0", verdict(scounts.get("throttled_429", 0) == 0)))
+        rows.append(row("Scanner 5xx / network errors", scounts.get("server_errors_5xx", 0), "0", verdict(scounts.get("server_errors_5xx", 0) == 0)))
+        for key, label in (("manifest_failed", "Scanner manifest failure rate"),
+                           ("scan_failed", "Scanner scan failure rate"),
+                           ("sync_failed", "Scanner sync failure rate"),
+                           ("register_failed", "Scanner register failure rate"),
+                           ("token_mint_failed", "Scanner Clerk token mint failure rate")):
+            if key in srates:
+                rate = srates[key]
+                rows.append(row(label, rate, "0", verdict(rate == 0)))
+        for key, label in (("manifest", "Scanner manifest"),
+                           ("scan", "Scanner scan"),
+                           ("sync", "Scanner sync"),
+                           ("offline_sync", "Scanner offline batch sync"),
+                           ("register", "Scanner device register"),
+                           ("token_mint", "Scanner Clerk token mint")):
+            block = latency(scanners, key)
+            if block:
+                rows.append(row(f"{label} p50 / p95 / p99 (ms)", f"{block['p50_ms']} / {block['p95_ms']} / {block['p99_ms']}", "info", "INFO"))
+        rows.append(row("Scanner manifests / Clerk token refreshes",
+                        f"{scounts.get('manifest_fetches', 0)} / {scounts.get('token_refreshes', 0)}", "info", "INFO"))
     if consistency:
         for check in consistency.get("checks", []):
             rows.append(row(check["name"], check["value"], "pass", verdict(check["pass"])))
@@ -112,12 +163,19 @@ def overall(rows):
     return "FAIL" if "FAIL" in statuses else "PASS"
 
 
-def render(rows, times=None, k6=None):
+def render(rows, times=None, k6=None, scanner_times=None, scanners=None):
     lines = []
     if times or k6:
         label = (times or {}).get("label", "")
         lines.append(f"Run `{label}`: scenario `{(k6 or times or {}).get('scenario', '?')}`, profile `{(k6 or times or {}).get('profile', '?')}`"
                      + (f", {times['started_utc']} to {times['ended_utc']} (UTC), k6 exit status {times['k6_exit_status']}" if times else ""))
+    if scanner_times or scanners:
+        slabel = (scanner_times or {}).get("label", "")
+        vus = (scanners or scanner_times or {}).get("scanner_vus", "?")
+        duration = (scanners or scanner_times or {}).get("duration", "?")
+        lines.append(f"Scanners `{slabel}`: {vus} VUs for `{duration}`"
+                     + (f", {scanner_times['started_utc']} to {scanner_times['ended_utc']} (UTC), exit status {scanner_times['k6_exit_status']}" if scanner_times else ""))
+    if lines:
         lines.append("")
     lines += ["| Criterion | Measured | Target | Verdict |", "| --- | --- | --- | --- |"]
     for item in rows:
@@ -128,13 +186,19 @@ def render(rows, times=None, k6=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("k6", "times", "consistency", "sampler", "rtt"):
+    for name in ("k6", "times", "scanners", "scanner-times", "consistency", "sampler", "rtt"):
         parser.add_argument(f"--{name}")
     args = parser.parse_args(argv)
     k6_missing = args.k6 if args.k6 and not os.path.exists(args.k6) else None
+    scanners_missing = args.scanners if args.scanners and not os.path.exists(args.scanners) else None
     k6, times = (None if k6_missing else load(args.k6)), load(args.times)
-    rows = evaluate(k6, load(args.consistency), load(args.sampler), load(args.rtt), times=times, k6_missing=k6_missing)
-    print(render(rows, times, k6))
+    scanners, scanner_times = (None if scanners_missing else load(args.scanners)), load(args.scanner_times)
+    rows = evaluate(
+        k6, load(args.consistency), load(args.sampler), load(args.rtt),
+        times=times, k6_missing=k6_missing,
+        scanners=scanners, scanner_times=scanner_times, scanners_missing=scanners_missing,
+    )
+    print(render(rows, times, k6, scanner_times=scanner_times, scanners=scanners))
     return 1 if overall(rows) == "FAIL" else 0
 
 

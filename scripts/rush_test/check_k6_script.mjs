@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// Offline self-check for load_tests/fd_championship_rush.js. No network, no k6.
+// Offline self-check for load_tests/fd_championship_rush.js and load_tests/copa_scanners.js.
+// No network, no k6 required.
 //
-// It loads the script against stub k6 modules under different environments and
-// asserts (1) the scenario/executor shape for burst and ramp, and (2) that
-// setup() refuses unsafe targets before it makes a single HTTP call.
+// It loads both scripts against stub k6 modules under different environments and
+// asserts (1) the scenario/executor shapes and thresholds, and (2) that
+// setup() refuses unsafe targets before it makes a single HTTP call (plus config/fixture refusals).
 //
 //   node scripts/rush_test/check_k6_script.mjs
 //
-// If k6 is installed it also runs `k6 inspect` on the same script (see run below).
+// If k6 is installed it also runs `k6 inspect` on both scripts (see run below).
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
@@ -16,7 +17,9 @@ import { spawnSync } from 'node:child_process'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const scriptPath = resolve(here, '../../load_tests/fd_championship_rush.js')
+const scannerScriptPath = resolve(here, '../../load_tests/copa_scanners.js')
 const source = readFileSync(scriptPath, 'utf8')
+const scannerSource = readFileSync(scannerScriptPath, 'utf8')
 const ACK = 'I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT'
 
 const tmp = mkdtempSync(join(tmpdir(), 'rush-k6-check-'))
@@ -33,12 +36,21 @@ function record(name, ok, detail = '') {
 const stubSource = `
 export const calls = { get: 0, post: 0 }
 export const http = {
-  get() { globalThis.__networkCalls = (globalThis.__networkCalls || 0) + 1; throw new Error('NETWORK_CALL_ATTEMPTED') },
-  post() { globalThis.__networkCalls = (globalThis.__networkCalls || 0) + 1; throw new Error('NETWORK_CALL_ATTEMPTED') },
+  get(url) {
+    globalThis.__networkCalls = (globalThis.__networkCalls || 0) + 1
+    if (typeof globalThis.__mockGet === 'function') return globalThis.__mockGet(url)
+    throw new Error('NETWORK_CALL_ATTEMPTED')
+  },
+  post(url, body) {
+    globalThis.__networkCalls = (globalThis.__networkCalls || 0) + 1
+    if (typeof globalThis.__mockPost === 'function') return globalThis.__mockPost(url, body)
+    throw new Error('NETWORK_CALL_ATTEMPTED')
+  },
   expectedStatuses() { return () => true },
 }
 export function check() { return true }
 export function fail(message) { throw new Error('K6_FAIL: ' + message) }
+export function sleep() {}
 class Metric { add() {} }
 export class Counter extends Metric {}
 export class Rate extends Metric {}
@@ -47,25 +59,43 @@ export class Trend extends Metric {}
 const stubPath = join(tmp, 'k6-stubs.mjs')
 writeFileSync(stubPath, stubSource)
 const stubUrl = pathToFileURL(stubPath).href
-const patched = source
-  .replace("import http from 'k6/http'", `import { http } from '${stubUrl}'`)
-  .replace("import { check, fail } from 'k6'", `import { check, fail } from '${stubUrl}'`)
-  .replace("import { Counter, Rate, Trend } from 'k6/metrics'", `import { Counter, Rate, Trend } from '${stubUrl}'`)
-if (patched === source || patched.includes("from 'k6")) {
-  console.error('Could not stub the k6 imports; the script header changed. Update this check.')
-  process.exit(2)
+
+function patchScript(raw, label) {
+  const out = raw
+    .replace("import http from 'k6/http'", `import { http } from '${stubUrl}'`)
+    .replace("import { check, fail } from 'k6'", `import { check, fail } from '${stubUrl}'`)
+    .replace("import { check, fail, sleep } from 'k6'", `import { check, fail, sleep } from '${stubUrl}'`)
+    .replace("import { Counter, Rate, Trend } from 'k6/metrics'", `import { Counter, Rate, Trend } from '${stubUrl}'`)
+  if (out === raw || out.includes("from 'k6")) {
+    console.error(`Could not stub the k6 imports for ${label}; the script header changed. Update this check.`)
+    process.exit(2)
+  }
+  return out
 }
 
+const patched = patchScript(source, 'fd_championship_rush.js')
+const patchedScanner = patchScript(scannerSource, 'copa_scanners.js')
+
 let counter = 0
-async function load(env) {
+async function loadPatched(code, env, mocks = {}) {
   counter += 1
   const file = join(tmp, `script-${counter}.mjs`)
-  writeFileSync(file, patched)
+  writeFileSync(file, code)
   globalThis.__ENV = { ...env }
   globalThis.__VU = 1
   globalThis.__ITER = 0
   globalThis.__networkCalls = 0
+  globalThis.__mockGet = mocks.get || null
+  globalThis.__mockPost = mocks.post || null
   return import(`${pathToFileURL(file).href}?c=${counter}`)
+}
+
+function load(env, mocks = {}) {
+  return loadPatched(patched, env, mocks)
+}
+
+function loadScanner(env, mocks = {}) {
+  return loadPatched(patchedScanner, env, mocks)
 }
 
 async function expectRefusal(label, env, pattern) {
@@ -154,6 +184,89 @@ await expectRefusal('refuses an unknown PROFILE', { ...base, PROFILE: 'spike' },
     message.includes('NETWORK_CALL_ATTEMPTED'), message)
 }
 
+// --- copa_scanners.js: options, thresholds, and safety rails -------------------
+async function expectScannerRefusal(label, env, pattern, mocks = {}, expectZeroCalls = true) {
+  const mod = await loadScanner(env, mocks)
+  let message = ''
+  try {
+    mod.setup()
+    message = 'setup() did not refuse'
+  } catch (error) {
+    message = String(error.message)
+  }
+  const refused = pattern.test(message) && !message.includes('NETWORK_CALL_ATTEMPTED')
+  if (expectZeroCalls) networkCalls += globalThis.__networkCalls
+  const callsOk = expectZeroCalls ? globalThis.__networkCalls === 0 : globalThis.__networkCalls > 0
+  record(`scanners: ${label}`, refused && callsOk, refused ? (callsOk ? '' : `calls=${globalThis.__networkCalls}`) : message)
+}
+
+const scannerBase = {
+  ISOLATED_LOAD_TARGET_ACK: ACK,
+  BASE_URL: 'https://rush-copy.onrender.com',
+  HAFAPASS_RUSH_TARGET: 'rush-copy.onrender.com',
+  CLERK_SECRET_KEY: 'sk_test_0123456789abcdef',
+  SCANNER_EVENT_SLUG: 'load-test-copa-rush-free-r1',
+  SCANNER_SESSIONS: 'sess_1,sess_2,sess_3,sess_4,sess_5',
+  SCANNER_VUS: '5',
+  SCANNER_DURATION: '90s',
+}
+
+{
+  const { options } = await loadScanner({ ...scannerBase })
+  const s = options.scenarios.copa_scanners
+  const t = options.thresholds
+  record('scanners: constant-vus executor honours SCANNER_VUS and SCANNER_DURATION',
+    s.executor === 'constant-vus' && s.exec === 'scannerLoop' && s.vus === 5 && s.duration === '90s',
+    JSON.stringify(s))
+  record('scanners: thresholds enforce zero unexpected 4xx/5xx, zero double admissions, zero endpoint failures',
+    t.http_req_failed[0] === 'rate==0' &&
+      t.scanner_unexpected_4xx[0] === 'count==0' &&
+      t.scanner_server_errors_5xx[0] === 'count==0' &&
+      t.scanner_double_admissions[0] === 'count==0' &&
+      t.scanner_manifest_failed[0] === 'rate==0' &&
+      t.scanner_scan_failed[0] === 'rate==0' &&
+      t.scanner_sync_failed[0] === 'rate==0' &&
+      t.scanner_exit_success[0] === 'count>0' &&
+      t.scanner_re_entry_success[0] === 'count>0',
+    JSON.stringify(t))
+}
+
+await expectScannerRefusal('refuses without acknowledgement', { ...scannerBase, ISOLATED_LOAD_TARGET_ACK: '' }, /ISOLATED_LOAD_TARGET_ACK/)
+await expectScannerRefusal('refuses hafapass-api.onrender.com', { ...scannerBase, BASE_URL: 'https://hafapass-api.onrender.com', HAFAPASS_RUSH_TARGET: 'hafapass-api.onrender.com' }, /production host/)
+await expectScannerRefusal('refuses hafapass.shimizu-technology.com', { ...scannerBase, BASE_URL: 'https://hafapass.shimizu-technology.com', HAFAPASS_RUSH_TARGET: 'hafapass.shimizu-technology.com' }, /production host/)
+await expectScannerRefusal('refuses HAFAPASS_PRODUCTION_HOSTS entry', { ...scannerBase, BASE_URL: 'https://api.example.org', HAFAPASS_RUSH_TARGET: 'api.example.org', HAFAPASS_PRODUCTION_HOSTS: 'api.example.org' }, /production host/)
+await expectScannerRefusal('refuses HAFAPASS_RUSH_TARGET mismatch', { ...scannerBase, HAFAPASS_RUSH_TARGET: 'other-copy.onrender.com' }, /HAFAPASS_RUSH_TARGET/)
+await expectScannerRefusal('refuses sk_live_ Clerk secret key', { ...scannerBase, CLERK_SECRET_KEY: 'sk_live_prodsecret' }, /sk_live_/)
+await expectScannerRefusal('refuses missing Clerk secret key', { ...scannerBase, CLERK_SECRET_KEY: '' }, /CLERK_SECRET_KEY is required/)
+await expectScannerRefusal('refuses fewer sessions than SCANNER_VUS', { ...scannerBase, SCANNER_SESSIONS: 'sess_1,sess_2', SCANNER_VUS: '5' }, /Need at least 5/)
+await expectScannerRefusal('refuses missing event slug', { ...scannerBase, SCANNER_EVENT_SLUG: '' }, /SCANNER_EVENT_SLUG/)
+
+await expectScannerRefusal(
+  'refuses /api/v1/config with payment_mode=live',
+  { ...scannerBase },
+  /live payment_mode/,
+  { get: () => ({ status: 200, json: () => ({ payment_mode: 'live', environment: 'staging' }) }) },
+  false,
+)
+await expectScannerRefusal(
+  'refuses /api/v1/config with environment=production',
+  { ...scannerBase },
+  /production environment/,
+  { get: () => ({ status: 200, json: () => ({ payment_mode: 'simulate', environment: 'production' }) }) },
+  false,
+)
+await expectScannerRefusal(
+  'refuses event without [LOAD TEST] title prefix',
+  { ...scannerBase },
+  /\[LOAD TEST\]/,
+  {
+    get: url => (url.endsWith('/config')
+      ? { status: 200, json: () => ({ payment_mode: 'simulate', environment: 'staging' }) }
+      : { status: 200, json: () => ({ id: 9, title: 'Real Copa Event', status: 'published', organizer: { id: 1 } }) }),
+  },
+  false,
+)
+
 // --- optional: k6 inspect ---------------------------------------------------------
 const k6 = process.env.K6_BIN || 'k6'
 const probe = spawnSync(k6, ['version'], { encoding: 'utf8' })
@@ -169,6 +282,16 @@ if (probe.status === 0) {
     const ok = executor === expected
     inspectOk = inspectOk && ok
     record(`k6 inspect PROFILE=${profile} => ${expected}`, ok, executor)
+  }
+  const scannerRun = spawnSync(k6, ['inspect', '-e', 'SCANNER_VUS=5', '-e', 'SCANNER_DURATION=90s', '-e', 'BASE_URL=https://rush-copy.onrender.com', scannerScriptPath], { encoding: 'utf8' })
+  if (scannerRun.status !== 0) {
+    inspectOk = false
+    record('k6 inspect copa_scanners.js', false, (scannerRun.stderr || scannerRun.stdout).slice(0, 400))
+  } else {
+    const parsed = JSON.parse(scannerRun.stdout)
+    const ok = parsed.scenarios.copa_scanners.executor === 'constant-vus' && parsed.scenarios.copa_scanners.vus === 5
+    inspectOk = inspectOk && ok
+    record('k6 inspect copa_scanners.js => constant-vus (5 VUs)', ok, JSON.stringify(parsed.scenarios.copa_scanners))
   }
   k6Note = `${probe.stdout.trim()}: k6 inspect ${inspectOk ? 'passed' : 'FAILED'}`
 }

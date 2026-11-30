@@ -255,6 +255,9 @@ export function setup() {
   if (String(config.payment_mode || '').toLowerCase() === 'live') {
     fail('Refusing to run load test against an environment in live payment_mode.')
   }
+  if (String(config.environment || '').toLowerCase() === 'production') {
+    fail('Refusing to run load test against production environment.')
+  }
 
   let freeEvent = null
   let resolvedOrgSlug = orgSlug
