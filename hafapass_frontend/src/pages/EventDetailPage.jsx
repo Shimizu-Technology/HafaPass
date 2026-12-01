@@ -31,7 +31,7 @@ import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../util
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
-import { capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import { MAX_LOOKUP_CODE_LENGTH, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
 import EventCodeEntry from '../components/EventCodeEntry'
 
 // React 18 does not know `inert` and only renders it from a string (''), while React 19
@@ -126,6 +126,7 @@ function EventDetailContent() {
   const [error, setError] = useState(null)
   // Set when the server refused a code lookup as too many attempts (429).
   const [codeThrottled, setCodeThrottled] = useState(false)
+  const [codeFailed, setCodeFailed] = useState(false)
   const [codeAttempt, setCodeAttempt] = useState(0)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [copied, setCopied] = useState(false)
@@ -148,7 +149,7 @@ function EventDetailContent() {
   const waitlistOfferToken = searchParams.get('waitlist_offer')
   // /events/:slug?code=X opens hidden ticket types an access code unlocks and
   // carries the code (and a promoter's ?ref=) on to checkout.
-  const codeParam = (searchParams.get('code') || '').trim().toUpperCase().slice(0, 40)
+  const codeParam = (searchParams.get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
   const codeRoute = !tokenRoute && !isPreview && !isLiveMoneyProof
   const currentCode = useRef(codeParam)
   currentCode.current = codeParam
@@ -202,11 +203,16 @@ function EventDetailContent() {
     loadedCode.current = currentCode.current
     const codeUrl = !tokenRoute && !isLiveMoneyProof && !isPreview && currentCode.current
     setCodeThrottled(false)
+    setCodeFailed(false)
     const request = tokenRoute ? apiClient.get(url, { headers: { 'X-Preview-Token': previewToken || '' } })
-      // A throttled code lookup still shows the public page, with the code's message.
+      // A throttled or failed code lookup still shows the public page, with
+      // the code's message (and a retry when the lookup itself failed).
       : apiClient.get(url).catch(err => {
-        if (!codeUrl || !codeRateLimited(err)) throw err
-        if (current()) setCodeThrottled(true)
+        if (!codeUrl || err?.response?.status === 404) throw err
+        if (current()) {
+          if (codeRateLimited(err)) setCodeThrottled(true)
+          else setCodeFailed(true)
+        }
         return apiClient.get(publicEventUrl(slug, null))
       })
     request
@@ -242,22 +248,40 @@ function EventDetailContent() {
 
   // Applying or removing a code reloads the event quietly in place, keeping
   // the page and scroll position; the first load already used the URL's code.
+  // It waits only for the event to exist, so replacing it (a favorite toggle)
+  // never cancels a pending lookup; a lookup cut short by a real change
+  // releases its markers so the next run asks again.
+  const eventReady = Boolean(event)
   useEffect(() => {
     if (!codeRoute || (loadedCode.current === codeParam && loadedCodeAttempt.current === codeAttempt)) return undefined
+    const previous = [loadedCode.current, loadedCodeAttempt.current]
     loadedCode.current = codeParam
     loadedCodeAttempt.current = codeAttempt
-    if (!event) return undefined
+    if (!eventReady) return undefined
     let active = true
+    let settled = false
+    setCodeFailed(false)
     apiClient.get(publicEventUrl(slug, codeParam))
       .then(res => {
-        if (active && liveRoute.current.slug === slug && res.data.slug === slug) { setCodeThrottled(false); setEvent(res.data) }
+        settled = true
+        if (active && liveRoute.current.slug === slug && res.data.slug === slug) {
+          setCodeThrottled(false); setCodeFailed(false); setEvent(res.data)
+        }
       })
       .catch(err => {
+        settled = true
         // Keep the tickets already shown; the buyer can try the code again.
-        if (active && codeRateLimited(err)) setCodeThrottled(true)
+        if (!active) return
+        if (codeRateLimited(err)) { setCodeThrottled(true); setCodeFailed(false) }
+        else { setCodeThrottled(false); setCodeFailed(true) }
       })
-    return () => { active = false }
-  }, [codeParam, codeRoute, event, slug, codeAttempt])
+    return () => {
+      active = false
+      if (!settled && loadedCode.current === codeParam && loadedCodeAttempt.current === codeAttempt) {
+        [loadedCode.current, loadedCodeAttempt.current] = previous
+      }
+    }
+  }, [codeParam, codeRoute, eventReady, slug, codeAttempt])
 
   // Switching language reloads the event text quietly, keeping the page (and any
   // ticket selection) in place; the first load already used the current language.
@@ -622,6 +646,7 @@ function EventDetailContent() {
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
                   {!closedStatus && codeRoute && !event.private_preview && <EventCodeEntry appliedCode={event.applied_code} throttled={codeThrottled}
+                    failedCode={codeFailed ? codeParam : null} onRetry={() => setCodeAttempt(attempt => attempt + 1)}
                     acceptsCodes={event.accepts_codes === true} ticketTypes={event.ticket_types} onApply={setCode} onRemove={() => setCode(null)} />}
                   {!closedStatus && <div className="mt-4 space-y-1 border-t border-neutral-100 pt-3">
                     <AllInPriceNote ticketTypes={event.ticket_types || []} includesProcessing={event.service_fee_includes_processing === true}

@@ -8,6 +8,12 @@ import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 window.matchMedia = query => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} })
 vi.mock('../components/Navbar', () => ({ default: () => null }))
@@ -121,6 +127,101 @@ describe('code links from the event page to checkout', () => {
     throttle = false
     await user.type(screen.getByLabelText('Ticket code'), 'vip')
     await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the order button off until a carried code is checked, so its discount is never lost', async () => {
+    const discounted = { ...base, applied_code: { code: 'SAVE5', valid: true, kind: 'promo', description: '$5.00 off', unlocked_ticket_type_ids: [] }, buyer_fee_percent: 0, ticket_types: [{ ...general, price_cents: 2_000, service_fee_cents: 0, all_in_price_cents: 2_000 }] }
+    let check = deferred()
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : discounted }))
+    apiClient.post.mockImplementation(url => url === '/promo_codes/validate' ? check.promise
+      : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))
+    const user = userEvent.setup()
+    render(view('/events/copa?code=SAVE5'))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve|Get tickets|Buy|Checkout/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'SAVE5' })))
+
+    await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    expect(screen.getByText('Checking code SAVE5…')).toBeInTheDocument()
+    const placeOrder = screen.getByRole('button', { name: /Reserve tickets|Place order|Pay|Continue to payment/ })
+    expect(placeOrder).toBeDisabled()
+    placeOrder.closest('form').requestSubmit()
+    expect(apiClient.post).not.toHaveBeenCalledWith('/orders', expect.anything())
+
+    // A failed check offers a retry or going on without the code.
+    check.reject(new Error('timeout'))
+    expect(await screen.findByText("We couldn't check code SAVE5. Try again, or continue without it.")).toBeInTheDocument()
+    expect(placeOrder).toBeDisabled()
+    check = deferred()
+    await user.click(screen.getByRole('button', { name: 'Try the code again' }))
+    check.resolve({ data: { valid: true, code: 'SAVE5', kind: 'promo', discount_cents: 500, description: '$5.00 off', ticket_type_ids: [] } })
+    expect(await screen.findByText('$5.00 off')).toBeInTheDocument()
+    expect(placeOrder).toBeEnabled()
+    await user.click(placeOrder)
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({ promo_code: 'SAVE5' })))
+  })
+
+  it('lets the buyer continue without a carried code whose check failed', async () => {
+    const discounted = { ...base, applied_code: { code: 'SAVE5', valid: true, kind: 'promo', description: '$5.00 off', unlocked_ticket_type_ids: [] }, buyer_fee_percent: 0, ticket_types: [{ ...general, price_cents: 2_000, service_fee_cents: 0, all_in_price_cents: 2_000 }] }
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : discounted }))
+    apiClient.post.mockImplementation(url => url === '/promo_codes/validate' ? Promise.reject({ response: { status: 503 } })
+      : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))
+    const user = userEvent.setup()
+    render(view('/events/copa?code=SAVE5'))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve|Get tickets|Buy|Checkout/ }))
+    await user.click(await screen.findByRole('button', { name: 'Continue without the code' }))
+    expect(screen.queryByText(/couldn't check code SAVE5/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reserve tickets|Place order|Pay|Continue to payment/ })).toBeEnabled()
+  })
+
+  it('applies a code lookup that was pending while the event was replaced (a favorite toggle)', async () => {
+    const lookup = deferred()
+    let first = true
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa?code=VIP') {
+        if (first) { first = false; return lookup.promise }
+        return Promise.resolve({ data: unlocked })
+      }
+      return Promise.resolve({ data: base })
+    })
+    apiClient.post.mockResolvedValue({ data: {} })
+    const user = userEvent.setup()
+    render(view('/events/copa'))
+    await user.click(await screen.findByRole('button', { name: 'Have a code?' }))
+    await user.type(screen.getByLabelText('Ticket code'), 'vip')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/events/copa?code=VIP'))
+
+    await user.click(screen.getByRole('button', { name: 'Save', pressed: false }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Saved', pressed: true })).toBeInTheDocument())
+    expect(apiClient.post).toHaveBeenCalledWith('/me/event_favorites', { event_id: 9 })
+    lookup.resolve({ data: unlocked })
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+  })
+
+  it('keeps the public tickets and offers a retry when a code lookup fails', async () => {
+    let fail = true
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa?code=VIP') {
+        return fail ? Promise.reject({ response: { status: 503, data: {} } }) : Promise.resolve({ data: unlocked })
+      }
+      return Promise.resolve({ data: base })
+    })
+    const user = userEvent.setup()
+    render(view('/events/copa?code=VIP'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't check code VIP just now. The tickets shown are still available.")
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+
+    fail = false
+    await user.click(screen.getByRole('button', { name: 'Check code again' }))
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })

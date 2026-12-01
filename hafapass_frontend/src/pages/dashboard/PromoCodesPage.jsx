@@ -307,12 +307,14 @@ function PromoCodesSession({ eventId, identity }) {
     <div className="flex w-full flex-wrap gap-2 sm:w-auto">
      <button type="button" disabled={mutationsLocked} onClick={() => {
        setShowBulk(false)
-       if (editingCode) { setEditingCode(null); setForm(EMPTY_FORM); setShowForm(true) }
-       else setShowForm(!showForm)
+       // Opening the form always starts a fresh create, so a cancelled edit's
+       // values never come back as a duplicate code.
+       if (editingCode || !showForm) { setEditingCode(null); setForm(EMPTY_FORM); setShowForm(true) }
+       else setShowForm(false)
      }} className="btn-primary text-sm !py-2.5 gap-1.5">
       <Plus className="w-4 h-4" /> New code
      </button>
-     <button type="button" disabled={mutationsLocked} onClick={() => { setShowForm(false); setEditingCode(null); setShowBulk(!showBulk) }} className="btn-secondary text-sm !py-2.5 gap-1.5">
+     <button type="button" disabled={mutationsLocked} onClick={() => { if (editingCode) setForm(EMPTY_FORM); setShowForm(false); setEditingCode(null); setShowBulk(!showBulk) }} className="btn-secondary text-sm !py-2.5 gap-1.5">
       <Layers className="w-4 h-4" /> Generate codes
      </button>
      {codes.length > 0 && <button type="button" disabled={refreshing} onClick={() => downloadCsv(null, `${event.slug || 'event'}-codes.csv`)} className="btn-secondary text-sm !py-2.5 gap-1.5">
@@ -373,7 +375,7 @@ function PromoCodesSession({ eventId, identity }) {
      </div>
      <div className="flex flex-wrap gap-3 mt-5">
       <button type="submit" disabled={saving} className="btn-primary text-sm !py-2.5">{saving ? 'Saving…' : editingCode ? 'Save changes' : 'Create code'}</button>
-      <button type="button" onClick={() => { setShowForm(false); setEditingCode(null) }} className="btn-secondary text-sm !py-2.5">Cancel</button>
+      <button type="button" onClick={() => { setShowForm(false); setEditingCode(null); setForm(EMPTY_FORM) }} className="btn-secondary text-sm !py-2.5">Cancel</button>
      </div>
     </fieldset></form>
    )}
@@ -420,6 +422,8 @@ function PromoCodesSession({ eventId, identity }) {
     <div className="space-y-3">
      {codes.map(pc => {
       const report = pc.report || {}
+      // The API sends sales totals only to members who can view finances.
+      const showMoney = report.gross_cents !== undefined
       const Icon = pc.kind === 'access' ? KeyRound : Tag
       return (
       <div key={pc.id} className="card p-4 sm:p-5">
@@ -467,10 +471,11 @@ function PromoCodesSession({ eventId, identity }) {
          </button>
         </div>
        </div>
-       <dl className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-neutral-200 bg-neutral-200 text-sm sm:grid-cols-5">
-        {[['Orders', report.uses ?? 0], ['Tickets', report.tickets ?? 0], ['Discount', formatMoneyCents(report.discount_cents ?? 0)],
-          ['Gross', formatMoneyCents(report.gross_cents ?? 0)], ['Net', formatMoneyCents(report.net_cents ?? 0)]].map(([label, value]) => (
-         <div key={label} className="bg-white px-3 py-2 last:col-span-2 sm:last:col-span-1">
+       <dl className={`mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-neutral-200 bg-neutral-200 text-sm ${showMoney ? 'sm:grid-cols-5' : ''}`}>
+        {[['Orders', report.uses ?? 0], ['Tickets', report.tickets ?? 0],
+          ...(showMoney ? [['Discount', formatMoneyCents(report.discount_cents ?? 0)], ['Gross', formatMoneyCents(report.gross_cents ?? 0)],
+            ['Net', formatMoneyCents(report.net_cents ?? 0)]] : [])].map(([label, value]) => (
+         <div key={label} className={`bg-white px-3 py-2 ${showMoney ? 'last:col-span-2 sm:last:col-span-1' : ''}`}>
           <dt className="text-xs text-neutral-500">{label}</dt>
           <dd className="font-semibold text-neutral-900">{value}</dd>
          </div>

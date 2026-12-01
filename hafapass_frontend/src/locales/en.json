@@ -575,7 +575,11 @@
       "enterAValidPhoneNumber": "Enter a valid phone number",
       "enterAWholeNumber": "Enter a whole number",
       "accessCodeApplied": "Access code",
-      "codeUnlocks": "Needed for {{names}}"
+      "codeUnlocks": "Needed for {{names}}",
+      "checkingCarriedCode": "Checking code {{code}}…",
+      "carriedCodeCheckFailed": "We couldn't check code {{code}}. Try again, or continue without it.",
+      "retryCarriedCode": "Try the code again",
+      "continueWithoutCode": "Continue without the code"
     },
     "TicketTypesSection": {
       "salesUnavailable": "Sales unavailable",
@@ -2135,6 +2139,8 @@
     "notStarted": "Code {{code}} is not active yet. Try again when the presale opens.",
     "expired": "Code {{code}} has expired.",
     "usedUp": "Code {{code}} has reached its limit. No more tickets are available with it.",
-    "tooManyAttempts": "Too many code attempts from your network. Wait a minute, then try the code again."
+    "tooManyAttempts": "Too many code attempts from your network. Wait a minute, then try the code again.",
+    "lookupFailed": "We couldn't check code {{code}} just now. The tickets shown are still available.",
+    "retry": "Check code again"
   }
 }

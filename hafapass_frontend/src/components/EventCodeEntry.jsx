@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Tag, X } from 'lucide-react'
+import { MAX_LOOKUP_CODE_LENGTH } from '../utils/marketplaceAttribution'
 
 const ERROR_KEYS = {
   not_found: 'eventCodes.notFound',
@@ -13,10 +14,24 @@ const ERROR_KEYS = {
 // Shows the code from an /events/:slug?code=X link (or one typed here):
 // what it unlocked or why it can't be used. The event page stays usable
 // either way; applying or removing a code only changes the ?code= query.
-export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes, onApply, onRemove, throttled = false }) {
+export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes, onApply, onRemove, onRetry, throttled = false, failedCode = null }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [value, setValue] = useState('')
+
+  // The lookup itself failed (slow network or a server error): the public
+  // tickets stay on the page and the buyer can ask again.
+  if (failedCode && !throttled) {
+    return (
+      <div role="alert" className="mt-3 rounded-xl border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">
+        <p className="[overflow-wrap:anywhere]">{t('eventCodes.lookupFailed', { code: failedCode })}</p>
+        <div className="mt-1 flex flex-wrap gap-x-4">
+          <button type="button" onClick={onRetry} className="min-h-11 font-semibold underline">{t('eventCodes.retry')}</button>
+          <button type="button" onClick={onRemove} className="min-h-11 font-semibold underline">{t('eventCodes.remove')}</button>
+        </div>
+      </div>
+    )
+  }
 
   if (appliedCode?.valid && !throttled) {
     const unlocked = (ticketTypes || []).filter(type => appliedCode.unlocked_ticket_type_ids?.includes(type.id)).map(type => type.name)
@@ -55,7 +70,7 @@ export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes,
         <form onSubmit={submit} className="flex min-w-0 gap-2">
           <label htmlFor="event-code" className="sr-only">{t('eventCodes.label')}</label>
           <input id="event-code" value={value} onChange={changeEvent => setValue(changeEvent.target.value.toUpperCase())}
-            autoComplete="off" autoCapitalize="characters" spellCheck="false" maxLength={40}
+            autoComplete="off" autoCapitalize="characters" spellCheck="false" maxLength={MAX_LOOKUP_CODE_LENGTH}
             placeholder={t('checkout.enterCode')} className="input min-w-0 flex-1 !py-2.5 text-base uppercase" />
           <button type="submit" disabled={!value.trim()} className="btn-primary shrink-0 !px-4 !py-2.5 text-sm">{t('checkout.apply')}</button>
         </form>

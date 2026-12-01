@@ -20,7 +20,7 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { anonymousId, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import { MAX_LOOKUP_CODE_LENGTH, anonymousId, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -152,7 +152,7 @@ function CheckoutContent({ buyerId }) {
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
   // keeps the selection. A promoter's ?ref= rides along the same way.
-  const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, 40)
+  const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
   const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
   const autoCode = useRef(carriedCode)
@@ -196,6 +196,9 @@ function CheckoutContent({ buyerId }) {
   const [promoLoading, setPromoLoading] = useState(false)
   const [promoData, setPromoData] = useState(null)
   const [promoError, setPromoError] = useState(null)
+  // A code carried from the event page is checked before the order can be
+  // placed: 'pending' while that check runs, 'failed' when it could not run.
+  const [carriedCheck, setCarriedCheck] = useState(null)
   const [showPromo, setShowPromo] = useState(false)
 
   // Stripe
@@ -245,7 +248,8 @@ function CheckoutContent({ buyerId }) {
     autoCode.current = null
     setShowPromo(true)
     setPromoInput(code)
-    validateCode.current(code)
+    setCarriedCheck({ code, status: 'pending' })
+    validateCode.current(code, { carried: true })
     // validateCode is refreshed on every render that reaches the order summary.
   }, [event, lineItems, config, orderData, step, loading])
 
@@ -435,12 +439,13 @@ function CheckoutContent({ buyerId }) {
   const formatDate = (dateStr) => formatEventDate(dateStr, event?.timezone, { weekday: 'short' })
 
   // Promo code validation
-  const handlePromoValidate = async (codeOverride) => {
+  const handlePromoValidate = async (codeOverride, { carried = false } = {}) => {
     const code = (typeof codeOverride === 'string' ? codeOverride : promoInput).trim()
     if (!code) return
 
     setPromoLoading(true)
     setPromoError(null)
+    if (carried) setCarriedCheck({ code, status: 'pending' })
     try {
       const res = await apiClient.post('/promo_codes/validate', {
         event_id: event.id,
@@ -460,8 +465,11 @@ function CheckoutContent({ buyerId }) {
         setPromoData(null)
         setPromoError(res.data.error || t('buyer.Checkout.invalidCode'))
       }
+      // Any answer settles a carried code; a refused one leaves the order undiscounted.
+      setCarriedCheck(null)
     } catch {
-      setPromoError(t('buyer.Checkout.couldNotValidateCode'))
+      if (carried) setCarriedCheck({ code, status: 'failed' })
+      else setPromoError(t('buyer.Checkout.couldNotValidateCode'))
     } finally {
       setPromoLoading(false)
     }
@@ -471,6 +479,10 @@ function CheckoutContent({ buyerId }) {
     setPromoData(null)
     setPromoInput('')
     setPromoError(null)
+  }
+  const continueWithoutCarriedCode = () => {
+    setCarriedCheck(null)
+    clearPromo()
   }
 
   const orderQuestions = orderQuestionsFor(event, lineItems)
@@ -542,6 +554,8 @@ function CheckoutContent({ buyerId }) {
     e.preventDefault()
     if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') return
     if (pricingConflict?.code === 'sales_closed') return
+    // Placing the order before a carried code is checked would drop its discount.
+    if (carriedCheck) return
     if (!selectionMatchesEvent(event, lineItems, slug)) {
       if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) retrySavedCheckout()
       else navigate(eventPath, { replace: true })
@@ -953,6 +967,16 @@ function CheckoutContent({ buyerId }) {
               </div>
             )}
             {promoError && <p className="text-danger-700 text-sm mt-1.5">{promoError}</p>}
+            {carriedCheck?.status === 'pending' && <p role="status" className="mt-1.5 text-sm text-neutral-700 [overflow-wrap:anywhere]">{t('buyer.Checkout.checkingCarriedCode', { code: carriedCheck.code })}</p>}
+            {carriedCheck?.status === 'failed' && (
+              <div role="alert" className="mt-2 rounded-xl border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">
+                <p className="[overflow-wrap:anywhere]">{t('buyer.Checkout.carriedCodeCheckFailed', { code: carriedCheck.code })}</p>
+                <div className="mt-1 flex flex-wrap gap-x-4">
+                  <button type="button" onClick={() => handlePromoValidate(carriedCheck.code, { carried: true })} disabled={promoLoading} className="min-h-11 font-semibold underline">{t('buyer.Checkout.retryCarriedCode')}</button>
+                  <button type="button" onClick={continueWithoutCarriedCode} className="min-h-11 font-semibold underline">{t('buyer.Checkout.continueWithoutCode')}</button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1112,7 +1136,7 @@ function CheckoutContent({ buyerId }) {
               ) : (
                 <PaidCheckoutGate active={paidCheckoutAdminOnly}>
                 {busyStatus}
-                <button type="submit" disabled={submitting || checkoutExpired || pricingConflict?.code === 'sales_closed'} className="w-full mt-6 btn-primary text-base !py-4 transition-colors duration-150">
+                <button type="submit" disabled={submitting || checkoutExpired || pricingConflict?.code === 'sales_closed' || Boolean(carriedCheck)} className="w-full mt-6 btn-primary text-base !py-4 transition-colors duration-150">
                   {submitting
                     ? (isSimulate || displayedTotal === 0 ? t('checkout.placingOrder') : t('checkout.settingUpPayment'))
                     : t('buyer.Checkout.placeOrderTotal', { action: displayedTotal === 0 && !isSimulate ? t('checkout.getFreeTickets') : isSimulate ? t('checkout.placeOrder') : t('checkout.continueToPayment'), total: formatPrice(displayedTotal) })}

@@ -55,6 +55,29 @@ describe('codes page', () => {
     expect(within(card).getByTitle('QR code for CLASS97')).toBeInTheDocument()
   })
 
+  it('shows only counts when the API leaves out sales totals for a marketing-only member', async () => {
+    codes = [{ ...accessCode, report: { uses: 5, tickets: 12 } }]
+    mount()
+    const card = (await screen.findByText('CLASS97')).closest('.card')
+    expect(within(card).getByText('Orders')).toBeInTheDocument()
+    expect(within(card).getByText('Tickets')).toBeInTheDocument()
+    expect(within(card).queryByText('Gross')).not.toBeInTheDocument()
+    expect(within(card).queryByText('Net')).not.toBeInTheDocument()
+    expect(within(card).queryByText('Discount')).not.toBeInTheDocument()
+    expect(within(card).queryByText('$0.00')).not.toBeInTheDocument()
+  })
+
+  it('starts New code from an empty form after an edit is cancelled', async () => {
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit access code CLASS97' }))
+    expect(screen.getByLabelText('Code')).toHaveValue('CLASS97')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'New code' }))
+    expect(screen.getByLabelText('Code')).toHaveValue('')
+    expect(screen.getByLabelText(/Class of 1997 presale/)).not.toBeChecked()
+  })
+
   it('creates an access code for a hidden type, counted in tickets with a per-buyer cap', async () => {
     codes = []
     apiClient.post.mockResolvedValue({ data: accessCode })
