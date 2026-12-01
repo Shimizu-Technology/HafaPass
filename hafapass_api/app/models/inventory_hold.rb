@@ -24,6 +24,8 @@ class InventoryHold < ApplicationRecord
   belongs_to :ticket_type
   belongs_to :pricing_tier, optional: true
 
+  has_many :inventory_allocation_draws
+
   enum :status, { active: 0, consumed: 1, released: 2, expired: 3 }
 
   validates :quantity, numericality: { only_integer: true, greater_than: 0 }

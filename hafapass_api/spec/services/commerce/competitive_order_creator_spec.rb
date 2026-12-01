@@ -72,6 +72,19 @@ RSpec.describe Commerce::OrderCreator do
     end.to raise_error(described_class::CheckoutError, /invalid or expired/)
   end
 
+  it "checks availability while the offer still reserves capacity so its credit is counted once" do
+    event.update!(max_capacity: 1)
+    entry = create(:waitlist_entry, event: event, ticket_type: ticket_type, email: "buyer@example.com", quantity: 2)
+    # Simulate an outstanding offer whose capacity has been reduced since issuance.
+    offer = create(:waitlist_offer, waitlist_entry: entry, event: event, ticket_type: ticket_type, quantity: 2)
+
+    expect do
+      create_order(catalog_items: [], line_items: [{ ticket_type_id: ticket_type.id, quantity: 2 }],
+        waitlist_offer_token: WaitlistCredential.offer(offer))
+    end.to raise_error(described_class::CheckoutError, /Only 1 tickets remain within event capacity/)
+    expect(offer.reload).to be_offered
+  end
+
   it "releases catalog inventory and requeues a claimed waitlist entry when a pending order expires" do
     allow(StripeService).to receive(:create_payment_intent).and_return(double(id: "pi_phase8", client_secret: "secret"))
     entry = create(:waitlist_entry, event: event, ticket_type: ticket_type, email: "buyer@example.com")

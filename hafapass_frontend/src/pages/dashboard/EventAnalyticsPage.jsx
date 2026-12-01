@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import InventoryHoldCounts from '../../components/InventoryHoldCounts'
 import { adminLabel as readableLabel } from '../admin/adminLabels'
 import { formatPlatformDateTime as formatDate } from '../../utils/eventTime'
 import { payoutAccountLabel, payoutProviderLabel } from '../../utils/payoutLabels'
@@ -29,6 +31,7 @@ export default function EventAnalyticsPage() {
 }
 
 function EventAnalyticsPageSession({ id, identity }) {
+ const { t } = useTranslation()
  const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${id}/analytics`)
  const [loading, setLoading] = useState(true)
  const [error, setError] = useState(null)
@@ -195,7 +198,7 @@ function EventAnalyticsPageSession({ id, identity }) {
   )
  }
 
- const totalTickets = (stats.tickets_by_type || []).reduce((sum, t) => sum + t.sold + t.available, 0)
+ const totalTickets = (stats.tickets_by_type || []).reduce((sum, t) => sum + t.sold + t.available + (t.held || 0), 0)
  const checkInRate = stats.total_tickets_sold > 0
   ? Math.round((stats.tickets_checked_in / stats.total_tickets_sold) * 100)
   : 0
@@ -385,6 +388,16 @@ function EventAnalyticsPageSession({ id, identity }) {
      </table>
     </div>
    </div>
+
+   {stats.inventory_allocations?.length > 0 && <section className="mb-8 rounded-xl border border-neutral-200 bg-white p-4 sm:p-5">
+    <h2 className="mb-3 text-lg font-semibold">{t('inventoryHolds.title')}</h2>
+    <ul className="divide-y divide-neutral-200">
+     {stats.inventory_allocations.map(hold => <li key={hold.id} className="py-3">
+      <h3 className="mb-2 break-words font-medium">{hold.name}</h3>
+      <InventoryHoldCounts hold={hold} />
+     </li>)}
+    </ul>
+   </section>}
 
    {/* Recent Orders */}
    <div className="bg-white rounded-xl shadow-sm border border-neutral-200 mb-8">

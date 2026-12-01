@@ -129,15 +129,22 @@ module CardPresentPayments
       existing
     end
 
-    # Match OrderLifecycle's order -> payment locks before an attempt update or
-    # INSERT (whose order foreign key also acquires KEY SHARE). Provider RPCs
-    # are deliberately outside every invocation of this helper.
+    # Claiming the attempt touches only its order and payment. Recording a
+    # provider outcome can issue, release, or extend inventory, so take the
+    # lifecycle's event context before those same rows.
     def with_locked_sale(attempt = nil)
-      Order.transaction do
-        order.lock!
-        payment.lock!
-        attempt&.lock!
-        yield
+      if attempt
+        Commerce::OrderLifecycle.with_order_lock!(order) do
+          payment.lock!
+          attempt.lock!
+          yield
+        end
+      else
+        Order.transaction do
+          order.lock!
+          payment.lock!
+          yield
+        end
       end
     end
 
@@ -164,7 +171,8 @@ module CardPresentPayments
           order,
           payment: payment,
           provider_amount_cents: result.amount_cents,
-          provider_currency: result.currency
+          provider_currency: result.currency,
+          event_context_locked: true
         )
         completed = order.completed?
         if completed
@@ -223,7 +231,7 @@ module CardPresentPayments
           provider_response: provider_response || attempt.provider_response,
           provider_payment_id: provider_payment_id || attempt.provider_payment_id
         )
-        if order.pending?
+        if order.pending? && order.expires_at&.future?
           extended_expiry = UNKNOWN_RESULT_HOLD.from_now
           order.update!(expires_at: extended_expiry)
           order.inventory_holds.active.update_all(expires_at: extended_expiry, updated_at: Time.current)

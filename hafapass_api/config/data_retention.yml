@@ -434,6 +434,20 @@
         "source_key"
       ]
     },
+    "inventory_allocation_draws": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "inventory_hold_id",
+      "action": "cascade_with_inventory_hold",
+      "pii_columns": []
+    },
+    "inventory_allocations": {
+      "category": "logs/audit",
+      "period": "account_lifetime",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": ["name"]
+    },
     "inventory_holds": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -1952,6 +1966,7 @@
       "guest_email": "pii",
       "guest_name": "pii",
       "guest_phone": "pii",
+      "inventory_allocation_id": "system",
       "notes": "pii",
       "order_id": "system",
       "quantity": "financial",
@@ -1972,8 +1987,28 @@
       "created_at": "system",
       "updated_at": "system"
     },
+    "inventory_allocation_draws": {
+      "id": "system",
+      "inventory_allocation_id": "system",
+      "inventory_hold_id": "system",
+      "quantity": "financial"
+    },
+    "inventory_allocations": {
+      "id": "system",
+      "ticket_type_id": "system",
+      "name": "pii",
+      "purpose": "non-personal",
+      "sales_location": "non-personal",
+      "auto_release_at": "system",
+      "quantity": "financial",
+      "issued_quantity": "financial",
+      "released_quantity": "financial",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "inventory_holds": {
       "id": "system",
+      "allocation_drawn": "system",
       "consumed_at": "system",
       "created_at": "system",
       "event_id": "system",
@@ -3303,6 +3338,7 @@
     },
     "tickets": {
       "id": "system",
+      "inventory_allocation_id": "system",
       "attendee_email": "pii",
       "attendee_name": "pii",
       "cancellation_reason": "pii",

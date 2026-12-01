@@ -10,17 +10,57 @@ This is the lock contract for code that changes admissions, staff authority, wai
 | 2a | Scanner device, then actor's organization memberships ordered by ID, then event assignments ordered by ID, when reconciling admissions |
 | 2b | Checkout waiting room row, then its entry rows when both are needed. Public checkout locks only its admitted entry at this rank. |
 | 3 | Order row, then its payment, holds, and related financial rows, sorted by ID where there are several |
-| 3a | Ticket rows, then ticket transfer rows; sort each set by ID |
+| 3a | Ticket rows, then ticket transfer rows; sort each set by ID. Guest list redemption and edits lock the guest entry at this rank. |
 | 4 | Waitlist advisory transaction lock keyed by entry ID, then offer, entry, and delivery rows |
-| 5 | Ticket type rows, then pricing tier rows, then seat session and seat rows; sort each set by ID |
+| 5 | Ticket type rows, then named inventory allocation rows, then pricing tier rows, then seat session and seat rows; sort each set by ID |
 
 `WaitlistLocks.with` owns the rank 1 → 2 → 4 prefix for standalone waitlist operations. A caller with a claimed offer must acquire ranks 1 and 2 before rank 3, and call `WaitlistLocks.with` before taking any inventory lock. An ordinary order starts at rank 2. The advisory lock stabilizes the active-offer lookup before the offer and entry rows are locked. Its transaction scope prevents an unsubscribe, rejoin, receipt, or new alert round from slipping between lookup and mutation. The order lifecycle holds the claimed offer's rank 4 locks through conversion or release; it does not return to rank 4 after ticket types or the seat session.
+
+## Named general-admission holds
+
+Hold creation, edits, deletion, manual release and auto-release lock organization (`FOR KEY SHARE`)
+→ event and included pass nights in event-ID order → ticket type → named hold.
+Guest list writes lock the entry before the ticket type. A guest assignment reserves part of
+the named hold immediately. Releasing a hold returns its unassigned quantity to sale.
+Guest redemption replaces the assignment with issued tickets in the same checkout transaction.
+The organizer location editor takes the event lock before checking for unsettled holds
+that would lose their location. It refuses the change until those holds are moved or settled.
+Ticket type deletion takes organization `FOR KEY SHARE`, event, and ticket type locks before checking
+for unsettled holds. It locks settled holds in ID order and destroys only unused holds, subject to
+the ticket type's other history restrictions.
+
+Box office locks matching named holds in ID order after all ticket types and before pricing
+tiers. It then draws from the selected location first and eligible shared holds next.
+The checkout reservation includes the full order quantity. Capacity subtracts the
+checkout's draw from the named hold while the reservation is current to count each ticket once.
+An expired or cancelled reservation returns the draw to the named hold. Late card
+captures recheck shared inventory and leave the returned draw available to staff.
+Normal completion moves the draw to the gross issued counter under those same rank-5 locks
+and records the allocation ID on each ticket drawn. A successful refund or cancellation that
+releases an issued ticket, including a voided comp, returns its inventory to general sale.
+Reversal uses the existing sold-counter path and leaves the hold counters alone.
+Reports count those cancelled tickets as returned and subtract them from gross issued.
+Tickets retained after admission stay in the issued inventory total. Draw rows follow
+the lifecycle of their checkout reservation and cascade when that reservation is deleted.
+A standalone box-office lifecycle for a draw takes organization `FOR KEY SHARE` before
+events for the allocation issuance audit's organization reference.
+
+The scheduled sweep locks and rechecks each due hold. Manual and scheduled release can race
+without releasing the same tickets twice. Guest assignments stay reserved, and a later sweep
+picks up checkout draws that have returned to a due hold. Waitlists are checked after
+the release commits. The sweep logs failures by hold and continues. Operations receives
+an alert when a hold with releasable inventory is at least ten minutes past its release time.
+
+Open waitlist offers reserve capacity on their pass's included nights as well as on the
+selling event. Checkout credits its own offer during availability checks and flips it to
+claimed just before creating the order. This counts the offer once during the transfer
+from offer reservation to order reservation.
 
 ## Path order
 
 | Path | Lock order |
 | --- | --- |
-| Offer issuance | Organization → event → advisory → active offer → entry → ticket type → tier. |
+| Offer issuance | Organization → event and candidate pass nights in event-ID order → advisory → active offer → entry → ticket type → tier. |
 | Checkout with offer | Checkout attempt (preflight owner, never reacquired later) → organization → event → advisory → offer → entry → ticket types → tiers → seat session. A new order and its payment/holds are created while those parent locks are held. |
 | Checkout without offer | Checkout attempt → organization (`FOR KEY SHARE`) → event → ticket types → tiers → seat session; new order and holds are created under the event lock. |
 | Multi-night pass checkout and box office cash sale | Checkout attempt (when keyed) → organization (`FOR KEY SHARE` on checkout without waitlist offer and on `Commerce::CashSaleCreator`; `FOR UPDATE` with waitlist offer) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → ticket types → tiers. |
@@ -28,7 +68,7 @@ This is the lock contract for code that changes admissions, staff authority, wai
 | Multi-night pass holder sync (`sync_pass_holders`) | Organization (`FOR NO KEY UPDATE`) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → active pass orders sorted by ID → active (`issued`) parent tickets sorted by ID. Capacity is verified across every included night before any child ticket is issued; insufficient capacity rolls back with zero partial issuance. |
 | Box office cash sale | Checkout attempt (when keyed) → organization (`FOR KEY SHARE`) → event (or sorted pass events) (`FOR NO KEY UPDATE`) under `Commerce::CheckoutLock.with_timeout` → ticket types → tiers → seat session; completion stays under the organization and event lock(s) using `cash_sale_context_locked: true` and the reduced-query path. A duplicate cash request that finds an active lease before reservation briefly waits for the journal outcome without holding any locks. A stalled owner remains subject to lease takeover and rejection fencing. |
 | Box office cash sale with sell-and-admit (`admit_now: true`, single-night non-verify events at admitting locations within the door admission window) | Under `Commerce::CheckoutLock.with_timeout`: checkout attempt (when keyed) → actor (`FOR NO KEY UPDATE`) → organization (`FOR NO KEY UPDATE`) → event (`FOR UPDATE`) → ticket types → tiers → seat session → newly created order → tickets (sorted by ID). Matches `Admissions::Reconciler` and `Ticket#with_entry_lock` so atomic admission never upgrades or inverts parent locks against a concurrent scanner sync. `Admissions::BoxOfficeAdmitter` verifies `:scan` permission once, locks order and tickets once in ascending ID order, and invokes `Ticket#check_in!(..., context_locked: true, skip_wallet_sync: true)` so per-ticket lock work is minimal; headcount cache invalidation runs after commit. Two-connection lock-order spec (both interleavings, negative control, and offline same-ticket sync): `box_office_admit_lock_order_spec.rb`. |
-| Box office Clover | Checkout attempt → organization → sorted events → inventory. The attempt attaches to the order in the reservation transaction. The terminal processor then takes order → payment → card-present attempt to claim the submission, and calls Clover outside locks. |
+| Box office Clover | Checkout attempt → organization → sorted events → inventory. The attempt attaches to the order in the reservation transaction. The terminal processor takes order → payment → card-present attempt to claim the submission, and calls Clover outside locks. It takes the lifecycle event context before those rows when recording the outcome. An unknown outcome can extend a current reservation while holding the event lock. |
 | Box office Stripe Checkout | Checkout attempt → organization (`FOR NO KEY UPDATE`, rechecks staff permission) → event and pass nights in ascending ID order → ticket types and tiers. Claiming the setup lease takes order → payment and rechecks that the order is still pending within its hold. Stripe create, lookup and expiry calls run outside locks. Recording a discovered Session takes order → payment. The setup response also verifies its lease and respects closure evidence already recorded on the payment. A signed completion takes event context → order → payment and reuses the normal lifecycle for the remaining locks. Staff cancellation with a known Session confirms its closure before taking the lifecycle locks, then verifies its ID again. Local release enqueues Session expiry for attempted setup even if the Session ID is missing. A late setup response can also enqueue expiry after commit. Local release without verified Stripe closure leaves payment recovery unresolved. A signed late capture takes the same completion locks and rechecks door, tier, event and pass-night capacity before reusing naturally expired general-admission holds. |
 | Completion, cancellation, failure, or expiry without a claimed offer | Event → order → payment and holds → ticket types, tiers, and seat session when needed. |
 | Completion of a claimed order | Organization → event → order → payment and holds → advisory → offer → entry → ticket types → tiers → seat session. Offer conversion uses the already held rank 4 rows. |

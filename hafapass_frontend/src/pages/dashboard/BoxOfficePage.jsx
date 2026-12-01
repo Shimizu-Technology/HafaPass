@@ -23,6 +23,21 @@ const onlineCardMethods = [
   ['door_card_link', 'boxOfficeCard.link'],
   ['door_card_keyed', 'boxOfficeCard.keyed'],
 ]
+function heldAtLocation(event, ticketTypeId, location) {
+  const holds = (event.box_office_held_inventory?.[ticketTypeId] || [])
+    .filter(hold => hold.sales_location == null || hold.sales_location.toLowerCase() === location?.toLowerCase())
+  return holds.length ? holds.reduce((sum, hold) => sum + hold.remaining_quantity, 0) : null
+}
+
+function availableAtLocation(event, type, location) {
+  const available = type.door_available_quantity ?? (type.quantity_available == null
+    ? Number.MAX_SAFE_INTEGER : type.quantity_available - type.quantity_sold)
+  const held = heldAtLocation(event, type.id, location)
+  const cap = type.door_allocation == null ? Number.MAX_SAFE_INTEGER
+    : Math.max(0, type.door_allocation - (type.door_sold_quantity || 0) - (type.door_held_quantity || 0))
+  return Math.min(available + (held ?? 0), cap)
+}
+
 const isOnlineCard = method => onlineCardMethods.some(([key]) => method === key)
 const TERMINAL_COMPLETED_STATUSES = ['completed', 'partially_refunded', 'refunded']
 const ADMIT_WINDOW_TICK_MS = 60_000
@@ -138,6 +153,10 @@ function BoxOfficePageSession({ id, identity }) {
 
   const selectSalesLocation = nextLocation => {
     setSalesLocation(nextLocation)
+    if (!event.assigned_seating) {
+      setQuantities(previous => Object.fromEntries((event.ticket_types || []).map(type =>
+        [type.id, Math.min(previous[type.id] || 0, availableAtLocation(event, type, nextLocation))])))
+    }
     writeStoredLocation(locationStorageKey, nextLocation)
     const entry = findLocationEntry(event?.box_office_locations, nextLocation)
     setAdmitNowPref(Boolean(entry?.admits_at_door))
@@ -705,7 +724,8 @@ function BoxOfficePageSession({ id, identity }) {
               )}
             </div>
           ) : event.ticket_types?.map(tt => {
-            const available = tt.door_available_quantity ?? (tt.quantity_available == null ? Number.MAX_SAFE_INTEGER : tt.quantity_available - tt.quantity_sold)
+            const available = availableAtLocation(event, tt, salesLocation)
+            const held = heldAtLocation(event, tt.id, salesLocation)
             return (
               <div key={tt.id} className="flex items-center justify-between p-4 sm:p-5 bg-white border border-neutral-200 rounded-xl">
                 <div className="min-w-0 mr-4">
@@ -713,6 +733,7 @@ function BoxOfficePageSession({ id, identity }) {
                   <p className="text-sm text-neutral-500">
                     ${((tt.current_price_cents ?? tt.price_cents) / 100).toFixed(2)} · {available === Number.MAX_SAFE_INTEGER ? 'Unlimited' : `${available} at door`}
                   </p>
+                  {held !== null && <p className="text-sm font-medium text-neutral-700">{t('inventoryHolds.heldAtLocation', { count: held })}</p>}
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
                   <button
