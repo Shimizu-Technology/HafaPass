@@ -21,6 +21,7 @@ export function navigationFor(event, capabilities) {
     { label: 'Event day', icon: ScanLine, links: [
       { label: 'Door Scanner', to: `/dashboard/scanner?event=${event.id}`, allowed: has('scan') },
       { label: 'Box office', to: `${base}/box-office`, allowed: has('box_office') },
+      { label: 'Door kit', to: `${base}/door-kit`, allowed: has('manage_events') || has('box_office') },
     ] },
     { label: 'Sales & messages', icon: Megaphone, links: [
       { label: 'Promo codes', to: `${base}/promo-codes`, allowed: has('manage_marketing') },
@@ -36,6 +37,7 @@ export function navigationFor(event, capabilities) {
     { label: 'Team', icon: UserRoundCog, links: [{ label: 'Event team', to: `${base}/team`, allowed: has('manage_staff') || has('manage_scanner_invites') }] },
     { label: 'Reports', icon: ChartNoAxesColumn, links: [
       { label: 'Reports', to: `${base}/reports`, allowed: has('view_finance') || has('view_attendees') },
+      { label: 'End-of-night summary', to: `${base}/night-summary`, allowed: has('view_finance') || has('view_attendees') },
     ] },
     { label: 'Finances', icon: WalletCards, links: [
       { label: 'Reports & Sales', to: `${base}/analytics`, allowed: has('view_finance') },

@@ -973,6 +973,7 @@ function BoxOfficePageSession({ id, identity }) {
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
             onOpenCardSale={setRecoveredOrderId}
+            onSaleUndone={() => { fetchEvent(); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
           />
         </div>
       </div>

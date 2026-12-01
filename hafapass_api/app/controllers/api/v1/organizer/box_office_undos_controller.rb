@@ -12,7 +12,7 @@ module Api
         # GET /api/v1/organizer/events/:event_id/box_office_undo
         def show
           candidate = Commerce::BoxOfficeSaleVoid.candidate(event: @event, user: current_user)
-          render json: { sale: candidate && sale_json(candidate) }
+          render json: { sale: candidate && sale_json(candidate), checked_at: Time.current }
         end
 
         # POST /api/v1/organizer/events/:event_id/box_office_undo
