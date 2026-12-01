@@ -199,6 +199,17 @@ export default function DrawerReportSection({
             <p role="status" className="text-sm text-neutral-600">{t('boxOfficeReceipt.loading')}</p>
           )}
 
+          {report?.offline_devices_unconfirmed > 0 && (
+            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-950">
+              {t('offlineCash.drawerWarning', { count: report.offline_devices_unconfirmed })}
+            </p>
+          )}
+          {report?.offline_over_allotment_orders > 0 && (
+            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-950">
+              {t('offlineCash.overAllotment', { count: report.offline_over_allotment_orders })}
+            </p>
+          )}
+
           {report && report.totals.orders_count === 0 && (
             <p className="text-sm text-neutral-600">{t('boxOfficeCashTable.drawerEmpty')}</p>
           )}

@@ -23,6 +23,9 @@ export default function InventoryHoldCounts({ hold }) {
       {hold.guest_quantity > 0 && <p className="mt-2 text-sm text-neutral-600">
         {t('inventoryHolds.assignedGuests', { count: hold.guest_quantity })}
       </p>}
+      {hold.offline_reserved_quantity > 0 && <p className="mt-2 text-sm text-neutral-600">
+        {t('offlineCash.reserved', { count: hold.offline_reserved_quantity })}
+      </p>}
       {hold.pending_quantity > 0 && <p className="mt-2 text-sm text-neutral-600">
         {t('inventoryHolds.pendingPayments', { count: hold.pending_quantity })}
       </p>}

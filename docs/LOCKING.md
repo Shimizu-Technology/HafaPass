@@ -46,6 +46,26 @@ the lifecycle of their checkout reservation and cascade when that reservation is
 A standalone box-office lifecycle for a draw takes organization `FOR KEY SHARE` before
 events for the allocation issuance audit's organization reference.
 
+An offline cash pack fences some of the selected location's named hold against
+other drawer sales and guest draws. The offline counter is part of the hold's
+existing commitment, so public capacity still counts those tickets once. Online
+door caps also subtract offline reservations. Auto-release skips reserved
+offline quantities. A manager's manual release or reduction may cut into a
+reservation. Sync consumes the signed local quantity and uses whatever is still
+backed by its original hold. A shortfall is flagged even when shared stock is
+available. When a released unit has already been resold, recording the completed
+cash order can take inventory above capacity. The report exposes that exception.
+
+Issuing, syncing and closing a pack lock actor → organization → event, then
+ticket types and named allocations in ID order. The event lock serializes pack
+mutations, checkout and manual release. A sync creates a new order only after
+checking the existing cash UUID. That order, payment, holds and tickets are
+private to the transaction until completion and admission commit together. The
+cash UUID's global unique index fences collisions across events. A lost online
+response is matched against seller, location, ticket quantities, price and
+admissions before attaching its offline journal acknowledgement. A later sync
+replays the original order through the same UUID.
+
 The scheduled sweep locks and rechecks each due hold. Manual and scheduled release can race
 without releasing the same tickets twice. Guest assignments stay reserved, and a later sweep
 picks up checkout draws that have returned to a due hold. Waitlists are checked after
@@ -87,6 +107,7 @@ does not change admission state.
 | Multi-night pass holder sync (`sync_pass_holders`) | Organization (`FOR NO KEY UPDATE`) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → active pass orders sorted by ID → active (`issued`) parent tickets sorted by ID. Capacity is verified across every included night before any child ticket is issued; insufficient capacity rolls back with zero partial issuance. |
 | Box office cash sale | Checkout attempt (when keyed) → organization (`FOR KEY SHARE`) → event (or sorted pass events) (`FOR NO KEY UPDATE`) under `Commerce::CheckoutLock.with_timeout` → ticket types → tiers → seat session; completion stays under the organization and event lock(s) using `cash_sale_context_locked: true` and the reduced-query path. A duplicate cash request that finds an active lease before reservation briefly waits for the journal outcome without holding any locks. A stalled owner remains subject to lease takeover and rejection fencing. |
 | Box office cash sale with sell-and-admit (`admit_now: true`, single-night non-verify events at admitting locations within the door admission window) | Under `Commerce::CheckoutLock.with_timeout`: checkout attempt (when keyed) → actor (`FOR NO KEY UPDATE`) → organization (`FOR NO KEY UPDATE`) → event (`FOR UPDATE`) → ticket types → tiers → seat session → newly created order → tickets (sorted by ID). Matches `Admissions::Reconciler` and `Ticket#with_entry_lock` so atomic admission never upgrades or inverts parent locks against a concurrent scanner sync. `Admissions::BoxOfficeAdmitter` verifies `:scan` permission once, locks order and tickets once in ascending ID order, and invokes `Ticket#check_in!(..., context_locked: true, skip_wallet_sync: true)` so per-ticket lock work is minimal; headcount cache invalidation runs after commit. Two-connection lock-order spec (both interleavings, negative control, and offline same-ticket sync): `box_office_admit_lock_order_spec.rb`. |
+| Offline box office cash pack issue, sync and shift close | Actor and organization (`FOR NO KEY UPDATE`) → event (`FOR UPDATE`) → ticket types → named allocations, each sorted by ID. The event serializes pack journal state. Sync completes a newly created order using fresh holds, then admits its new tickets under the same prefix. Two-connection coverage in `offline_cash_concurrency_spec.rb`. |
 | Box office Clover | Checkout attempt → organization → sorted events → inventory. The attempt attaches to the order in the reservation transaction. The terminal processor takes order → payment → card-present attempt to claim the submission, and calls Clover outside locks. It takes the lifecycle event context before those rows when recording the outcome. An unknown outcome can extend a current reservation while holding the event lock. |
 | Box office Stripe Checkout | Checkout attempt → organization (`FOR NO KEY UPDATE`, rechecks staff permission) → event and pass nights in ascending ID order → ticket types and tiers. Claiming the setup lease takes order → payment and rechecks that the order is still pending within its hold. Stripe create, lookup and expiry calls run outside locks. Recording a discovered Session takes order → payment. The setup response also verifies its lease and respects closure evidence already recorded on the payment. A signed completion takes event context → order → payment and reuses the normal lifecycle for the remaining locks. Staff cancellation with a known Session confirms its closure before taking the lifecycle locks, then verifies its ID again. Local release enqueues Session expiry for attempted setup even if the Session ID is missing. A late setup response can also enqueue expiry after commit. Local release without verified Stripe closure leaves payment recovery unresolved. A signed late capture takes the same completion locks and rechecks door, tier, event and pass-night capacity before reusing naturally expired general-admission holds. |
 | Completion, cancellation, failure, or expiry without a claimed offer | Event → order → payment and holds → ticket types, tiers, seat session, and catalog items (ascending ID) when needed → code row when completion finalizes a redemption (release only updates the redemption under the order lock). |

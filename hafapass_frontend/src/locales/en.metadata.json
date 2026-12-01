@@ -1,4 +1,123 @@
 {
+  "offlineCash": {
+    "retryEvent": {
+      "context": "Offline cash journal kept visible while the event could not be loaded."
+    },
+    "title": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "useOffline": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "useOnline": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepare": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepareHelp": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "download": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "noHold": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "mode": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "noPack": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "available_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "available_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "pending_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "pending_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "sync": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "close": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "early": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "expired": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "closing": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "exhausted": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "recover": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "unresolved": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "add": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "remove": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "sell": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "admitted_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "admitted_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepareError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "saveError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "syncError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "closeError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "storage": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "drawerWarning_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "drawerWarning_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "overAllotment_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "overAllotment_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "reserved_one": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "reserved_other": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "releaseWarning": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    }
+  },
   "familyPass": {
     "admissionsPerNight": {
       "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."

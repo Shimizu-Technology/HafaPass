@@ -196,7 +196,7 @@ class TicketType < ApplicationRecord
   end
 
   def door_cap_remaining
-    [door_allocation - door_sold_quantity - door_held_quantity, 0].max
+    [door_allocation - door_sold_quantity - door_held_quantity - inventory_allocations.sum(:offline_reserved_quantity), 0].max
   end
 
   def publicly_listed?

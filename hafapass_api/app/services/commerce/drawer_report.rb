@@ -61,6 +61,8 @@ module Commerce
             seller_id: seller_id,
             location: location
           },
+          offline_devices_unconfirmed: unconfirmed_devices,
+          offline_over_allotment_orders: rows.count { |row| row[:offline_over_allotment] },
           totals: totals,
           by_seller: by_seller,
           by_location: by_location,
@@ -115,6 +117,13 @@ module Commerce
       end
     end
 
+    def unconfirmed_devices
+      packs = OfflineCashPack.open.where(event: event)
+      packs = packs.where(seller_id: seller_id) if seller_id
+      packs = packs.where("LOWER(sales_location) = ?", location.downcase) if location
+      packs.distinct.count(:device_id)
+    end
+
     def base_orders
       relation = event.orders.where(source: "box_office", status: SETTLED_STATUSES).excluding_test_payments
       relation = relation.where(sold_by_id: seller_id) if seller_id
@@ -167,6 +176,7 @@ module Commerce
       end
 
       {
+        offline_over_allotment: order.offline_cash_details.to_h["over_allotment_quantity"].to_i.positive?,
         seller_id: order.sold_by_id,
         seller_name: BoxOfficeReceipt.seller_display_name(order.sold_by) || UNASSIGNED_SELLER,
         location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,

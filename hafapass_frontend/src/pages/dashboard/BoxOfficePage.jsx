@@ -18,6 +18,8 @@ import BoxOfficeCardSale from './BoxOfficeCardSale'
 import QuickTenderPanel from '../../components/boxOffice/QuickTenderPanel'
 import RecentBoxOfficeSales from '../../components/boxOffice/RecentBoxOfficeSales'
 import DrawerReportSection from '../../components/boxOffice/DrawerReportSection'
+import OfflineCashPanel from '../../components/boxOffice/OfflineCashPanel'
+import useOfflineCash from '../../hooks/useOfflineCash'
 
 const onlineCardMethods = [
   ['door_card_link', 'boxOfficeCard.link'],
@@ -265,6 +267,29 @@ function BoxOfficePageSession({ id, identity }) {
       setCardAccount({ status: 'unavailable', payment_ready: false })
     }
   }, [requestApi, current])
+
+  const updateAfterOfflineChange = useCallback(orderId => {
+    if (orderId) setLastOrder({ id: orderId })
+    void fetchSummary()
+    void fetchEvent()
+    setSalesRefreshToken(value => value + 1)
+  }, [fetchEvent, fetchSummary])
+  const offline = useOfflineCash({ scope: saleStorageKey, eventId: id, current, requestApi,
+    onChange: updateAfterOfflineChange })
+
+  const recoverOfflineSale = () => {
+    try {
+      window.sessionStorage.removeItem(saleStorageKey)
+      if (importedLegacyKey.current === pendingSaleRef.current?.key) window.sessionStorage.removeItem(legacyStorageKey)
+    } catch { /* IndexedDB retains the UUID if the online journal is still present on reload. */ }
+    pendingSaleRef.current = null
+    setPendingSale(null)
+    setQuantities({})
+    setBuyerName('')
+    setBuyerEmail('')
+    setSaleError(null)
+    resetTender()
+  }
 
   useEffect(() => { fetchEvent(); fetchSummary(); fetchCardAccount() }, [fetchCardAccount, fetchEvent, fetchSummary])
 
@@ -559,8 +584,9 @@ function BoxOfficePageSession({ id, identity }) {
         if (current()) keepOnlineSale(sale, onlineOrder.id, onlineOrder)
         return
       }
+      const hasOfflineFallback = sale.payload.admit_now && offline.journal?.pack?.sales_location === sale.payload.sales_location
       const res = await retryCheckoutBusy(() => requestApi('post', `/organizer/events/${id}/box_office`, sale.payload,
-        { headers: { 'Idempotency-Key': sale.key } }), retryOptions)
+        { headers: { 'Idempotency-Key': sale.key }, ...(hasOfflineFallback && { timeout: 5000 }) }), retryOptions)
       if (!current()) return
       const terminalCompleted = TERMINAL_COMPLETED_STATUSES.includes(res.data?.status) &&
         !res.data?.card_present_payment?.reconciliation_required
@@ -578,6 +604,10 @@ function BoxOfficePageSession({ id, identity }) {
       if (isCheckoutBusy(err)) {
         setSaleError({ message: t('boxOfficeCard.busyTryAgain') })
         return
+      }
+      const fallback = pendingSaleRef.current?.payload
+      if (!err.response && fallback?.admit_now && offline.journal?.pack?.sales_location === fallback.sales_location) {
+        offline.setActive(true)
       }
       const data = err.response?.data
       const priceChanged = data?.code === 'price_changed'
@@ -605,7 +635,19 @@ function BoxOfficePageSession({ id, identity }) {
     }
   }
 
+  const offlinePanel = <OfflineCashPanel offline={offline} event={event} location={salesLocation}
+    admittingLocation={locationAdmitsAtDoor} pendingSale={pendingSale} onRecover={recoverOfflineSale} current={current} />
+  if (offline.active) {
+    return event ? <EventWorkspace eventId={id} event={event}><div className="mx-auto max-w-lg">{offlinePanel}</div></EventWorkspace>
+      : <div className="mx-auto max-w-lg px-3 py-4">{offlinePanel}</div>
+  }
+
   if (loading) return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 text-brand-500 animate-spin" /></div>
+  if (error && offline.journal?.pack) {
+    return <div className="mx-auto max-w-lg px-3 py-4">{offlinePanel}
+      <button type="button" onClick={fetchEvent} className="btn-secondary min-h-11">{t('offlineCash.retryEvent')}</button>
+    </div>
+  }
   if (error) return <div role="alert" className="max-w-2xl mx-auto px-4 py-8 text-center text-red-700"><p>{error}</p><button type="button" onClick={fetchEvent} className="btn-primary mt-4">Retry event</button></div>
 
   return (
@@ -660,6 +702,8 @@ function BoxOfficePageSession({ id, identity }) {
           )}
         </div>
       </div>
+
+      {offlinePanel}
 
       {countsStale && <div role="status" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
         <span>Ticket counts may be out of date.</span>

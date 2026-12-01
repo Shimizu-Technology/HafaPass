@@ -262,6 +262,9 @@ Rails.application.routes.draw do
           resource :box_office, only: [:create], controller: "box_office" do
             get :summary
             get :drawer_report
+            post :issue_offline_pack
+            post :sync_offline_cash
+            post :close_offline_pack
             get :drawer_report_export
             get :recover
             get "orders", to: "box_office_receipts#index", as: :orders
