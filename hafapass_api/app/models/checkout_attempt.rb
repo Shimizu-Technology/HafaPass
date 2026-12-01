@@ -20,6 +20,19 @@ class CheckoutAttempt < ApplicationRecord
   validates :checkout_key_digest, :request_digest, format: { with: /\A[0-9a-f]{64}\z/ }
   validate :preserve_final_state, on: :update
 
+  def self.fingerprint(value)
+    Digest::SHA256.hexdigest(JSON.generate(canonical(value)))
+  end
+
+  def self.canonical(value)
+    case value
+    when Hash then value.stringify_keys.sort.to_h.transform_values { |entry| canonical(entry) }
+    when Array then value.map { |entry| canonical(entry) }
+    else value
+    end
+  end
+  private_class_method :canonical
+
   def self.claim!(key_digest:, request_digest:)
     token = SecureRandom.hex(32)
     attempt = create_or_find_by!(checkout_key_digest: key_digest) do |record|

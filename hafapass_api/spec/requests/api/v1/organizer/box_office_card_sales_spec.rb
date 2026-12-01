@@ -241,6 +241,89 @@ RSpec.describe "Online box office card sales", type: :request do
     expect(attempts).to eq([attempts.first, attempts.first])
   end
 
+  it "checks Stripe after a lost setup response and records unpaid expiry only on positive evidence" do
+    created_session = nil
+    expect(StripeService).to receive(:create_door_checkout_session).once do |payment:, expires_at:, **|
+      created_session = session_fixture(payment, expires_at)
+      raise Timeout::Error
+    end
+    post path, params: cart, headers: headers
+    expect(response).to have_http_status(:bad_gateway)
+    order = Order.find(response.parsed_body.fetch("order_id"))
+    deadline = order.expires_at
+    payment = order.payments.sole
+    expect(payment.stripe_checkout_session_id).to be_nil
+
+    travel_to(deadline + 5.seconds) do
+      expect { Commerce::OrderLifecycle.expire!(order) }.to have_enqueued_job(ExpireDoorCheckoutSessionJob).with(payment.id)
+      expect(StripeService).to receive(:find_door_checkout_session).with(payment).ordered.and_return(nil)
+      get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
+      expect(response).to have_http_status(:bad_gateway)
+      expect(response.parsed_body).to include("reconciliation_required" => true, "order_id" => order.id)
+      expect(response.parsed_body["payment_checked"]).to be_nil
+      expect(payment.reload.stripe_checkout_session_id).to be_nil
+
+      created_session.status = "expired"
+      expect(StripeService).to receive(:find_door_checkout_session).with(payment).ordered.and_return(created_session)
+      get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
+      expect(response.parsed_body).to include("payment_checked" => true, "status" => "expired", "terminal_state" => "failed")
+      expect(payment.reload.stripe_checkout_session_id).to eq(created_session.id)
+      expect(payment.stripe_checkout_url).to be_nil
+      expect(order.tickets).to be_empty
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover", headers: headers
+      expect(response.parsed_body).to include("state" => "failed")
+      get "#{path}/#{order.id}", headers: headers
+      expect(response.parsed_body).to include("payment_checked" => false, "terminal_state" => "failed")
+    end
+  end
+
+  it "checks the original Stripe Session on setup replay after the hold expires" do
+    created_session = nil
+    expect(StripeService).to receive(:create_door_checkout_session).once do |payment:, expires_at:, **|
+      created_session = session_fixture(payment, expires_at, status: "complete")
+      raise Timeout::Error
+    end
+    post path, params: cart, headers: headers
+    order = Order.find(response.parsed_body.fetch("order_id"))
+    payment = order.payments.sole
+    expect(StripeService).to receive(:find_door_checkout_session).with(payment).and_return(created_session)
+
+    travel_to(order.expires_at + 5.seconds) do
+      Commerce::OrderLifecycle.expire!(order)
+      expect { post path, params: cart, headers: headers }.not_to change(Order, :count)
+      expect(response.parsed_body).to include("id" => order.id, "status" => "confirming",
+        "checkout_url" => nil, "terminal_state" => nil, "tickets" => [])
+      expect(payment.reload.stripe_checkout_session_id).to eq(created_session.id)
+
+      send_event("payment_intent.succeeded", payment_intent(order))
+      get "#{path}/#{order.id}", headers: headers
+      expect(response.parsed_body).to include("status" => "paid", "terminal_state" => "completed")
+    end
+  end
+
+  it "recovers and closes a lost Stripe Session in the expiry job" do
+    expect(StripeService).to receive(:create_door_checkout_session).once.and_raise(Timeout::Error)
+    post path, params: cart, headers: headers
+    order = Order.find(response.parsed_body.fetch("order_id"))
+    payment = order.payments.sole
+    deadline = order.expires_at
+    open_session = session_fixture(payment, deadline)
+    expect(StripeService).to receive(:find_door_checkout_session).with(payment).and_return(open_session)
+    expect(StripeService).to receive(:expire_door_checkout_session)
+      .with(payment: payment, session_id: open_session.id).and_return(session_fixture(payment, deadline, status: "expired"))
+
+    travel_to(deadline + 5.seconds) do
+      Commerce::OrderLifecycle.expire!(order)
+      ExpireDoorCheckoutSessionJob.perform_now(payment.id)
+      expect(payment.reload.stripe_checkout_session_id).to eq(open_session.id)
+      expect(Commerce::OnlineDoorSale.provider_closed?(order.reload)).to be(true)
+    end
+    closed_at = payment.provider_payload.fetch("door_checkout_session_closed_at")
+    Commerce::OnlineDoorSale.record_session_closed!(payment, session_id: open_session.id)
+    expect(payment.reload.provider_payload.fetch("door_checkout_session_closed_at")).to eq(closed_at)
+  end
+
   it "scopes receipt, cancellation and email to the original seller with current event permission" do
     order = create_sale
     other_staff = create(:user)

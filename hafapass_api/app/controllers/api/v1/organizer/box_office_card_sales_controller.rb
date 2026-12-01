@@ -49,8 +49,8 @@ module Api
 
         def show
           order = accessible_order
-          check_provider = params[:check_provider] == "1"
-          provider_paid = check_provider && Commerce::OnlineDoorSale.provider_paid?(order)
+          check_provider = params[:check_provider] == "1" && terminal_state(order).nil?
+          provider_paid = check_provider && Commerce::OnlineDoorSale.provider_paid?(order, check_unstarted: true)
           render json: sale_json(check_provider ? order.reload : order, provider_paid: provider_paid, checked: check_provider)
         end
 
@@ -118,7 +118,7 @@ module Api
         def sale_json(order, provider_paid: false, checked: false)
           payment = order.payments.sole
           state = sale_state(order, payment)
-          state = "confirming" if provider_paid && %w[waiting failed expired].include?(state)
+          state = "confirming" if provider_paid && %w[waiting failed expired cancelled].include?(state)
           paid = state == "paid" && tickets_available?(order)
           {
             id: order.id,
@@ -131,12 +131,20 @@ module Api
             checkout_url: %w[waiting failed].include?(state) && order.pending? ? payment.stripe_checkout_url : nil,
             pending: state != "confirming" && order.pending? && order.expires_at&.future?,
             payment_checked: checked,
+            terminal_state: terminal_state(order, payment: payment),
             can_retry_setup: state == "waiting" && @event.online_door_card_enabled? && payment.stripe_checkout_session_id.nil?,
             can_email_tickets: paid && Commerce::OnlineDoorSale.buyer_email(order).present?,
             can_email_link: order.payment_method == "door_card_link" && Commerce::OnlineDoorSale.buyer_email(order).present?,
             link_email_status: order.message_deliveries.find_by(template: "door_payment_link")&.status,
             tickets: paid ? ticket_json(order) : []
           }
+        end
+
+        def terminal_state(order, payment: order.payments.sole)
+          return "completed" if order.completed? || order.partially_refunded? || order.refunded? || payment.refunded?
+          return if order.pending? || order.never_fulfilled? || payment.succeeded? || payment.partially_refunded?
+
+          "failed" if Commerce::OnlineDoorSale.provider_closed?(order)
         end
 
         def sale_state(order, payment)

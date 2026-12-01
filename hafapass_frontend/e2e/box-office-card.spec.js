@@ -62,7 +62,7 @@ async function prepare(page, { enabled = true, loseResponse = false, busy = fals
     const orderId = Number(url.pathname.split('/').at(-1))
     if (route.request().method() === 'GET' && settled.has(orderId)) return route.fulfill({ json: settled.get(orderId) })
     if (route.request().method() === 'DELETE') {
-      sale = { ...sale, status: 'cancelled', pending: false, checkout_url: null }
+      sale = { ...sale, status: 'cancelled', pending: false, checkout_url: null, terminal_state: 'failed' }
     }
     const checked = url.searchParams.get('check_provider') === '1'
     if (checked && providerPaid) return route.fulfill({ json: {
@@ -102,6 +102,29 @@ async function openCheckout(page, mode, email = false, beforePrepare = null) {
   if (beforePrepare) await beforePrepare(fee)
   await page.getByRole('button', { name: 'Prepare Stripe checkout' }).click()
 }
+
+test('an expired checkout keeps the saved key until an explicit check confirms it was unpaid', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fixture = await prepare(page)
+  await openCheckout(page, 'Pay on buyer’s phone')
+  const check = page.getByRole('button', { name: 'Check payment' })
+  await expect(check).toBeVisible()
+  fixture.update({ status: 'expired', pending: false, checkout_url: null, terminal_state: null })
+  await check.click()
+  const next = page.getByRole('button', { name: 'Next sale' })
+  await expect(page.getByText(/Payment status unknown/)).toBeVisible()
+  await expect(next).toBeDisabled()
+
+  await page.reload()
+  await expect(next).toBeDisabled()
+  expect(fixture.attempts).toHaveLength(1)
+  fixture.update({ terminal_state: 'failed' })
+  await check.click()
+  await expect(next).toBeEnabled()
+  await next.click()
+  await expect(page.getByRole('button', { name: 'Cash', exact: true })).toBeVisible()
+  expect(fixture.attempts).toHaveLength(1)
+})
 
 for (const width of [390, 1280]) {
   test(`online door card reuses checkout and exposes only confirmed admissions at ${width}px`, async ({ page }) => {

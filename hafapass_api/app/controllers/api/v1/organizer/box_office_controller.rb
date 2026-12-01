@@ -51,17 +51,21 @@ module Api
           )
 
           render json: order_json(result.order), status: result.replayed ? :ok : :created
+        rescue CheckoutAttempt::Conflict => e
+          payload = { error: e.message, reconciliation_required: e.recovery_required }
+          payload[:terminal_state] = "failed" unless e.recovery_required
+          render json: payload, status: :conflict
         rescue Commerce::CashSaleCreator::Conflict => e
           render json: { error: e.message }, status: :conflict
         rescue Commerce::CheckoutLock::Busy
           response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
           render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
-          payload = { error: e.message, code: "price_changed", reconciliation_required: false }
+          payload = { error: e.message, code: "price_changed", reconciliation_required: !e.terminal_failure }
           payload[:terminal_state] = "failed" if e.terminal_failure
           render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
-          payload = { error: e.message, reconciliation_required: false }
+          payload = { error: e.message, reconciliation_required: !e.terminal_failure }
           payload[:terminal_state] = "failed" if e.terminal_failure
           render json: payload, status: :unprocessable_entity
         rescue CardPresentPayments::Processor::ProcessingError => e
@@ -309,20 +313,28 @@ module Api
             return
           end
 
+          key_digest = Digest::SHA256.hexdigest("box-office-clover/#{idempotency_key}")
+          sale_parameters = params.permit(:buyer_name, :buyer_email, :buyer_phone, :seat_hold_token,
+            :expected_total_cents, :sales_location, line_items: [:ticket_type_id, :quantity], registration_answers: {}).to_h
+          request_digest = CheckoutAttempt.fingerprint(event_id: @event.id, seller_id: current_user.id, parameters: sale_parameters)
+          claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: request_digest)
+
           account = current_organization.card_present_account
           unless account&.payment_ready? && CardPresentGateway.configured_for?(account)
-            render json: { error: "A verified Guam card-present account is required" }, status: :unprocessable_entity
-            return
+            raise Commerce::OrderCreator::CheckoutError, "A verified Guam card-present account is required"
           end
 
-          resolved_location = @event.resolve_box_office_location(params[:sales_location])
-          if resolved_location.nil?
-            render json: { error: "Unknown sales location for this event.", reconciliation_required: false, terminal_state: "failed" }, status: :unprocessable_entity
-            return
-          end
+          order = claim.attempt.order
+          replayed = order.present?
+          if replayed
+            payment = order.payments.sole
+          else
+            resolved_location = @event.resolve_box_office_location(params[:sales_location])
+            if resolved_location.nil?
+              raise Commerce::OrderCreator::CheckoutError, "Unknown sales location for this event."
+            end
 
-          result = begin
-            Commerce::OrderCreator.call(
+            result = Commerce::OrderCreator.call(
               event: @event,
               line_items: line_items,
               buyer_email: buyer_email,
@@ -339,21 +351,25 @@ module Api
               seat_hold_token: params[:seat_hold_token],
               expected_total_cents: params[:expected_total_cents],
               # Optional for staff; any answers given are validated and kept.
-              registration_answers: params[:registration_answers]
+              registration_answers: params[:registration_answers],
+              checkout_attempt: claim.attempt, checkout_key_digest: key_digest,
+              checkout_request_digest: request_digest, checkout_lease_token: claim.lease_token
             )
-          rescue Commerce::OrderCreator::CheckoutError => e
-            e.terminal_failure = true
-            raise
+            order = result.order
+            payment = result.payment
           end
           attempt = CardPresentPayments::Processor.call(
-            order: result.order,
-            payment: result.payment,
+            order: order,
+            payment: payment,
             account: account,
             user: current_user,
             idempotency_key: idempotency_key,
             request: request
           )
-          render json: order_json(attempt.order.reload), status: :created
+          render json: order_json(attempt.order.reload), status: replayed ? :ok : :created
+        rescue Commerce::OrderCreator::CheckoutError => e
+          e.terminal_failure = claim&.attempt&.reject!(claim.lease_token)
+          raise
         end
 
         def matching_existing_sale?(attempt, line_items, seat_hold_token)

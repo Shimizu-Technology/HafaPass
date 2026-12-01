@@ -8,19 +8,33 @@ class ExpireDoorCheckoutSessionJob < ApplicationJob
 
   def perform(payment_id)
     payment = Payment.find_by(id: payment_id)
-    return unless payment&.stripe_checkout_session_id && payment.order.online_door_card?
-    return unless payment.order.expired? || payment.order.cancelled?
+    return unless payment&.order&.online_door_card?
+    order = payment.order
+    return unless order.expired? || order.cancelled?
+    sale = Commerce::OnlineDoorSale
+    return unless sale.setup_attempted?(payment) || payment.provider_payment_id.present?
 
-    session = Timeout.timeout(Commerce::OnlineDoorSale::PROVIDER_TIMEOUT) do
+    if payment.stripe_checkout_session_id.blank?
+      session = Timeout.timeout(sale::PROVIDER_TIMEOUT) { sale.lookup_session!(payment) }
+      sale.remember_session!(order, payment, session)
+      return if session.status == "complete"
+      if session.status == "expired" && session.payment_status == "unpaid"
+        sale.record_session_closed!(payment, session_id: session.id)
+        return
+      end
+    end
+
+    session = Timeout.timeout(sale::PROVIDER_TIMEOUT) do
       StripeService.expire_door_checkout_session(payment: payment, session_id: payment.stripe_checkout_session_id)
     end
-    unless session.id == payment.stripe_checkout_session_id &&
-        session.livemode == (payment.provider_environment == "live") && %w[expired complete].include?(session.status)
-      raise StripeService::PaymentError, "Stripe did not confirm the door session is closed"
+    unless session.id == payment.stripe_checkout_session_id && session.livemode == (payment.provider_environment == "live")
+      raise StripeService::PaymentError, "Stripe did not confirm the door session identity"
+    end
+    return if session.status == "complete"
+    unless session.status == "expired" && session.payment_status == "unpaid"
+      raise StripeService::PaymentError, "Stripe did not confirm the door session is closed and unpaid"
     end
 
-    if session.status == "expired"
-      Commerce::OnlineDoorSale.record_session_closed!(payment, session_id: session.id)
-    end
+    sale.record_session_closed!(payment, session_id: session.id)
   end
 end

@@ -9,6 +9,9 @@ import { formatMoneyCents } from '../../utils/money'
 const buttons = 'btn-secondary min-h-12 justify-center gap-2'
 const activeEmail = ['queued', 'sent', 'delivered', 'delayed']
 
+const hasDefinitiveOutcome = sale => sale.terminal_state === 'completed' || sale.terminal_state === 'failed' ||
+  ['paid', 'refunded'].includes(sale.status)
+
 export default function BoxOfficeCardSale({ path, initial, requestApi, current, retrySetup, onPaid, onNext, recovery = false }) {
   const { t } = useTranslation()
   const [sale, setSale] = useState(initial)
@@ -45,15 +48,16 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
           action === 'check' ? { params: { check_provider: '1' } } : undefined)
         if (canApply()) setSale(previous => {
           if (action !== 'refresh') return data
-          if (previous?.status === 'confirming' && ['waiting', 'failed', 'expired'].includes(data.status)) return previous
-          return previous?.status === 'expired' && data.status === 'expired' && previous.payment_checked
-            ? { ...data, payment_checked: true } : data
+          if (previous?.status === 'confirming' && ['waiting', 'failed', 'expired', 'cancelled'].includes(data.status)) return previous
+          return data
         })
       }
     } catch (problem) {
       if (!canApply()) return
       if ([403, 404].includes(problem.response?.status)) setSale(null)
-      setError(problem.response?.data?.error || t('boxOfficeCard.connectionError'))
+      const providerUnknown = action === 'check' && problem.response?.data?.reconciliation_required
+      setError(providerUnknown ? t('boxOfficeCard.outcomeUnknown') :
+        problem.response?.data?.error || t('boxOfficeCard.connectionError'))
     } finally {
       inFlight.current = false
       if (canApply() && !quiet) setBusy(false)
@@ -82,7 +86,7 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
   }, [onPaid, sale?.status])
 
   useEffect(() => {
-    if (sale && !sale.pending && !['confirming', 'refunding'].includes(sale.status)) return
+    if (sale && hasDefinitiveOutcome(sale)) return
     const refreshIfVisible = () => { if (!document.hidden) update('refresh', true) }
     const timer = window.setInterval(refreshIfVisible, 4000)
     document.addEventListener('visibilitychange', refreshIfVisible)
@@ -107,8 +111,8 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
   const buyerPhone = sale.payment_method === 'door_card_link'
   const ticket = sale.tickets?.[selectedTicket]
   const titleKey = sale.status === 'paid' && !ticket ? 'paidUnavailable' : sale.status
-  const checkingPayment = sale.status === 'confirming' || sale.status === 'refunding'
-  const canLeaveSale = !checkingPayment && (sale.status !== 'expired' || (sale.payment_checked && !error))
+  const definitive = hasDefinitiveOutcome(sale)
+  const outcomeUnknown = !sale.pending && !definitive && !['confirming', 'refunding'].includes(sale.status)
 
   return (
     <section className="space-y-4 rounded-xl border border-neutral-200 bg-white p-4 sm:p-6" aria-labelledby="door-checkout-status">
@@ -165,7 +169,8 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
             <Mail aria-hidden="true" className="h-4 w-4" /> {t('boxOfficeCard.emailTickets')}
           </button>
       )}
-      {sale.status === 'expired' && <p className="text-sm text-neutral-700">{t('boxOfficeCard.expiredHelp')}</p>}
+      {outcomeUnknown && !error && <p className="text-sm text-amber-950">{t('boxOfficeCard.outcomeUnknown')}</p>}
+      {sale.status === 'expired' && definitive && <p className="text-sm text-neutral-700">{t('boxOfficeCard.expiredUnpaid')}</p>}
       {sale.status === 'confirming' && <p className="text-sm text-neutral-700">{t('boxOfficeCard.confirmingHelp')}</p>}
       {ticket && <div className="space-y-2 rounded-xl border border-neutral-200 p-4 text-center">
         <p className="break-words font-semibold [overflow-wrap:anywhere]">{ticket.tier}</p>
@@ -184,23 +189,18 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
 
       {error && <p role="alert" className="break-words text-sm text-red-800">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        {sale.pending ? <>
-          <button type="button" className={buttons} disabled={busy} onClick={() => update('check')}>
-            <RefreshCw aria-hidden="true" className="h-4 w-4" /> {t('boxOfficeCard.checkPayment')}
-          </button>
-          <button type="button" className={buttons} disabled={busy} onClick={() => update('cancel')}>
-            {t('boxOfficeCard.cancel')}
-          </button>
-        </> : canLeaveSale && (
-          <button type="button" className="btn-primary min-h-12 gap-2" disabled={busy} onClick={onNext}>
-            <QrCode aria-hidden="true" className="h-4 w-4" /> {t(recovery ? 'boxOfficeCard.closeRecovery' : 'boxOfficeCard.nextSale')}
-          </button>
-        )}
-        {(sale.status === 'expired' || sale.status === 'confirming') && <button type="button" className={buttons} disabled={busy} onClick={() => update('check')}>
+        {!definitive && <button type="button" className={buttons} disabled={busy} onClick={() => update('check')}>
           <RefreshCw aria-hidden="true" className="h-4 w-4" /> {t('boxOfficeCard.checkPayment')}
         </button>}
-        {recovery && sale.pending && <button type="button" className={buttons} onClick={onNext}>
+        {sale.pending && <button type="button" className={buttons} disabled={busy} onClick={() => update('cancel')}>
+          {t('boxOfficeCard.cancel')}
+        </button>}
+        {recovery && <button type="button" className={buttons} onClick={onNext}>
           {t('boxOfficeCard.closeRecovery')}
+        </button>}
+        {!recovery && !sale.pending && (definitive || outcomeUnknown) && <button type="button" className="btn-primary min-h-12 gap-2"
+          disabled={busy || !definitive} onClick={onNext}>
+          <QrCode aria-hidden="true" className="h-4 w-4" /> {t('boxOfficeCard.nextSale')}
         </button>}
       </div>
     </section>

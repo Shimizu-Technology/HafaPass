@@ -101,7 +101,7 @@ function BoxOfficePageSession({ id, identity }) {
   // Sell and admit now toggle (default ON for single-night events, OFF for multi-night passes)
   const [admitNowPref, setAdmitNowPref] = useState(true)
   const [admitClockNowMs, setAdmitClockNowMs] = useState(() => Date.now())
-  const [admitWindowFetchedAtMs, setAdmitWindowFetchedAtMs] = useState(() => Date.now())
+  const [admitWindowClockOffsetMs, setAdmitWindowClockOffsetMs] = useState(0)
 
   // Sales location (persisted per device in localStorage wrapped in try/catch)
   const locationStorageKey = `hafapass:box-office-location:${identity.organizationId ?? 'default'}:${id}`
@@ -186,7 +186,8 @@ function BoxOfficePageSession({ id, identity }) {
         setPendingSale(unresolved)
       }
       const loadedAtMs = Date.now()
-      setAdmitWindowFetchedAtMs(loadedAtMs)
+      const serverNowMs = Date.parse(res.data.box_office_admit_window?.server_now)
+      setAdmitWindowClockOffsetMs(Number.isFinite(serverNowMs) ? serverNowMs - loadedAtMs : 0)
       setAdmitClockNowMs(loadedAtMs)
       setEvent(res.data)
       const resolvedLoc = readStoredLocation(locationStorageKey, res.data.box_office_locations)
@@ -303,16 +304,10 @@ function BoxOfficePageSession({ id, identity }) {
   const hasAdmitWindow = Boolean(event && Object.prototype.hasOwnProperty.call(event, 'box_office_admit_window'))
   const admitWindowOpensAtMs = admitWindow?.opens_at ? Date.parse(admitWindow.opens_at) : Number.NaN
   const admitWindowClosesAtMs = admitWindow?.closes_at ? Date.parse(admitWindow.closes_at) : Number.NaN
-  const serverAdmitWindowOpen = Boolean(admitWindow?.open)
-  const admitWindowBoundsValid = Number.isFinite(admitWindowOpensAtMs) && Number.isFinite(admitWindowClosesAtMs)
-  const clientClockMatchesWindow = admitWindowBoundsValid &&
-    ((admitWindowFetchedAtMs >= admitWindowOpensAtMs && admitWindowFetchedAtMs < admitWindowClosesAtMs) === serverAdmitWindowOpen)
-  const admitWindowOpen = !hasAdmitWindow
-    ? true
-    : clientClockMatchesWindow
-      ? (admitClockNowMs >= admitWindowOpensAtMs && admitClockNowMs < admitWindowClosesAtMs)
-      : serverAdmitWindowOpen
-  const admitWindowBeforeOpen = Number.isFinite(admitWindowOpensAtMs) && admitWindowOpensAtMs > admitClockNowMs
+  const serverAlignedNowMs = admitClockNowMs + admitWindowClockOffsetMs
+  const admitWindowOpen = !hasAdmitWindow ||
+    (serverAlignedNowMs >= admitWindowOpensAtMs && serverAlignedNowMs < admitWindowClosesAtMs)
+  const admitWindowBeforeOpen = admitWindowOpensAtMs > serverAlignedNowMs
   const admitWindowOpensLabel = admitWindowBeforeOpen
     ? new Intl.DateTimeFormat('en-US', {
       dateStyle: 'medium',
@@ -570,17 +565,7 @@ function BoxOfficePageSession({ id, identity }) {
         keepOnlineSale(pendingSaleRef.current, data.order_id)
         return
       }
-      const explicitTerminalFailure = data?.terminal_state === 'failed' ||
-        (data?.payment_status === 'failed' && data?.reconciliation_required === false) ||
-        priceChanged
-      const uncertain = recoveringSavedSale
-        ? !explicitTerminalFailure
-        : !priceChanged && (
-            !err.response ||
-            err.response.status >= 500 ||
-            [408, 409, 429].includes(err.response.status) ||
-            Boolean(data?.reconciliation_required)
-          )
+      const uncertain = data?.terminal_state !== 'failed'
       setSaleError({
         message: data?.error || (uncertain ? 'The connection was interrupted. This sale may have completed. Retry this saved sale or ask a manager to verify its outcome.' : 'Failed to process sale.'),
         reconciliationRequired: uncertain,

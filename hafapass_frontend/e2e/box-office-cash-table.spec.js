@@ -19,6 +19,7 @@ const eventData = {
     { name: 'Deal Depot', admits_at_door: false },
   ],
   box_office_admit_window: {
+    server_now: '2027-01-30T08:30:00+10:00',
     opens_at: '2027-01-30T08:00:00+10:00',
     closes_at: '2027-01-30T18:00:00+10:00',
     open: true,

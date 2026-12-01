@@ -25,9 +25,18 @@ module Commerce
       end
       raise OrderCreator::CheckoutError, "Staff identity is required to sell and admit" if admit_now? && user.nil?
 
+      claim = CheckoutAttempt.claim!(
+        key_digest: Digest::SHA256.hexdigest("box-office-cash/#{key}"), request_digest: request_digest
+      ) if key
+      return replay(claim.attempt.order) if claim&.attempt&.order_id
+
       result = Passes::Locking.with_lock_retry do
         Order.transaction do
           CheckoutLock.with_timeout do
+            if claim
+              claim.attempt.lock!
+              claim.attempt.verify_owner!(claim.lease_token)
+            end
             if admit_now?
               # Match docs/LOCKING.md admission prefix before creating/checking in
               # tickets so Ticket#check_in! never upgrades or inverts locks
@@ -48,48 +57,43 @@ module Commerce
           existing = Order.find_by(cash_sale_key: key) if key
           next replay(existing) if existing
 
-          begin
-            location_entry = event.find_box_office_location(parameters["sales_location"])
-            if location_entry.nil?
-              raise OrderCreator::CheckoutError, "Unknown sales location for this event."
+          location_entry = event.find_box_office_location(parameters["sales_location"])
+          if location_entry.nil?
+            raise OrderCreator::CheckoutError, "Unknown sales location for this event."
+          end
+          resolved_location = location_entry.fetch("name")
+
+          validate_admit_now!(location_entry) if admit_now?
+
+          order = OrderCreator.call(
+            event: event,
+            user: nil,
+            sold_by: user,
+            line_items: parameters["line_items"],
+            buyer_name: parameters["buyer_name"].presence || "Walk-in",
+            buyer_email: parameters["buyer_email"].presence || "walkin-#{SecureRandom.hex(4)}@boxoffice.local",
+            buyer_phone: parameters["buyer_phone"],
+            seat_hold_token: parameters["seat_hold_token"],
+            # Optional for staff; any answers given are validated and kept.
+            registration_answers: parameters["registration_answers"],
+            payment_required: false,
+            service_fee: false,
+            source: "box_office",
+            payment_method: "door_cash",
+            cash_sale_context_locked: true,
+            sales_location: resolved_location,
+            cash_sale_key: key,
+            cash_sale_request_digest: key ? request_digest : nil,
+            expected_total_cents: parameters["expected_total_cents"]
+          ).order
+
+          admitted_actions = []
+          if admit_now?
+            begin
+              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
+            rescue Ticket::AdmissionError => e
+              raise OrderCreator::CheckoutError, e.message
             end
-            resolved_location = location_entry.fetch("name")
-
-            validate_admit_now!(location_entry) if admit_now?
-
-            order = OrderCreator.call(
-              event: event,
-              user: nil,
-              sold_by: user,
-              line_items: parameters["line_items"],
-              buyer_name: parameters["buyer_name"].presence || "Walk-in",
-              buyer_email: parameters["buyer_email"].presence || "walkin-#{SecureRandom.hex(4)}@boxoffice.local",
-              buyer_phone: parameters["buyer_phone"],
-              seat_hold_token: parameters["seat_hold_token"],
-              # Optional for staff; any answers given are validated and kept.
-              registration_answers: parameters["registration_answers"],
-              payment_required: false,
-              service_fee: false,
-              source: "box_office",
-              payment_method: "door_cash",
-              cash_sale_context_locked: true,
-              sales_location: resolved_location,
-              cash_sale_key: key,
-              cash_sale_request_digest: key ? request_digest : nil,
-              expected_total_cents: parameters["expected_total_cents"]
-            ).order
-
-            admitted_actions = []
-            if admit_now?
-              begin
-                admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
-              rescue Ticket::AdmissionError => e
-                raise OrderCreator::CheckoutError, e.message
-              end
-            end
-          rescue OrderCreator::CheckoutError => e
-            e.terminal_failure = true
-            raise
           end
 
           ticket_count = admit_now? ? admitted_actions.size : requested_ticket_count
@@ -109,12 +113,16 @@ module Commerce
             deduplication_key: "cash_sale/#{order.id}",
             request: request
           )
+          claim&.attempt&.reserve!(order)
           Result.new(order: order, replayed: false)
         end
       end
 
       Admissions::Counts.expire_headcount_cache!(event) if admit_now? && !result.replayed
       result
+    rescue OrderCreator::CheckoutError => e
+      e.terminal_failure = claim&.attempt&.reject!(claim.lease_token)
+      raise
     rescue ActiveRecord::RecordNotUnique
       # Different events hold different row locks. The global unique index is
       # the final guard; its losing transaction has already rolled back.
@@ -122,6 +130,11 @@ module Commerce
       raise unless existing
 
       replay(existing)
+    rescue StandardError
+      # This flow has no provider call. A rolled-back reservation can be retried
+      # immediately; release! only changes a lease still owned by this request.
+      claim&.attempt&.release!(claim.lease_token)
+      raise
     end
 
     private
@@ -202,15 +215,7 @@ module Commerce
         requested["seat_hold_digest"] = Digest::SHA256.hexdigest(parameters["seat_hold_token"].to_s)
         identity = { "event_id" => event.id, "organization_id" => event.organization_id, "user_id" => user&.id,
                      "request" => requested }
-        Digest::SHA256.hexdigest(JSON.generate(canonical(identity)))
-      end
-    end
-
-    def canonical(value)
-      case value
-      when Hash then value.keys.sort.to_h { |name| [name, canonical(value[name])] }
-      when Array then value.map { |entry| canonical(entry) }
-      else value
+        CheckoutAttempt.fingerprint(identity)
       end
     end
   end

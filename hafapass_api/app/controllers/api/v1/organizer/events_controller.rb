@@ -831,10 +831,12 @@ module Api
             online_door_card_enabled: event.online_door_card_enabled? && !event.live_money_proof_candidate?,
             box_office_locations: event.effective_box_office_locations,
             box_office_admit_window: event.admit_now_window&.then { |window|
+              now = Time.current
               {
                 opens_at: window[:opens_at].iso8601,
                 closes_at: window[:closes_at].iso8601,
-                open: event.admit_now_open?
+                server_now: now.iso8601(3),
+                open: event.admit_now_open?(at: now)
               }
             },
             policy_hold: event.policy_hold_summary,

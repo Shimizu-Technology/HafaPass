@@ -62,13 +62,29 @@ describe('uncertain box office sale', () => {
   })
 
   it('releases a saved sale after a confirmed price conflict so staff can review the new quote', async () => {
-    apiClient.post.mockRejectedValue({ response: { status: 409, data: { code: 'price_changed', error: 'Ticket price changed. Review the updated total before paying.' } } })
+    apiClient.post.mockRejectedValue({ response: { status: 409, data: { code: 'price_changed', terminal_state: 'failed', error: 'Ticket price changed. Review the updated total before paying.' } } })
     mountBoxOffice()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
     expect(await screen.findByText('Ticket price changed. Review the updated total before paying.')).toBeInTheDocument()
     expect(screen.queryByText('A saved sale needs confirmation')).not.toBeInTheDocument()
+  })
+
+  it('retains the same key after an unfenced price conflict', async () => {
+    const failure = { response: { status: 409, data: { code: 'price_changed', error: 'Ticket price changed.' } } }
+    apiClient.post.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
+    await user.click(screen.getByRole('button', { name: /Process sale/ }))
+    const retry = await screen.findByRole('button', { name: /Retry saved sale/i })
+    const key = apiClient.post.mock.calls[0][2].headers['Idempotency-Key']
+    expect(Object.values(window.sessionStorage).some(value => value.includes(key))).toBe(true)
+
+    await user.click(retry)
+    expect(apiClient.post.mock.calls[1][2].headers['Idempotency-Key']).toBe(key)
+    expect(Object.values(window.sessionStorage).some(value => value.includes(key))).toBe(true)
   })
 
   it('preserves a cash sale identity across a lost response and reload', async () => {

@@ -26,6 +26,7 @@ const baseEvent = {
     { name: 'Deal Depot', admits_at_door: false },
   ],
   box_office_admit_window: {
+    server_now: '2027-01-30T08:30:00+10:00',
     opens_at: '2027-01-30T08:00:00+10:00',
     closes_at: '2027-01-30T18:00:00+10:00',
     open: true,
@@ -746,14 +747,50 @@ describe('box office cash table UI', () => {
     expect(screen.queryByText(/This sale did not complete/i)).not.toBeInTheDocument()
   })
 
-  it('refreshes the admission-window open flag periodically across the opens_at and closes_at boundaries', async () => {
+  it('keeps the Stripe sale key and disables Next sale until Stripe confirms closure', async () => {
+    const storageKey = 'hafapass:pending-box-office:v2:local-preview:default:37'
+    const saleKey = 'box-office-expired-unknown-37'
+    const salePath = '/organizer/events/37/box_office_card_sales/950'
+    const expired = { id: 950, status: 'expired', pending: false, payment_checked: false, payment_method: 'door_card_link' }
+    window.sessionStorage.setItem(storageKey, JSON.stringify({
+      key: saleKey, online_order_id: 950, total_cents: 1700, payload: { payment_method: 'door_card_link', line_items: [{ ticket_type_id: 7, quantity: 1 }] },
+    }))
+    const get = apiClient.get.getMockImplementation()
+    let closed = false
+    apiClient.get.mockImplementation((url, options) => {
+      if (url === '/organizer/events/37') return Promise.resolve({ data: { ...baseEvent, online_door_card_enabled: true } })
+      if (url !== salePath) return get(url, options)
+      if (options?.params?.check_provider !== '1') return Promise.resolve({ data: expired })
+      return Promise.resolve({ data: { ...expired, payment_checked: true, terminal_state: closed ? 'failed' : null } })
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+    const check = await screen.findByRole('button', { name: 'Check payment status' })
+    const next = screen.getByRole('button', { name: 'Start next sale' })
+    await user.click(check)
+    expect(await screen.findByText(/Payment status unknown/)).toBeInTheDocument()
+    expect(next).toBeDisabled()
+    expect(window.sessionStorage.getItem(storageKey)).toContain(saleKey)
+    expect(apiClient.post).not.toHaveBeenCalled()
+
+    closed = true
+    await user.click(check)
+    expect(await screen.findByText(/ended without payment/)).toBeInTheDocument()
+    expect(next).toBeEnabled()
+    await user.click(next)
+    expect(window.sessionStorage.getItem(storageKey)).toBeNull()
+  })
+
+  it('uses server time at both admission boundaries when the device clock is wrong', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      const startMs = Date.parse('2026-12-02T07:59:30+10:00')
+      const startMs = Date.parse('2026-12-02T11:59:30+10:00')
       vi.setSystemTime(startMs)
       const boundaryEvent = {
         ...baseEvent,
         box_office_admit_window: {
+          server_now: '2026-12-02T07:59:30+10:00',
           opens_at: '2026-12-02T08:00:00+10:00',
           closes_at: '2026-12-02T08:02:00+10:00',
           open: false,
