@@ -18,6 +18,9 @@ class AdmissionManifest < ApplicationRecord
   before_update :prevent_mutation
   before_destroy :prevent_mutation
 
+  scope :expired_by, ->(at) { where(expires_at: ..at) }
+  scope :generated_by, ->(at) { where(generated_at: ..at) }
+
   def expired?(at: Time.current)
     expires_at <= at
   end
