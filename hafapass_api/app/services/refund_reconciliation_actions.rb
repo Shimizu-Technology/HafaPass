@@ -131,8 +131,8 @@ class RefundReconciliationActions
 
       item.update!(status: :pending, retry_generation: item.retry_generation + (original ? 1 : 0), last_error: nil)
     end
-    item.event_cancellation_refund_run.update!(status: :processing, completed_at: nil)
-    EventCancellationRefundJob.perform_later(item.event_cancellation_refund_run_id)
+    item.run.update!(status: :processing, completed_at: nil)
+    EventCancellationRefundJob.perform_later(item.run_id)
     audit!("refund_reconciliation.cancellation_retry", item, { order_id: order.id })
     item
   end
@@ -264,8 +264,8 @@ class RefundReconciliationActions
         end
       end
     end
-    item.event_cancellation_refund_run.reconcile_status!
-    EventCancellationRefundJob.perform_later(item.event_cancellation_refund_run_id)
+    item.run.reconcile_status!
+    EventCancellationRefundJob.perform_later(item.run_id)
     result
   end
 

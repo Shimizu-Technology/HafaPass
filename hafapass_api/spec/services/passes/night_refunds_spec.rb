@@ -112,7 +112,7 @@ RSpec.describe "Pro-rated pass refunds for a cancelled included night", type: :r
     expect(children.map(&:status)).to eq(%w[cancelled issued issued])
     expect(parent.refundable_cents).to eq(price - (price / 3))
 
-    run_item = nights.first.event_cancellation_refund_run.items.sole
+    run_item = nights.first.event_cancellation_refund_run.pass_items.sole
     expect(run_item).to have_attributes(kind: "pass_night", status: "refunded", amount_cents: price / 3,
       pass_ticket_shares: { parent.id.to_s => price / 3 })
     expect(nights.first.event_cancellation_refund_run.reload).to be_completed
@@ -228,7 +228,7 @@ RSpec.describe "Pro-rated pass refunds for a cancelled included night", type: :r
 
     shown = cancel_night(nights.first)
     expect(shown.fetch("pass")).to include("holder_count" => 0, "free_holder_count" => 1, "total_cents" => 0)
-    expect(nights.first.event_cancellation_refund_run.items).to be_empty
+    expect(nights.first.event_cancellation_refund_run.pass_items).to be_empty
     expect(parent_of(order).child_tickets.find_by!(event: nights.first)).to be_cancelled
     expect(free_pass_tt.reload).to be_sales_paused
   end
@@ -242,7 +242,7 @@ RSpec.describe "Pro-rated pass refunds for a cancelled included night", type: :r
 
     shown = cancel_night(nights.first)
     expect(shown.dig("pass", "cash_count")).to eq(1)
-    item = nights.first.event_cancellation_refund_run.items.sole
+    item = nights.first.event_cancellation_refund_run.pass_items.sole
     expect(item).to have_attributes(kind: "pass_night", status: "needs_manual", amount_cents: share)
     expect(StripeService).not_to have_received(:refund_payment)
 
@@ -272,7 +272,7 @@ RSpec.describe "Pro-rated pass refunds for a cancelled included night", type: :r
         "withheld_ticket_count" => 1, "holder_count" => 0)
 
       expect(pass_refunds(order)).to be_empty
-      expect(nights.first.event_cancellation_refund_run.items).to be_empty
+      expect(nights.first.event_cancellation_refund_run.pass_items).to be_empty
       expect(parent_of(order).child_tickets.find_by!(event: nights.first)).to be_cancelled
       expect(pass_tt.reload).to be_sales_paused
       expect(AuditLog.find_by!(action: "event.pass_night_refunds_prepared").metadata)

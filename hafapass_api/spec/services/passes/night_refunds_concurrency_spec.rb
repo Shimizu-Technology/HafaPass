@@ -141,7 +141,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       worker_work: -> { cancel(second, data[:owner]) && :cancelled })
     expect(outcome).to eq(holder: :cancelled, worker: :cancelled)
 
-    shares = [first, second].map { |night| Event.find(night.id).event_cancellation_refund_run.items.sole.pass_ticket_shares.values.sole }
+    shares = [first, second].map { |night| Event.find(night.id).event_cancellation_refund_run.pass_items.sole.pass_ticket_shares.values.sole }
     expect(shares).to eq([price / 2, price - (price / 2)])
 
     # Both runs' jobs reserve their refunds at the same time.
@@ -154,6 +154,9 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       end
     end
     threads.each { |thread| thread.join(DEADLINE * 2) }
+    # Whichever reserved second waited for the first; the first's success
+    # resumes it (Refund#resume_event_cancellation_refunds).
+    runs.each { |run_id| EventCancellationRefundJob.perform_now(run_id) }
 
     order = data[:order]
     expect(Refund.where(order_id: order.id).pluck(:status).uniq).to eq(["succeeded"])
@@ -178,7 +181,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
     expect(outcome[:holder]).to be_a(Refund).and(be_succeeded)
     expect(outcome[:worker]).not_to be_a(StandardError)
     expect(returned(data[:order])).to eq(price)
-    expect(run.items.sole.reload).to have_attributes(status: "skipped")
+    expect(run.pass_items.sole.reload).to have_attributes(status: "skipped")
     expect(Refund.where(order_id: data[:order].id, reason: Passes::NightRefunds::REASON)).to be_empty
   end
 
@@ -200,6 +203,6 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
     expect(outcome[:worker]).to be_a(Refund).and(be_succeeded)
     expect(outcome[:worker].amount_cents).to eq(price - (price / 3))
     expect(returned(data[:order])).to eq(price)
-    expect(run.items.sole.reload).to have_attributes(status: "refunded", amount_cents: price / 3)
+    expect(run.pass_items.sole.reload).to have_attributes(status: "refunded", amount_cents: price / 3)
   end
 end

@@ -578,7 +578,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       # pro-rated Night 1 share (Passes::NightRefunds); the refunded pass gets nothing.
       run = night_1.reload.event_cancellation_refund_run
       expect(run.items.kind_order.pluck(:order_id)).to eq([direct_checkout.order.id])
-      expect(run.items.kind_pass_night.pluck(:order_id)).to eq([pass_order.id])
+      expect(run.pass_items.pluck(:order_id)).to eq([pass_order.id])
 
       # Active Night 1 child cancelled with reason + bumped scan version; parent & Night 2 untouched
       expect(night_1_child.reload).to be_cancelled

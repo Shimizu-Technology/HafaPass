@@ -131,20 +131,10 @@ module Api
         # Lifts the automatic pause a cancelled included night places on a pass
         # (Passes::NightRefunds), after the organizer has reviewed its price.
         def resume_sales
-          Event.transaction do
-            Passes::Locking.lock_events!([@event, *@ticket_type.included_events.to_a])
-            @ticket_type.lock!
-            unless @ticket_type.sales_paused?
-              return render json: { error: "Sales for this ticket type are not paused" }, status: :unprocessable_entity
-            end
-
-            before_data = { sales_paused_at: @ticket_type.sales_paused_at.iso8601(6), sales_pause_reason: @ticket_type.sales_pause_reason }
-            @ticket_type.update!(sales_paused_at: nil, sales_pause_reason: nil)
-            AuditLogger.record!(action: "ticket_type.pass_sales_resumed", auditable: @ticket_type, actor: current_user,
-              organization: current_organization, event: @event, before_data: before_data,
-              after_data: { sales_paused_at: nil, sales_pause_reason: nil },
-              metadata: { ticket_type_id: @ticket_type.id }, request: request)
+          unless Passes::NightRefunds.resume_sales!(ticket_type: @ticket_type, actor: current_user, request: request)
+            return render json: { error: "Sales for this ticket type are not paused" }, status: :unprocessable_entity
           end
+
           render json: ticket_type_json(@ticket_type.reload)
         end
 

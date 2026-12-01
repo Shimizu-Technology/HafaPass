@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_160300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -589,7 +589,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
   end
 
   create_table "event_cancellation_refund_items", force: :cascade do |t|
-    t.bigint "event_cancellation_refund_run_id", null: false
+    t.bigint "event_cancellation_refund_run_id"
     t.bigint "order_id", null: false
     t.integer "status", default: 0, null: false
     t.integer "amount_cents", default: 0, null: false
@@ -599,9 +599,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
     t.datetime "updated_at", null: false
     t.integer "kind", default: 0, null: false
     t.jsonb "pass_ticket_shares", default: {}, null: false
+    t.bigint "pass_night_run_id"
     t.index ["event_cancellation_refund_run_id", "order_id"], name: "index_cancellation_refund_items_on_run_and_order", unique: true
     t.index ["event_cancellation_refund_run_id"], name: "index_cancellation_refund_items_on_run"
     t.index ["order_id"], name: "index_cancellation_refund_items_on_order"
+    t.index ["pass_night_run_id", "order_id"], name: "index_cancellation_refund_items_on_pass_run_and_order", unique: true, where: "(pass_night_run_id IS NOT NULL)"
+    t.check_constraint "kind = 0 AND event_cancellation_refund_run_id IS NOT NULL AND pass_night_run_id IS NULL OR kind = 1 AND pass_night_run_id IS NOT NULL AND event_cancellation_refund_run_id IS NULL", name: "event_cancellation_refund_items_run_matches_kind"
   end
 
   create_table "event_cancellation_refund_runs", force: :cascade do |t|
@@ -2980,6 +2983,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
     t.integer "re_entry_count", default: 0, null: false
     t.boolean "re_entry_conflict_flagged", default: false, null: false
     t.bigint "inventory_allocation_id"
+    t.bigint "pass_night_event_ids", array: true
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
@@ -3280,6 +3284,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
   add_foreign_key "distribution_links", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "email_consents", "organizations"
   add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs"
+  add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs", column: "pass_night_run_id"
   add_foreign_key "event_cancellation_refund_items", "orders"
   add_foreign_key "event_cancellation_refund_runs", "events"
   add_foreign_key "event_cancellation_refund_runs", "users", column: "started_by_id"

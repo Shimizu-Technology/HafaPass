@@ -17,7 +17,7 @@ module CancellationRefundActions
     run = @event.event_cancellation_refund_run
     return render json: { error: "Cancellation refunds have not started" }, status: :not_found unless run
 
-    run.items.failed.find_each do |item|
+    run.all_items.failed.find_each do |item|
       item.with_lock do
         refund = item.order.refunds.find_by(idempotency_key: item.refund_key)
         # An uncertain provider result must stay on its original key so the
@@ -34,7 +34,7 @@ module CancellationRefundActions
 
   def mark_cash_refunded
     run = @event.event_cancellation_refund_run
-    item = run&.items&.find_by(order_id: params[:order_id])
+    item = run&.all_items&.find_by(order_id: params[:order_id])
     return render json: { error: "Cash refund item not found" }, status: :not_found unless item&.needs_manual?
 
     @event.organization.with_lock do
@@ -66,7 +66,7 @@ module CancellationRefundActions
 
   def mark_card_refunded
     run = @event.event_cancellation_refund_run
-    item = run&.items&.find_by(order_id: params[:order_id])
+    item = run&.all_items&.find_by(order_id: params[:order_id])
     return render json: { error: "Manual card refund item not found" }, status: :not_found unless item&.needs_manual?
 
     @event.organization.with_lock do

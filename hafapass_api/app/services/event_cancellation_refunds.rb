@@ -12,6 +12,16 @@ class EventCancellationRefunds
   # reservation and the run, and it is never refunded as a cancellation
   # (design §6.2). A's valid sale on the same order is unaffected.
   def self.balance_cents(order)
+    [raw_balance_cents(order), 0].max
+  end
+
+  # How far the reserved and returned refunds and lost disputes exceed what
+  # the order captured. Positive only when something was over-reserved.
+  def self.overdrawn_cents(order)
+    [-raw_balance_cents(order), 0].max
+  end
+
+  def self.raw_balance_cents(order)
     captured_payments = order.payments.where(status: [:succeeded, :partially_refunded, :refunded])
       .excluding_isolated_captures.excluding_repayment_fenced
     captured_payments = captured_payments.merge(Payment.live_or_legacy_capture) if Rails.env.production?
@@ -24,7 +34,7 @@ class EventCancellationRefunds
     end
     reserved_or_returned = refunds.sum(:amount_cents)
     chargebacks = disputes.sum(:amount_cents)
-    [captured - reserved_or_returned - chargebacks, 0].max
+    captured - reserved_or_returned - chargebacks
   end
 
   def self.outstanding_balance_cents(event)
@@ -116,7 +126,7 @@ class EventCancellationRefunds
     if amount != item.amount_cents
       previous_amount = item.amount_cents
       item.update!(amount_cents: amount)
-      event = item.event_cancellation_refund_run.event
+      event = item.run.event
       AuditLogger.record!(action: "event.cancellation_refund_amount_changed", auditable: event,
         actor: actor, organization: event.organization,
         metadata: { order_id: item.order_id, previous_amount_cents: previous_amount, amount_cents: amount })

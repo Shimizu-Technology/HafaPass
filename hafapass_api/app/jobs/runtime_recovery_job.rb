@@ -11,6 +11,9 @@ class RuntimeRecoveryJob < ApplicationJob
   BATCH_SIZE = 50
   MAX_NOTICE_RECOVERIES = 3
   NOTICE_RECOVERY_BACKOFF = 5.minutes
+  # A cancellation run whose job never ran (a crash between the commit and
+  # the enqueue, or a lost queue row) still has items waiting to start.
+  CANCELLATION_ITEM_STALE_AFTER = 10.minutes
 
   class << self
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
@@ -41,6 +44,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
+    recover_cancellation_refund_runs
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
       next if delivery.provider_replay_expired?
@@ -80,6 +84,16 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   private
+
+  # Re-enqueues runs with pending items untouched for ten minutes. The job is
+  # idempotent per item (its own locks and refund keys) and runs one at a time
+  # per run (limits_concurrency), so an extra enqueue only repeats a check.
+  def recover_cancellation_refund_runs
+    run_ids = EventCancellationRefundItem.pending.where(updated_at: ..CANCELLATION_ITEM_STALE_AFTER.ago)
+      .order(:id).limit(BATCH_SIZE * 4)
+      .pluck(:event_cancellation_refund_run_id, :pass_night_run_id).flatten.compact.uniq.first(BATCH_SIZE)
+    run_ids.each { |run_id| self.class.enqueue_unless_pending(EventCancellationRefundJob, run_id) }
+  end
 
   def recover_event_notice_dispatches
     now = Time.current

@@ -31,6 +31,19 @@ RSpec.describe RuntimeRecoveryJob do
 
   let(:order) { create(:order, :completed) }
 
+  it "re-enqueues a cancellation run whose pending items were never picked up, once" do
+    event = create(:event, :cancelled)
+    run = event.create_event_cancellation_refund_run!(started_by: create(:user))
+    stale = run.items.create!(order: create(:order, :completed, event: event), amount_cents: 500, status: :pending)
+    stale.update_columns(updated_at: 11.minutes.ago)
+    fresh_run = create(:event, :cancelled).then { |other| other.create_event_cancellation_refund_run!(started_by: create(:user)) }
+    fresh_run.items.create!(order: create(:order, :completed, event: fresh_run.event), amount_cents: 500, status: :pending)
+
+    2.times { described_class.perform_now }
+    jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+    expect(jobs.map { |job| job.arguments["arguments"] }).to eq([[run.id]])
+  end
+
   it "recovers a committed outbox row without a queue entry and avoids another entry while one is pending" do
     delivery = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
       recipient: order.buyer_email, provider: "simulated", idempotency_key: "outbox-crash")

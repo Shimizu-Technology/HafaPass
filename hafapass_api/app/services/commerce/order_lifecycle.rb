@@ -257,6 +257,9 @@ module Commerce
           # later distinct capture can be told apart without guessing.
           order.update!(status: :completed, completed_at: Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
             fulfilled_by_payment_id: payment&.id)
+          # A night cancelled while this pass checkout was in flight was issued
+          # no ticket; add the order's share to that night's refund run.
+          Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_parent?)
           PublicEventCache.bump_after_commit! if completed_late
           AuditLogger.record!(action: "order.completed", auditable: order,
             organization: order.event.organization, event: order.event, outcome: "succeeded",

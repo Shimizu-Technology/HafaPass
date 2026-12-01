@@ -66,9 +66,7 @@ class Refund < ApplicationRecord
   # A pass order can have items in its own event's run and in each cancelled
   # included night's run.
   def resume_event_cancellation_refunds
-    EventCancellationRefundItem.where(order_id: order_id).distinct.pluck(:event_cancellation_refund_run_id).sort.each do |run_id|
-      EventCancellationRefundJob.perform_later(run_id)
-    end
+    EventCancellationRefundItem.resume_runs_for_order!(order_id)
   end
 
   attr_readonly :order_id, :payment_id, :requested_by_id, :provider, :idempotency_key, :amount_cents, :currency

@@ -1652,6 +1652,7 @@
       "last_error": "pii",
       "kind": "system",
       "pass_ticket_shares": "financial",
+      "pass_night_run_id": "financial",
       "created_at": "system",
       "updated_at": "system"
     },

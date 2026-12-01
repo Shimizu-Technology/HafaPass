@@ -19,20 +19,16 @@ class EventCancellationRefundJob < ApplicationJob
 
   def process_run(run_id)
     run = EventCancellationRefundRun.find(run_id)
-    run.items.where(status: [:pending, :waiting_on_pending_refund, :waiting_on_dispute]).find_each do |item|
+    run.all_items.where(status: [:pending, :waiting_on_pending_refund, :waiting_on_dispute]).find_each do |item|
       # Match RefundCreator's organization -> order lock order. Read the
       # remaining amount under the order lock immediately before reserve.
-      plan = run.event.organization.with_lock do
-        item.order.with_lock do
-          item.with_lock { prepare_item(item, run) }
-        end
-      end
+      plan = lock_and_prepare(item, run)
       submit_refund(item, run, plan) if plan
     end
     # One stuck manual item must not stop the rest from refreshing; retry the
     # job for the failures after the run status reflects everything else.
     failures = []
-    run.items.needs_manual.find_each do |item|
+    run.all_items.needs_manual.find_each do |item|
       run.event.organization.with_lock do
         item.order.with_lock do
           item.with_lock { EventCancellationRefunds.refresh_cash_item!(item, actor: AuditContext.actor || run.started_by) }
@@ -99,6 +95,8 @@ class EventCancellationRefundJob < ApplicationJob
     if amount.zero?
       message = if disputes.lost.exists?
         "Dispute lost; buyer refunded by chargeback"
+      elsif item.kind_pass_night?
+        Passes::NightRefunds::COVERED_MESSAGE
       else
         "Buyer balance already resolved"
       end
@@ -125,8 +123,18 @@ class EventCancellationRefundJob < ApplicationJob
     plan
   end
 
-  def submit_refund(item, run, plan)
+  def lock_and_prepare(item, run)
+    run.event.organization.with_lock do
+      item.order.with_lock do
+        item.with_lock { prepare_item(item, run) }
+      end
+    end
+  end
+
+  def submit_refund(item, run, plan, replanned: false)
     error = nil
+    waiting = nil
+    changed = false
     begin
       payment = item.order.payments.where(status: [:succeeded, :partially_refunded])
         .excluding_isolated_captures.excluding_repayment_fenced
@@ -135,13 +143,30 @@ class EventCancellationRefundJob < ApplicationJob
         reason: item.kind_pass_night? ? Passes::NightRefunds::REASON : "event_cancelled",
         requested_by: AuditContext.actor || run.started_by, idempotency_key: item.refund_key,
         pass_night: plan[:pass_night])
+    rescue Commerce::RefundCreator::RefundWaiting => e
+      # A dispute opened, or another refund was reserved, after planning.
+      waiting = e.reason
+    rescue Commerce::RefundCreator::PassShareChanged => e
+      changed = true
+      error = e.message
     rescue Commerce::RefundCreator::RefundError => e
       # A timeout remains reserved; retry_cancellation_refunds keeps its key.
       error = e.message
     end
+    # The pass was refunded or its line used after planning; nothing was
+    # reserved. Plan again once: a covered share closes as skipped.
+    if changed && !replanned && item.order.refunds.find_by(idempotency_key: item.refund_key).nil?
+      replan = lock_and_prepare(item, run)
+      return submit_refund(item, run, replan, replanned: true) if replan
+
+      return
+    end
     item.with_lock do
       refund = item.order.refunds.find_by(idempotency_key: item.refund_key)
-      if refund&.succeeded?
+      if waiting && !refund&.succeeded?
+        item.update!(status: waiting == :dispute ? :waiting_on_dispute : :waiting_on_pending_refund,
+          last_error: waiting == :dispute ? "Waiting for dispute resolution" : "Waiting for an existing refund")
+      elsif refund&.succeeded?
         item.update!(status: :refunded, amount_cents: refund.amount_cents, last_error: nil)
       elsif refund&.failed? || refund&.cancelled?
         item.update!(status: :failed, last_error: refund.failure_message || error || "Provider refund failed")
