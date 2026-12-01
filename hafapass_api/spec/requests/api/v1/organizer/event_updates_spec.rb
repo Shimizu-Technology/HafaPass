@@ -165,6 +165,16 @@ RSpec.describe "Operational event updates", type: :request do
     expect(event.event_updates).to be_empty
   end
 
+  it "shows buyers the latest readable update, skipping a redacted one" do
+    earlier = event.event_updates.create!(actor_user: owner, body: "Doors open at 6 PM.",
+      organizer_name: event.organization.name, recipient_count: 1, confirmation_key: "earlier", created_at: 2.hours.ago)
+    later = event.event_updates.create!(actor_user: owner, body: "Call this number for a refund.",
+      organizer_name: event.organization.name, recipient_count: 1, confirmation_key: "redacted", created_at: 1.hour.ago)
+    later.update_columns(body: EventUpdate::REDACTED_BODY) # what admin redaction leaves behind
+
+    expect(EventUpdate.latest_for(event.id)).to include(id: earlier.id, body: "Doors open at 6 PM.")
+  end
+
   it "enforces a rolling per-event limit at preview and confirmation" do
     token = preview
     EventUpdate::DAILY_LIMIT.times do |index|

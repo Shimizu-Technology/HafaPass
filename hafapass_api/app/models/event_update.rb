@@ -25,7 +25,9 @@ class EventUpdate < ApplicationRecord
   end
 
   def self.latest_for(event_id, included_event_ids: [])
-    where(event_id: [event_id, *included_event_ids]).newest_first.includes(:event).first&.buyer_json
+    # A redacted update says nothing to buyers, so the latest readable one shows instead.
+    where(event_id: [event_id, *included_event_ids]).where.not(body: REDACTED_BODY)
+      .newest_first.includes(:event).first&.buyer_json
   end
 
   def buyer_json
