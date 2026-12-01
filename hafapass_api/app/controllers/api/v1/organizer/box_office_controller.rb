@@ -47,6 +47,9 @@ module Api
           render json: order_json(result.order), status: result.replayed ? :ok : :created
         rescue Commerce::CashSaleCreator::Conflict => e
           render json: { error: e.message }, status: :conflict
+        rescue Commerce::CheckoutLock::Busy
+          response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+          render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
           render json: { error: e.message, code: "price_changed" }, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e

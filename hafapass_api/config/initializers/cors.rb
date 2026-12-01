@@ -11,7 +11,7 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
     resource "*",
       headers: :any,
       methods: [:get, :post, :put, :patch, :delete, :options, :head],
-      expose: ["X-Total-Count", "X-Total-Pages", "X-Page", "X-Per-Page"],
+      expose: ["X-Total-Count", "X-Total-Pages", "X-Page", "X-Per-Page", "Retry-After"],
       max_age: 600
   end
 end

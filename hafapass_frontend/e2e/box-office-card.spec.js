@@ -12,7 +12,7 @@ const event = {
 const checkoutUrl = 'https://checkout.stripe.com/c/pay/fictional-checkout-do-not-pay'
 const demoTier = `Weekend pass · 架空🌺 ${'W'.repeat(160)}`
 
-async function prepare(page, { enabled = true, loseResponse = false } = {}) {
+async function prepare(page, { enabled = true, loseResponse = false, busy = false } = {}) {
   let id = 89
   let sale
   const attempts = []
@@ -42,7 +42,11 @@ async function prepare(page, { enabled = true, loseResponse = false } = {}) {
     }
     const body = route.request().postDataJSON()
     const key = route.request().headers()['idempotency-key']
-    if (!attempts.some(attempt => attempt.key === key)) {
+    if (busy && attempts.length === 0) {
+      attempts.push({ body, key })
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '1' }, json: { code: 'checkout_busy' } })
+    }
+    if (!sale || !attempts.some(attempt => attempt.key === key)) {
       sale = {
         id: ++id, reference: `DEMO-STRIPE-${id}`, status: 'waiting', pending: true, total_cents: 1323,
         payment_method: body.payment_method, checkout_url: checkoutUrl, tickets: [],
@@ -211,4 +215,14 @@ test('default-off event leaves cash and reader controls available under their ex
   await expect(page.getByRole('button', { name: 'Card at Door' })).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Pay on buyer’s phone' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Enter card on this device' })).toHaveCount(0)
+})
+
+test('busy Stripe box office checkout retries the saved sale', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const fixture = await prepare(page, { busy: true })
+  await openCheckout(page, 'Enter card on this device')
+  await expect(page.getByRole('status').filter({ hasText: 'Checkout is busy. Retrying this sale…' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open Stripe checkout' })).toBeVisible()
+  expect(fixture.attempts).toHaveLength(2)
+  expect(fixture.attempts[1]).toEqual(fixture.attempts[0])
 })
