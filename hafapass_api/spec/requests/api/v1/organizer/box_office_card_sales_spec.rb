@@ -545,4 +545,108 @@ RSpec.describe "Online box office card sales", type: :request do
     expect(hosted_lines.sum { |line| line[:amount_cents] }).to eq(2400)
     expect(phone.payments.sole.provider).to eq("stripe")
   end
+
+  it "resumes an existing online door-card checkout on retry even after its sales location is removed" do
+    event.update!(box_office_locations: [{ "name" => "Door", "admits_at_door" => true }, { "name" => "Deal Depot", "admits_at_door" => false }])
+    retry_headers = headers
+    order = create_sale(sales_location: "Deal Depot")
+    expect(order.sales_location).to eq("Deal Depot")
+
+    # Manager removes Deal Depot after the create response was lost
+    event.update!(box_office_locations: [{ "name" => "Door", "admits_at_door" => true }])
+
+    expect do
+      post path, params: cart.merge(sales_location: "Deal Depot"), headers: retry_headers
+    end.not_to change(Order, :count)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("id" => order.id, "sales_location" => "Deal Depot", "status" => "waiting")
+
+    # A brand-new key for the removed location is still rejected as a terminal failure
+    fresh_headers = headers.merge("Idempotency-Key" => "box-office-#{SecureRandom.uuid}")
+    expect do
+      post path, params: cart.merge(sales_location: "Deal Depot"), headers: fresh_headers
+    end.not_to change(Order, :count)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("reconciliation_required" => false, "terminal_state" => "failed")
+  end
+
+  it "reports outcome_unknown on recovery after local hold expiry until Stripe confirms session closure" do
+    other_seller = create(:user)
+    create(:organization_membership, organization: organization, user: other_seller, role: :box_office)
+    create(:event_staff_assignment, event: event, user: other_seller, role: :box_office)
+    other_headers = auth_headers(other_seller).merge("X-Organization-Id" => organization.id.to_s)
+
+    sale_headers = headers
+    sale_key = sale_headers.fetch("Idempotency-Key")
+    order = create_sale
+    payment = order.payments.sole
+    deadline = order.expires_at
+
+    # Local hold expiry commits before ExpireDoorCheckoutSessionJob runs or webhook arrives
+    travel_to(deadline + 5.seconds) do
+      expect(Commerce::OrderLifecycle.expire!(order)).to be(true)
+      expect(order.reload).to be_expired
+
+      # Both original seller and second seller without card access MUST see outcome_unknown, never failed
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover",
+        headers: other_headers.merge("Idempotency-Key" => sale_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "outcome_unknown",
+        "order_id" => order.id,
+        "card_sale_accessible" => false,
+        "receipt" => nil
+      )
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover",
+        headers: sale_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "outcome_unknown",
+        "card_sale_accessible" => true
+      )
+
+      # If Stripe says the session actually completed, closure is NOT recorded and recovery stays outcome_unknown
+      allow(StripeService).to receive(:expire_door_checkout_session).with(payment: payment, session_id: payment.stripe_checkout_session_id)
+        .and_return(session_fixture(payment, deadline, status: "complete"))
+      ExpireDoorCheckoutSessionJob.perform_now(payment.id)
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover",
+        headers: other_headers.merge("Idempotency-Key" => sale_key)
+      expect(response.parsed_body.fetch("state")).to eq("outcome_unknown")
+
+      # Once Stripe confirms the checkout session is expired, recovery reports failed
+      allow(StripeService).to receive(:expire_door_checkout_session).with(payment: payment, session_id: payment.stripe_checkout_session_id)
+        .and_return(session_fixture(payment, deadline, status: "expired"))
+      ExpireDoorCheckoutSessionJob.perform_now(payment.id)
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover",
+        headers: other_headers.merge("Idempotency-Key" => sale_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("found" => true, "state" => "failed", "receipt" => nil)
+    end
+  end
+
+  it "records provider closure from checkout.session.expired webhook even after local expiry" do
+    sale_headers = headers
+    sale_key = sale_headers.fetch("Idempotency-Key")
+    order = create_sale
+    payment = order.payments.sole
+    deadline = order.expires_at
+
+    travel_to(deadline + 5.seconds) do
+      Commerce::OrderLifecycle.expire!(order)
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover", headers: sale_headers
+      expect(response.parsed_body.fetch("state")).to eq("outcome_unknown")
+
+      send_event("checkout.session.expired", {
+        id: payment.stripe_checkout_session_id,
+        status: "expired",
+        metadata: { hafapass_door_payment: payment.id.to_s, hafapass_door_checkout: order.checkout_key_digest }
+      })
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/recover", headers: sale_headers
+      expect(response.parsed_body.fetch("state")).to eq("failed")
+    end
+  end
 end

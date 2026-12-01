@@ -57,19 +57,25 @@ module Api
           response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
           render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
-          render json: { error: e.message, code: "price_changed" }, status: :conflict
+          payload = { error: e.message, code: "price_changed", reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
-          render json: { error: e.message }, status: :unprocessable_entity
+          payload = { error: e.message, reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :unprocessable_entity
         rescue CardPresentPayments::Processor::ProcessingError => e
           attempt = e.attempt
-          reconciliation_required = attempt && (attempt.status_initiated? || attempt.status_result_unknown?)
+          reconciliation_required = attempt && card_attempt_requires_reconciliation?(attempt)
           status = reconciliation_required ? :bad_gateway : :unprocessable_entity
-          render json: {
+          payload = {
             error: e.message,
             payment_status: attempt&.status,
             order_id: attempt&.order_id,
             reconciliation_required: reconciliation_required || false
-          }, status: status
+          }
+          payload[:terminal_state] = "failed" if attempt&.status_failed? && !reconciliation_required
+          render json: payload, status: status
         end
 
         # GET /api/v1/organizer/events/:event_id/box_office/summary
@@ -132,9 +138,12 @@ module Api
             card_present_payment: card_attempt && {
               status: card_attempt.status,
               provider: card_attempt.provider,
-              reconciliation_required: card_attempt.status_initiated? || card_attempt.status_result_unknown?
+              reconciliation_required: card_attempt_requires_reconciliation?(card_attempt, order: order)
             },
-            receipt: state == "completed" ? Commerce::BoxOfficeReceipt.new(order).as_json : nil
+            receipt: state == "completed" ? Commerce::BoxOfficeReceipt.new(order).as_json(
+              include_amount: can_view_order_amount?(order),
+              can_set_email: can_set_walkin_email?(order)
+            ) : nil
           }
         end
 
@@ -216,7 +225,7 @@ module Api
             return "outcome_unknown" if card_attempt.status_initiated? || card_attempt.status_result_unknown?
             return "completed" if order.completed? || order.partially_refunded? || order.refunded?
             return "outcome_unknown" if card_attempt.status_succeeded?
-            return "failed" if card_attempt.status_failed? || order.cancelled? || order.expired?
+            return "failed" if card_attempt.status_failed?
 
             return "pending_payment"
           end
@@ -224,15 +233,34 @@ module Api
           return "completed" if order.completed? || order.partially_refunded? || order.refunded?
 
           if order.online_door_card?
-            return "outcome_unknown" if order.payments.any?(&:succeeded?)
+            return "outcome_unknown" if order.payments.any? { |p| p.succeeded? || p.partially_refunded? || p.refunded? }
             return "pending_payment" if order.pending?
+            return "failed" if Commerce::OnlineDoorSale.provider_closed?(order)
 
-            return "failed"
+            return "outcome_unknown"
           end
 
           return "pending_payment" if order.pending?
 
           "failed"
+        end
+
+        def card_attempt_requires_reconciliation?(attempt, order: attempt.order)
+          attempt.status_initiated? || attempt.status_result_unknown? ||
+            (attempt.status_succeeded? && (order.never_fulfilled? || !(order.completed? || order.partially_refunded? || order.refunded?)))
+        end
+
+        def can_view_order_amount?(order)
+          order.sold_by_id == current_user.id || can_view_all_drawers?
+        end
+
+        def can_set_walkin_email?(order)
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :manage_staff,
+            event: @event
+          )
         end
 
         def card_sale_accessible?(order)
@@ -253,12 +281,6 @@ module Api
             return
           end
 
-          account = current_organization.card_present_account
-          unless account&.payment_ready? && CardPresentGateway.configured_for?(account)
-            render json: { error: "A verified Guam card-present account is required" }, status: :unprocessable_entity
-            return
-          end
-
           existing = CardPresentPaymentAttempt.find_by(idempotency_key: idempotency_key)
           if existing
             unless matching_existing_sale?(existing, line_items, params[:seat_hold_token])
@@ -273,35 +295,56 @@ module Api
               idempotency_key: idempotency_key,
               request: request
             )
-            render json: order_json(attempt.order.reload), status: :ok
+            reloaded_order = attempt.order.reload
+            if card_attempt_requires_reconciliation?(attempt, order: reloaded_order)
+              render json: {
+                error: "Card payment succeeded on the terminal but tickets were not issued. Do not charge again — ask a manager to reconcile this order.",
+                payment_status: attempt.status,
+                order_id: reloaded_order.id,
+                reconciliation_required: true
+              }, status: :bad_gateway
+              return
+            end
+            render json: order_json(reloaded_order), status: :ok
+            return
+          end
+
+          account = current_organization.card_present_account
+          unless account&.payment_ready? && CardPresentGateway.configured_for?(account)
+            render json: { error: "A verified Guam card-present account is required" }, status: :unprocessable_entity
             return
           end
 
           resolved_location = @event.resolve_box_office_location(params[:sales_location])
           if resolved_location.nil?
-            render json: { error: "Unknown sales location for this event." }, status: :unprocessable_entity
+            render json: { error: "Unknown sales location for this event.", reconciliation_required: false, terminal_state: "failed" }, status: :unprocessable_entity
             return
           end
 
-          result = Commerce::OrderCreator.call(
-            event: @event,
-            line_items: line_items,
-            buyer_email: buyer_email,
-            buyer_name: buyer_name,
-            buyer_phone: params[:buyer_phone],
-            user: nil,
-            sold_by: current_user,
-            payment_required: true,
-            payment_provider: account.provider,
-            service_fee: false,
-            source: "box_office",
-            payment_method: "door_card",
-            sales_location: resolved_location,
-            seat_hold_token: params[:seat_hold_token],
-            expected_total_cents: params[:expected_total_cents],
-            # Optional for staff; any answers given are validated and kept.
-            registration_answers: params[:registration_answers]
-          )
+          result = begin
+            Commerce::OrderCreator.call(
+              event: @event,
+              line_items: line_items,
+              buyer_email: buyer_email,
+              buyer_name: buyer_name,
+              buyer_phone: params[:buyer_phone],
+              user: nil,
+              sold_by: current_user,
+              payment_required: true,
+              payment_provider: account.provider,
+              service_fee: false,
+              source: "box_office",
+              payment_method: "door_card",
+              sales_location: resolved_location,
+              seat_hold_token: params[:seat_hold_token],
+              expected_total_cents: params[:expected_total_cents],
+              # Optional for staff; any answers given are validated and kept.
+              registration_answers: params[:registration_answers]
+            )
+          rescue Commerce::OrderCreator::CheckoutError => e
+            e.terminal_failure = true
+            raise
+          end
           attempt = CardPresentPayments::Processor.call(
             order: result.order,
             payment: result.payment,
@@ -369,7 +412,7 @@ module Api
               {
                 status: attempt.status,
                 provider: attempt.provider,
-                reconciliation_required: attempt.status_initiated? || attempt.status_result_unknown?
+                reconciliation_required: card_attempt_requires_reconciliation?(attempt, order: order)
               }
             },
             tickets: order.tickets.includes(:ticket_type,

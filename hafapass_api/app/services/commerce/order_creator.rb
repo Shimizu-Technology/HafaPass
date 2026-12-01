@@ -28,7 +28,9 @@ module Commerce
     CAP_ALERT_INTERVAL = 10.minutes
     @cap_alerts = {}
     @cap_alert_mutex = Mutex.new
-    class CheckoutError < StandardError; end
+    class CheckoutError < StandardError
+      attr_accessor :terminal_failure
+    end
     class PricingConflict < CheckoutError
       attr_reader :details
 

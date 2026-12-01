@@ -71,27 +71,71 @@ RSpec.describe "Box office receipts", type: :request do
     expect(response).to have_http_status(:forbidden)
   end
 
-  it "allows any box-office-authorized staff member to reopen and email a door order, while excluding non-box-office orders" do
+  it "enforces least-privilege amounts and walk-in email restrictions across box-office staff while keeping reprint and resend working" do
     other_seller = create(:user, first_name: "Maya", last_name: "Cruz")
     create(:organization_membership, organization: organization, user: other_seller, role: :box_office)
     create(:event_staff_assignment, event: event, user: other_seller, role: :box_office)
     other_headers = auth_headers(other_seller).merge("X-Organization-Id" => organization.id.to_s)
 
+    finance_seller = create(:user, first_name: "Faye", last_name: "Lim")
+    create(:organization_membership, organization: organization, user: finance_seller, role: :finance)
+    create(:event_staff_assignment, event: event, user: finance_seller, role: :box_office)
+    finance_headers = auth_headers(finance_seller).merge("X-Organization-Id" => organization.id.to_s)
+
+    event_manager = create(:user, first_name: "Mina", last_name: "Santos")
+    create(:organization_membership, organization: organization, user: event_manager, role: :box_office)
+    create(:event_staff_assignment, event: event, user: event_manager, role: :manager)
+    event_manager_headers = auth_headers(event_manager).merge("X-Organization-Id" => organization.id.to_s)
+
     door_order = record_sale(ticket_type: ticket_type)
     online_order = create(:order, :completed, event: event, sold_by: staff, source: "web")
 
+    # Another ordinary seller can reopen for reprint/QR, but total_cents is hidden and walk-in email cannot be set
     get "#{sale_path}/orders/#{door_order.id}", headers: other_headers
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to include("id" => door_order.id, "reference" => door_order.reference)
+    expect(response.parsed_body).to include("id" => door_order.id, "reference" => door_order.reference, "email_available" => false)
+    expect(response.parsed_body).not_to have_key("total_cents")
+    expect(response.parsed_body.fetch("admissions").size).to eq(1)
+
+    original_placeholder = door_order.buyer_email
+    post "#{sale_path}/orders/#{door_order.id}/email", params: { email: "hijack@example.test" }, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+    expect(door_order.reload.buyer_email).to eq(original_placeholder)
+    expect(door_order.tickets.sole.holder_email).to eq(original_placeholder)
+
+    # Finance + box_office sees total_cents on other sellers' receipts, but without :manage_staff cannot set walk-in email
+    get "#{sale_path}/orders/#{door_order.id}", headers: finance_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("total_cents" => door_order.total_cents, "email_available" => false)
+
+    post "#{sale_path}/orders/#{door_order.id}/email", params: { email: "finance-set@example.test" }, headers: finance_headers
+    expect(response).to have_http_status(:forbidden)
+    expect(door_order.reload.buyer_email).to eq(original_placeholder)
+
+    # Event manager (and owner) sees total_cents AND can set the walk-in buyer/holder email
+    get "#{sale_path}/orders/#{door_order.id}", headers: event_manager_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("total_cents" => door_order.total_cents, "email_available" => true)
+
+    post "#{sale_path}/orders/#{door_order.id}/email", params: { email: "handoff@example.test" }, headers: event_manager_headers
+    expect(response).to have_http_status(:accepted)
+    expect(door_order.reload.buyer_email).to eq("handoff@example.test")
+    expect(door_order.tickets.sole.holder_email).to eq("handoff@example.test")
+
+    # Once an order already has a deliverable buyer email, another ordinary seller CAN reopen and resend to it
+    get "#{sale_path}/orders/#{door_order.id}", headers: other_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("email" => "handoff@example.test", "email_available" => true)
+    expect(response.parsed_body).not_to have_key("total_cents")
 
     post "#{sale_path}/orders/#{door_order.id}/email", params: { email: "handoff@example.test" }, headers: other_headers
     expect(response).to have_http_status(:accepted)
-    expect(door_order.reload.buyer_email).to eq("handoff@example.test")
 
-    # Owner can also reopen
+    # Owner can also reopen with full amount
     owner_headers = auth_headers(profile.user).merge("X-Organization-Id" => organization.id.to_s)
     get "#{sale_path}/orders/#{door_order.id}", headers: owner_headers
     expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("total_cents" => door_order.total_cents)
 
     # Non-box-office order stays hidden
     get "#{sale_path}/orders/#{online_order.id}", headers: headers

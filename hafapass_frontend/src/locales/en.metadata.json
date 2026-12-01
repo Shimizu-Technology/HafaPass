@@ -1925,6 +1925,15 @@
     "recoverTitle": {
       "context": "Tool to look up whether an interrupted box office sale completed on the server using its idempotency reference key."
     },
+    "recoverPendingPaymentNoCardAccess": {
+      "context": "Warning shown to a box office seller who does not have permission to open another seller's pending Stripe checkout, telling them not to charge again and to ask a manager or the original seller."
+    },
+    "recoverOutcomeUnknownNoCardAccess": {
+      "context": "Error warning shown to a box office seller without access to another seller's unresolved Stripe checkout, instructing them to check payment status with a manager and not charge again."
+    },
+    "serverStatusOutcomeUnknownNoCardAccess": {
+      "context": "Banner notice when checking server status on an unresolved Stripe sale that only the original seller or a manager can inspect."
+    },
     "drawerTitle": {
       "context": "Cash and card drawer reconciliation report grouped by seller and sales location."
     }

@@ -5,7 +5,9 @@ require "uri"
 
 module Commerce
   class OnlineDoorSale
-    class Unavailable < StandardError; end
+    class Unavailable < StandardError
+      attr_accessor :terminal_failure
+    end
     class ProviderUnknown < StandardError
       attr_accessor :order_id
     end
@@ -62,8 +64,11 @@ module Commerce
             raise AlreadyPaid.new(paid_order)
           end
           order = reserve!(claim, key_digest, request_digest)
-        rescue OrderCreator::CheckoutError, Unavailable, StripeService::PaymentError, ProviderUnknown
-          claim.attempt.reject!(claim.lease_token)
+        rescue OrderCreator::CheckoutError, Unavailable, StripeService::PaymentError, ProviderUnknown => e
+          rejected = claim.attempt.reject!(claim.lease_token)
+          if rejected && e.respond_to?(:terminal_failure=) && !e.is_a?(ProviderUnknown)
+            e.terminal_failure = true
+          end
           raise
         end
       end
@@ -104,11 +109,52 @@ module Commerce
         raise StripeService::PaymentError, "Stripe has not confirmed payment for the completed checkout"
       end
 
+      if session.status == "expired"
+        record_session_closed!(payment, session_id: session.id)
+      end
+
       session.status == "complete"
     rescue Stripe::StripeError, StripeService::PaymentError, IOError, Timeout::Error
       error = ProviderUnknown.new("Could not confirm the saved payment with Stripe. Check its status before charging again.")
       error.order_id = order.id
       raise error
+    end
+
+    def self.record_session_closed!(payment, session_id:)
+      return unless payment && session_id.present?
+
+      payment.with_lock do
+        next if payment.stripe_checkout_session_id.present? && payment.stripe_checkout_session_id != session_id
+
+        payment.update!(
+          stripe_checkout_session_id: payment.stripe_checkout_session_id || session_id,
+          stripe_checkout_url: nil,
+          provider_payload: payment.provider_payload.to_h.merge(
+            "door_checkout_session_status" => "expired",
+            "door_checkout_closed_session_id" => session_id,
+            "door_checkout_session_closed_at" => Time.current.iso8601
+          )
+        )
+      end
+    end
+
+    def self.provider_closed?(order)
+      payments = order.payments.to_a
+      return false if payments.empty?
+
+      payments.all? do |payment|
+        payload = payment.provider_payload.to_h
+        session_closed = payload["door_checkout_session_status"] == "expired" &&
+          (payment.stripe_checkout_session_id.blank? ||
+            payload["door_checkout_closed_session_id"] == payment.stripe_checkout_session_id)
+        never_attempted = payment.stripe_checkout_session_id.blank? &&
+          payment.provider_payment_id.blank? &&
+          payload["door_checkout_setup_attempted_at"].blank?
+        intent_closed = payment.stripe_checkout_session_id.blank? &&
+          payment.provider_payment_id.present? &&
+          (payment.failed? || %w[canceled payment_failed].include?(payload["provider_terminal_status"]))
+        session_closed || never_attempted || intent_closed
+      end
     end
 
     def self.cancel!(order)
@@ -128,6 +174,8 @@ module Commerce
           return order.reload
         end
         raise ProviderUnknown, "Stripe did not confirm cancellation. Retry this sale." unless session.status == "expired"
+
+        record_session_closed!(payment, session_id: session.id)
       end
 
       OrderLifecycle.cancel!(order, reason: "box_office_cancelled", closed_checkout_session_id: payment.stripe_checkout_session_id)
@@ -184,9 +232,6 @@ module Commerce
       email = parameters["buyer_email"].to_s.strip
       if email.present? && (email.bytesize > 254 || !URI::MailTo::EMAIL_REGEXP.match?(email) || email.downcase.end_with?("@boxoffice.local"))
         raise OrderCreator::CheckoutError, "Enter a valid buyer email."
-      end
-      if event.resolve_box_office_location(parameters["sales_location"]).nil?
-        raise OrderCreator::CheckoutError, "Unknown sales location for this event."
       end
     end
 
@@ -282,8 +327,17 @@ module Commerce
         if payment.stripe_checkout_session_id && payment.stripe_checkout_session_id != session.id
           raise ProviderUnknown, "Stripe returned a different checkout. Contact support."
         end
+        payload = payment.provider_payload.to_h
+        if session.status == "expired"
+          payload = payload.merge(
+            "door_checkout_session_status" => "expired",
+            "door_checkout_closed_session_id" => session.id,
+            "door_checkout_session_closed_at" => Time.current.iso8601
+          )
+        end
         payment.update!(stripe_checkout_session_id: session.id,
-          stripe_checkout_url: order.pending? && expires_at.future? ? url : nil)
+          stripe_checkout_url: order.pending? && expires_at.future? ? url : nil,
+          provider_payload: payload)
         if url && (order.expired? || order.cancelled?)
           ExpireDoorCheckoutSessionJob.perform_later(payment.id)
         end

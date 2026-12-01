@@ -32,11 +32,17 @@ module Api
           response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
           render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
-          render json: { error: e.message, code: "price_changed", reconciliation_required: false }, status: :conflict
+          payload = { error: e.message, code: "price_changed", reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :conflict
         rescue CheckoutAttempt::Conflict => e
-          render json: { error: e.message, reconciliation_required: e.recovery_required }, status: :conflict
+          payload = { error: e.message, reconciliation_required: e.recovery_required }
+          payload[:terminal_state] = "failed" unless e.recovery_required
+          render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
-          render json: { error: e.message, reconciliation_required: false }, status: :unprocessable_content
+          payload = { error: e.message, reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :unprocessable_content
         rescue StripeService::PaymentError
           render_unavailable(Commerce::OnlineDoorSale::Unavailable.new("Stripe payments are unavailable."))
         end
@@ -155,7 +161,9 @@ module Api
         end
 
         def render_unavailable(error)
-          render json: { error: error.message, reconciliation_required: false }, status: :unprocessable_content
+          payload = { error: error.message, reconciliation_required: false }
+          payload[:terminal_state] = "failed" if error.respond_to?(:terminal_failure) && error.terminal_failure
+          render json: payload, status: :unprocessable_content
         end
 
         def render_uncertain(error)

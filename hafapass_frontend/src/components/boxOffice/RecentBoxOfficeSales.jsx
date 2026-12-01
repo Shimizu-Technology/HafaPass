@@ -74,14 +74,23 @@ export default function RecentBoxOfficeSales({
         } else {
           setRecoverStatus({
             tone: 'warning',
-            message: t('boxOfficeCashTable.recoverPendingPayment'),
+            message: t(isOnlineCardOrder && !data?.card_sale_accessible
+              ? 'boxOfficeCashTable.recoverPendingPaymentNoCardAccess'
+              : 'boxOfficeCashTable.recoverPendingPayment'),
           })
         }
       } else if (state === 'outcome_unknown') {
-        setRecoverStatus({
-          tone: 'error',
-          message: t('boxOfficeCashTable.recoverOutcomeUnknown'),
-        })
+        if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
+          setRecoverKey('')
+          onOpenCardSale(data.order_id)
+        } else {
+          setRecoverStatus({
+            tone: 'error',
+            message: t(isOnlineCardOrder && !data?.card_sale_accessible
+              ? 'boxOfficeCashTable.recoverOutcomeUnknownNoCardAccess'
+              : 'boxOfficeCashTable.recoverOutcomeUnknown'),
+          })
+        }
       } else if (state === 'failed') {
         if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
           setRecoverKey('')

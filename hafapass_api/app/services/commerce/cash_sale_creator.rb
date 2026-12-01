@@ -20,6 +20,9 @@ module Commerce
 
     def call
       raise OrderCreator::CheckoutError, "Idempotency-Key is too long" if key && key.bytesize > 255
+      if key && (existing = Order.find_by(cash_sale_key: key))
+        return replay(existing)
+      end
       raise OrderCreator::CheckoutError, "Staff identity is required to sell and admit" if admit_now? && user.nil?
 
       result = Passes::Locking.with_lock_retry do
@@ -45,43 +48,48 @@ module Commerce
           existing = Order.find_by(cash_sale_key: key) if key
           next replay(existing) if existing
 
-          location_entry = event.find_box_office_location(parameters["sales_location"])
-          if location_entry.nil?
-            raise OrderCreator::CheckoutError, "Unknown sales location for this event."
-          end
-          resolved_location = location_entry.fetch("name")
-
-          validate_admit_now!(location_entry) if admit_now?
-
-          order = OrderCreator.call(
-            event: event,
-            user: nil,
-            sold_by: user,
-            line_items: parameters["line_items"],
-            buyer_name: parameters["buyer_name"].presence || "Walk-in",
-            buyer_email: parameters["buyer_email"].presence || "walkin-#{SecureRandom.hex(4)}@boxoffice.local",
-            buyer_phone: parameters["buyer_phone"],
-            seat_hold_token: parameters["seat_hold_token"],
-            # Optional for staff; any answers given are validated and kept.
-            registration_answers: parameters["registration_answers"],
-            payment_required: false,
-            service_fee: false,
-            source: "box_office",
-            payment_method: "door_cash",
-            cash_sale_context_locked: true,
-            sales_location: resolved_location,
-            cash_sale_key: key,
-            cash_sale_request_digest: key ? request_digest : nil,
-            expected_total_cents: parameters["expected_total_cents"]
-          ).order
-
-          admitted_actions = []
-          if admit_now?
-            begin
-              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
-            rescue Ticket::AdmissionError => e
-              raise OrderCreator::CheckoutError, e.message
+          begin
+            location_entry = event.find_box_office_location(parameters["sales_location"])
+            if location_entry.nil?
+              raise OrderCreator::CheckoutError, "Unknown sales location for this event."
             end
+            resolved_location = location_entry.fetch("name")
+
+            validate_admit_now!(location_entry) if admit_now?
+
+            order = OrderCreator.call(
+              event: event,
+              user: nil,
+              sold_by: user,
+              line_items: parameters["line_items"],
+              buyer_name: parameters["buyer_name"].presence || "Walk-in",
+              buyer_email: parameters["buyer_email"].presence || "walkin-#{SecureRandom.hex(4)}@boxoffice.local",
+              buyer_phone: parameters["buyer_phone"],
+              seat_hold_token: parameters["seat_hold_token"],
+              # Optional for staff; any answers given are validated and kept.
+              registration_answers: parameters["registration_answers"],
+              payment_required: false,
+              service_fee: false,
+              source: "box_office",
+              payment_method: "door_cash",
+              cash_sale_context_locked: true,
+              sales_location: resolved_location,
+              cash_sale_key: key,
+              cash_sale_request_digest: key ? request_digest : nil,
+              expected_total_cents: parameters["expected_total_cents"]
+            ).order
+
+            admitted_actions = []
+            if admit_now?
+              begin
+                admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
+              rescue Ticket::AdmissionError => e
+                raise OrderCreator::CheckoutError, e.message
+              end
+            end
+          rescue OrderCreator::CheckoutError => e
+            e.terminal_failure = true
+            raise
           end
 
           ticket_count = admit_now? ? admitted_actions.size : requested_ticket_count

@@ -24,6 +24,8 @@ const onlineCardMethods = [
   ['door_card_keyed', 'boxOfficeCard.keyed'],
 ]
 const isOnlineCard = method => onlineCardMethods.some(([key]) => method === key)
+const TERMINAL_COMPLETED_STATUSES = ['completed', 'partially_refunded', 'refunded']
+const ADMIT_WINDOW_TICK_MS = 60_000
 
 // A refresh that fails for connectivity or server reasons says nothing about permissions.
 const permissionLost = error => error?.fatal === true || [401, 403, 404].includes(error?.response?.status)
@@ -98,6 +100,8 @@ function BoxOfficePageSession({ id, identity }) {
 
   // Sell and admit now toggle (default ON for single-night events, OFF for multi-night passes)
   const [admitNowPref, setAdmitNowPref] = useState(true)
+  const [admitClockNowMs, setAdmitClockNowMs] = useState(() => Date.now())
+  const [admitWindowFetchedAtMs, setAdmitWindowFetchedAtMs] = useState(() => Date.now())
 
   // Sales location (persisted per device in localStorage wrapped in try/catch)
   const locationStorageKey = `hafapass:box-office-location:${identity.organizationId ?? 'default'}:${id}`
@@ -181,6 +185,9 @@ function BoxOfficePageSession({ id, identity }) {
         pendingSaleRef.current = unresolved
         setPendingSale(unresolved)
       }
+      const loadedAtMs = Date.now()
+      setAdmitWindowFetchedAtMs(loadedAtMs)
+      setAdmitClockNowMs(loadedAtMs)
       setEvent(res.data)
       const resolvedLoc = readStoredLocation(locationStorageKey, res.data.box_office_locations)
       const activeLoc = pendingSaleRef.current?.payload?.sales_location || resolvedLoc
@@ -241,6 +248,21 @@ function BoxOfficePageSession({ id, identity }) {
 
   useEffect(() => { fetchEvent(); fetchSummary(); fetchCardAccount() }, [fetchCardAccount, fetchEvent, fetchSummary])
 
+  // Refresh the local clock every minute (and when returning to the tab) so a
+  // box-office page left open across doors-open or event-end updates the
+  // admission-window open flag without waiting for a manual reload.
+  useEffect(() => {
+    if (!event?.box_office_admit_window) return undefined
+    const tick = () => setAdmitClockNowMs(Date.now())
+    const interval = window.setInterval(tick, ADMIT_WINDOW_TICK_MS)
+    const onVisible = () => { if (!document.hidden) tick() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [event?.box_office_admit_window])
+
   const updateQty = (ttId, delta) => {
     setQuantities(prev => ({
       ...prev,
@@ -279,9 +301,18 @@ function BoxOfficePageSession({ id, identity }) {
   const verifyOnlyEvent = Boolean(event?.ticket_types?.length && event.ticket_types.every(tt => tt.door_check_mode === 'verify'))
   const admitWindow = event?.box_office_admit_window
   const hasAdmitWindow = Boolean(event && Object.prototype.hasOwnProperty.call(event, 'box_office_admit_window'))
-  const admitWindowOpen = hasAdmitWindow ? Boolean(admitWindow?.open) : true
   const admitWindowOpensAtMs = admitWindow?.opens_at ? Date.parse(admitWindow.opens_at) : Number.NaN
-  const admitWindowBeforeOpen = Number.isFinite(admitWindowOpensAtMs) && admitWindowOpensAtMs > Date.now()
+  const admitWindowClosesAtMs = admitWindow?.closes_at ? Date.parse(admitWindow.closes_at) : Number.NaN
+  const serverAdmitWindowOpen = Boolean(admitWindow?.open)
+  const admitWindowBoundsValid = Number.isFinite(admitWindowOpensAtMs) && Number.isFinite(admitWindowClosesAtMs)
+  const clientClockMatchesWindow = admitWindowBoundsValid &&
+    ((admitWindowFetchedAtMs >= admitWindowOpensAtMs && admitWindowFetchedAtMs < admitWindowClosesAtMs) === serverAdmitWindowOpen)
+  const admitWindowOpen = !hasAdmitWindow
+    ? true
+    : clientClockMatchesWindow
+      ? (admitClockNowMs >= admitWindowOpensAtMs && admitClockNowMs < admitWindowClosesAtMs)
+      : serverAdmitWindowOpen
+  const admitWindowBeforeOpen = Number.isFinite(admitWindowOpensAtMs) && admitWindowOpensAtMs > admitClockNowMs
   const admitWindowOpensLabel = admitWindowBeforeOpen
     ? new Intl.DateTimeFormat('en-US', {
       dateStyle: 'medium',
@@ -414,7 +445,13 @@ function BoxOfficePageSession({ id, identity }) {
           setPendingCheckNotice(t('boxOfficeCashTable.serverStatusPendingPayment'))
         }
       } else if (state === 'outcome_unknown') {
-        setPendingCheckNotice(t('boxOfficeCashTable.serverStatusOutcomeUnknown'))
+        if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible) {
+          keepOnlineSale(saved, data.order_id)
+        } else {
+          setPendingCheckNotice(t(isOnlineCard(method) && data?.card_sale_accessible === false
+            ? 'boxOfficeCashTable.serverStatusOutcomeUnknownNoCardAccess'
+            : 'boxOfficeCashTable.serverStatusOutcomeUnknown'))
+        }
       } else if (state === 'failed') {
         if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible !== false) {
           keepOnlineSale(saved, data.order_id)
@@ -509,6 +546,16 @@ function BoxOfficePageSession({ id, identity }) {
       const res = await retryCheckoutBusy(() => requestApi('post', `/organizer/events/${id}/box_office`, sale.payload,
         { headers: { 'Idempotency-Key': sale.key } }), retryOptions)
       if (!current()) return
+      const terminalCompleted = TERMINAL_COMPLETED_STATUSES.includes(res.data?.status) &&
+        !res.data?.card_present_payment?.reconciliation_required
+      if (!terminalCompleted) {
+        setSaleError({
+          message: res.data?.error || t('boxOfficeCashTable.serverStatusOutcomeUnknown'),
+          reconciliationRequired: true,
+          orderId: res.data?.id,
+        })
+        return
+      }
       clearPendingAndReset(res.data, capturedTender)
     } catch (err) {
       if (!current()) return
@@ -518,12 +565,22 @@ function BoxOfficePageSession({ id, identity }) {
       }
       const data = err.response?.data
       const priceChanged = data?.code === 'price_changed'
-      if (onlinePayment && data?.order_id && pendingSaleRef.current) {
+      const isOnlineSale = isOnlineCard(pendingSaleRef.current?.payload?.payment_method || paymentMethod)
+      if (isOnlineSale && data?.order_id && pendingSaleRef.current) {
         keepOnlineSale(pendingSaleRef.current, data.order_id)
         return
       }
-      const onlineUncertain = onlinePayment && (data?.reconciliation_required ?? (!err.response || err.response.status >= 500))
-      const uncertain = onlinePayment ? onlineUncertain : !priceChanged && ((recoveringSavedSale && data?.reconciliation_required !== false) || !err.response || err.response.status >= 500 || [408, 409, 429].includes(err.response.status) || Boolean(data?.reconciliation_required))
+      const explicitTerminalFailure = data?.terminal_state === 'failed' ||
+        (data?.payment_status === 'failed' && data?.reconciliation_required === false) ||
+        priceChanged
+      const uncertain = recoveringSavedSale
+        ? !explicitTerminalFailure
+        : !priceChanged && (
+            !err.response ||
+            err.response.status >= 500 ||
+            [408, 409, 429].includes(err.response.status) ||
+            Boolean(data?.reconciliation_required)
+          )
       setSaleError({
         message: data?.error || (uncertain ? 'The connection was interrupted. This sale may have completed. Retry this saved sale or ask a manager to verify its outcome.' : 'Failed to process sale.'),
         reconciliationRequired: uncertain,

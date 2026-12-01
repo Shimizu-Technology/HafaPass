@@ -353,9 +353,22 @@ class StripeWebhookProcessor
       if payment.stripe_checkout_session_id.nil?
         # Stripe can expire a Session before the creating request saved its
         # response. The signed metadata matches this exact local reservation.
-        payment.update!(stripe_checkout_session_id: session_id)
+        payment.stripe_checkout_session_id = session_id
       end
-      payment.stripe_checkout_session_id == session_id
+      if payment.stripe_checkout_session_id == session_id
+        payment.update!(
+          stripe_checkout_session_id: session_id,
+          stripe_checkout_url: nil,
+          provider_payload: payment.provider_payload.to_h.merge(
+            "door_checkout_session_status" => "expired",
+            "door_checkout_closed_session_id" => session_id,
+            "door_checkout_session_closed_at" => Time.current.iso8601
+          )
+        )
+        true
+      else
+        false
+      end
     end
     unless verified
       ReconciliationException.create!(order: payment.order, payment: payment, webhook_event: receipt, code: "payment_context_mismatch")

@@ -269,7 +269,7 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(response).to have_http_status(:created)
       order_id = response.parsed_body.fetch("id")
 
-      # Second staffer recovers by Idempotency-Key header
+      # Second staffer recovers by Idempotency-Key header (amount hidden without :view_finance)
       get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => key)
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
@@ -283,7 +283,17 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(body).not_to have_key("order")
       expect(body).not_to have_key("tickets")
       expect(body.dig("receipt", "admitted")).to be(true)
+      expect(body.fetch("receipt")).not_to have_key("total_cents")
+      expect(body.dig("receipt", "email_available")).to be(false)
       expect(response.body).not_to include("display_credential")
+
+      # Original seller and manager DO see total_cents and can add walk-in email on recovery
+      [seller_a, manager_user, owner].each do |privileged|
+        get "#{sale_path}/recover", headers: org_headers(privileged).merge("Idempotency-Key" => key)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("receipt", "total_cents")).to eq(adult.price_cents)
+        expect(response.parsed_body.dig("receipt", "email_available")).to be(true)
+      end
 
       # Also works via query param
       get "#{sale_path}/recover", params: { idempotency_key: key }, headers: org_headers(seller_b)
@@ -386,10 +396,12 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
         "receipt" => nil
       )
 
-      # 4) Terminal succeeded on an expired/unfulfilled order MUST report outcome_unknown, never failed
+      # 4) Terminal succeeded on an expired/unfulfilled order MUST report outcome_unknown, never failed,
+      # and retrying POST with that key MUST return 502 reconciliation_required (never 200 OK).
       clover_mismatch_key = "box-office-clover-mismatch-#{SecureRandom.hex(6)}"
       mismatch_order = create(:order, :expired, event: event, sold_by: seller_a, source: "box_office",
         payment_method: "door_card", sales_location: "Door")
+      create(:order_item, order: mismatch_order, ticket_type: adult, unit_price_cents: adult.price_cents, quantity: 1, fee_cents: 0)
       mismatch_payment = create(:payment, :succeeded, order: mismatch_order, provider: account.provider,
         amount_cents: mismatch_order.total_cents)
       CardPresentPaymentAttempt.create!(
@@ -407,6 +419,68 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
         "order_id" => mismatch_order.id,
         "receipt" => nil
       )
+      expect(response.parsed_body.dig("card_present_payment", "reconciliation_required")).to be(true)
+
+      post sale_path, params: {
+        line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
+        payment_method: "door_card",
+        sales_location: "Door"
+      }, headers: org_headers(seller_a).merge("Idempotency-Key" => clover_mismatch_key)
+      expect(response).to have_http_status(:bad_gateway)
+      expect(response.parsed_body).to include(
+        "order_id" => mismatch_order.id,
+        "payment_status" => "succeeded",
+        "reconciliation_required" => true
+      )
+    end
+
+    it "replays existing cash and Clover sales by idempotency key before new-sale location, window, or account checks" do
+      # Cash sale with admit_now at Door, then Door is removed and window closes
+      cash_key = "box-office-cash-replay-after-edit-#{SecureRandom.hex(4)}"
+      cash_params = {
+        line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
+        payment_method: "door_cash",
+        admit_now: true,
+        sales_location: "Door"
+      }
+      post sale_path, params: cash_params, headers: org_headers(seller_a).merge("Idempotency-Key" => cash_key)
+      expect(response).to have_http_status(:created)
+      cash_order_id = response.parsed_body.fetch("id")
+
+      # Clover sale at Deal Depot, then Deal Depot is removed and account is disabled
+      account = create(:card_present_account, :verified, organization: organization)
+      clover_key = "box-office-clover-replay-after-edit-#{SecureRandom.hex(4)}"
+      clover_params = {
+        line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
+        payment_method: "door_card",
+        sales_location: "Deal Depot"
+      }
+      post sale_path, params: clover_params, headers: org_headers(seller_a).merge("Idempotency-Key" => clover_key)
+      expect(response).to have_http_status(:created)
+      clover_order_id = response.parsed_body.fetch("id")
+
+      # Mutate event locations, close admission window, and mark card account unverified
+      event.update!(
+        box_office_locations: [{ "name" => "Side Gate", "admits_at_door" => false }],
+        doors_open_at: 8.hours.ago,
+        starts_at: 7.hours.ago,
+        ends_at: 1.hour.ago
+      )
+      account.update!(status: :onboarding)
+
+      # Retrying the saved cash sale replays cleanly (200 OK)
+      expect {
+        post sale_path, params: cash_params, headers: org_headers(seller_a).merge("Idempotency-Key" => cash_key)
+      }.not_to change(Order, :count)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("id")).to eq(cash_order_id)
+
+      # Retrying the saved Clover sale replays cleanly (200 OK)
+      expect {
+        post sale_path, params: clover_params, headers: org_headers(seller_a).merge("Idempotency-Key" => clover_key)
+      }.not_to change(Order, :count)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("id")).to eq(clover_order_id)
     end
 
     it "withholds credentials for transferred and access-blocked tickets on recovery" do

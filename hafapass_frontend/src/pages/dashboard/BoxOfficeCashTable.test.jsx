@@ -632,4 +632,157 @@ describe('box office cash table UI', () => {
     expect(within(breakdown).getByText('Deal Depot')).toBeInTheDocument()
     expect(within(breakdown).getByText('Door')).toBeInTheDocument()
   })
+
+  it('retains a saved Stripe sale key on non-terminal 422 retry errors and clears only on explicit terminal_state', async () => {
+    const saleKey = 'box-office-stripe-loc-edit-123456'
+    const storageKey = 'hafapass:pending-box-office:v2:local-preview:default:37'
+    window.sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        key: saleKey,
+        total_cents: 1700,
+        online_quote: { total: 1850, fee: 150 },
+        payload: {
+          payment_method: 'door_card_link',
+          sales_location: 'Removed Location',
+          line_items: [{ ticket_type_id: 7, quantity: 1 }],
+        },
+      }),
+    )
+
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office_card_sales')) return Promise.resolve({ data: { orders: [] } })
+      return Promise.resolve({ data: { ...baseEvent, online_door_card_enabled: true } })
+    })
+
+    // Non-terminal 422 (no terminal_state) MUST keep the saved key
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: { error: 'Unknown sales location for this event.', reconciliation_required: false },
+      },
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+    await user.click(await screen.findByRole('button', { name: /Retry saved sale/i }))
+    expect(await screen.findByText(/Unknown sales location/i)).toBeInTheDocument()
+    expect(screen.getByText(/A saved sale needs confirmation/i)).toBeInTheDocument()
+    expect(window.sessionStorage.getItem(storageKey)).toContain(saleKey)
+
+    // Explicit terminal_state: 'failed' clears the saved key
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { error: 'This checkout was rejected; review the details and start again', reconciliation_required: false, terminal_state: 'failed' },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: /Retry saved sale/i }))
+    expect(await screen.findByText(/This checkout was rejected/i)).toBeInTheDocument()
+    expect(window.sessionStorage.getItem(storageKey)).toBeNull()
+  })
+
+  it('retains a saved Clover sale key if a 2xx retry response is not terminal-completed and guides staff without card access on outcome_unknown', async () => {
+    const saleKey = 'box-office-clover-unfulfilled-123456'
+    const storageKey = 'hafapass:pending-box-office:v2:local-preview:default:37'
+    window.sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        key: saleKey,
+        total_cents: 1700,
+        payload: {
+          payment_method: 'door_card',
+          line_items: [{ ticket_type_id: 7, quantity: 1 }],
+        },
+      }),
+    )
+
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: true } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: true } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office/recover')) {
+        return Promise.resolve({
+          data: {
+            found: true,
+            state: 'outcome_unknown',
+            order_id: 950,
+            status: 'expired',
+            payment_method: 'door_card_link',
+            card_sale_accessible: false,
+            receipt: null,
+          },
+        })
+      }
+      return Promise.resolve({ data: baseEvent })
+    })
+
+    // Even if a buggy/legacy 200 OK came back with a non-completed order status, UI MUST NOT clear the key
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        id: 951,
+        status: 'expired',
+        total_cents: 1700,
+        card_present_payment: { status: 'succeeded', provider: 'boh_clover', reconciliation_required: false },
+      },
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+    await user.click(await screen.findByRole('button', { name: /Retry saved sale/i }))
+    expect(await screen.findByText(/Check payment status — don't charge again/i)).toBeInTheDocument()
+    expect(screen.getByText(/A saved sale needs confirmation/i)).toBeInTheDocument()
+    expect(window.sessionStorage.getItem(storageKey)).toContain(saleKey)
+
+    // Manual recovery by a second seller without card access shows Check payment status + ask a manager
+    await user.type(screen.getByPlaceholderText('box-office-…'), 'box-office-stripe-unclosed-123456')
+    await user.click(screen.getByRole('button', { name: 'Check sale' }))
+    expect(await screen.findByText(/Only the original seller or a manager can open this Stripe checkout/i)).toBeInTheDocument()
+    expect(screen.queryByText(/This sale did not complete/i)).not.toBeInTheDocument()
+  })
+
+  it('refreshes the admission-window open flag periodically across the opens_at and closes_at boundaries', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const startMs = Date.parse('2026-12-02T07:59:30+10:00')
+      vi.setSystemTime(startMs)
+      const boundaryEvent = {
+        ...baseEvent,
+        box_office_admit_window: {
+          opens_at: '2026-12-02T08:00:00+10:00',
+          closes_at: '2026-12-02T08:02:00+10:00',
+          open: false,
+        },
+      }
+      apiClient.get.mockImplementation(url => {
+        if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+        if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+        if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+        if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+        return Promise.resolve({ data: boundaryEvent })
+      })
+
+      mountBoxOffice()
+      const toggle = await screen.findByRole('checkbox', { name: /Sell and admit now/i })
+      expect(toggle).toBeDisabled()
+      expect(screen.getByText(/Off until doors open/i)).toBeInTheDocument()
+
+      // Advance 60 seconds across opens_at (08:00:30) -> window opens automatically
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(toggle).toBeEnabled()
+      expect(toggle).toBeChecked()
+
+      // Advance 2 more minutes across closes_at (08:02:30) -> window closes automatically
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(toggle).toBeDisabled()
+      expect(screen.getByText(/Off outside the door admission window/i)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

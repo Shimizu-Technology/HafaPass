@@ -33,7 +33,10 @@ module Api
 
         def show
           order = box_office_orders.find(params[:order_id])
-          render json: Commerce::BoxOfficeReceipt.new(order).as_json
+          render json: Commerce::BoxOfficeReceipt.new(order).as_json(
+            include_amount: can_view_order_amount?(order),
+            can_set_email: can_set_walkin_email?(order)
+          )
         end
 
         def email
@@ -53,7 +56,14 @@ module Api
               raise FulfillmentResender::NotAvailable, "Tickets cannot be emailed for this order."
             end
 
-            add_email!(order, address) unless receipt.email
+            unless receipt.email
+              unless can_set_walkin_email?(order)
+                render json: { error: "Only the original seller or an event manager can add an email address to this walk-in order." },
+                  status: :forbidden
+                next
+              end
+              add_email!(order, address)
+            end
             unless receipt.email.casecmp?(address)
               raise FulfillmentResender::NotAvailable, "Confirm the email address already on this order."
             end
@@ -86,6 +96,24 @@ module Api
 
         def box_office_orders
           @event.orders.where(source: "box_office")
+        end
+
+        def can_view_order_amount?(order)
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :view_finance,
+            event: @event
+          )
+        end
+
+        def can_set_walkin_email?(order)
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :manage_staff,
+            event: @event
+          )
         end
 
         def recent_order_json(order, can_view_all_amounts: false)

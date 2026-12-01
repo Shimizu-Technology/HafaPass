@@ -27,25 +27,26 @@ module Commerce
       ActiveRecord::Associations::Preloader.new(records: [order], associations: [:disputes, :refunds, :payments, :sold_by]).call
     end
 
-    def as_json
+    def as_json(include_amount: true, can_set_email: true)
       admission_rows = admissions
-      {
+      payload = {
         id: order.id,
         reference: order.reference,
         status: order.status,
-        total_cents: order.total_cents,
         payment_method: order.payment_method,
         sales_location: order.sales_location.presence || order.event.default_box_office_location,
         seller_name: self.class.seller_display_name(order.sold_by),
         completed_at: order.completed_at,
         event_title: order.event.title,
         email: email,
-        email_available: fulfilled?,
+        email_available: fulfilled? && (email.present? || can_set_email),
         email_status: email_status,
         admitted: admission_rows.any? && admission_rows.all? { |item| item[:admitted] },
         admitted_count: admission_rows.count { |item| item[:admitted] },
         admissions: admission_rows
       }
+      payload[:total_cents] = order.total_cents if include_amount
+      payload
     end
 
     def fulfilled?

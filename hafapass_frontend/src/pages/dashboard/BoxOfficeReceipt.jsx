@@ -105,7 +105,12 @@ export default function BoxOfficeReceipt({ eventId, order, requestApi, current, 
       {!loadError && !receipt && <p role="status" className="mt-2 text-sm">{t('boxOfficeReceipt.loading')}</p>}
       {receipt && <>
         <p className="mt-1 break-words text-sm text-emerald-950">
-          {[receipt.reference, `$${(receipt.total_cents / 100).toFixed(2)}`, receipt.sales_location, receipt.seller_name]
+          {[
+            receipt.reference,
+            receipt.total_cents != null ? formatMoneyCents(receipt.total_cents) : null,
+            receipt.sales_location,
+            receipt.seller_name,
+          ]
             .filter(Boolean)
             .join(' · ')}
         </p>

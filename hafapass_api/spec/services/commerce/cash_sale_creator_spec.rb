@@ -119,4 +119,28 @@ RSpec.describe Commerce::CashSaleCreator do
       sell(parameters: parameters.merge(admit_now: true))
     }.to raise_error(described_class::Conflict)
   end
+
+  it "replays an existing cash sale before new-sale location and admission-window validations" do
+    event.update!(
+      doors_open_at: 2.hours.ago,
+      starts_at: 1.hour.ago,
+      ends_at: 4.hours.from_now,
+      box_office_locations: [{ "name" => "Door", "admits_at_door" => true }]
+    )
+    admit_params = parameters.merge(sales_location: "Door", admit_now: true)
+    first = sell(parameters: admit_params)
+    expect(first.replayed).to be(false)
+
+    # Remove the original location and close the admission window after the sale succeeded
+    event.update!(
+      doors_open_at: 8.hours.ago,
+      starts_at: 7.hours.ago,
+      ends_at: 1.hour.ago,
+      box_office_locations: [{ "name" => "Deal Depot", "admits_at_door" => false }]
+    )
+
+    replayed = sell(parameters: admit_params)
+    expect(replayed.replayed).to be(true)
+    expect(replayed.order.id).to eq(first.order.id)
+  end
 end

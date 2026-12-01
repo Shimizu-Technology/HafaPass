@@ -18,5 +18,9 @@ class ExpireDoorCheckoutSessionJob < ApplicationJob
         session.livemode == (payment.provider_environment == "live") && %w[expired complete].include?(session.status)
       raise StripeService::PaymentError, "Stripe did not confirm the door session is closed"
     end
+
+    if session.status == "expired"
+      Commerce::OnlineDoorSale.record_session_closed!(payment, session_id: session.id)
+    end
   end
 end
