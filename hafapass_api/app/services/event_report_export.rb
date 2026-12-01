@@ -21,16 +21,17 @@ class EventReportExport
   ROSTER_COLUMNS = ["Attendee name", "Attendee email", "Buyer", "Order #", "Ticket type", "Price window",
     "Order status", "Check-in status", "Checked in at"].freeze
 
-  def initialize(report:, report_type:, roster: nil)
+  def initialize(report:, report_type:, roster: nil, holds: [])
     @report = report
     @report_type = report_type
     @roster = roster
+    @holds = holds
   end
 
   def data
     case @report_type
     when "sales_by_tier"
-      [SALES_COLUMNS.values, @report.sales.fetch(:sales_by_tier).map { |row| row.values_at(*SALES_COLUMNS.keys) }]
+      sales_rows
     when "attendance"
       [ATTENDANCE_COLUMNS, attendance_rows]
     when "demographics"
@@ -42,6 +43,22 @@ class EventReportExport
   end
 
   private
+
+  def sales_rows
+    header = SALES_COLUMNS.values
+    rows = @report.sales.fetch(:sales_by_tier).map { |row| row.values_at(*SALES_COLUMNS.keys) }
+    if @holds.any?
+      hold_columns = OrganizerSalesExport::HOLD_COLUMNS.values
+      header += hold_columns
+      rows.each { |row| row.concat(Array.new(hold_columns.size)) }
+      @holds.each do |allocation|
+        hold = allocation.report
+        rows << [allocation.ticket_type.name, *Array.new(SALES_COLUMNS.size - 1),
+          *hold.values_at(:name, :quantity, :issued_quantity, :released_quantity, :remaining_quantity)]
+      end
+    end
+    [header, rows]
+  end
 
   def attendance_rows
     attendance = @report.attendance

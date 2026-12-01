@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -175,6 +176,7 @@ export default function EventSeriesReportPage() {
 }
 
 function EventSeriesReportSession({ seriesId, identity, path }) {
+  const { t } = useTranslation()
   const { current, beginRequest } = useOrganizerRequests(identity, path)
   const [state, setState] = useState({ status: 'loading', data: null, error: null })
   const [canEditSplit, setCanEditSplit] = useState(false)
@@ -911,6 +913,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                           <span className="block text-xs text-neutral-500">
                             {row.direct_paid_tickets_count} paid · {row.free_tickets_count} free
                             {row.pass_child_tickets_count > 0 ? ` · ${row.pass_child_tickets_count} pass` : ''}
+                            {row.held_tickets_count > 0 ? ` · ${t('inventoryHolds.seriesHeld', { count: row.held_tickets_count })}` : ''}
                           </span>
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums">

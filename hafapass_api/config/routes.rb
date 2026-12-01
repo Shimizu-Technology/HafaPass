@@ -211,6 +211,11 @@ Rails.application.routes.draw do
             get :slug_availability
             post :retranslate
           end
+          resources :inventory_allocations, only: %i[index create update] do
+            post :release, on: :member
+            post :issue_comp, on: :member
+          end
+
           resources :ticket_types, only: [:index, :show, :create, :update, :destroy] do
             post :sync_pass_holders, on: :member
             resources :pricing_tiers, only: [:index, :create, :update, :destroy] do

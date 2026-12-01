@@ -4,7 +4,7 @@ class GuestListEntry < ApplicationRecord
   include OperationalAuditable
 
   audits_operations :guest_list,
-    fields: %w[event_id ticket_type_id quantity redeemed order_id],
+    fields: %w[event_id ticket_type_id inventory_allocation_id quantity redeemed order_id],
     observe: %w[guest_name guest_email guest_phone notes]
 
   # Orders need a buyer email; a guest without one gets a reserved, never-routable
@@ -14,11 +14,13 @@ class GuestListEntry < ApplicationRecord
   belongs_to :event
   belongs_to :ticket_type
   belongs_to :order, optional: true
+  belongs_to :inventory_allocation, optional: true
 
   validates :guest_name, presence: true
   validates :quantity, presence: true, numericality: { greater_than: 0, less_than_or_equal_to: 10 }
 
   validate :ticket_type_matches_event
+  validate :allocation_matches_ticket_type
 
   scope :unredeemed, -> { where(redeemed: false) }
   scope :redeemed, -> { where(redeemed: true) }
@@ -37,6 +39,12 @@ class GuestListEntry < ApplicationRecord
   end
 
   private
+
+  def allocation_matches_ticket_type
+    if inventory_allocation && inventory_allocation.ticket_type_id != ticket_type_id
+      errors.add(:inventory_allocation, :invalid)
+    end
+  end
 
   def operational_audit_action(operation)
     return "guest_list.redeemed" if operation == :update && saved_change_to_redeemed? && redeemed?

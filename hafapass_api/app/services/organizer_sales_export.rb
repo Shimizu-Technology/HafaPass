@@ -14,19 +14,27 @@ class OrganizerSalesExport
     "transferred_to" => "Transferred to", "purchase_date" => "Purchase date",
     "notes_custom_answers" => "Registration answers"
   }.freeze
+  HOLD_COLUMNS = {
+    "hold_name" => "Hold name", "hold_quantity" => "Quantity held", "hold_issued" => "Quantity issued",
+    "hold_released" => "Quantity released", "hold_remaining" => "Quantity remaining"
+  }.freeze
+
   DEFAULT_COLUMNS = %w[name email order_number ticket_type total_paid channel status check_in_time purchase_date].freeze
   TRANSACTION_COLUMNS = %w[order_number ticket_type ticket_price discount fee tax total_paid channel status purchase_date].freeze
   FINANCE_COLUMNS = %w[ticket_price discount fee tax total_paid price_paid discount_promo].freeze
   ATTENDEE_COLUMNS = %w[name email phone check_in_time transferred_to notes_custom_answers].freeze
 
-  def initialize(query:, columns:, finance:, attendees:, expand_questions: false)
+  def initialize(query:, columns:, finance:, attendees:, expand_questions: false, inventory_access: false)
     @query = query
     @finance = finance
     @attendees = attendees
     @expand_questions = ActiveModel::Type::Boolean.new.cast(expand_questions) || false
     @columns = Array(columns).map(&:to_s).uniq.presence ||
       (attendees ? DEFAULT_COLUMNS - (finance ? [] : FINANCE_COLUMNS) : TRANSACTION_COLUMNS)
-    unknown = @columns - COLUMNS.keys
+    unknown = @columns - COLUMNS.keys - HOLD_COLUMNS.keys
+    if include_holds? && !inventory_access
+      raise OrganizerSalesQuery::InvalidFilter, "Inventory holds require organizer sales access"
+    end
     raise OrganizerSalesQuery::InvalidFilter, "Invalid columns: #{unknown.join(', ')}" if unknown.any?
     raise OrganizerSalesQuery::InvalidFilter, "Financial columns require finance access" if !finance && (@columns & FINANCE_COLUMNS).any?
     raise OrganizerSalesQuery::InvalidFilter, "Attendee columns require attendee access" if !attendees && (@columns & ATTENDEE_COLUMNS).any?
@@ -40,7 +48,7 @@ class OrganizerSalesExport
   end
 
   def header
-    base = columns.map { |column| COLUMNS.fetch(column) }
+    base = columns.map { |column| COLUMNS[column] || HOLD_COLUMNS.fetch(column) }
     return base unless @expand_questions
 
     base + expanded_questions.map { |question| SpreadsheetExport.safe_value(question.prompt) }
@@ -54,6 +62,24 @@ class OrganizerSalesExport
       row.concat(expanded_question_values(record)) if @expand_questions
       yield row
     end
+
+    holds.each do |hold|
+      data = hold.report
+      values = {
+        "ticket_type" => hold.ticket_type.name, "hold_name" => data[:name], "hold_quantity" => data[:quantity],
+        "hold_issued" => data[:issued_quantity], "hold_released" => data[:released_quantity],
+        "hold_remaining" => data[:remaining_quantity]
+      }
+      row = columns.map { |column| values[column] }
+      row.concat(Array.new(expanded_questions.size)) if @expand_questions
+      yield row
+    end
+  end
+
+  def holds
+    return [] unless include_holds?
+
+    @holds ||= @query.event.inventory_allocations.includes(:ticket_type).order(:id).to_a
   end
 
   def self.local_time(value, event)
@@ -64,6 +90,10 @@ class OrganizerSalesExport
   end
 
   private
+
+  def include_holds?
+    (@columns & HOLD_COLUMNS.keys).any?
+  end
 
   def value(record, column)
     ticket = record.is_a?(Ticket) ? record : nil

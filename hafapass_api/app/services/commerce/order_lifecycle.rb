@@ -169,6 +169,7 @@ module Commerce
             # Checkout locks ticket types before the seat session. Match that
             # order so a reused hold cannot deadlock a payment finalization.
             holds.map(&:ticket_type).uniq(&:id).sort_by(&:id).each(&:lock!)
+            lock_inventory_allocations!(holds)
             holds.map(&:pricing_tier).compact.uniq(&:id).sort_by(&:id).each(&:lock!)
             seat_session = order.seat_hold_session
           end
@@ -220,6 +221,12 @@ module Commerce
           end
 
           holds.each do |hold|
+            if hold.allocation_drawn? && !completed_late
+              hold.inventory_allocation_draws.each do |draw|
+                allocation = draw.inventory_allocation
+                allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+              end
+            end
             hold.ticket_type.increment!(:quantity_sold, hold.quantity)
             if hold.pricing_tier
               hold.pricing_tier.increment!(:quantity_sold, hold.quantity)
@@ -444,6 +451,14 @@ module Commerce
         types_free && tiers_free && event_capacity_free?(order.event, holds, now)
       end
 
+      def lock_inventory_allocations!(holds)
+        drawn_ids = holds.select(&:allocation_drawn?).map(&:id)
+        return if drawn_ids.empty?
+
+        allocations = InventoryAllocationDraw.where(inventory_hold_id: drawn_ids).select(:inventory_allocation_id)
+        InventoryAllocation.where(id: allocations).order(:id).lock("FOR NO KEY UPDATE").load
+      end
+
       def pass_nights_exhausted?(holds)
         holds.map(&:ticket_type).uniq(&:id).any? do |ticket_type|
           ticket_type.pass? && !ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).exists?
@@ -484,7 +499,12 @@ module Commerce
 
       def lock_event_context!(order)
         refuse_inside_order_only_lock!("Event context")
-        order.event.organization.lock! if order.waitlist_offer&.claimed?
+        if order.waitlist_offer&.claimed?
+          order.event.organization.lock!
+        elsif order.source == "box_office" && order.inventory_holds.where(allocation_drawn: true).exists?
+          # The allocation issuance audit references the organization.
+          order.event.organization.lock!("FOR KEY SHARE")
+        end
         Passes::Locking.lock_events_for_order!(order)
       end
 

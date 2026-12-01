@@ -32,6 +32,8 @@ module Api
           events = filter_and_order_index(events)
           pagy, paginated_events = paginate(events, items: params.fetch(:per_page, 20).to_i.clamp(1, 100))
 
+          @inventory_snapshot_at = Time.current
+          @allocated_by_type = EventCapacity.direct_allocations_by_type(paginated_events.map(&:id), at: @inventory_snapshot_at)
           @event_permission_maps = OrganizationAuthorization.permissions_for_events(
             user: current_user, organization: current_organization, events: paginated_events.to_a
           )
@@ -58,7 +60,11 @@ module Api
           if @event.checkout_waiting_room_enabled?
             json[:checkout_waiting_room_rate] = CheckoutWaitingRoom.find_by(event: @event)&.admissions_per_second
           end
+          if json[:permissions][:box_office]
+            json[:box_office_held_inventory] = box_office_held_inventory
+          end
           if json[:permissions][:manage_inventory]
+            json[:inventory_allocations] = @event.inventory_allocations.order(:id).map(&:report)
             json[:scanner_questions] = @event.registration_questions.where(show_on_scanner: true).order(:position, :id).map do |question|
               question.as_json(only: %i[id prompt kind scope position options ticket_type_ids validation_rules show_on_scanner])
             end
@@ -447,12 +453,14 @@ module Api
           total_revenue_cents = financials[:net_cents]
           tickets_checked_in = tickets.where(status: :checked_in).count
 
+          held_by_type = EventCapacity.direct_allocations_by_type(@event.id)
           tickets_by_type = @event.ticket_types.order(:sort_order, :id).map do |tt|
             type_tickets = tickets.where(ticket_type_id: tt.id, parent_ticket_id: nil).where.not(status: :cancelled)
             {
               name: tt.name,
               sold: type_tickets.count,
               available: tt.available_quantity,
+              held: held_by_type.fetch(tt.id, 0),
               revenue_cents: ticket_type_net_revenue(tt, orders)
             }
           end
@@ -487,6 +495,8 @@ module Api
             untracked_pre_re_entry_admits: admission_counts[:untracked_pre_re_entry_admits] || 0,
             headcount_by_day: admission_counts[:headcount_by_day] || [],
             tickets_by_type: tickets_by_type,
+            inventory_allocations: OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+              permission: :manage_inventory, event: @event) ? @event.inventory_allocations.order(:id).map(&:report) : [],
             pass_tickets: pass_tickets,
             recent_orders: recent_orders,
             marketplace_funnel: @event.marketplace_funnel_events.group(:stage).count,
@@ -885,6 +895,11 @@ module Api
             json[:ticket_types] = ticket_types.map do |tt|
               price = tt.current_price_cents
               fee = Commerce::ServiceFee.for_event(event, price, terms: listing_fee_terms)
+              available = if @allocated_by_type
+                tt.available_quantity(at: @inventory_snapshot_at, allocated_quantity: @allocated_by_type.fetch(tt.id, 0))
+              else
+                tt.available_quantity
+              end
               sorted_links = tt.ticket_type_included_events.sort_by { |link| [link.position, link.id] }
               {
                 id: tt.id,
@@ -895,14 +910,14 @@ module Api
                 all_in_price_cents: fee.all_in_price_cents,
                 service_fee_cents: fee.buyer_fee_cents,
                 regular_all_in_price_cents: Commerce::ServiceFee.for_event(event, tt.price_cents, terms: listing_fee_terms).all_in_price_cents,
-                quantity_remaining: tt.available_quantity,
+                quantity_remaining: available,
                 on_sale: tt.on_sale?,
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
                 door_allocation: tt.door_allocation,
                 door_sold_quantity: tt.door_sold_quantity,
                 door_held_quantity: tt.door_held_quantity,
-                door_available_quantity: tt.door_available_quantity,
+                door_available_quantity: tt.door_available_quantity(public_quantity: available),
                 max_per_order: tt.max_per_order,
                 max_per_buyer: tt.max_per_buyer,
                 attendee_info_mode: tt.attendee_info_mode,
@@ -922,6 +937,14 @@ module Api
           end
 
           json
+        end
+
+        def box_office_held_inventory
+          @event.inventory_allocations.box_office.group(:ticket_type_id, :sales_location)
+            .sum(Arel.sql(InventoryAllocation.unassigned_sql(Time.current)))
+            .each_with_object({}) do |((type_id, location), remaining), by_type|
+              (by_type[type_id] ||= []) << { sales_location: location, remaining_quantity: remaining.to_i }
+            end
         end
 
         def listing_settings

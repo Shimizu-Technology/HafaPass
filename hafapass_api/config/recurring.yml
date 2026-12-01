@@ -2,6 +2,9 @@ default: &default
   inventory_expiry:
     class: ExpireInventoryHoldsJob
     schedule: every minute
+  inventory_allocation_release:
+    class: ReleaseInventoryAllocationsJob
+    schedule: every minute
   seat_expiry:
     class: ExpireSeatHoldsJob
     schedule: every minute

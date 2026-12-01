@@ -39,6 +39,7 @@ class Event < ApplicationRecord
   has_many :pass_inclusions, class_name: "TicketTypeIncludedEvent", foreign_key: :included_event_id, dependent: :restrict_with_error
   has_many :orders, dependent: :restrict_with_error
   has_many :tickets, dependent: :restrict_with_error
+  has_many :inventory_allocations, through: :ticket_types
   has_many :inventory_holds, dependent: :restrict_with_error
   has_many :promo_codes, dependent: :destroy
   has_many :guest_list_entries, dependent: :destroy
@@ -230,19 +231,19 @@ class Event < ApplicationRecord
   }
   scope :discoverable, ->(at = Time.current) {
     discoverable_base(at)
-      .where(<<~SQL.squish, at, at, at)
-        ticket_types.quantity_available - ticket_types.quantity_sold - COALESCE((
+      .where(<<~SQL.squish, at: at)
+        (ticket_types.quantity_available - ticket_types.quantity_sold - COALESCE((
           SELECT SUM(inventory_holds.quantity)
           FROM inventory_holds
           WHERE inventory_holds.ticket_type_id = ticket_types.id
             AND inventory_holds.status = 0
-            AND inventory_holds.expires_at > ?
+            AND inventory_holds.expires_at > :at
         ), 0) - COALESCE((
           SELECT SUM(waitlist_offers.quantity)
           FROM waitlist_offers
           WHERE waitlist_offers.ticket_type_id = ticket_types.id
             AND waitlist_offers.status = 0
-            AND waitlist_offers.expires_at > ?
+            AND waitlist_offers.expires_at > :at
         ), 0) - COALESCE((
           SELECT COUNT(*)
           FROM seat_holds
@@ -251,11 +252,15 @@ class Event < ApplicationRecord
           WHERE event_seats.ticket_type_id = ticket_types.id
             AND seat_holds.status = 0
             AND seat_hold_sessions.status = 0
-            AND seat_hold_sessions.expires_at > ?
-        ), 0) > 0
+            AND seat_hold_sessions.expires_at > :at
+        ), 0) - COALESCE((
+          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
+          FROM inventory_allocations
+          WHERE inventory_allocations.ticket_type_id = ticket_types.id
+        ), 0) > 0)
       SQL
-      .where(<<~SQL.squish, at, at, at, Ticket.statuses.fetch("cancelled"), at)
-        events.max_capacity IS NULL OR events.max_capacity - COALESCE((
+      .where(<<~SQL.squish, at: at, cancelled: Ticket.statuses.fetch("cancelled"))
+        (events.max_capacity IS NULL OR events.max_capacity - COALESCE((
           SELECT SUM(all_ticket_types.quantity_sold)
           FROM ticket_types all_ticket_types
           WHERE all_ticket_types.event_id = events.id
@@ -264,13 +269,13 @@ class Event < ApplicationRecord
           FROM inventory_holds event_holds
           WHERE event_holds.event_id = events.id
             AND event_holds.status = 0
-            AND event_holds.expires_at > ?
+            AND event_holds.expires_at > :at
         ), 0) - COALESCE((
           SELECT SUM(event_offers.quantity)
           FROM waitlist_offers event_offers
           WHERE event_offers.event_id = events.id
             AND event_offers.status = 0
-            AND event_offers.expires_at > ?
+            AND event_offers.expires_at > :at
         ), 0) - COALESCE((
           SELECT COUNT(*)
           FROM seat_holds capacity_seat_holds
@@ -283,13 +288,13 @@ class Event < ApplicationRecord
           WHERE capacity_configurations.event_id = events.id
             AND capacity_seat_holds.status = 0
             AND capacity_sessions.status = 0
-            AND capacity_sessions.expires_at > ?
+            AND capacity_sessions.expires_at > :at
         ), 0) - COALESCE((
           SELECT COUNT(*)
           FROM tickets pass_child_tickets
           WHERE pass_child_tickets.event_id = events.id
             AND pass_child_tickets.parent_ticket_id IS NOT NULL
-            AND pass_child_tickets.status <> ?
+            AND pass_child_tickets.status <> :cancelled
         ), 0) - COALESCE((
           SELECT SUM(pass_holds.quantity)
           FROM inventory_holds pass_holds
@@ -297,8 +302,21 @@ class Event < ApplicationRecord
             ON pass_links.ticket_type_id = pass_holds.ticket_type_id
           WHERE pass_links.included_event_id = events.id
             AND pass_holds.status = 0
-            AND pass_holds.expires_at > ?
-        ), 0) > 0
+            AND pass_holds.expires_at > :at
+        ), 0) - COALESCE((
+          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
+          FROM inventory_allocations JOIN ticket_types allocation_types ON allocation_types.id = inventory_allocations.ticket_type_id
+          WHERE allocation_types.event_id = events.id
+        ), 0) - COALESCE((
+          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
+          FROM inventory_allocations JOIN ticket_type_included_events allocation_links
+            ON allocation_links.ticket_type_id = inventory_allocations.ticket_type_id
+          WHERE allocation_links.included_event_id = events.id
+        ), 0) - COALESCE((
+          SELECT SUM(pass_offers.quantity)
+          FROM waitlist_offers pass_offers JOIN ticket_type_included_events offer_links ON offer_links.ticket_type_id = pass_offers.ticket_type_id
+          WHERE offer_links.included_event_id = events.id AND pass_offers.status = 0 AND pass_offers.expires_at > :at
+        ), 0) > 0)
       SQL
   }
 

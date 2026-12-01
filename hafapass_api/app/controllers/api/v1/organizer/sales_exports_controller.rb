@@ -14,8 +14,8 @@ class Api::V1::Organizer::SalesExportsController < Api::V1::Organizer::BaseContr
     columns = params[:columns].is_a?(Array) ? params[:columns] : params[:columns].to_s.split(",").reject(&:blank?)
     expand_questions = ActiveModel::Type::Boolean.new.cast(params[:expand_questions]) || false
     builder = OrganizerSalesExport.new(query: query, columns: columns.presence || default_columns,
-      finance: finance?, attendees: attendees?, expand_questions: expand_questions)
-    count = query.count
+      finance: finance?, attendees: attendees?, expand_questions: expand_questions, inventory_access: inventory_access?)
+    count = query.count + builder.holds.size
     if count > LARGE_EXPORT_THRESHOLD && !S3Service.configured?
       return render json: { error: "Large export storage is unavailable" }, status: :service_unavailable
     end
@@ -71,7 +71,7 @@ class Api::V1::Organizer::SalesExportsController < Api::V1::Organizer::BaseContr
       begin
         query = OrganizerSalesQuery.new(event: @event, params: item.filters, attendee_access: attendees?)
         OrganizerSalesExport.new(query: query, columns: item.columns, finance: finance?, attendees: attendees?,
-          expand_questions: item.expand_questions?)
+          expand_questions: item.expand_questions?, inventory_access: inventory_access?)
       rescue OrganizerSalesQuery::InvalidFilter
         next
       end
@@ -96,7 +96,7 @@ class Api::V1::Organizer::SalesExportsController < Api::V1::Organizer::BaseContr
 
     query = OrganizerSalesQuery.new(event: @event, params: export_request.filters, attendee_access: attendees?)
     OrganizerSalesExport.new(query: query, columns: export_request.columns, finance: finance?, attendees: attendees?,
-      expand_questions: export_request.expand_questions?)
+      expand_questions: export_request.expand_questions?, inventory_access: inventory_access?)
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
     response.headers["Content-Disposition"] = ActionDispatch::Http::ContentDisposition.format(
       disposition: "attachment", filename: "#{@event.slug}-sales.csv")
@@ -151,6 +151,11 @@ class Api::V1::Organizer::SalesExportsController < Api::V1::Organizer::BaseContr
       permission: :view_finance, event: @event)
   end
 
+  def inventory_access?
+    OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+      permission: :manage_inventory, event: @event)
+  end
+
   def attendees?
     OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
       permission: :view_attendees, event: @event)
@@ -165,7 +170,11 @@ class Api::V1::Organizer::SalesExportsController < Api::V1::Organizer::BaseContr
 
   def default_columns
     if attendees?
-      OrganizerSalesExport::DEFAULT_COLUMNS - (finance? ? [] : OrganizerSalesExport::FINANCE_COLUMNS)
+      columns = OrganizerSalesExport::DEFAULT_COLUMNS - (finance? ? [] : OrganizerSalesExport::FINANCE_COLUMNS)
+      if inventory_access? && @event.inventory_allocations.exists?
+        columns += OrganizerSalesExport::HOLD_COLUMNS.keys
+      end
+      columns
     else
       OrganizerSalesExport::TRANSACTION_COLUMNS
     end

@@ -708,6 +708,16 @@ class AuditActions
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
+      snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity], metadata: %w[], actions: {
+        "inventory_allocation.created" => "Created an inventory hold.",
+        "inventory_allocation.updated" => "Updated an inventory hold.",
+        "inventory_allocation.deleted" => "Deleted an inventory hold.",
+        "inventory_allocation.issued" => "Issued tickets from an inventory hold.",
+        "inventory_allocation.released" => "Released tickets from an inventory hold."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
       snapshots: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
         attendee_info_mode door_check_mode scanner_show_buyer], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "ticket_type.created" => "Created a ticket type.",
@@ -739,8 +749,8 @@ class AuditActions
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_id ticket_type_id quantity redeemed order_id],
-      manager_snapshots: %w[event_id ticket_type_id quantity redeemed], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
+      snapshots: %w[event_id ticket_type_id inventory_allocation_id quantity redeemed order_id],
+      manager_snapshots: %w[event_id ticket_type_id inventory_allocation_id quantity redeemed], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "guest_list.created" => "Created a guest list entry.",
         "guest_list.updated" => "Updated a guest list entry.",
         "guest_list.deleted" => "Deleted a guest list entry.",

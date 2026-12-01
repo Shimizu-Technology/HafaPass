@@ -1,4 +1,171 @@
 {
+  "inventoryHolds": {
+    "assignedGuests_one": {
+        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+    },
+    "assignedGuests_other": {
+        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+    },
+    "pendingPayments_one": {
+        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+    },
+    "pendingPayments_other": {
+        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+    },
+    "title": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "description": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "empty": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "create": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "edit": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "release": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "issue": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "ticketType": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "name": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "purpose": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "quantity": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "releaseQuantity": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "location": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "anyLocation": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "autoRelease": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "releaseScheduled": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "held": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "issued": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "released": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "remaining": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "attendeeName": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "attendeeEmail": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "issueDescription": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "cancel": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "save": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "error": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "heldAtLocation_one": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "heldAtLocation_other": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "seriesHeld_one": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "seriesHeld_other": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "guestHold": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "noHold": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "guestHoldOption_one": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "guestHoldOption_other": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "saved": {
+      "create": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "edit": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "release": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "issue": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      }
+    },
+    "purposes": {
+      "sponsor": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "team": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "host_class": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "comps": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "box_office": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "other": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      }
+    },
+    "export": {
+      "hold_name": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_quantity": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_issued": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_released": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_remaining": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      }
+    }
+  },
   "eventUpdates": {
     "pendingDispatch": {
       "context": "Status for a confirmed event update whose recipient jobs have yet to be queued."
