@@ -53,15 +53,22 @@ RSpec.describe "OG Meta Endpoints", type: :request do
       end
     end
 
-    it "keeps unpublished cancellations and unverified published events hidden" do
+    it "keeps unpublished cancellations hidden" do
       event.update!(status: :cancelled, published_at: nil)
       get "/og/events/#{event.slug}"
       expect(response).to have_http_status(:not_found)
+    end
 
+    it "uses public event verification rules when the verification gate is enabled or disabled" do
       event.update!(status: :postponed, published_at: 1.day.ago)
       organizer_profile.update!(verification_status: :unverified)
+      allow(OrganizerProfile).to receive(:verification_gate_enabled?).and_return(true)
       get "/og/events/#{event.slug}"
       expect(response).to have_http_status(:not_found)
+      allow(OrganizerProfile).to receive(:verification_gate_enabled?).and_return(false)
+      get "/og/events/#{event.slug}"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to include("Postponed: #{event.title}")
     end
 
     it "returns 404 for non-existent event" do

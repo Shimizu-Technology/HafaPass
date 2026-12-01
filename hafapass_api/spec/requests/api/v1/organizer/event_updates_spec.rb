@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Operational event updates", type: :request do
   include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:profile) { create(:organizer_profile, :verified) }
   let(:event) { create(:event, :published, organizer_profile: profile, title: "FD tournament") }
@@ -63,14 +64,81 @@ RSpec.describe "Operational event updates", type: :request do
     end
   end
 
-  it "requires a new preview when the text or eligible audience changes" do
+  it "binds the preview to the text and accepts it when new sales change the audience" do
     token = preview
     confirm(token, "Different text")
     expect(response).to have_http_status(:conflict)
-    create(:order, :completed, event: event, buyer_email: "new-buyer@example.test")
+
+    new_order = create(:order, :completed, event: event, buyer_email: "new-buyer@example.test")
     confirm(token)
-    expect(response).to have_http_status(:conflict)
-    expect(event.event_updates).to be_empty
+    expect(response).to have_http_status(:accepted)
+    expect(response.parsed_body).to include("recipient_count" => 1, "dispatched_at" => nil)
+
+    DispatchEventNoticeJob.perform_now(event.event_updates.sole.notice_dispatch.id)
+    expect(MessageDelivery.where(event: event, template: "event_update").pluck(:recipient))
+      .to contain_exactly(order.buyer_email, new_order.buyer_email)
+    get path, headers: headers
+    expect(response.parsed_body.fetch("updates").sole).to include(
+      "recipient_count" => 2, "dispatched_at" => be_present
+    )
+  end
+
+  it "expires a preview ten minutes after it was issued" do
+    token = preview
+    travel 11.minutes do
+      confirm(token)
+      expect(response).to have_http_status(:conflict)
+      expect(event.event_updates).to be_empty
+    end
+  end
+
+  %i[sales_suspended_at organizer_sales_suspended_at].each do |column|
+    it "refuses previews and confirmations while #{column} is set" do
+      token = preview
+      event.update!(column => Time.current)
+      get path, headers: headers
+      expect(response.parsed_body.fetch("can_send")).to be(false)
+      preview
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("sales_suspended")
+      confirm(token)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("sales are suspended")
+      expect(event.event_updates).to be_empty
+    end
+  end
+
+  it "lets an admin redact update and audit text while preserving metadata and cancelling unsent email" do
+    confirm(preview)
+    update = event.event_updates.sole
+    DispatchEventNoticeJob.perform_now(update.notice_dispatch.id)
+    delivery = MessageDelivery.find_by!(template: "event_update", event: event)
+    before_metadata = update.attributes.except("body")
+    expect(update.update(body: "Unauthorized edit")).to be(false)
+
+    redact_path = "/api/v1/admin/event_updates/#{update.id}/redact"
+    patch redact_path, headers: headers
+    expect(response).to have_http_status(:forbidden)
+    expect(update.reload.body).to eq(message)
+
+    admin = create(:user, role: :admin)
+    2.times do
+      patch redact_path, headers: auth_headers(admin)
+      expect(response).to have_http_status(:no_content)
+    end
+    expect(update.reload.body).to eq("[removed]")
+    expect(update.attributes.except("body")).to eq(before_metadata)
+    audit = AuditLog.find_by!(action: "event.update_queued", auditable: update)
+    expect(audit.after_data).to eq("body" => "[removed]", "recipient_count" => 1)
+    redaction = AuditLog.where(action: "event.update_body_redacted", auditable: update).sole
+    expect(redaction.actor_user).to eq(admin)
+    expect(redaction.after_data).not_to have_key("body")
+
+    MessageDeliveryJob.perform_now(delivery.id)
+    expect(delivery.reload).to be_cancelled
+    expect(delivery.outbound_payload).to be_blank
+    get path, headers: headers
+    expect(response.parsed_body.fetch("updates").sole.fetch("body")).to eq("[removed]")
   end
 
   it "allows organization managers but rejects marketers and event-only managers" do
@@ -114,15 +182,17 @@ RSpec.describe "Operational event updates", type: :request do
     type = create(:ticket_type, event: event, attendee_info_mode: "name_and_email")
     create(:ticket, event: event, order: order, ticket_type: type, attendee_email: "friend@example.test")
     complaint = create(:order, :completed, event: event, buyer_email: "complained@example.test")
-    create(:message_delivery, order: complaint, event: event, recipient: complaint.buyer_email, status: :complained)
+    create(:message_delivery, order: complaint, event: event, recipient: complaint.buyer_email, template: "event_change", status: :complained)
+    waitlisted = create(:order, :completed, event: event, buyer_email: "waitlisted@example.test")
+    create(:message_delivery, recipient: waitlisted.buyer_email, template: "waitlist_notification", status: :complained)
     MarketingUnsubscribe.create!(organization: event.organization, email: order.buyer_email, unsubscribed_at: Time.current)
 
     token = preview
-    expect(response.parsed_body.fetch("recipient_count")).to eq(2)
+    expect(response.parsed_body.fetch("recipient_count")).to eq(3)
     confirm(token)
 
     DispatchEventNoticeJob.perform_now(event.event_updates.sole.notice_dispatch.id)
     expect(MessageDelivery.where(event: event, template: "event_update").pluck(:recipient))
-      .to contain_exactly(order.buyer_email, "friend@example.test")
+      .to contain_exactly(order.buyer_email, "friend@example.test", waitlisted.buyer_email)
   end
 end

@@ -249,26 +249,28 @@ class EmailService
 
       recipients = EventNotices::Recipients.new(change.event, cancellation: change.change_type == "cancelled",
         cutoff: change.occurred_at).call
-      recipients.each do |email, target|
+      recipients.each do |key, target|
         pass = target.audience.start_with?("pass_")
         metadata = { event_change_id: change.id, audience: target.audience }
         metadata[:pass_event_id] = target.order.event_id if pass
         delivery = create_delivery(order: target.order, ticket: target.ticket, event: change.event,
-          template: pass ? "pass_event_change" : "event_change", recipient: email, metadata: metadata,
-          idempotency_key: "event-change/#{change.id}/#{Digest::SHA256.hexdigest(email)}")
+          template: pass ? "pass_event_change" : "event_change", recipient: target.email, metadata: metadata,
+          idempotency_key: "event-change/#{change.id}/#{target.ticket ? Digest::SHA256.hexdigest(key) : key}")
         job = change.notice_at.future? ? MessageDeliveryJob.set(wait_until: change.notice_at) : MessageDeliveryJob
         job.perform_later(delivery.id)
       end
     end
 
     def send_event_update_notifications_async(update)
-      EventNotices::Recipients.new(update.event, cutoff: update.created_at).call.each do |email, target|
+      recipients = EventNotices::Recipients.new(update.event, cutoff: update.created_at, broadcast: true).call
+      recipients.each do |email, target|
         delivery = create_delivery(order: target.order, ticket: target.ticket, event: update.event,
           requested_by: update.actor_user, template: "event_update", recipient: email,
           metadata: { event_update_id: update.id },
           idempotency_key: "event-update/#{update.id}/#{Digest::SHA256.hexdigest(email)}")
         MessageDeliveryJob.perform_later(delivery.id)
       end
+      recipients.size
     end
 
     def eligible_pass_event_change_children(change)
@@ -280,20 +282,17 @@ class EmailService
       resolve_pass_event_change_target(delivery, change).present?
     end
 
-    # Resolves an eligible pass order (and child ticket for pass_holder) for a
-    # deduplicated pass_event_change delivery. Prefers the delivery's current
-    # order/ticket when still eligible; otherwise falls back to another eligible
-    # pass for the same recipient email and audience so refunding order A never
-    # drops a notice owed for order B, while keeping buyer and holder audiences
-    # strictly separate so a non-buyer holder never gets another buyer's token.
+    # Holder and legacy email-keyed buyer deliveries can still move to an
+    # eligible order. New buyer deliveries belong to one order for their lifetime.
     def resolve_pass_event_change_target(delivery, change)
       recipient = delivery.recipient.to_s.strip.downcase
       return nil if recipient.blank?
 
       audience = delivery.metadata.to_h["audience"].presence || (delivery.ticket_id.present? ? "pass_holder" : "pass_buyer")
+      target = current_pass_event_change_target(delivery, change, recipient: recipient, audience: audience)
+      return target if target || delivery.idempotency_key == "event-change/#{change.id}/#{EventNotices::Recipients.buyer_key(delivery.order_id)}"
 
-      current_pass_event_change_target(delivery, change, recipient: recipient, audience: audience) ||
-        fallback_pass_event_change_target(change, recipient: recipient, audience: audience)
+      fallback_pass_event_change_target(change, recipient: recipient, audience: audience)
     end
 
     def current_pass_event_change_target(delivery, change, recipient:, audience:)

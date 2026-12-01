@@ -1672,7 +1672,9 @@
       "dispatch_at": "system",
       "dispatched_at": "system",
       "event_change_id": "system",
-      "event_update_id": "system"
+      "event_update_id": "system",
+      "recipient_count": "non-personal",
+      "recovery_attempts": "system"
     },
     "event_price_zones": {
       "id": "system",

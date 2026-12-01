@@ -44,6 +44,7 @@ test('preview, confirm and reopen a broadcast on organizer and buyer pages', asy
   const path = '**/api/v1/organizer/events/601/event_updates'
   const text = 'Storm delay. Tip-off is at 8 PM.'
   let updates = []
+  let showFinalCount = false
   await page.route(`${path}/preview`, route => {
     expect(route.request().postDataJSON()).toEqual({ body: text })
     return json(route, { body: text, organizer_name: organizer.name, recipient_count: 42, confirmation_token: 'example-confirmation' })
@@ -52,8 +53,11 @@ test('preview, confirm and reopen a broadcast on organizer and buyer pages', asy
     if (route.request().method() === 'POST') {
       expect(route.request().postDataJSON()).toEqual({ body: text, confirmation_token: 'example-confirmation' })
       updates = [{ id: 17, body: text, organizer_name: organizer.name, recipient_count: 42, event_title: event.title,
-        created_at: '2099-11-20T07:00:00Z' }]
+        created_at: '2099-11-20T07:00:00Z', dispatched_at: null }]
       return json(route, updates[0])
+    }
+    if (showFinalCount) {
+      updates = updates.map(update => ({ ...update, recipient_count: 39, dispatched_at: '2099-11-20T07:00:01Z' }))
     }
     return json(route, { updates, can_send: true })
   })
@@ -70,6 +74,9 @@ test('preview, confirm and reopen a broadcast on organizer and buyer pages', asy
   expect(updates).toHaveLength(0)
   await confirmation.getByRole('button', { name: 'Send event update' }).click()
   await expect(page.getByText('Event update queued for delivery.')).toBeVisible()
+  await expect(page.getByText('Waiting to queue email')).toBeVisible()
+  showFinalCount = true
+  await expect(page.getByText('39 recipients')).toBeVisible({ timeout: 10000 })
   await page.reload()
   await expect(page.getByRole('region', { name: 'Event updates', exact: true }).getByText(text)).toBeVisible()
 

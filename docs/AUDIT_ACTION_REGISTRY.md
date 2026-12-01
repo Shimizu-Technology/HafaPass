@@ -194,6 +194,7 @@ entries are described above and defined in the registry's audience variants.
 | `event.deleted` | yes | events | O/M | yes | yes | `status`, `organization_id`, `organizer_profile_id`, `venue_id`, `starts_at`, `ends_at`, `doors_open_at`, `timezone`, `category`, `age_restriction`, `max_capacity`, `fee_policy`, `buyer_fee_percent`, `is_featured`, `show_attendees`, `transfers_enabled`, `recurrence_parent_id`, `recurrence_rule`, `recurrence_end_date` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Deleted an event. |
 | `event.legacy_cancellation_refunds_started` | yes | refunds | O/F | yes | yes | `status`, `amount_cents`, `refunded_cents` | `order_id`, `refund_id`, `run_id`, `amount_cents`, `event_title`, `order_reference`, `currency` | Started cancellation refunds for legacy orders. |
 | `event.page_customized` | yes | events | O/M | yes | yes | `sales_suspended_at` | `event_title` | Updated the event page design. |
+| `event.update_body_redacted` | yes | events | A | yes | yes | — | — | Removed the text of an operational event update. |
 | `event.update_queued` | yes | events | O/M | yes | yes | `body`, `recipient_count` | `event_title` | Queued an operational event update. |
 | `event.policy_hold_lifted` | yes | events | A | yes | yes | — | — | Released an event policy hold. |
 | `event.policy_hold_placed` | yes | events | A | yes | yes | — | — | Placed an event policy hold. |

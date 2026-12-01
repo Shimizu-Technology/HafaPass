@@ -1,5 +1,11 @@
 {
   "eventUpdates": {
+    "pendingDispatch": {
+      "context": "Status for a confirmed event update whose recipient jobs have yet to be queued."
+    },
+    "estimate": {
+      "context": "Note below the estimated email recipient count in the event update confirmation."
+    },
     "urgent": {
       "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
     },

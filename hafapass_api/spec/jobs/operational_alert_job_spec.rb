@@ -43,6 +43,19 @@ RSpec.describe OperationalAlertJob do
     expect(Sentry).to have_received(:capture_message).once
   end
 
+  it "alerts only on still-undispatched notices overdue by fifteen minutes" do
+    event = create(:event, :published)
+    [[16.minutes.ago, nil], [14.minutes.ago, nil], [1.hour.ago, 45.minutes.ago], [1.minute.from_now, nil]].each do |scheduled, dispatched|
+      change = event.event_changes.create!(change_type: "cancelled", occurred_at: Time.current)
+      EventNoticeDispatch.insert_all!([{ event_change_id: change.id, dispatch_at: scheduled, dispatched_at: dispatched }])
+    end
+
+    described_class.perform_now
+
+    expect_alert("undispatched_event_notices", 1)
+    expect(Sentry).to have_received(:capture_message).once
+  end
+
   it "alerts on failed payment webhooks" do
     WebhookEvent.create!(provider: "stripe", provider_event_id: "evt_alert_failed", event_type: "payment_intent.succeeded", status: :failed)
     WebhookEvent.create!(provider: "stripe", provider_event_id: "evt_alert_done", event_type: "payment_intent.succeeded", status: :processed)

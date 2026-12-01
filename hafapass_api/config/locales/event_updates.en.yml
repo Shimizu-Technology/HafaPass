@@ -6,6 +6,7 @@ en:
           attributes:
             body:
               links: "must be plain text without links. The event page link is added automatically."
+              reserved: "must contain a message."
               sensitive: "must not contain sensitive information or control characters."
   event_updates:
     share:
@@ -14,8 +15,9 @@ en:
     errors:
       forbidden: "Only the organizer's owner or a manager can send event updates."
       unavailable: "Updates are available for published or postponed events that have not ended."
+      sales_suspended: "Event updates are unavailable while ticket sales are suspended."
       no_recipients: "No eligible ticket holders can receive this update."
-      preview_required: "Preview the update again before sending. The text, recipients, or confirmation may have changed."
+      preview_required: "Preview the update again before sending. The message changed or the confirmation expired."
       rate_limit: "This event has reached its five-update limit for the last 24 hours."
   emails:
     event_update:

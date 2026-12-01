@@ -5,7 +5,7 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
   before_action :set_event
 
   def index
-    rows = @event.event_updates.newest_first
+    rows = @event.event_updates.newest_first.includes(:event, :notice_dispatch)
     rows = rows.where(id: ...params[:before_id].to_i) if params[:before_id].present?
     page = rows.limit(21).to_a
     render json: {
@@ -20,11 +20,12 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
     draft = build_draft
     return unless valid_body?(draft)
 
-    recipients = eligible_emails
-    return failure(:no_recipients) if recipients.empty?
+    count = EventNotices::Recipients.new(@event, broadcast: true).call.size
+    return failure(:no_recipients) if count.zero?
 
-    token = verifier.generate(confirmation_payload(draft.body, recipients), purpose: :event_update, expires_in: 10.minutes)
-    render json: { body: draft.body, organizer_name: draft.organizer_name, recipient_count: recipients.length, confirmation_token: token }
+    token = verifier.generate(confirmation_payload(draft.body).merge("recipient_count" => count),
+      purpose: :event_update, expires_in: 10.minutes)
+    render json: { body: draft.body, organizer_name: draft.organizer_name, recipient_count: count, confirmation_token: token }
   end
 
   def create
@@ -37,13 +38,10 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
     draft = build_draft
     return unless valid_body?(draft)
     payload = verifier.verified(token, purpose: :event_update)
-    return failure(:preview_required, status: :conflict) unless payload
-
-    recipients = eligible_emails
-    return failure(:preview_required, status: :conflict) unless payload == confirmation_payload(draft.body, recipients)
+    return failure(:preview_required, status: :conflict) unless payload.is_a?(Hash) && confirmation_payload(draft.body) == payload.except("recipient_count")
 
     # Permission and rate limit are authoritative under the write locks. The
-    # audience query is done above, and fanout happens after commit.
+    # preview count is advisory. Fanout and the final count happen after commit.
     current_organization.with_lock("FOR NO KEY UPDATE") do
       return unless authorize_manager!
 
@@ -52,7 +50,7 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
         return render json: organizer_json(previous), status: :accepted if previous
         return unless available?
 
-        draft.assign_attributes(confirmation_key: confirmation_key, recipient_count: recipients.length,
+        draft.assign_attributes(confirmation_key: confirmation_key, recipient_count: payload.fetch("recipient_count"),
           organizer_name: current_organization.name)
         draft.save!
         AuditLogger.record!(action: "event.update_queued", auditable: draft, actor: current_user, event: @event,
@@ -89,7 +87,9 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
   end
 
   def available?
-    if !EventUpdate.eligible_event?(@event)
+    if @event.sales_suspended?
+      failure(:sales_suspended)
+    elsif !EventUpdate.eligible_event?(@event)
       failure(:unavailable)
     elsif @event.event_updates.where(created_at: 24.hours.ago..).limit(EventUpdate::DAILY_LIMIT).count >= EventUpdate::DAILY_LIMIT
       failure(:rate_limit, status: :too_many_requests)
@@ -99,12 +99,8 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
     false
   end
 
-  def eligible_emails
-    EventNotices::Recipients.new(@event).call.keys.sort
-  end
-
-  def confirmation_payload(body, emails)
-    [@event.id, current_user.id, Digest::SHA256.hexdigest(body), Digest::SHA256.hexdigest(emails.to_json)]
+  def confirmation_payload(body)
+    { "event_id" => @event.id, "actor_id" => current_user.id, "body_digest" => Digest::SHA256.hexdigest(body) }
   end
 
   def verifier
@@ -112,7 +108,8 @@ class Api::V1::Organizer::EventUpdatesController < Api::V1::Organizer::BaseContr
   end
 
   def organizer_json(update)
-    update.buyer_json.merge(recipient_count: update.recipient_count)
+    dispatch = update.notice_dispatch
+    update.buyer_json.merge(recipient_count: dispatch&.recipient_count || update.recipient_count, dispatched_at: dispatch&.dispatched_at)
   end
 
   def failure(code, status: :unprocessable_content, message: nil)

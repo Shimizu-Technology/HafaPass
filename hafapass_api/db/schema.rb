@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_121000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -653,6 +653,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
     t.bigint "event_update_id"
     t.datetime "dispatch_at", null: false
     t.datetime "dispatched_at"
+    t.integer "recovery_attempts", default: 0, null: false
+    t.integer "recipient_count"
     t.index ["dispatch_at", "id"], name: "index_pending_event_notice_dispatches", where: "(dispatched_at IS NULL)"
     t.index ["event_change_id"], name: "index_event_notice_dispatches_on_event_change_id", unique: true
     t.index ["event_update_id"], name: "index_event_notice_dispatches_on_event_update_id", unique: true

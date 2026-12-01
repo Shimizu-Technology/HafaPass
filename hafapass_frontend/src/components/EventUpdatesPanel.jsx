@@ -20,7 +20,7 @@ export default function EventUpdatesPanel({ event, beginRequest }) {
   const [queued, setQueued] = useState(false)
   const heading = useRef(null)
 
-  const loadHistory = useCallback(async beforeId => {
+  const loadHistory = useCallback(async (beforeId, refresh = false) => {
     const request = beginRequest()
     if (!request) return
     setLoadingHistory(true)
@@ -28,7 +28,13 @@ export default function EventUpdatesPanel({ event, beginRequest }) {
     try {
       const { data } = await apiClient.get(endpoint, { ...request.config, params: { before_id: beforeId } })
       if (!request.current()) return
-      setHistory(previous => beforeId ? { ...data, updates: [...previous.updates, ...data.updates] } : data)
+      setHistory(previous => {
+        if (beforeId) return { ...data, updates: [...previous.updates, ...data.updates] }
+        if (!refresh || !previous) return data
+
+        const current = new Set(data.updates.map(update => update.id))
+        return { ...previous, can_send: data.can_send, updates: [...data.updates, ...previous.updates.filter(update => !current.has(update.id))] }
+      })
     } catch {
       if (request.current()) setHistoryError(true)
     } finally {
@@ -38,6 +44,13 @@ export default function EventUpdatesPanel({ event, beginRequest }) {
   }, [beginRequest, endpoint])
 
   useEffect(() => { loadHistory() }, [loadHistory])
+
+  const awaitingDispatch = history?.updates.some(update => update.dispatched_at === null)
+  useEffect(() => {
+    if (!awaitingDispatch || loadingHistory || historyError) return
+    const poll = setTimeout(() => loadHistory(undefined, true), 5000)
+    return () => clearTimeout(poll)
+  }, [awaitingDispatch, loadingHistory, historyError, loadHistory, history])
 
   const closeComposer = () => {
     setCompose(false)
@@ -89,7 +102,9 @@ export default function EventUpdatesPanel({ event, beginRequest }) {
     </div>}
     {history && (history.updates.length ? <ul className="mt-3 divide-y divide-neutral-100">
       {history.updates.map(update => <li key={update.id} className="py-3">
-        <p className="text-sm text-neutral-600">{formatEventDateTime(update.created_at, event.timezone)} · {t('eventUpdates.recipientCount', { count: update.recipient_count })}</p>
+        <p className="text-sm text-neutral-600">{formatEventDateTime(update.created_at, event.timezone)} · {update.dispatched_at === null
+          ? t('eventUpdates.pendingDispatch')
+          : t('eventUpdates.recipientCount', { count: update.recipient_count })}</p>
         <p className="mt-1 whitespace-pre-wrap break-words text-sm text-neutral-950">{update.body}</p>
       </li>)}
     </ul> : <p className="mt-3 text-sm text-neutral-600">{t('eventUpdates.empty')}</p>)}
@@ -100,6 +115,7 @@ export default function EventUpdatesPanel({ event, beginRequest }) {
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         {preview ? <>
           <p className="text-sm text-neutral-700">{t('eventUpdates.recipientCount', { count: preview.recipient_count })}</p>
+          <p className="text-sm text-neutral-600">{t('eventUpdates.estimate')}</p>
           <div className="rounded-xl bg-neutral-100 p-3 text-sm text-neutral-950">
             <p className="font-medium">{t('eventUpdates.from', { organizer: preview.organizer_name })}</p>
             <p className="mt-2 whitespace-pre-wrap break-words">{preview.body}</p>

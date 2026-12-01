@@ -2,7 +2,7 @@
 
 Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its email templates, `MessageDeliveryJob`, and the organizer campaign sender. `ApplicationMailer` is an unused stub; delivery goes through Resend. Classification follows the message's primary purpose, not its job or template name. The [FTC CAN-SPAM guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business) distinguishes commercial content from purchase and relationship notices.
 
-`MessageDelivery::EMAIL_TEMPLATE_CLASSIFICATION` is the shared send-time classification. A spec checks every row below against that source. Marketing unsubscribe blocks commercial templates. Spam complaints also block event change notices and operational event updates. Hard bounces and provider-level invalid-address suppression block every template.
+`MessageDelivery::EMAIL_TEMPLATE_CLASSIFICATION` is the shared send-time classification. A spec checks every row below against that source. Marketing unsubscribe blocks commercial templates. Spam complaints block commercial mail. A prior complaint on an event notice or update also blocks organizer-authored `event_update` broadcasts. Required `event_change` and `pass_event_change` notices still go out after complaints, including cancellations. Hard bounces, provider-level invalid-address suppression, and privacy suppression still apply to those notices.
 
 | Template | Classification | Primary purpose |
 | --- | --- | --- |

@@ -1,5 +1,7 @@
 {
   "eventUpdates": {
+    "pendingDispatch": "Waiting to queue email",
+    "estimate": "The final count may change before emails are queued.",
     "urgent": "Send the change notice immediately",
     "title": "Event updates",
     "write": "Write an event update",

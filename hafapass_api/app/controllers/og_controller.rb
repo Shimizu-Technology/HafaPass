@@ -4,8 +4,7 @@ class OgController < ApplicationController
   # Old links resolve to the event, and every tag points crawlers at the
   # current link so shares consolidate on one URL.
   def event
-    scope = Event.publicly_showable.where(organizer_profile_id: OrganizerProfile.verification_status_verified.select(:id))
-    event = Event.find_by_public_slug!(params[:slug], scope: scope)
+    event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
     if event.postponed? || event.cancelled?
       raise ActiveRecord::RecordNotFound unless event.published_at?
 

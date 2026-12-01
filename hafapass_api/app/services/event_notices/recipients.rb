@@ -2,34 +2,40 @@
 
 module EventNotices
   class Recipients
-    Target = Data.define(:order, :ticket, :audience)
+    Target = Data.define(:email, :order, :ticket, :audience)
 
-    def initialize(event, cancellation: false, cutoff: nil, recipient: nil)
+    def initialize(event, cancellation: false, cutoff: nil, recipient: nil, broadcast: false)
       @event = event
       @cancellation = cancellation
       @cutoff = cutoff
       @recipient = recipient
+      @broadcast = broadcast
     end
 
     def call
       targets = {}
+      buyer_emails = Set.new
       add = ->(email, order, ticket, audience) do
         key = email.to_s.strip.downcase
         return if @recipient && @recipient != key
         return unless key.match?(URI::MailTo::EMAIL_REGEXP)
         return if key.end_with?(MessageDelivery::PLACEHOLDER_EMAIL_DOMAIN, "@privacy.invalid", "@boxoffice.local")
 
-        targets[key] ||= Target.new(order:, ticket:, audience:)
+        if @broadcast
+          target_key = key
+        elsif ticket.nil?
+          buyer_emails.add(key)
+          target_key = self.class.buyer_key(order.id)
+        else
+          return if buyer_emails.include?(key)
+
+          target_key = key
+        end
+        targets[target_key] ||= Target.new(email: key, order:, ticket:, audience:)
       end
       orders = direct_orders
       matching_buyers(orders).includes(:disputes).find_each do |order|
         add.call(order.buyer_email, order, nil, "buyer") unless order.ticket_access_blocked? && !@cancellation
-      end
-      direct_tickets = active_tickets(@event.tickets.where(parent_ticket_id: nil, order_id: orders.select(:id)))
-      matching_tickets(direct_tickets).includes(:ticket_type, order: :disputes).find_each do |ticket|
-        next if ticket.order.ticket_access_blocked? && !@cancellation
-
-        self.class.holder_emails(ticket, ticket.order).each { |email| add.call(email, ticket.order, ticket, "holder") }
       end
 
       passes = []
@@ -39,12 +45,26 @@ module EventNotices
         passes << ticket
         add.call(ticket.order.buyer_email, ticket.order, nil, "pass_buyer")
       end
+      direct_tickets = active_tickets(@event.tickets.where(parent_ticket_id: nil, order_id: orders.select(:id)))
+      matching_tickets(direct_tickets).includes(:ticket_type, order: :disputes).find_each do |ticket|
+        next if ticket.order.ticket_access_blocked? && !@cancellation
+
+        self.class.holder_emails(ticket, ticket.order).each { |email| add.call(email, ticket.order, ticket, "holder") }
+      end
+
       passes.each do |ticket|
         self.class.holder_emails(ticket, ticket.order).each { |email| add.call(email, ticket.order, ticket, "pass_holder") }
       end
       # Single-recipient checks run just before delivery. The job checks
       # provider and privacy suppression separately at that boundary.
-      @recipient ? targets : targets.except(*suppressed_emails(targets.keys))
+      return targets if @recipient
+
+      suppressed = suppressed_emails(targets.values.map(&:email).uniq).to_set
+      targets.reject { |_, target| suppressed.include?(target.email) }
+    end
+
+    def self.buyer_key(order_id)
+      "order/#{order_id}"
     end
 
     def pass_children
@@ -107,7 +127,8 @@ module EventNotices
       emails.each_slice(1000).flat_map do |slice|
         blocked, complained = MessageDelivery.recipient_block_history(MessageDelivery.where("LOWER(recipient) IN (?)", slice))
         privacy_digests = slice.index_by { |email| PrivacyEmailSuppression.digest(email) }
-        blocked.or(complained).distinct.pluck(Arel.sql("LOWER(recipient)")) +
+        blocked = blocked.or(complained.where(template: MessageDelivery::EVENT_NOTICE_TEMPLATES)) if @broadcast
+        blocked.distinct.pluck(Arel.sql("LOWER(recipient)")) +
           PrivacyEmailSuppression.where(email_digest: privacy_digests.keys).pluck(:email_digest).map { |key| privacy_digests.fetch(key) }
       end
     end

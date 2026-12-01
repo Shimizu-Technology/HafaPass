@@ -194,6 +194,7 @@ class AuditActions
     define registry, area: "events", audience: %w[admin_only],
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[], actions: {
+        "event.update_body_redacted" => "Removed the text of an operational event update.",
         "event.policy_hold_placed" => "Placed an event policy hold.",
         "event.policy_hold_lifted" => "Released an event policy hold."
       }

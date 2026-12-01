@@ -33,6 +33,7 @@ class OperationalAlertJob < ApplicationJob
   EXHAUSTED_DELIVERY_ATTEMPTS = 5
   EXHAUSTED_DELIVERY_WINDOW = 24.hours
   FAILED_JOB_WINDOW = 1.hour
+  STALE_EVENT_NOTICE_AFTER = 15.minutes
   REPEAT_INTERVAL = 6.hours
   INCIDENT_SIGNALS = Operations::StripeWebhookHealth::SIGNALS
   INCIDENT_REPEAT_INTERVAL = 1.hour
@@ -75,6 +76,7 @@ class OperationalAlertJob < ApplicationJob
         MessageDelivery.failed.where(attempts: EXHAUSTED_DELIVERY_ATTEMPTS..)
           .where(failed_at: (now - EXHAUSTED_DELIVERY_WINDOW)..).count
       },
+      "undispatched_event_notices" => -> { EventNoticeDispatch.where(dispatched_at: nil, dispatch_at: ..(now - STALE_EVENT_NOTICE_AFTER)).count },
       "failed_payment_webhooks" => -> { WebhookEvent.failed.count },
       "open_reconciliation_exceptions" => -> { ReconciliationException.open.count },
       "failed_background_jobs" => -> { failed_background_jobs(now) }

@@ -37,3 +37,14 @@ The admin privacy queue shows what a request will anonymize, delete, retain, and
 - Confirm whether other jurisdictions require additional access, deletion, or breach procedures for remote buyers.
 
 See [`docs/COUNSEL_REVIEW_PACKET.md`](COUNSEL_REVIEW_PACKET.md) for the broader legal and accounting questions. This schedule does not amend the live policy register or approve the proposed periods.
+
+
+### Operational event update redaction
+
+After verifying the privacy request and identifying the update, an administrator
+can call `PATCH /api/v1/admin/event_updates/:id/redact`. This replaces the
+update body and its queued audit snapshot with `[removed]`, preserves the
+original record and recipient counts, and records who performed the redaction.
+The worker skips future attempts to send a redacted update. Previously sent
+copies are outside the app’s control. Frozen transport evidence retains its
+existing delivery-record retention and privacy rules.
