@@ -11,6 +11,7 @@ RSpec.describe "Scanner download lock ordering", type: :request, webmock: true d
     raise "Scanner concurrency tests require test" unless Rails.env.test?
 
     clean_data
+    ScanAccessTrackingTestHelper.initialize_cutoff!
     allow(EmailService).to receive(:send_refund_notification_async)
     allow(StripeService).to receive(:verify_payment_context!).and_return(true)
     allow(Stripe::StripeClient).to receive(:new).and_raise("NO PROVIDER CLIENTS ALLOWED")

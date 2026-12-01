@@ -44,9 +44,9 @@ module Admissions
     end
 
     def allowed_scan_at?(at:, device:, now: Time.current)
-      device_started_at = apply_tracking_cutoff(device.authorization_started_at || device.created_at)
-      return false if device_started_at.present? && at < device_started_at
-      return true if admin_effective_at?(at)
+      device_started_at = apply_tracking_cutoff(device.authorization_started_at || device.created_at, now: now)
+      return false if device_started_at.blank? || at < device_started_at
+      return true if admin_effective_at?(at, now: now)
       return false unless @event.organization_id == @organization.id
 
       membership = @memberships.first
@@ -71,14 +71,16 @@ module Admissions
     private
 
     # Conservative rollout floor: any continuity timestamp coming from a
-    # fallback, backfill, or pre-cutoff old-code write is clamped to at least
-    # scan_access_tracking_started_at for live sync. Offline scans predating
-    # the cutoff require manager journal recovery (audit replay).
-    def apply_tracking_cutoff(started_at)
+    # fallback, backfill, or pre-cutoff/overlap old-code write is clamped to at
+    # least scan_access_tracking_started_at for live sync. When the setting is
+    # nil (not initialized yet), treat the floor as `now` (fail closed ->
+    # manager journal recovery) rather than applying no floor. Values written
+    # by new code after the cutoff are unaffected.
+    def apply_tracking_cutoff(started_at, now:)
       return nil if started_at.blank?
-      return started_at if @tracking_started_at.blank?
 
-      started_at < @tracking_started_at ? @tracking_started_at : started_at
+      floor = @tracking_started_at || now
+      started_at < floor ? floor : started_at
     end
 
     def role_allowed?(role, permission, assignment: false)
@@ -86,10 +88,10 @@ module Admissions
       matrix.fetch(role.to_sym, []).include?(permission)
     end
 
-    def admin_effective_at?(at)
+    def admin_effective_at?(at, now:)
       return false unless @actor.admin?
 
-      started_at = apply_tracking_cutoff(@actor.admin_since || @actor.updated_at || @actor.created_at)
+      started_at = apply_tracking_cutoff(@actor.admin_since || @actor.updated_at || @actor.created_at, now: now)
       started_at.present? && started_at <= at
     end
 
@@ -97,7 +99,7 @@ module Admissions
       return false unless membership.effective?(at: now)
       return false unless OrganizationMembership.direct_scan_role?(membership.role)
 
-      started_at = apply_tracking_cutoff(membership.scan_access_started_at || membership.accepted_at || membership.created_at)
+      started_at = apply_tracking_cutoff(membership.scan_access_started_at || membership.accepted_at || membership.created_at, now: now)
       return false unless started_at.present? && started_at <= at
 
       membership.expires_at.nil? || membership.expires_at > at
@@ -106,7 +108,7 @@ module Admissions
     def membership_active_at?(membership, at, now:)
       return false unless membership.effective?(at: now)
 
-      started_at = apply_tracking_cutoff(membership.active_since || membership.accepted_at || membership.created_at)
+      started_at = apply_tracking_cutoff(membership.active_since || membership.accepted_at || membership.created_at, now: now)
       return false unless started_at.present? && started_at <= at
 
       membership.expires_at.nil? || membership.expires_at > at
@@ -116,7 +118,7 @@ module Admissions
       return false unless assignment.effective?(at: now)
       return false unless role_allowed?(assignment.role, :scan, assignment: true)
 
-      started_at = apply_tracking_cutoff(assignment.scan_access_started_at || assignment.created_at)
+      started_at = apply_tracking_cutoff(assignment.scan_access_started_at || assignment.created_at, now: now)
       return false unless started_at.present? && started_at <= at
 
       assignment.expires_at.nil? || assignment.expires_at > at
@@ -125,7 +127,17 @@ module Admissions
     def redemption_effective_at?(redemption, at, now:)
       return false unless redemption.effective?(at: now)
 
-      started_at = apply_tracking_cutoff(redemption.scan_access_started_at || redemption.joined_at || redemption.created_at)
+      base_started_at = redemption.scan_access_started_at || redemption.joined_at || redemption.created_at
+      return false if base_started_at.blank?
+
+      lifted_floor = [
+        base_started_at,
+        @organization.suspension_lifted_at,
+        @event.organizer_profile&.suspension_lifted_at,
+        @event.suspension_lifted_at
+      ].compact.max
+
+      started_at = apply_tracking_cutoff(lifted_floor, now: now)
       return false unless started_at.present? && started_at <= at
       return false unless redemption.joined_at.present? && redemption.joined_at <= at
 

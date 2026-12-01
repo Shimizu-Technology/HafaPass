@@ -225,6 +225,7 @@ RSpec.describe AuditActions do
 
   it "fails closed for unknown keys without guessing scope from a prefix" do
     expect(described_class.registered?("event.new_action")).to be(false)
+    expect(described_class.registered?("scanner_invite_link.access_restamped")).to be(false)
     expect(described_class.fetch("event.new_action")[:audience]).to eq(["admin_only"])
     expect(described_class.tenant?("event.new_action")).to be(false)
     expect(described_class.event_required?("event.new_action")).to be(false)

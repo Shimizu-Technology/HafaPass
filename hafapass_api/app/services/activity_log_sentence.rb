@@ -97,9 +97,6 @@ class ActivityLogSentence
       "#{actor} joined #{event_name} as Door scanner via a volunteer scanner link."
     when "scanner_invite_link.volunteer_revoked"
       "#{actor} revoked #{member}'s volunteer scanner access for #{event_name}."
-    when "scanner_invite_link.access_restamped"
-      count = value("restamped_count")
-      "#{actor} reset volunteer scanner sync access#{count ? " (#{count} active)" : ""} for #{event_name} after reinstatement."
     when "refund.failed", "refund.pending", "refund.succeeded", "refund.unknown", "refund.provider_result_conflict"
       result = { "failed" => "failed", "pending" => "is pending", "succeeded" => "completed", "unknown" => "needs review", "provider_result_conflict" => "has conflicting provider results" }.fetch(entry.action.split(".").last)
       "#{actor} reported that #{amount ? "a #{amount} refund" : "refund ##{entry.auditable_id}"}#{order && " for order #{order}"} #{result}."

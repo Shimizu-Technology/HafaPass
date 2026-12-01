@@ -1443,7 +1443,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
       end
     end
 
-    it "refuses volunteer offline scans queued during an organizer suspension after admin reinstatement and audits the restamp" do
+    it "refuses volunteer offline scans queued during an organizer suspension after admin reinstatement via suspension_lifted_at without locking redemptions" do
       start_time = Time.current.change(usec: 0) - 2.hours
       travel_to(start_time) do
         admin = create(:user, :admin)
@@ -1466,6 +1466,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
         post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: volunteer_headers, as: :json
         expect(response).to have_http_status(:ok)
         redemption = EventScannerInviteRedemption.find(response.parsed_body.fetch("redemption_id"))
+        original_started_at = redemption.scan_access_started_at
 
         org_volunteer_headers = volunteer_headers.merge("X-Organization-Id" => organization.id.to_s)
         post "/api/v1/organizer/events/#{suspended_event.id}/scanner_devices",
@@ -1487,20 +1488,29 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
           as: :json
         expect(response).to have_http_status(:ok)
 
-        # Admin reinstates organizer at +50m
+        # Admin reinstates organizer at +50m: stamps profile.suspension_lifted_at with ZERO redemption row locks or updates
         travel_to(start_time + 50.minutes)
-        patch "/api/v1/admin/organizer_profiles/#{profile.id}",
-          params: { verification_status: "verified" },
-          headers: admin_headers,
-          as: :json
+        redemption_queries = []
+        callback = lambda do |*args|
+          sql = args.last[:sql]
+          redemption_queries << sql if sql.include?('"event_scanner_invite_redemptions"')
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          patch "/api/v1/admin/organizer_profiles/#{profile.id}",
+            params: { verification_status: "verified" },
+            headers: admin_headers,
+            as: :json
+        end
         expect(response).to have_http_status(:ok)
-        expect(redemption.reload.scan_access_started_at).to eq(start_time + 50.minutes)
+        expect(redemption_queries).to be_empty
+        expect(profile.reload.suspension_lifted_at).to eq(start_time + 50.minutes)
+        expect(redemption.reload.scan_access_started_at).to eq(original_started_at)
 
-        restamp_audit = AuditLog.find_by(action: "scanner_invite_link.access_restamped", organization: organization, event: suspended_event)
-        expect(restamp_audit).to be_present
-        expect(restamp_audit.actor_user_id).to eq(admin.id)
-        expect(restamp_audit.after_data["restamped_count"]).to eq(1)
-        expect(restamp_audit.metadata["trigger"]).to eq("organizer_reinstated")
+        verification_audit = AuditLog.where(action: "organizer.verification_updated", auditable: profile, organization: organization).order(:id).last
+        expect(verification_audit).to be_present
+        expect(verification_audit.actor_user_id).to eq(admin.id)
+        expect(verification_audit.after_data["suspension_lifted_at"]).to be_present
+        expect(AuditLog.where(action: "scanner_invite_link.access_restamped")).not_to exist
 
         # Syncing a scan queued during suspension (+35m) is refused; post-reinstatement (+55m) succeeds
         travel_to(start_time + 60.minutes)

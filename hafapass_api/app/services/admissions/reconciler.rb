@@ -61,13 +61,15 @@ module Admissions
       AdmissionAction.transaction do
         with_locked_admission_context do
           validate_authorization!
+          preview_now = Time.current
           input = {
             kind: kind,
             source: "online",
             ticket_id: ticket_id,
             credential_hash: credential_hash,
             manifest_version: Integer(manifest_version, exception: false),
-            occurred_at: Time.current
+            occurred_at: preview_now,
+            preview_now: preview_now
           }
           ticket, entry, rejection = resolve_ticket(input)
           return { status: "rejected", reason_code: rejection } if rejection
@@ -707,7 +709,11 @@ module Admissions
     end
 
     def authorized_for_scan_at?(input, _manifest)
-      current_authority.allowed_scan_at?(at: input.fetch(:occurred_at), device: device)
+      current_authority.allowed_scan_at?(
+        at: input.fetch(:occurred_at),
+        device: device,
+        now: input[:preview_now] || Time.current
+      )
     end
 
     def manifest_for(version)

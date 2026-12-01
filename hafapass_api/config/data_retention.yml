@@ -1945,7 +1945,8 @@
       "re_entry_max_count": "non-personal",
       "re_entry_cutoff_time": "non-personal",
       "re_entry_cooldown_minutes": "non-personal",
-      "box_office_locations": "non-personal"
+      "box_office_locations": "non-personal",
+      "suspension_lifted_at": "system"
     },
     "fee_change_notices": {
       "id": "system",
@@ -2472,7 +2473,8 @@
       "updated_at": "system",
       "marketing_mailing_address": "pii",
       "marketing_address_certified_at": "system",
-      "payout_connected_account_id": "system"
+      "payout_connected_account_id": "system",
+      "suspension_lifted_at": "system"
     },
     "organizer_follows": {
       "id": "system",
@@ -2508,7 +2510,8 @@
       "verification_requested_at": "pii",
       "verification_status": "pii",
       "verified_at": "system",
-      "verified_by_user_id": "system"
+      "verified_by_user_id": "system",
+      "suspension_lifted_at": "system"
     },
     "organizer_sales_export_requests": {
       "id": "system",

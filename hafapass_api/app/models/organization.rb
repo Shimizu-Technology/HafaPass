@@ -35,7 +35,7 @@ class Organization < ApplicationRecord
   validate :certified_marketing_address_is_postal
 
   before_validation :generate_slug, if: -> { slug.blank? || name_changed? }
-  after_update :restamp_scanner_redemptions_on_reinstatement
+  before_save :stamp_suspension_lifted_at
 
   def payout_account
     account = connected_accounts.find_by(id: payout_connected_account_id)
@@ -83,14 +83,11 @@ class Organization < ApplicationRecord
     self.slug = candidate
   end
 
-  def restamp_scanner_redemptions_on_reinstatement
-    return unless saved_change_to_status? && status_before_last_save != "active" && status_active?
+  def stamp_suspension_lifted_at
+    return if new_record? || !will_save_change_to_status?
+    return if will_save_change_to_suspension_lifted_at?
+    return unless status_in_database != "active" && status_active?
 
-    ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
-      organization: self,
-      actor: AuditContext.actor,
-      at: Time.current,
-      trigger: "organization_reinstated"
-    )
+    self.suspension_lifted_at = Time.current
   end
 end

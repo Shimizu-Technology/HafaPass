@@ -36,58 +36,6 @@ module ScannerInvites
         !profile_eligible_for_link_status?(previous_status) && profile_eligible_for_link_status?(current_status)
       end
 
-      # Restamps scan_access_started_at on active, non-expired volunteer link
-      # redemptions when an organizer or event is reinstated from a suspension
-      # or ineligible state so offline scans queued during the ineligible window
-      # cannot pass live sync after reinstatement while volunteers keep working.
-      #
-      # Updates only scan_access_started_at (never updated_at) so legacy
-      # snapshot-less HistoricalScanAuthority checks remain undisturbed.
-      # Caller must hold the organization (and event when event-scoped) lock
-      # per docs/LOCKING.md.
-      def restamp_active_redemptions_for_reinstatement!(organization:, event: nil, actor: nil, at: Time.current, trigger:, request: nil)
-        scope = event ? event.event_scanner_invite_redemptions : organization.event_scanner_invite_redemptions
-        redemptions = scope.status_active
-          .where("expires_at > ? AND (revoked_at IS NULL OR revoked_at > ?)", at, at)
-          .order(:id)
-          .lock
-          .to_a
-        return 0 if redemptions.empty?
-
-        ids = redemptions.map(&:id)
-        EventScannerInviteRedemption.where(id: ids).update_all(scan_access_started_at: at)
-
-        events_by_id = if event
-          { event.id => event }
-        else
-          organization.events.where(id: redemptions.map(&:event_id).uniq).index_by(&:id)
-        end
-
-        redemptions.group_by(&:event_id).sort.each do |event_id, event_redemptions|
-          target_event = events_by_id[event_id]
-          AuditLogger.record!(
-            action: "scanner_invite_link.access_restamped",
-            auditable: target_event || organization,
-            actor: actor,
-            organization: organization,
-            event: target_event,
-            before_data: { restamped_count: event_redemptions.size },
-            after_data: {
-              event_id: event_id,
-              restamped_count: event_redemptions.size,
-              scan_access_started_at: at
-            },
-            metadata: {
-              trigger: trigger.to_s,
-              redemption_ids: event_redemptions.map(&:id)
-            },
-            request: request
-          )
-        end
-
-        ids.size
-      end
-
       # Creates a single-event volunteer scanner invite link.
       # Lock order: actor (FOR NO KEY UPDATE) -> organization (FOR NO KEY UPDATE) -> event (FOR NO KEY UPDATE).
       # Returns [link, raw_token]. The raw token is never persisted.

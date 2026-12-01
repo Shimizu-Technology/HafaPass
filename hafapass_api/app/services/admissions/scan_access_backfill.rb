@@ -11,6 +11,8 @@ module Admissions
   # HistoricalScanAuthority checks are never disturbed.
   class ScanAccessBackfill
     POST_BOOT_WINDOW_SECONDS = 24.hours.to_i
+    DEFAULT_ROLLOUT_GRACE_SECONDS = 900
+    ROLLOUT_GRACE_ENV = "HAFAPASS_SCAN_ACCESS_ROLLOUT_GRACE_SECONDS"
     BOOT_MONOTONIC = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     class << self
@@ -18,19 +20,29 @@ module Admissions
         (monotonic_now - BOOT_MONOTONIC) <= POST_BOOT_WINDOW_SECONDS
       end
 
+      def rollout_grace_seconds
+        raw = ENV[ROLLOUT_GRACE_ENV]
+        return DEFAULT_ROLLOUT_GRACE_SECONDS if raw.nil? || raw.strip.empty?
+
+        parsed = Integer(raw.strip, 10, exception: false)
+        parsed && parsed >= 0 ? parsed : DEFAULT_ROLLOUT_GRACE_SECONDS
+      end
+
       def tracking_started_at
         SiteSetting.pick(:scan_access_tracking_started_at)
       end
 
-      # Records the rollout continuity cutoff once, idempotently, and never
-      # moves it later. Safe to call on scheduler boot and before each backfill.
+      # Records the rollout continuity cutoff once, idempotently, as
+      # first-boot time + deploy-overlap grace allowance, and never moves it
+      # later. Safe to call on scheduler boot and before each backfill.
       def ensure_tracking_started_at!(now: Time.current)
         existing = tracking_started_at
         return existing if existing.present?
 
+        cutoff = now + rollout_grace_seconds.seconds
         settings = SiteSetting.first || SiteSetting.instance
         SiteSetting.where(id: settings.id, scan_access_tracking_started_at: nil)
-          .update_all(scan_access_tracking_started_at: now)
+          .update_all(scan_access_tracking_started_at: cutoff)
         SiteSetting.where(id: settings.id).pick(:scan_access_tracking_started_at)
       end
 

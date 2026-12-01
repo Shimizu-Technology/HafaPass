@@ -7,9 +7,9 @@ class Event < ApplicationRecord
   busts_public_event_cache on: :update, condition: -> { saved_changes.keys.intersect?(PUBLIC_AVAILABILITY_ATTRIBUTES) }
 
   # Source identity is transient, supplied by the clone operation before save.
-  attr_accessor :audit_clone_source, :audit_sales_note, :skip_redemption_restamp_callback
+  attr_accessor :audit_clone_source, :audit_sales_note
+  before_save :stamp_suspension_lifted_at
   after_update :audit_sales_suspension_change
-  after_update :restamp_scanner_redemptions_on_reinstatement
 
   audits_operations :event,
     fields: %w[organization_id organizer_profile_id venue_id starts_at ends_at doors_open_at timezone
@@ -1091,24 +1091,29 @@ class Event < ApplicationRecord
     AuditLogger.record!(action: sales_suspended_at ? "event.sales_suspended" : "event.sales_resumed",
       auditable: self, event: self,
       before_data: { sales_suspended_at: sales_suspended_at_before_last_save,
-        sales_suspension_reason: sales_suspension_reason_before_last_save },
-      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason },
+        sales_suspension_reason: sales_suspension_reason_before_last_save,
+        suspension_lifted_at: suspension_lifted_at_before_last_save }.compact,
+      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason,
+        suspension_lifted_at: suspension_lifted_at }.compact,
       metadata: { note: audit_sales_note }.compact)
   end
 
-  def restamp_scanner_redemptions_on_reinstatement
-    return if skip_redemption_restamp_callback
-    return unless saved_change_to_status? &&
-      %w[archived cancelled].include?(status_before_last_save) &&
-      !cancelled? && !archived?
+  def stamp_suspension_lifted_at
+    return if new_record? || will_save_change_to_suspension_lifted_at?
 
-    ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
-      organization: organization,
-      event: self,
-      actor: AuditContext.actor,
-      at: Time.current,
-      trigger: "event_reinstated"
-    )
+    reinstated_status = will_save_change_to_status? &&
+      %w[archived cancelled].include?(status_in_database) &&
+      !cancelled? && !archived?
+    lifted_sales_suspension = will_save_change_to_sales_suspended_at? &&
+      sales_suspended_at_in_database.present? && sales_suspended_at.nil?
+    lifted_organizer_sales_suspension = will_save_change_to_organizer_sales_suspended_at? &&
+      organizer_sales_suspended_at_in_database.present? && organizer_sales_suspended_at.nil?
+    lifted_policy_hold = will_save_change_to_policy_hold_at? &&
+      policy_hold_at_in_database.present? && policy_hold_at.nil?
+
+    return unless reinstated_status || lifted_sales_suspension || lifted_organizer_sales_suspension || lifted_policy_hold
+
+    self.suspension_lifted_at = Time.current
   end
 
   def operational_audit_action(operation)
