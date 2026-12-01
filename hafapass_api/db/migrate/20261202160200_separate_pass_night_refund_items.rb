@@ -44,6 +44,24 @@ class SeparatePassNightRefundItems < ActiveRecord::Migration[8.1]
   end
 
   def down
+    # Running up again rebuilds each pass's basis from its current night
+    # tickets, which would turn a bonus night added after purchase into a paid
+    # one and change later shares. Refuse while any recorded basis differs
+    # from what the rebuild would produce.
+    rebuilt_basis_differs = select_value(<<~SQL)
+      SELECT 1 FROM tickets parent
+      WHERE parent.pass_night_event_ids IS NOT NULL
+        AND parent.pass_night_event_ids IS DISTINCT FROM ARRAY(
+          SELECT child.event_id FROM tickets child WHERE child.parent_ticket_id = parent.id ORDER BY child.event_id
+        )::bigint[]
+      LIMIT 1
+    SQL
+    if rebuilt_basis_differs
+      raise ActiveRecord::IrreversibleMigration,
+        "A pass has a purchase-time night basis that its night tickets no longer match (a night was added " \
+        "after purchase). Rolling back would lose it; fix forward instead."
+    end
+
     remove_check_constraint :event_cancellation_refund_items, name: "event_cancellation_refund_items_run_matches_kind",
       if_exists: true
     safety_assured do
