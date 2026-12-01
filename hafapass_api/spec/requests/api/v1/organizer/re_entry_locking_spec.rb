@@ -31,9 +31,7 @@ RSpec.describe "Re-entry concurrent scan locking", type: :request do
   after { clean_data }
 
   def clean_data
-    ActiveRecord::Base.connection_pool.with_connection do |connection|
-      connection.execute("TRUNCATE TABLE audit_logs, admission_actions, admission_manifests, scanner_devices, tickets, order_items, orders, ticket_types, event_staff_assignments, organization_memberships, events, organizer_profiles, organizations, users RESTART IDENTITY CASCADE")
-    end
+    NonTransactionalCleanup.truncate_all!
   end
 
   def spawn_worker(name, outcomes, connections)
