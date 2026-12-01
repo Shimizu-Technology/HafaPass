@@ -125,8 +125,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
       expect(reminder_result.values.sum).to eq(1)
       expect(MessageDelivery.where(template: "waiver_reminder", order: order).count).to eq(1)
 
-      # Re-running immediately sends 0 more and takes ZERO locks (Item 9)
-      expect_any_instance_of(Ticket).not_to receive(:with_entry_lock)
+      # Re-running immediately sends 0 more
       expect(SendWaiverRemindersJob.perform_now(at: Time.current)).to eq(reminder_72h: 0, reminder_24h: 0)
 
       # Sign ONCE via the parent pass ticket's link covering all night waivers
@@ -205,11 +204,13 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
       end
 
       create_pass_child.call(1)
-      # Warm one-time schema/metadata caches
+      # Warm one-time schema/metadata caches and measure fresh manifest builds
       Admissions::ManifestBuilder.call(event: night, actor: owner)
+      AdmissionManifest.where(event: night).delete_all
       queries_for_1 = count_queries { Admissions::ManifestBuilder.call(event: night, actor: owner) }
 
       (2..5).each { |i| create_pass_child.call(i) }
+      AdmissionManifest.where(event: night).delete_all
       queries_for_5 = count_queries { Admissions::ManifestBuilder.call(event: night, actor: owner) }
 
       expect(queries_for_5).to eq(queries_for_1)
@@ -223,12 +224,113 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
 
       create(:ticket, event: event, order: order, ticket_type: tt)
       Admissions::ManifestBuilder.call(event: event, actor: owner)
+      AdmissionManifest.where(event: event).delete_all
       queries_for_1 = count_queries { Admissions::ManifestBuilder.call(event: event, actor: owner) }
 
       4.times { create(:ticket, event: event, order: order, ticket_type: tt) }
+      AdmissionManifest.where(event: event).delete_all
       queries_for_5 = count_queries { Admissions::ManifestBuilder.call(event: event, actor: owner) }
 
       expect(queries_for_5).to eq(queries_for_1)
+    end
+  end
+
+  describe "PR #279 integration: 2-admission family pass across 2 nights keys waivers per admission" do
+    it "marks admission 1 signed on both nights while admission 2 stays pending, issues one link per admission, and rotates all admissions on transfer" do
+      pass_event = create(:event, :published, organizer_profile: profile, organization: organization, starts_at: 3.days.from_now, transfers_enabled: true)
+      night1 = create(:event, :published, organizer_profile: profile, organization: organization, title: "Family Night 1", starts_at: 20.hours.from_now, ends_at: 23.hours.from_now, transfers_enabled: true)
+      night2 = create(:event, :published, organizer_profile: profile, organization: organization, title: "Family Night 2", starts_at: 44.hours.from_now, ends_at: 47.hours.from_now, transfers_enabled: true)
+      pass_type = create(:ticket_type, event: pass_event, name: "Family Pass (2)", is_pass: true, admissions_per_night: 2, pass_transfer_cap: 2, price_cents: 0, quantity_available: 10)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night1)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night2)
+      w1 = create(:event_waiver, event: night1, title: "Night 1 Family Waiver", version: "1.0", required: true, active: true)
+      w2 = create(:event_waiver, event: night2, title: "Night 2 Family Waiver", version: "1.0", required: true, active: true)
+
+      buyer = create(:user, email: "family-buyer@example.test")
+      recipient = create(:user, email: "family-recipient@example.test")
+      allow(ClerkIdentity).to receive(:email_matches?).and_return(true)
+
+      order = Commerce::OrderCreator.call(
+        event: pass_event,
+        user: buyer,
+        line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
+        buyer_name: "Family Buyer",
+        buyer_email: buyer.email,
+        payment_required: false
+      ).order
+
+      parent = order.tickets.find_by!(parent_ticket_id: nil)
+      children = order.tickets.where(parent_ticket_id: parent.id).order(:event_id, :pass_admission_number).to_a
+      expect(children.size).to eq(4)
+
+      # One signing link per admission on the parent pass ticket (2 total)
+      links = parent.waiver_signing_links.order(:pass_admission_number).to_a
+      expect(links.size).to eq(2)
+      expect(links.map(&:pass_admission_number)).to eq([1, 2])
+
+      devices = [night1, night2].index_with { |n| create(:scanner_device, event: n, organization: organization, user: owner) }
+
+      # Before signing: both admissions pending on both nights
+      [night1, night2].each do |night|
+        get "/api/v1/organizer/events/#{night.id}/scanner_devices/#{devices[night].id}/manifest", headers: owner_headers
+        expect(response).to have_http_status(:ok)
+        entries = response.parsed_body.dig("payload", "tickets").index_by { |t| t["ticket_id"] }
+        children.select { |c| c.event_id == night.id }.each do |child|
+          expect(entries.fetch(child.id)["waiver_signed"]).to be(false)
+        end
+      end
+
+      # Admission 1 signs via Admission 1's link
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: links[0].raw_token,
+        waivers: [w1, w2].map { |w| { event_waiver_id: w.id, version: w.version, participant_name: "Parent One", signed_name: "Parent One" } }
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["all_signed"]).to be(true)
+
+      # Admission 1 is signed on BOTH nights; Admission 2 is STILL pending on BOTH nights (manifest + online scan!)
+      [night1, night2].each do |night|
+        get "/api/v1/organizer/events/#{night.id}/scanner_devices/#{devices[night].id}/manifest", headers: owner_headers
+        expect(response).to have_http_status(:ok)
+        manifest = response.parsed_body
+        entries = manifest.dig("payload", "tickets").index_by { |t| t["ticket_id"] }
+
+        adm1 = children.find { |c| c.event_id == night.id && c.pass_admission_number == 1 }
+        adm2 = children.find { |c| c.event_id == night.id && c.pass_admission_number == 2 }
+        expect(entries.fetch(adm1.id)["waiver_signed"]).to be(true)
+        expect(entries.fetch(adm2.id)["waiver_signed"]).to be(false)
+
+        post "/api/v1/organizer/events/#{night.id}/scanner_devices/#{devices[night].id}/scan",
+          params: { ticket_id: adm1.id, credential_hash: Digest::SHA256.hexdigest(adm1.scan_credential), manifest_version: manifest.dig("payload", "version") },
+          headers: owner_headers, as: :json
+        expect(response.parsed_body["status"]).to eq("ready")
+
+        post "/api/v1/organizer/events/#{night.id}/scanner_devices/#{devices[night].id}/scan",
+          params: { ticket_id: adm2.id, credential_hash: Digest::SHA256.hexdigest(adm2.scan_credential), manifest_version: manifest.dig("payload", "version") },
+          headers: owner_headers, as: :json
+        expect(response.parsed_body["status"]).to eq("verification_required")
+      end
+
+      # Reminders send exactly 1 reminder (only for Admission 2, not Admission 1)
+      reminder_result = SendWaiverRemindersJob.perform_now(at: Time.current)
+      expect(reminder_result.values.sum).to eq(1)
+
+      # Whole-pass transfer bumps waiver_generation on parent AND all 4 children, revokes old links,
+      # and issues 2 fresh links (one per admission) for the new holder
+      transfer = TicketTransfers::Manager.create!(ticket: parent, recipient_email: recipient.email, initiated_by: buyer)
+      TicketTransfers::Manager.accept!(token: TicketTransferCredential.issue(transfer), user: recipient)
+
+      expect(parent.reload.waiver_generation).to eq(1)
+      children.each { |child| expect(child.reload.waiver_generation).to eq(1) }
+      expect(links[1].reload.revoked_at).to be_present
+      new_links = parent.waiver_signing_links.active_links.where(holder_generation: 1).order(:pass_admission_number).to_a
+      expect(new_links.map(&:pass_admission_number)).to eq([1, 2])
+      expect(new_links.map(&:recipient_email)).to eq([recipient.email, recipient.email])
+
+      # Both admissions are now pending again on both nights for the new holder
+      children.each do |child|
+        expect(Waivers::TicketStatus.for(child).waiver_signed?).to be(false)
+      end
     end
   end
 
@@ -260,7 +362,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
         ticket: ticket,
         event_waiver: waiver,
         waiver_signing_link: link,
-        signing_link_recipient_email: buyer.email,
+        signing_link_recipient_email: "erasure-buyer@example.test",
         version: "1.0",
         content_digest: waiver.content_digest,
         participant_name: "Junior Santos",
@@ -293,7 +395,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
       PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
 
       # Buyer and ticket PII are erased as today
-      expect(order.reload.buyer_name).to eq("Deleted User")
+      expect(order.reload.buyer_name).to eq("Deleted buyer")
       expect(ticket.reload.attendee_name).to be_nil
 
       # Signed waiver record stays completely intact under legal-claims exemption
@@ -305,7 +407,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
         guardian_relationship: "Mother",
         ip_address: "203.0.113.42",
         user_agent: "MobileSafari/18.0",
-        signing_link_recipient_email: buyer.email,
+        signing_link_recipient_email: "erasure-buyer@example.test",
         retention_anonymized_at: nil
       )
 

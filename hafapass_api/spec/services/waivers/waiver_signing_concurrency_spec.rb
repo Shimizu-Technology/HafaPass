@@ -17,7 +17,7 @@ RSpec.describe "Waiver signing concurrency", :non_transactional do
 
     ActiveRecord::Base.connection.execute(<<~SQL)
       TRUNCATE TABLE waiver_signing_links, waiver_acceptances, event_waivers, ticket_transfers,
-        tickets, order_items, orders, ticket_types, events, organizer_profiles, organizations,
+        tickets, order_items, orders, ticket_type_included_events, ticket_types, events, organizer_profiles, organizations,
         users, audit_logs, audit_write_failures, message_deliveries, site_settings
       RESTART IDENTITY CASCADE
     SQL
@@ -184,6 +184,74 @@ RSpec.describe "Waiver signing concurrency", :non_transactional do
       expect(results[0][1]).to be_a(Waivers::SignViaLink::SigningError)
       expect(WaiverAcceptance.where(ticket: ticket)).to be_empty
       expect(link.reload.revoked_at).to be_present
+    end
+  end
+
+  it "serializes whole-pass transfer acceptance racing parent waiver signing across a 2-admission family pass without deadlock or lock upgrade" do
+    night1 = create(:event, :published, organizer_profile: profile, organization: profile.organization, title: "Night 1", starts_at: 3.days.from_now, ends_at: 3.days.from_now + 3.hours, transfers_enabled: true)
+    night2 = create(:event, :published, organizer_profile: profile, organization: profile.organization, title: "Night 2", starts_at: 4.days.from_now, ends_at: 4.days.from_now + 3.hours, transfers_enabled: true)
+    pass_type = create(:ticket_type, event: event, name: "Family Pass", is_pass: true, admissions_per_night: 2, pass_transfer_cap: 2, price_cents: 0, quantity_available: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night1)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night2)
+    w1 = create(:event_waiver, event: night1, title: "Night 1 Waiver", version: "1.0", required: true, active: true)
+    w2 = create(:event_waiver, event: night2, title: "Night 2 Waiver", version: "1.0", required: true, active: true)
+
+    order = Commerce::OrderCreator.call(
+      event: event,
+      user: buyer,
+      line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
+      buyer_name: "Original Family",
+      buyer_email: buyer.email,
+      payment_required: false
+    ).order
+    parent = order.tickets.find_by!(parent_ticket_id: nil)
+    children = order.tickets.where(parent_ticket_id: parent.id).to_a
+    link_adm1 = parent.waiver_signing_links.find_by!(pass_admission_number: 1)
+    transfer = TicketTransfers::Manager.create!(ticket: parent, recipient_email: recipient.email, initiated_by: buyer)
+
+    raw_sign_token = link_adm1.raw_token
+    transfer_token = TicketTransferCredential.issue(transfer)
+
+    results = run_concurrently(2) do |idx|
+      if idx == 0
+        Waivers::SignViaLink.sign!(
+          token: raw_sign_token,
+          waivers_payload: [w1, w2].map { |w| { event_waiver_id: w.id, version: "1.0", participant_name: "Original Family", signed_name: "Original Family" } }
+        )
+      else
+        TicketTransfers::Manager.accept!(token: transfer_token, user: recipient)
+      end
+    end
+
+    results.each do |status, value|
+      if status == :error
+        expect(value).not_to be_a(ActiveRecord::Deadlocked)
+        expect(value).not_to be_a(ActiveRecord::LockWaitTimeout)
+      end
+    end
+
+    # Whole-pass transfer always succeeds, rotating waiver_generation on parent and every child admission
+    expect(results[1].first).to eq(:ok)
+    parent.reload
+    expect(parent.holder_user_id).to eq(recipient.id)
+    expect(parent.waiver_generation).to eq(1)
+    children.each do |child|
+      child.reload
+      expect(child.holder_user_id).to eq(recipient.id)
+      expect(child.waiver_generation).to eq(1)
+      expect(Waivers::TicketStatus.for(child).waiver_signed?).to be(false)
+    end
+
+    # Two fresh links issued on parent for generation 1 (one per admission)
+    gen1_links = parent.waiver_signing_links.active_links.where(holder_generation: 1).order(:pass_admission_number).to_a
+    expect(gen1_links.map(&:pass_admission_number)).to eq([1, 2])
+    expect(WaiverAcceptance.where(ticket: parent, holder_generation: 1)).to be_empty
+
+    if results[0].first == :ok
+      expect(WaiverAcceptance.where(ticket: parent, holder_generation: 0, pass_admission_number: 1).count).to eq(2)
+    else
+      expect(results[0][1]).to be_a(Waivers::SignViaLink::SigningError)
+      expect(link_adm1.reload.revoked_at).to be_present
     end
   end
 end

@@ -78,9 +78,6 @@ RSpec.describe "Deletion path inventory" do
       [/statement\("TRUNCATE"/, 1, "exempt: explicit pre-launch synthetic-only reset"],
       [/User\.where.*\.delete_all/, 1, "exempt: explicit pre-launch synthetic-only reset"],
       [/connection\.delete\(/, 2, "exempt: explicit pre-launch synthetic-only reset"]
-    ],
-    "services/waivers/sign_via_link.rb" => [
-      [/Rails\.cache\.delete\(/, 1, "exempt: invalidates ephemeral scanner manifest confirmation cache"]
     ]
   }.freeze
 

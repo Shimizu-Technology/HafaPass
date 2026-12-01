@@ -938,7 +938,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.string "collect_minor_age_mode", default: "none", null: false
     t.index ["event_id", "version"], name: "index_event_waivers_on_event_id_and_version", unique: true
     t.index ["event_id"], name: "index_event_waivers_on_event_id"
-    t.check_constraint "collect_minor_age_mode::text = ANY (ARRAY['none'::character varying, 'age'::character varying, 'dob'::character varying]::text[])", name: "event_waivers_collect_minor_age_mode_valid"
+    t.check_constraint "collect_minor_age_mode::text = ANY (ARRAY['none'::character varying::text, 'age'::character varying::text, 'dob'::character varying::text])", name: "event_waivers_collect_minor_age_mode_valid"
   end
 
   create_table "events", force: :cascade do |t|
@@ -3288,7 +3288,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.check_constraint "holder_generation >= 0", name: "waiver_acceptances_holder_generation_non_negative"
     t.check_constraint "minor_age IS NULL OR minor_age >= 0 AND minor_age <= 17", name: "waiver_acceptances_minor_age_range"
     t.check_constraint "pass_admission_number >= 1", name: "waiver_acceptances_pass_admission_number_positive"
-    t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying, 'sign_later_link'::character varying, 'legacy_order'::character varying]::text[])", name: "waiver_acceptances_signing_method_valid"
+    t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying::text, 'sign_later_link'::character varying::text, 'legacy_order'::character varying::text])", name: "waiver_acceptances_signing_method_valid"
   end
 
   create_table "waiver_signing_links", force: :cascade do |t|
