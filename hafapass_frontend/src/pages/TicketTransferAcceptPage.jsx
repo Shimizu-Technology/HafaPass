@@ -24,9 +24,14 @@ export default function TicketTransferAcceptPage() {
 
     setStatus('accepting')
     setMessageKey('acceptingYourTicket')
-    // Returning to a token must reuse its result, even after visiting another link.
+    // Reuse pending and successful requests. A failed request can be retried
+    // on a return visit even if it failed after this effect was disposed.
     if (!requests.current.has(token)) {
-      requests.current.set(token, apiClient.post('/me/ticket_transfers/accept', { token }))
+      const request = apiClient.post('/me/ticket_transfers/accept', { token }).catch(error => {
+        requests.current.delete(token)
+        throw error
+      })
+      requests.current.set(token, request)
     }
     let active = true
     requests.current.get(token)

@@ -286,7 +286,8 @@ module Admissions
     def reconcile_admission(input)
       ticket, manifest_entry, rejection = resolve_ticket(input)
       if rejection
-        return record_admission_denial(input, ticket, :rejected, rejection)
+        return record_admission_denial(input, ticket, :rejected, rejection,
+          entry: (manifest_entry if rejection == "credential_revoked"))
       end
 
       return reconcile_re_entry_admission(ticket, manifest_entry, input) if device.event.re_entry_enabled?
@@ -294,7 +295,8 @@ module Admissions
       reason = lock_and_check_ticket(ticket, input)
       if reason
         result = reason == "already_admitted" ? :conflict : :rejected
-        return record_admission_denial(input, ticket, result, reason)
+        return record_admission_denial(input, ticket, result, reason,
+          entry: (manifest_entry if reason == "credential_revoked"))
       end
       if verification_required?(ticket, manifest_entry, input[:source]) && !input[:confirmed]
         return record_action(input, ticket: ticket, result: :rejected, reason_code: "verification_required")

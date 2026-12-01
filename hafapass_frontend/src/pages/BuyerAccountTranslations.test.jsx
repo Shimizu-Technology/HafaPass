@@ -126,6 +126,22 @@ describe('buyer account pages in another language', () => {
     expect(apiClient.post.mock.calls.map(([, payload]) => payload.token)).toEqual(['a', 'b'])
   })
 
+  it('retries a token after a 503 and reuses the successful result', async () => {
+    apiClient.post.mockRejectedValueOnce({ response: { status: 503 } })
+    await mount(<>
+      <Link to="/accept?token=a">First invitation</Link>
+      <Link to="/accept?token=b">Second invitation</Link>
+      <TicketTransferAcceptPage />
+    </>, '/accept', '/accept?token=a')
+    const accepted = translated('buyerAccount.ticketTransferAcceptPage.ticketAccepted')
+    expect(await screen.findByRole('heading', { name: translated('buyerAccount.ticketTransferAcceptPage.transferUnavailable') })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: 'Second invitation' }))
+    expect(await screen.findByRole('heading', { name: accepted })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: 'First invitation' }))
+    expect(await screen.findByRole('heading', { name: accepted })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.map(([, payload]) => payload.token)).toEqual(['a', 'b', 'a'])
+  })
+
   it('extracts the send transfer form and the complete interpolated confirmation', async () => {
     await mount(<TransferTicketDialog ticketLabel="入場券" onSend={vi.fn().mockResolvedValue({})} onClose={vi.fn()} />)
     expect(screen.queryByText('Recipient email')).not.toBeInTheDocument()

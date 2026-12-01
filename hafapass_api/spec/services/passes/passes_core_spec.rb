@@ -237,9 +237,26 @@ RSpec.describe "Multi-night passes core behavior" do
       expect do
         Commerce::OrderCreator.call(**params, require_registration_answers: true, attendee_assignments: [primary, other])
       end.to raise_error(Commerce::OrderCreator::CheckoutError, /email.*#3/)
+      expect do
+        Commerce::OrderCreator.call(**params, require_registration_answers: true,
+          attendee_assignments: [primary.merge(admissions_per_night: 1)])
+      end.to raise_error(Commerce::OrderCreator::AttendeeGroupingChanged, /Pass details changed/)
+
+      first_guest = primary.merge(index: 1, attendee_name: "First Guest", attendee_email: "first-guest@example.com")
+      second_guest = other.merge(index: 3, attendee_name: "Second Guest", attendee_email: "second-guest@example.com")
+      groups = [[primary, first_guest], [other.merge(attendee_email: "second@example.com"), second_guest]]
       order = Commerce::OrderCreator.call(**params, require_registration_answers: true,
-        attendee_assignments: [primary, other.merge(attendee_email: "second@example.com")]).order
-      expect(order.tickets.where(parent_ticket_id: nil).order(:id).pluck(:attendee_name)).to eq(["First Adult", "Second Adult"])
+        attendee_assignments: groups.flatten.map { |assignment| assignment.merge(admissions_per_night: 2) }).order
+      parents = order.tickets.where(parent_ticket_id: nil).order(:id).to_a
+      expect(parents.map(&:attendee_name)).to eq(["First Adult", "Second Adult"])
+      parents.zip(groups).each do |parent, group|
+        [night_1, night_2].each do |night|
+          group.each_with_index do |attendee, index|
+            child = parent.child_tickets.find_by!(event: night, pass_admission_number: index + 1)
+            expect(child).to have_attributes(attendee.slice(:attendee_name, :attendee_email))
+          end
+        end
+      end
 
       email_only = primary.merge(attendee_name: nil)
       optional = Commerce::OrderCreator.call(**params.merge(buyer_email: "other@example.com"),

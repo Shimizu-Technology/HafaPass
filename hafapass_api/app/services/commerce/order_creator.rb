@@ -32,6 +32,8 @@ module Commerce
     class CheckoutError < StandardError
       attr_accessor :terminal_failure
     end
+    class AttendeeGroupingChanged < CheckoutError; end
+
     class PricingConflict < CheckoutError
       attr_reader :details
 
@@ -1388,6 +1390,7 @@ module Commerce
     def validated_attendee_payloads(selections, ticket_questions)
       raise CheckoutError, "attendee_assignments must be an array" unless @attendee_assignments.is_a?(Array)
 
+      admissions_by_type = selections.to_h { |selection| [selection[:ticket_type].id, selection[:ticket_type].admissions_for_pass] }
       supplied = {}
       @attendee_assignments.each do |assignment|
         raise CheckoutError, "Each attendee entry must be an object" unless assignment.respond_to?(:key?)
@@ -1396,6 +1399,13 @@ module Commerce
         index = Integer(param_value(assignment, :index).to_s, exception: false)
         raise CheckoutError, "Each attendee entry needs a ticket type and ticket number" unless ticket_type_id && index && index >= 0
         raise CheckoutError, "Attendee details were sent twice for the same ticket" if supplied.key?([ticket_type_id, index])
+
+        if assignment.key?(:admissions_per_night) || assignment.key?("admissions_per_night")
+          grouping = Integer(param_value(assignment, :admissions_per_night).to_s, exception: false)
+          unless grouping && admissions_by_type[ticket_type_id] == grouping
+            raise AttendeeGroupingChanged, I18n.t("passes.checkout.attendee_grouping_changed")
+          end
+        end
 
         supplied[[ticket_type_id, index]] = assignment
       end

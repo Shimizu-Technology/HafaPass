@@ -58,11 +58,12 @@ module TicketTransfers
           unless TicketTransferCredential.find(token)&.id == transfer.id
             raise TransferError, "Transfer link is invalid or expired"
           end
-          raise TransferError, "Transfer is no longer available" unless transfer.active?
+          accepted_at = Time.current
+          raise TransferError, "Transfer is no longer available" unless transfer.active?(at: accepted_at)
           unless authorized_recipient && recipient_email == transfer.recipient_email
             raise TransferError, "Sign in with the verified email address that received this transfer and try again"
           end
-          validate_transferable!(ticket, children)
+          validate_transferable!(ticket, children, at: accepted_at)
 
           AuditContext.set(actor: user) do
             recipient_name = transfer.recipient_name.presence ||
@@ -74,7 +75,7 @@ module TicketTransfers
               .update_all("admission_manifest_generation = admission_manifest_generation + 1")
           end
           transfer.ticket = ticket
-          transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: Time.current,
+          transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: accepted_at,
             token_version: transfer.token_version + 1)
           audit_seat!(transfer.ticket, "seat.transfer_accepted", user, ticket_transfer_id: transfer.id)
         end
@@ -150,17 +151,17 @@ module TicketTransfers
         ticket.revoke_active_waiver_signing_links! if ticket.respond_to?(:revoke_active_waiver_signing_links!)
       end
 
-      def validate_transferable!(ticket, children)
+      def validate_transferable!(ticket, children, at: Time.current)
         raise TransferError, I18n.t("passes.transfer.child") if ticket.pass_child?
         if children
-          reason = Passes::Transfer.block_reason(ticket, children: children)
+          reason = Passes::Transfer.block_reason(ticket, children: children, at: at)
           raise TransferError, I18n.t("passes.transfer.#{reason}") if reason
 
           return
         end
         raise TransferError, "Only unused active tickets can be transferred" unless ticket.issued?
         raise TransferError, "Transfers are disabled for this event" unless ticket.event.transfers_available?
-        raise TransferError, "Transfers close when the event starts" unless ticket.event.starts_at&.future?
+        raise TransferError, "Transfers close when the event starts" unless ticket.event.starts_at && ticket.event.starts_at > at
         raise TransferError, "Ticket access is blocked" unless ticket.admission_allowed?
       end
     end

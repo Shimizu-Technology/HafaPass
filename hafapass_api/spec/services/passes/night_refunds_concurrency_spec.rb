@@ -262,6 +262,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
           scanner = create(:scanner_device, event: night, organization: data[:org], user: data[:owner])
           manifest = Admissions::ManifestBuilder.call(event: scanner.event, actor: data[:owner])
           child = data[:parent].child_tickets.find_by!(event: scanner.event, pass_admission_number: 2)
+          scanned_name = child.attendee_name
           input = {
             action_uuid: "pass-#{source}", kind: "admit", source: source, sequence: 1,
             manifest_version: manifest.version, occurred_at: Time.current.iso8601(6),
@@ -281,7 +282,11 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
             expect(outcome[:holder]).to be_accepted
             expected_result = source == "offline" ? "conflict" : "rejected"
             expect(outcome[:worker]).to have_attributes(result: expected_result, reason_code: "credential_revoked")
-            expect(outcome[:worker].metadata).to include("offline_conflict" => true) if source == "offline"
+            if source == "offline"
+              expect(outcome[:worker].metadata).to include("offline_conflict" => true)
+              expect(outcome[:worker].attendee_snapshot).to include("attendee_name" => scanned_name)
+              expect(child.reload.attendee_name).not_to eq(scanned_name)
+            end
             expect(child.reload).to be_issued
           else
             expect(outcome[:holder]).to be_result_accepted

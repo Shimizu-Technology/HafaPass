@@ -1,6 +1,8 @@
 require "rails_helper"
 
 RSpec.describe TicketTransfers::Manager do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:owner) { create(:user, email: "owner@example.com") }
   let(:recipient) { create(:user, email: "recipient@example.com") }
   let(:event) { create(:event, :published, starts_at: 2.days.from_now) }
@@ -63,6 +65,25 @@ RSpec.describe TicketTransfers::Manager do
     expect(rotated.actor_user).to eq(recipient)
     expect(accepted.attributes.to_json).not_to include(recipient.email)
     expect(rotated.after_data.keys).to contain_exactly("scan_credential_version", "display_credential_version")
+  end
+
+  it "records the time used to validate acceptance even if the doors open before the write" do
+    night = create(:event, :published, organizer_profile: event.organizer_profile, starts_at: 1.day.from_now)
+    ticket_type.update!(pass_transfer_cap: 1)
+    TicketTypeIncludedEvent.create!(ticket_type: ticket_type, included_event: night, position: 0)
+    Passes::Issuance.call(order: order, parent_ticket: ticket)
+    transfer = described_class.create!(ticket: ticket, recipient_email: recipient.email, initiated_by: owner)
+    token = TicketTransferCredential.issue(transfer)
+    before_doors = night.doors_open_at.change(usec: 0) - 1.second
+
+    travel_to(before_doors)
+    allow(Passes::Transfer).to receive(:block_reason).and_wrap_original do |original, *args, **kwargs|
+      original.call(*args, **kwargs).tap { travel_to(night.doors_open_at + 1.second) }
+    end
+
+    expect(described_class.accept!(token: token, user: recipient).reload.accepted_at).to eq(before_doors)
+  ensure
+    travel_back
   end
 
   it "counts accepted transfers of a pass and lets an organizer disable future transfers" do

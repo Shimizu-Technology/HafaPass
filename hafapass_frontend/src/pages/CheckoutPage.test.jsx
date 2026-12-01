@@ -948,8 +948,8 @@ describe('per-ticket attendee details and scoped questions', () => {
     expect(apiClient.post.mock.calls[0][1]).toMatchObject({
       registration_answers: { 32: ['M'], 33: false },
       attendee_assignments: [
-        { ticket_type_id: 2, index: 0, attendee_name: 'Pat Buyer', registration_answers: { 30: 1998 } },
-        { ticket_type_id: 2, index: 1, attendee_name: 'Jesse Perez', registration_answers: { 30: 2004 } },
+        { ticket_type_id: 2, index: 0, admissions_per_night: 1, attendee_name: 'Pat Buyer', registration_answers: { 30: 1998 } },
+        { ticket_type_id: 2, index: 1, admissions_per_night: 1, attendee_name: 'Jesse Perez', registration_answers: { 30: 2004 } },
       ],
     })
   })
@@ -974,6 +974,33 @@ describe('per-ticket attendee details and scoped questions', () => {
     })
   })
 
+  it('clears stale attendee values and reloads the current grouping after checkout rejects it', async () => {
+    const family = { ...event.ticket_types[2], admissions_per_night: 3 }
+    const oldEvent = { ...event, ticket_types: [family], registration_questions: [] }
+    const refreshedEvent = { ...oldEvent, ticket_types: [{ ...family, admissions_per_night: 2 }] }
+    const getConfig = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, ...args) => url === '/events/alumni'
+      ? Promise.resolve({ data: refreshedEvent }) : getConfig(url, ...args))
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: {
+      code: 'attendee_grouping_changed', checkout_recovery_required: false,
+      error: 'Pass details changed. Review your attendees and try again.',
+    } } })
+    mount([{ ticket_type_id: 3, quantity: 2 }], oldEvent)
+    const user = userEvent.setup()
+    await fillBuyer(user)
+    for (const number of [1, 2]) {
+      const card = screen.getByRole('region', { name: `Team Entry · Pass ${number}, admission 1` })
+      await user.type(within(card).getByLabelText('Full name *'), `Guest ${number}`)
+      await user.type(within(card).getByLabelText('Email address *'), `guest${number}@example.com`)
+    }
+    await user.click(screen.getByRole('button', { name: /Place order/ }))
+    expect(await screen.findByText('Pass details changed. Review your attendees and try again.')).toBeVisible()
+    expect(apiClient.post.mock.calls[0][1].attendee_assignments[3]).toMatchObject({ admissions_per_night: 3, attendee_name: 'Guest 2' })
+    const current = await screen.findByRole('region', { name: 'Team Entry · Pass 2, admission 1' })
+    expect(within(current).getByLabelText('Full name *')).toHaveValue('')
+    expect(screen.queryByRole('region', { name: 'Team Entry · Pass 1, admission 3' })).not.toBeInTheDocument()
+  })
+
   it('asks for each attendee email and shows team-only order questions for the team ticket', async () => {
     mount([{ ticket_type_id: 3, quantity: 1 }]); const user = userEvent.setup()
     await fillBuyer(user)
@@ -987,7 +1014,7 @@ describe('per-ticket attendee details and scoped questions', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalled())
     expect(apiClient.post.mock.calls[0][1]).toMatchObject({
       registration_answers: { 31: 'Class of 1998', 32: ['S'], 33: true },
-      attendee_assignments: [{ ticket_type_id: 3, index: 0, attendee_name: 'Pat Buyer', attendee_email: 'pat@example.invalid', registration_answers: {} }],
+      attendee_assignments: [{ ticket_type_id: 3, index: 0, admissions_per_night: 1, attendee_name: 'Pat Buyer', attendee_email: 'pat@example.invalid', registration_answers: {} }],
     })
   })
 })
