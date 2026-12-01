@@ -38,6 +38,14 @@ describe('Inventory holds', () => {
     expect(onRefresh).toHaveBeenCalledOnce()
   })
 
+  it('shows returned and net issued counts on a saved hold', () => {
+    render(<InventoryHolds event={{ ...event, inventory_allocations: [{ ...hold, returned_quantity: 1, net_issued_quantity: 0 }] }}
+      ticketTypes={ticketTypes} />)
+    const counts = screen.getByText('Returned', { exact: true }).closest('dl')
+    expect(within(counts).getByText('Net issued', { exact: true }).nextElementSibling).toHaveTextContent('0')
+    expect(within(counts).getByText('Returned', { exact: true }).nextElementSibling).toHaveTextContent('1')
+  })
+
   it('keeps the requested release quantity after the server rejects it', async () => {
     const { user, onRefresh } = setup()
     apiClient.post.mockRejectedValue({ response: { status: 422, data: { error: 'Only one ticket remains.' } } })

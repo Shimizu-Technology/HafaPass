@@ -25,7 +25,8 @@ class InventoryAllocationManager
       type.lock!
       @allocation.lock! if @allocation.persisted?
       @allocation.assign_attributes(attributes)
-      if @allocation.sales_location.present? && (location = @event.find_box_office_location(@allocation.sales_location))
+      if @allocation.will_save_change_to_sales_location? && @allocation.sales_location.present? &&
+          (location = @event.find_box_office_location(@allocation.sales_location))
         @allocation.sales_location = location.fetch("name")
       end
       @allocation.validate!
@@ -34,6 +35,9 @@ class InventoryAllocationManager
         raise Invalid, "Quantity cannot be lower than the tickets already issued, released, or assigned."
       end
       if delta.positive?
+        if @allocation.sales_location.present? && !@event.find_box_office_location(@allocation.sales_location)
+          raise Invalid, "Select a current box office location before adding tickets to this hold."
+        end
         raise Invalid, "Holds are available for general admission only." if type.event_seats.exists?
 
         at = Time.current
@@ -47,7 +51,7 @@ class InventoryAllocationManager
   end
 
   def release!(quantity: nil, due_at: nil)
-    self.class.with_event_lock(@event, [@allocation.ticket_type_id]) do
+    self.class.with_event_lock(@event, [@allocation.ticket_type_id]) do |events|
       @allocation.ticket_type.lock!
       @allocation.lock!
       next if due_at && (!@allocation.auto_release_at || @allocation.auto_release_at > due_at)
@@ -60,6 +64,28 @@ class InventoryAllocationManager
       next unless count.positive?
 
       @allocation.update!(released_quantity: @allocation.released_quantity + count)
+      notify_waitlists_after_commit(events)
+    end
+  end
+
+  def destroy!
+    self.class.with_event_lock(@event, [@allocation.ticket_type_id]) do |events|
+      @allocation.ticket_type.lock!
+      @allocation.lock!
+      restores_inventory = @allocation.remaining_quantity.positive?
+      unless @allocation.destroy
+        raise Invalid, @allocation.errors.full_messages.to_sentence
+      end
+
+      notify_waitlists_after_commit(events) if restores_inventory
+    end
+  end
+
+  private
+
+  def notify_waitlists_after_commit(events)
+    ActiveRecord.after_all_transactions_commit do
+      events.each(&:notify_waitlist_if_available)
     end
   end
 end

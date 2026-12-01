@@ -16,6 +16,7 @@ class OrganizerSalesExport
   }.freeze
   HOLD_COLUMNS = {
     "hold_name" => "Hold name", "hold_quantity" => "Quantity held", "hold_issued" => "Quantity issued",
+    "hold_returned" => "Quantity returned", "hold_net_issued" => "Net quantity issued",
     "hold_released" => "Quantity released", "hold_remaining" => "Quantity remaining"
   }.freeze
 
@@ -67,7 +68,8 @@ class OrganizerSalesExport
       data = hold.report
       values = {
         "ticket_type" => hold.ticket_type.name, "hold_name" => data[:name], "hold_quantity" => data[:quantity],
-        "hold_issued" => data[:issued_quantity], "hold_released" => data[:released_quantity],
+        "hold_issued" => data[:issued_quantity], "hold_returned" => data[:returned_quantity],
+        "hold_net_issued" => data[:net_issued_quantity], "hold_released" => data[:released_quantity],
         "hold_remaining" => data[:remaining_quantity]
       }
       row = columns.map { |column| values[column] }

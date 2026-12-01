@@ -54,7 +54,7 @@ async function attach(context) {
     if (path === `${base}/inventory_allocations` && method === 'POST') {
       const payload = route.request().postDataJSON()
       hold = { ...payload, id: 27, ticket_type_id: typeId, quantity: Number(payload.quantity),
-        remaining_quantity: Number(payload.quantity), issued_quantity: 0, released_quantity: 0 }
+        remaining_quantity: Number(payload.quantity), issued_quantity: 0, released_quantity: 0, deletable: true }
       return json(hold, 201)
     }
     if (path === `${base}/inventory_allocations/27` && method === 'PATCH') {
@@ -63,8 +63,13 @@ async function attach(context) {
       hold.quantity = Number(payload.quantity)
       return json(hold)
     }
+    if (path === `${base}/inventory_allocations/27` && method === 'DELETE') {
+      hold = null
+      return route.fulfill({ status: 204 })
+    }
     if (path === `${base}/inventory_allocations/27/issue_comp`) {
       hold.issued_quantity += 1
+      hold.deletable = false
       hold.remaining_quantity -= 1
       sold += 1
       return json({ hold, order_id: 201 }, 201)
@@ -112,12 +117,27 @@ test('organizer holds remain available for comps after online sellout and return
   await page.keyboard.press('Enter')
   let dialog = page.getByRole('dialog', { name: 'Create hold' })
   await expect(dialog.getByLabel('Hold name')).toBeFocused()
-  await dialog.getByLabel('Hold name').fill('Team seats')
+  await dialog.getByLabel('Hold name').fill('Unused hold')
   await dialog.getByLabel('Purpose').selectOption('team')
   await dialog.getByLabel('Total quantity held').fill('2')
   await dialog.getByRole('button', { name: 'Save hold' }).click()
   await expect(page.getByText('Hold created.')).toBeVisible()
   await expect(open).toBeFocused()
+
+  const unused = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Unused hold' }) })
+  await unused.getByRole('button', { name: 'Delete hold' }).click()
+  dialog = page.getByRole('dialog', { name: 'Delete hold' })
+  await dialog.getByRole('button', { name: 'Delete hold' }).click()
+  await expect(page.getByText('Hold deleted.')).toBeVisible()
+  await expect(unused).toHaveCount(0)
+
+  await open.click()
+  dialog = page.getByRole('dialog', { name: 'Create hold' })
+  await dialog.getByLabel('Hold name').fill('Team seats')
+  await dialog.getByLabel('Purpose').selectOption('team')
+  await dialog.getByLabel('Total quantity held').fill('2')
+  await dialog.getByRole('button', { name: 'Save hold' }).click()
+  await expect(page.getByText('Hold created.')).toBeVisible()
 
   const row = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Team seats' }) })
   await row.getByRole('button', { name: 'Edit hold' }).click()
@@ -141,6 +161,7 @@ test('organizer holds remain available for comps after online sellout and return
   await dialog.getByLabel('Attendee email').fill('team@example.invalid')
   await dialog.getByRole('button', { name: 'Issue comp' }).click()
   await expect(page.getByText('Complimentary ticket issued.')).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Delete hold' })).toHaveCount(0)
 
   await row.getByRole('button', { name: 'Release tickets' }).click()
   dialog = page.getByRole('dialog', { name: 'Release tickets' })
@@ -151,5 +172,5 @@ test('organizer holds remain available for comps after online sellout and return
   await buyer.reload()
   await buyRemaining(buyer, 'second@example.invalid')
   await page.reload()
-  await expect(row.locator('dd')).toHaveText(['3', '1', '2', '0'])
+  await expect(row.locator('dd')).toHaveText(['3', '1', '0', '1', '2', '0'])
 })

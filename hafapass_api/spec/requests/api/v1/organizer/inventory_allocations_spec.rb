@@ -45,20 +45,94 @@ RSpec.describe "Organizer inventory holds", type: :request do
     expect(order).to have_attributes(source: "guest_list", total_cents: 0)
     expect(order.tickets.sole).to have_attributes(attendee_name: "Sample Guest", attendee_email: "guest@example.invalid")
 
+    Commerce::FreeTicketCancellation.call(order: order, tickets: order.tickets, actor: user,
+      reason: "Guest cancelled", idempotency_key: "cancel-sponsor-comp")
+    expect(type.reload.available_quantity).to eq(1)
+    expect(InventoryAllocation.find(id).remaining_quantity).to eq(2)
+
     post "#{holds_url}/#{id}/release", params: { quantity: 1 }, headers: headers
     expect(response).to have_http_status(:ok)
     expect(online.call("second@example.invalid").order).to be_completed
     get "#{base}/stats", headers: headers
     expect(response.parsed_body.fetch("inventory_allocations").sole).to include("quantity" => 3,
-      "issued_quantity" => 1, "released_quantity" => 1, "remaining_quantity" => 1)
-    post "#{base}/sales_exports", params: { columns: %w[ticket_type hold_name hold_quantity hold_issued hold_released hold_remaining] },
+      "issued_quantity" => 1, "returned_quantity" => 1, "net_issued_quantity" => 0,
+      "released_quantity" => 1, "remaining_quantity" => 1)
+    post "#{base}/sales_exports", params: { columns: %w[ticket_type hold_name hold_quantity hold_issued hold_returned hold_net_issued hold_released hold_remaining] },
       headers: headers
     row = CSV.parse(response.body.delete_prefix("\uFEFF"), headers: true).find { |record| record["Hold name"] == "Sponsor seats" }
-    expect(row.fields).to eq(["Free Entry", "Sponsor seats", "3", "1", "1", "1"])
+    expect(row.fields).to eq(["Free Entry", "Sponsor seats", "3", "1", "1", "0", "1", "1"])
     get "#{base}/reports/export.csv", params: { report_type: "sales_by_tier" }, headers: headers
     report_row = CSV.parse(response.body.delete_prefix("\uFEFF"), headers: true).find { |record| record["Hold name"] == "Sponsor seats" }
-    expect(report_row.fields.last(5)).to eq(["Sponsor seats", "3", "1", "1", "1"])
+    expect(report_row.fields.last(7)).to eq(["Sponsor seats", "3", "1", "1", "0", "1", "1"])
     expect(AuditLog.where(action: %w[inventory_allocation.created inventory_allocation.issued inventory_allocation.released]).count).to eq(3)
+  end
+
+  it "requires an idempotency key to issue a comp" do
+    id = create_hold
+    expect do
+      post "#{holds_url}/#{id}/issue_comp", headers: headers,
+        params: { guest_name: "Sample Guest", guest_email: "guest@example.invalid" }
+      expect(response).to have_http_status(:bad_request)
+    end.not_to change(Order, :count)
+  end
+
+  it "blocks a location rename with active holds and allows it after release" do
+    event.update!(box_office_locations: ["Ågat Counter"])
+    post holds_url, headers: headers, params: attributes.merge(purpose: "box_office", sales_location: "Ågat Counter")
+    expect(response).to have_http_status(:created)
+    id = response.parsed_body.fetch("id")
+    change = { box_office_locations: [{ name: "Main Gate", admits_at_door: true }] }
+
+    patch base, params: { box_office_locations: ["ågat Counter"] }, headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
+    patch base, params: change, headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("errors").join).to include("Release or move the active holds for Ågat Counter")
+
+    post "#{holds_url}/#{id}/release", headers: headers
+    expect(response).to have_http_status(:ok)
+    patch base, params: change, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(event.reload.default_box_office_location).to eq("Main Gate")
+  end
+
+  it "releases inventory and records an audit when deleting an unused hold" do
+    id = create_hold
+    expect do
+      delete "#{holds_url}/#{id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+    end.to change { type.reload.available_quantity }.from(1).to(4)
+    expect(InventoryAllocation.exists?(id)).to be(false)
+    expect(AuditLog.find_by!(action: "inventory_allocation.deleted", auditable_id: id).actor_user_id).to eq(user.id)
+  end
+
+  it "lets a ticket type go after all of its unused holds settle" do
+    id = create_hold
+    delete "#{base}/ticket_types/#{type.id}", headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(InventoryAllocation.exists?(id)).to be(true)
+
+    post "#{holds_url}/#{id}/release", headers: headers
+    expect(response).to have_http_status(:ok)
+    delete "#{base}/ticket_types/#{type.id}", headers: headers
+    expect(response).to have_http_status(:no_content)
+    expect(TicketType.exists?(type.id)).to be(false)
+    expect(InventoryAllocation.exists?(id)).to be(false)
+    expect(AuditLog.exists?(action: "inventory_allocation.deleted", auditable_id: id)).to be(true)
+  end
+
+  it "notifies a waiting buyer when a manual release makes tickets available" do
+    id = create_hold
+    patch "#{holds_url}/#{id}", params: { quantity: 4 }, headers: headers
+    expect(response).to have_http_status(:ok)
+    entry = create(:waitlist_entry, event: event, ticket_type: type)
+    allow(WaitlistDelivery).to receive(:address_ready?).and_return(true)
+    allow(EmailService).to receive(:send_waitlist_notification_async)
+
+    post "#{holds_url}/#{id}/release", params: { quantity: 1 }, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(entry.reload).to be_notified
+    expect(EmailService).to have_received(:send_waitlist_notification_async).with(entry).once
   end
 
   it "preserves assigned guests when releasing unassigned inventory and converts their reservation at redemption" do
@@ -67,6 +141,8 @@ RSpec.describe "Organizer inventory holds", type: :request do
       guest_name: "Sample Guests", guest_email: "guests@example.invalid" }, headers: headers
     expect(response).to have_http_status(:created)
     entry_id = response.parsed_body.fetch("id")
+    delete "#{holds_url}/#{id}", headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
     patch "#{holds_url}/#{id}", params: { quantity: 1 }, headers: headers
     expect(response).to have_http_status(:unprocessable_entity)
 
@@ -78,6 +154,8 @@ RSpec.describe "Organizer inventory holds", type: :request do
     expect(response).to have_http_status(:ok)
     expect(InventoryAllocation.find(id)).to have_attributes(issued_quantity: 2, released_quantity: 1, remaining_quantity: 0)
     expect(type.reload.available_quantity).to eq(2)
+    delete "#{holds_url}/#{id}", headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
   end
 
   it "lets assigned event managers manage holds and restricts box office to location inventory" do

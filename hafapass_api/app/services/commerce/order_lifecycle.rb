@@ -220,11 +220,13 @@ module Commerce
             next
           end
 
+          allocation_ids_by_item = {}
           holds.each do |hold|
             if hold.allocation_drawn? && !completed_late
-              hold.inventory_allocation_draws.each do |draw|
+              allocation_ids_by_item[hold.order_item_id] = hold.inventory_allocation_draws.order(:id).flat_map do |draw|
                 allocation = draw.inventory_allocation
                 allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+                Array.new(draw.quantity, allocation.id)
               end
             end
             hold.ticket_type.increment!(:quantity_sold, hold.quantity)
@@ -244,7 +246,8 @@ module Commerce
             hold.consume!
           end
 
-          issued_tickets = issue_tickets!(order, fresh_items: fresh_ticket_holds&.map(&:order_item))
+          issued_tickets = issue_tickets!(order, fresh_items: fresh_ticket_holds&.map(&:order_item),
+            allocation_ids_by_item: allocation_ids_by_item)
           Seating::SessionLifecycle.consume!(seat_session, tickets: issued_tickets) if seat_session
           finalize_promo!(order, late: completed_late)
           finalize_waitlist_offer!(claimed_offer)
@@ -692,7 +695,7 @@ module Commerce
           metadata: { reason: reason })
       end
 
-      def issue_tickets!(order, fresh_items: nil)
+      def issue_tickets!(order, fresh_items: nil, allocation_ids_by_item: {})
         issued = []
         (fresh_items || order.order_items.item_ticket).each do |item|
           existing = fresh_items ? [] : order.tickets.where(order_item_id: item.id).order(:id).to_a
@@ -722,6 +725,7 @@ module Commerce
             end
             next
           end
+          allocation_ids = allocation_ids_by_item.fetch(item.id, [])
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
             existing << order.tickets.create!(
@@ -730,6 +734,7 @@ module Commerce
               pricing_tier: item.pricing_tier,
               event: order.event,
               qr_code: SecureRandom.uuid,
+              inventory_allocation_id: allocation_ids[existing.length],
               **attendee_attributes(order, attendees[existing.length])
             )
           end

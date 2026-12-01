@@ -18,11 +18,16 @@ This is the lock contract for code that changes admissions, staff authority, wai
 
 ## Named general-admission holds
 
-Hold creation, edits, manual release and auto-release lock organization (`FOR KEY SHARE`)
+Hold creation, edits, deletion, manual release and auto-release lock organization (`FOR KEY SHARE`)
 → event and included pass nights in event-ID order → ticket type → named hold.
 Guest list writes lock the entry before the ticket type. A guest assignment reserves part of
 the named hold immediately. Releasing a hold returns its unassigned quantity to sale.
 Guest redemption replaces the assignment with issued tickets in the same checkout transaction.
+The organizer location editor takes the event lock before checking for unsettled holds
+that would lose their location. It refuses the change until those holds are moved or settled.
+Ticket type deletion takes organization `FOR KEY SHARE`, event, and ticket type locks before checking
+for unsettled holds. It locks settled holds in ID order and destroys only unused holds, subject to
+the ticket type's other history restrictions.
 
 Box office locks matching named holds in ID order after all ticket types and before pricing
 tiers. It then draws from the selected location first and eligible shared holds next.
@@ -30,13 +35,26 @@ The checkout reservation includes the full order quantity. Capacity subtracts th
 checkout's draw from the named hold while the reservation is current to count each ticket once.
 An expired or cancelled reservation returns the draw to the named hold. Late card
 captures recheck shared inventory and leave the returned draw available to staff.
-Normal completion moves the draw to the issued counter under those same rank-5 locks.
+Normal completion moves the draw to the gross issued counter under those same rank-5 locks
+and records the allocation ID on each ticket drawn. A successful refund or cancellation that
+releases an issued ticket, including a voided comp, returns its inventory to general sale.
+Reversal uses the existing sold-counter path and leaves the hold counters alone.
+Reports count those cancelled tickets as returned and subtract them from gross issued.
+Tickets retained after admission stay in the issued inventory total. Draw rows follow
+the lifecycle of their checkout reservation and cascade when that reservation is deleted.
 A standalone box-office lifecycle for a draw takes organization `FOR KEY SHARE` before
 events for the allocation issuance audit's organization reference.
 
 The scheduled sweep locks and rechecks each due hold. Manual and scheduled release can race
 without releasing the same tickets twice. Guest assignments stay reserved, and a later sweep
-picks up checkout draws that have returned to a due hold.
+picks up checkout draws that have returned to a due hold. Waitlists are checked after
+the release commits. The sweep logs failures by hold and continues. Operations receives
+an alert when a hold with releasable inventory is at least ten minutes past its release time.
+
+Open waitlist offers reserve capacity on their pass's included nights as well as on the
+selling event. Checkout credits its own offer during availability checks and flips it to
+claimed just before creating the order. This counts the offer once during the transfer
+from offer reservation to order reservation.
 
 ## Path order
 

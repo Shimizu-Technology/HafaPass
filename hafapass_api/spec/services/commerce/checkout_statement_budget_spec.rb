@@ -44,7 +44,8 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
   end
 
   # The box office reads and locks all eligible named holds in one query.
-  # An actual draw also writes its ledger row, issues it, and records an audit.
+  # An actual draw also writes its ledger row, reads the draws in issuance
+  # order, links the tickets to their allocation, and records an audit.
   { free: 45, paid: 27, cash: 65, cash_draw: 71, cash_admit_now: 91, pass: 60 }.each do |kind, budget|
     it "bounds the #{kind} checkout critical section" do
       SiteSetting.instance.update!(payment_mode: "simulate")

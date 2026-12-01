@@ -20,6 +20,13 @@ RSpec.describe InventoryAllocation do
     expect(hold).to have_attributes(name: "Retail", sales_location: "Deal Depot", remaining_quantity: 2)
   end
 
+  it "rejects attaching a location to an existing non-box-office hold" do
+    manager.save!(name: "Sponsors", quantity: 2, purpose: "sponsor")
+    expect { manager.save!(sales_location: "Deal Depot") }
+      .to raise_error(ActiveRecord::RecordInvalid, /requires a box office hold/)
+    expect(hold.reload.sales_location).to be_nil
+  end
+
   it "accounts for holds in event and ticket-type inventory and enforces capacity on increases" do
     manager.save!(name: "Sponsors", quantity: 3, purpose: "sponsor")
     expect(type.available_quantity).to eq(7)
@@ -68,6 +75,54 @@ RSpec.describe InventoryAllocation do
     expect(EventCapacity.remaining_for(event)).to eq(1)
   end
 
+  it "completes a pending card draw and issues a comp after a legacy location rename" do
+    manager.save!(name: "Retail", quantity: 4, purpose: "box_office", sales_location: "Deal Depot")
+    allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+    allow(LaunchCapabilities).to receive(:enabled?).with(:door_card).and_return(true)
+    order = Commerce::OrderCreator.call(event: event, line_items: [{ ticket_type_id: type.id, quantity: 2 }],
+      buyer_name: "Retail Buyer", buyer_email: "retail@example.invalid", payment_required: true,
+      payment_provider: "clover", payment_method: "door_card", source: "box_office", sales_location: "Deal Depot").order
+    payment = create(:payment, order: order, provider: "boh_clover")
+
+    # Simulate rows from before the location-removal guard.
+    event.update_columns(box_office_locations: [{ name: "Door", admits_at_door: true }])
+    expect { manager.destroy! }.to raise_error(InventoryAllocationManager::Invalid, /checkout draws/)
+    completion = Commerce::OrderLifecycle.complete!(order, payment: payment,
+      provider_amount_cents: payment.amount_cents, provider_currency: payment.currency)
+    expect(completion).to eq(:completed)
+    expect(payment.reload).to be_succeeded
+    expect(order.reload.tickets.pluck(:inventory_allocation_id)).to eq([hold.id, hold.id])
+
+    comp = Commerce::OrderCreator.call(event: event, line_items: [{ ticket_type_id: type.id, quantity: 1 }],
+      buyer_name: "Retail Guest", buyer_email: "guest@example.invalid", complimentary: true, source: "guest_list",
+      inventory_allocation_id: hold.id).order
+    expect(comp).to be_completed
+    manager.release!
+    expect(hold.reload).to have_attributes(issued_quantity: 3, released_quantity: 1)
+  end
+
+  it "attributes a mixed card order's partial refund to the tickets that actually return to general sale" do
+    manager.save!(name: "Retail", quantity: 1, purpose: "box_office", sales_location: "Deal Depot")
+    shared = type.inventory_allocations.build
+    InventoryAllocationManager.new(shared).save!(name: "Shared", quantity: 1, purpose: "box_office")
+    allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+    allow(LaunchCapabilities).to receive(:enabled?).with(:door_card).and_return(true)
+    order = Commerce::OrderCreator.call(event: event, line_items: [{ ticket_type_id: type.id, quantity: 3 }],
+      buyer_name: "Retail Buyer", buyer_email: "retail@example.invalid", payment_required: true,
+      payment_provider: "clover", payment_method: "door_card", source: "box_office", sales_location: "Deal Depot").order
+    payment = create(:payment, order: order)
+    Commerce::OrderLifecycle.complete!(order, payment: payment)
+    tickets = order.tickets.order(:id).to_a
+    expect(tickets.map(&:inventory_allocation_id)).to eq([hold.id, shared.id, nil])
+    refund = create(:refund, order: order, payment: payment)
+    expect do
+      Commerce::FinancialReversalInventory.call(ticket: tickets.first, refund: refund)
+      Commerce::FinancialReversalInventory.call(ticket: tickets.last, refund: refund)
+    end.to change { type.reload.available_quantity }.by(2)
+    expect(hold.reload.report).to include(issued_quantity: 1, returned_quantity: 1, net_issued_quantity: 0, remaining_quantity: 0)
+    expect(shared.reload.report).to include(issued_quantity: 1, returned_quantity: 0, net_issued_quantity: 1, remaining_quantity: 0)
+  end
+
   it "applies the existing door cap and only credits the matching retail location" do
     type.update!(door_allocation: 2)
     manager.save!(name: "Retail", quantity: 5, purpose: "box_office", sales_location: "Deal Depot")
@@ -84,7 +139,7 @@ RSpec.describe InventoryAllocation do
     expect(EventCapacity.remaining_for(event)).to eq(0)
   end
 
-  it "denies a waitlist offer when a named hold reserves the last pass-night capacity" do
+  it "counts offered passes against their included nights after a named hold frees capacity for the offer" do
     night = create(:event, :published, organization: event.organization, organizer_profile: event.organizer_profile, max_capacity: 2)
     TicketTypeIncludedEvent.create!(ticket_type: type, included_event: night, position: 0)
     manager.save!(name: "Team", quantity: 2, purpose: "team")
@@ -95,5 +150,11 @@ RSpec.describe InventoryAllocation do
     manager.release!(quantity: 1)
     expect(WaitlistOffers::Issuer.call(entry: entry).quantity).to eq(1)
     expect(EventCapacity.remaining_for(night)).to eq(0)
+    expect(EventCapacity.remaining_for_events([event, night])).to include(night.id => 0)
+    expect do
+      Commerce::OrderCreator.call(event: night, line_items: [{ ticket_type_id: night.ticket_types.create!(
+        name: "Single Night", quantity_available: 2, price_cents: 0).id, quantity: 1 }],
+        buyer_name: "Night Buyer", buyer_email: "night@example.invalid")
+    end.to raise_error(Commerce::OrderCreator::CheckoutError, /event capacity/)
   end
 end

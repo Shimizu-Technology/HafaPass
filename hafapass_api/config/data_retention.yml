@@ -436,9 +436,9 @@
     },
     "inventory_allocation_draws": {
       "category": "logs/audit",
-      "period": "account_lifetime",
-      "trigger": "id",
-      "action": "keep",
+      "period": "7_years_after_year_end",
+      "trigger": "inventory_hold_id",
+      "action": "cascade_with_inventory_hold",
       "pii_columns": []
     },
     "inventory_allocations": {
@@ -446,7 +446,7 @@
       "period": "account_lifetime",
       "trigger": "created_at",
       "action": "keep",
-      "pii_columns": ["name", "sales_location"]
+      "pii_columns": ["name"]
     },
     "inventory_holds": {
       "category": "logs/audit",
@@ -1998,7 +1998,7 @@
       "ticket_type_id": "system",
       "name": "pii",
       "purpose": "non-personal",
-      "sales_location": "pii",
+      "sales_location": "non-personal",
       "auto_release_at": "system",
       "quantity": "financial",
       "issued_quantity": "financial",
@@ -3338,6 +3338,7 @@
     },
     "tickets": {
       "id": "system",
+      "inventory_allocation_id": "system",
       "attendee_email": "pii",
       "attendee_name": "pii",
       "cancellation_reason": "pii",

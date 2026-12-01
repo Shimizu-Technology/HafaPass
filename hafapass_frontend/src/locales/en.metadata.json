@@ -12,6 +12,21 @@
     "pendingPayments_other": {
         "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
     },
+    "delete": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "deleteDescription": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "removedLocation": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "returned": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
+    "netIssued": {
+      "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+    },
     "title": {
       "context": "Organizer inventory holds for general admission tickets on HåfaPass."
     },
@@ -126,6 +141,9 @@
       },
       "issue": {
         "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "delete": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
       }
     },
     "purposes": {
@@ -156,6 +174,12 @@
         "context": "Organizer inventory holds for general admission tickets on HåfaPass."
       },
       "hold_issued": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_returned": {
+        "context": "Organizer inventory holds for general admission tickets on HåfaPass."
+      },
+      "hold_net_issued": {
         "context": "Organizer inventory holds for general admission tickets on HåfaPass."
       },
       "hold_released": {

@@ -1073,7 +1073,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.integer "released_quantity", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["auto_release_at"], name: "index_inventory_allocations_on_auto_release_at", where: "(auto_release_at IS NOT NULL)"
+    t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
     t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
     t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
   end
@@ -2973,12 +2973,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.bigint "last_entry_device_id"
     t.integer "re_entry_count", default: 0, null: false
     t.boolean "re_entry_conflict_flagged", default: false, null: false
+    t.bigint "inventory_allocation_id"
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
     t.index ["event_seat_id"], name: "index_tickets_on_event_seat_id"
     t.index ["event_seat_id"], name: "index_tickets_one_active_per_event_seat", unique: true, where: "((event_seat_id IS NOT NULL) AND (status = ANY (ARRAY[0, 1, 3])))"
     t.index ["holder_user_id"], name: "index_tickets_on_holder_user_id"
+    t.index ["inventory_allocation_id"], name: "index_tickets_on_inventory_allocation_id", where: "(inventory_allocation_id IS NOT NULL)"
     t.index ["last_entry_device_id"], name: "index_tickets_on_last_entry_device_id", where: "(last_entry_device_id IS NOT NULL)"
     t.index ["order_id"], name: "index_tickets_on_order_id"
     t.index ["order_item_id"], name: "index_tickets_on_order_item_id"
@@ -3533,6 +3535,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   add_foreign_key "ticket_types", "events"
   add_foreign_key "tickets", "event_seats", on_delete: :restrict
   add_foreign_key "tickets", "events"
+  add_foreign_key "tickets", "inventory_allocations"
   add_foreign_key "tickets", "order_items", on_delete: :restrict
   add_foreign_key "tickets", "orders"
   add_foreign_key "tickets", "pricing_tiers"

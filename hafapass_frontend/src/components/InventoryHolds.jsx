@@ -39,9 +39,9 @@ export default function InventoryHolds({ event, ticketTypes, beginRequest, onRef
               {t('inventoryHolds.releaseScheduled', { date: formatEventDateTime(hold.auto_release_at, event.timezone) })}
             </p>}
             <div className="mt-3 flex flex-wrap gap-2">
-              {['edit', 'release', 'issue'].map(action => (
+              {['edit', 'release', 'issue', ...(hold.deletable ? ['delete'] : [])].map(action => (
                 <button key={action} type="button" className="btn-secondary min-h-11"
-                  disabled={action !== 'edit' && hold.remaining_quantity <= 0}
+                  disabled={['release', 'issue'].includes(action) && hold.remaining_quantity <= 0}
                   onClick={() => setEditor({ action, hold })}>{t(`inventoryHolds.${action}`)}</button>
               ))}
             </div>
@@ -62,12 +62,14 @@ export default function InventoryHolds({ event, ticketTypes, beginRequest, onRef
 function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest, onClose, onSaved }) {
   const { t } = useTranslation()
   const editing = action === 'edit' || action === 'create'
+  const configuredLocation = hold?.sales_location && locations.find(location =>
+    location.name.toLowerCase() === hold.sales_location.toLowerCase())
   const [draft, setDraft] = useState(() => ({
     name: hold?.name ?? '',
     purpose: hold?.purpose ?? 'sponsor',
     ticket_type_id: hold?.ticket_type_id ?? ticketTypes[0]?.id,
     quantity: (action === 'release' ? hold?.remaining_quantity : hold?.quantity) ?? 1,
-    sales_location: hold?.sales_location ?? '',
+    sales_location: configuredLocation?.name ?? hold?.sales_location ?? '',
     auto_release_at: toEventLocalInput(hold?.auto_release_at, event.timezone) || '',
   }))
   const [guest, setGuest] = useState({ guest_name: '', guest_email: '' })
@@ -95,6 +97,8 @@ function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest,
         else await apiClient.post(path, payload, request.config)
       } else if (action === 'release') {
         await apiClient.post(`${path}/release`, { quantity: draft.quantity }, request.config)
+      } else if (action === 'delete') {
+        await apiClient.delete(path, request.config)
       } else {
         idempotencyKey.current ||= crypto.randomUUID()
         await apiClient.post(`${path}/issue_comp`, guest, {
@@ -142,6 +146,8 @@ function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest,
               {t('inventoryHolds.location')}
               <select className="input mt-1 w-full !text-base" {...field('sales_location')}>
                 <option value="">{t('inventoryHolds.anyLocation')}</option>
+                {hold?.sales_location && !configuredLocation &&
+                  <option value={hold.sales_location}>{t('inventoryHolds.removedLocation', { location: hold.sales_location })}</option>}
                 {locations.map(location => <option key={location.name} value={location.name}>{location.name}</option>)}
               </select>
             </label>}
@@ -150,11 +156,14 @@ function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest,
               <input type="datetime-local" className="input mt-1 w-full !text-base" {...field('auto_release_at')} />
             </label>
           </>}
-          {action !== 'issue' && <label className="block text-sm font-medium">
+          {(editing || action === 'release') && <label className="block text-sm font-medium">
             {t(action === 'release' ? 'inventoryHolds.releaseQuantity' : 'inventoryHolds.quantity')}
             <input type="number" min="1" step="1" max={action === 'release' ? hold.remaining_quantity : undefined}
               className="input mt-1 w-full !text-base" required {...field('quantity')} />
           </label>}
+          {action === 'delete' && <p className="text-sm text-neutral-600">
+            {t('inventoryHolds.deleteDescription', { name: hold.name })}
+          </p>}
           {action === 'issue' && <>
             <p className="text-sm text-neutral-600">{t('inventoryHolds.issueDescription')}</p>
             <label className="block text-sm font-medium">

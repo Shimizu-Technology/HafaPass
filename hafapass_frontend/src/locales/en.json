@@ -11,6 +11,8 @@
     "edit": "Edit hold",
     "release": "Release tickets",
     "issue": "Issue comp",
+    "delete": "Delete hold",
+    "deleteDescription": "Delete {{name}} and return any remaining tickets to general sale?",
     "ticketType": "Ticket type",
     "name": "Hold name",
     "purpose": "Purpose",
@@ -18,10 +20,13 @@
     "releaseQuantity": "Quantity to return to sale",
     "location": "Sales location",
     "anyLocation": "Any box office location",
+    "removedLocation": "{{location}} (removed)",
     "autoRelease": "Auto-release time (optional, {{timezone}})",
     "releaseScheduled": "Auto-release scheduled for {{date}}",
     "held": "Held",
     "issued": "Issued",
+    "returned": "Returned",
+    "netIssued": "Net issued",
     "released": "Released",
     "remaining": "Remaining",
     "attendeeName": "Attendee name",
@@ -42,7 +47,8 @@
       "create": "Hold created.",
       "edit": "Hold updated.",
       "release": "Tickets released back to sale.",
-      "issue": "Complimentary ticket issued."
+      "issue": "Complimentary ticket issued.",
+      "delete": "Hold deleted."
     },
     "purposes": {
       "sponsor": "Sponsor",
@@ -56,6 +62,8 @@
       "hold_name": "Hold name",
       "hold_quantity": "Quantity held",
       "hold_issued": "Quantity issued",
+      "hold_returned": "Quantity returned",
+      "hold_net_issued": "Net quantity issued",
       "hold_released": "Quantity released",
       "hold_remaining": "Quantity remaining"
     }

@@ -19,7 +19,8 @@ class TicketType < ApplicationRecord
   belongs_to :event
   has_many :tickets, dependent: :restrict_with_error
   has_many :order_items, dependent: :restrict_with_error
-  has_many :inventory_allocations, dependent: :restrict_with_error
+  before_destroy :lock_settled_inventory_allocations, prepend: true
+  has_many :inventory_allocations, dependent: :destroy
   has_many :inventory_holds, dependent: :restrict_with_error
   has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   has_many :waitlist_offers, dependent: :restrict_with_error
@@ -193,6 +194,15 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def lock_settled_inventory_allocations
+    if inventory_allocations.unsettled.exists?
+      errors.add(:base, "Release active holds before deleting this ticket type.")
+      throw :abort
+    end
+
+    inventory_allocations.order(:id).lock.load
+  end
 
   def active_seat_holds(at:)
     seat_holds.status_active.joins(:seat_hold_session)

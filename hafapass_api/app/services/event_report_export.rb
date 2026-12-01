@@ -54,7 +54,8 @@ class EventReportExport
       @holds.each do |allocation|
         hold = allocation.report
         rows << [allocation.ticket_type.name, *Array.new(SALES_COLUMNS.size - 1),
-          *hold.values_at(:name, :quantity, :issued_quantity, :released_quantity, :remaining_quantity)]
+          *hold.values_at(:name, :quantity, :issued_quantity, :returned_quantity, :net_issued_quantity,
+            :released_quantity, :remaining_quantity)]
       end
     end
     [header, rows]

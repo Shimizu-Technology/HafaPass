@@ -149,6 +149,7 @@ class Event < ApplicationRecord
   validate :page_customization_is_valid, if: :will_save_change_to_page_customization?
   validate :cover_image_is_approved
   validate :box_office_locations_are_valid
+  validate :preserve_held_box_office_locations, if: -> { persisted? && will_save_change_to_box_office_locations? }
 
   before_validation :assign_slug
   before_validation :normalize_box_office_locations
@@ -426,6 +427,19 @@ class Event < ApplicationRecord
       result << coerced
     end
     self.box_office_locations = cleaned.any? ? cleaned : DEFAULT_BOX_OFFICE_LOCATIONS.map(&:dup)
+  end
+
+  def preserve_held_box_office_locations
+    previous = Array(box_office_locations_in_database).filter_map { |entry| self.class.coerce_box_office_location(entry) }
+    previous = DEFAULT_BOX_OFFICE_LOCATIONS if previous.empty?
+    removed = previous.map { |entry| entry.fetch("name") } - effective_box_office_location_names
+    return if removed.empty?
+
+    location = inventory_allocations.unsettled.where.not(sales_location: nil).distinct.pluck(:sales_location)
+      .find { |name| removed.any? { |old_name| old_name.casecmp?(name) } }
+    return unless location
+
+    errors.add(:base, "Release or move the active holds for #{location} before renaming or removing the location.")
   end
 
   def box_office_locations_are_valid

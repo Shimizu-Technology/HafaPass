@@ -227,6 +227,8 @@ module Commerce
           requires_payment && totals[:total_cents].positive? ? HOLD_DURATION.from_now : 1.minute.from_now
         end
 
+        # Availability adds the buyer's offer back, so leave it in the
+        # reservation totals until all availability checks have passed.
         offer&.update!(status: :claimed, claimed_at: at)
         order = Order.create!(
           user: user,

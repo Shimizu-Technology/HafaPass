@@ -7,6 +7,8 @@ class InventoryAllocation < ApplicationRecord
   PURPOSES = %w[sponsor team host_class comps box_office other].freeze
   AUDIT_FIELDS = %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity].freeze
 
+  UNSETTLED_SQL = "inventory_allocations.quantity > inventory_allocations.issued_quantity + inventory_allocations.released_quantity".freeze
+
   # A pending checkout already contributes its full quantity to EventCapacity.
   # Subtract its allocation draws while that checkout still holds inventory.
   COMMITTED_SQL = <<~SQL.squish.freeze
@@ -29,6 +31,7 @@ class InventoryAllocation < ApplicationRecord
 
   belongs_to :ticket_type
   has_many :inventory_allocation_draws, dependent: :restrict_with_error
+  has_many :tickets, dependent: :restrict_with_error
   has_many :guest_list_entries, dependent: :restrict_with_error
   delegate :event, to: :ticket_type
 
@@ -41,7 +44,14 @@ class InventoryAllocation < ApplicationRecord
   validates :name, presence: true, length: { maximum: 120 }
   validates :purpose, inclusion: { in: PURPOSES }
   validates :quantity, numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: 2_147_483_647 }
-  validate :valid_location
+  validate :valid_location, if: -> { new_record? || will_save_change_to_sales_location? }
+  validate :location_requires_box_office, if: -> { will_save_change_to_purpose? || will_save_change_to_sales_location? }
+  before_destroy :require_unused, prepend: true
+
+  scope :unsettled, -> { where(UNSETTLED_SQL) }
+  scope :due_for_release, ->(at:, cutoff:) {
+    unsettled.where(auto_release_at: ..cutoff).where(Arel.sql(UNASSIGNED_POSITIVE_SQL, at: at))
+  }
 
   scope :box_office, -> { where(purpose: "box_office") }
   scope :for_location, ->(location) {
@@ -76,8 +86,11 @@ class InventoryAllocation < ApplicationRecord
   def report
     pending = pending_quantity
     guests = guest_quantity
+    returned = issued_quantity.zero? ? 0 : tickets.cancelled.count
     { id: id, ticket_type_id: ticket_type_id, name: name, purpose: purpose, sales_location: sales_location,
       auto_release_at: auto_release_at, quantity: quantity, issued_quantity: issued_quantity,
+      returned_quantity: returned, net_issued_quantity: issued_quantity - returned,
+      deletable: deletable?,
       released_quantity: released_quantity, pending_quantity: pending, guest_quantity: guests,
       remaining_quantity: quantity - issued_quantity - released_quantity - pending - guests }
   end
@@ -86,9 +99,24 @@ class InventoryAllocation < ApplicationRecord
 
   def valid_location
     return if sales_location.blank?
-    return if purpose == "box_office" && event.find_box_office_location(sales_location)
+    return if event.find_box_office_location(sales_location)
 
     errors.add(:sales_location, :invalid)
+  end
+
+  def location_requires_box_office
+    errors.add(:sales_location, "requires a box office hold") if sales_location.present? && purpose != "box_office"
+  end
+
+  def deletable?
+    issued_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
+  end
+
+  def require_unused
+    return if deletable?
+
+    errors.add(:base, "Only holds without issued tickets, checkout draws, or guest assignments can be deleted.")
+    throw :abort
   end
 
   def operational_audit_action(operation)

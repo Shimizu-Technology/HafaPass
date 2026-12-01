@@ -379,7 +379,7 @@ function AttendeesPageSession({ id, identity }) {
   const canSeeFinance = permissions.view_finance === true
   const financeColumns = ['ticket_price', 'discount', 'fee', 'tax', 'total_paid']
   const attendeeColumns = ['name', 'email', 'phone', 'check_in_time', 'transferred_to', 'notes_custom_answers']
-  const holdColumns = ['hold_name', 'hold_quantity', 'hold_issued', 'hold_released', 'hold_remaining']
+  const holdColumns = ['hold_name', 'hold_quantity', 'hold_issued', 'hold_returned', 'hold_net_issued', 'hold_released', 'hold_remaining']
   const canExportHolds = permissions.manage_inventory === true && canSeeFinance && permissions.view_attendees === true
   const allowedExportColumns = exportColumns.filter(key => canExportHolds || !holdColumns.includes(key)).filter(key => (canSeeFinance || !financeColumns.includes(key)) && (permissions.view_attendees === true || !attendeeColumns.includes(key)))
   const exportChoices = [
