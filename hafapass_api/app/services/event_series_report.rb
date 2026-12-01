@@ -117,6 +117,7 @@ class EventSeriesReport
         revenue_share_includes_door_cash: event_series.revenue_share_includes_door_cash,
         revenue_share_label: event_series.revenue_share_label,
         primary_share_label: event_series.primary_share_label,
+        pass_night_refunds_enabled: event_series.pass_night_refunds_enabled,
         events_count: rows.size
       },
       organization: {

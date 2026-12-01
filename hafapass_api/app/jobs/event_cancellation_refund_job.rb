@@ -22,12 +22,12 @@ class EventCancellationRefundJob < ApplicationJob
     run.items.where(status: [:pending, :waiting_on_pending_refund, :waiting_on_dispute]).find_each do |item|
       # Match RefundCreator's organization -> order lock order. Read the
       # remaining amount under the order lock immediately before reserve.
-      amount = run.event.organization.with_lock do
+      plan = run.event.organization.with_lock do
         item.order.with_lock do
           item.with_lock { prepare_item(item, run) }
         end
       end
-      submit_refund(item, run, amount) if amount
+      submit_refund(item, run, plan) if plan
     end
     # One stuck manual item must not stop the rest from refreshing; retry the
     # job for the failures after the run status reflects everything else.
@@ -74,7 +74,13 @@ class EventCancellationRefundJob < ApplicationJob
       return nil
     end
 
-    amount = existing&.pending? ? existing.amount_cents : EventCancellationRefunds.balance_cents(order)
+    plan = if existing&.pending?
+      { amount_cents: existing.amount_cents, pass_night: existing.pass_night && { event_id: existing.pass_night["event_id"],
+        shares: existing.pass_night_shares, final: !existing.preserves_tickets? } }
+    else
+      EventCancellationRefunds.refund_plan(item)
+    end
+    amount = plan[:amount_cents]
     if existing&.succeeded? && amount.positive?
       item.update!(retry_generation: item.retry_generation + 1)
       existing = nil
@@ -105,7 +111,8 @@ class EventCancellationRefundJob < ApplicationJob
     eligible_payments = eligible_payments.merge(Payment.live_or_legacy_capture) if Rails.env.production?
     payment = eligible_payments.order(:id).first
     if order.payment_method == "door_cash" || payment&.provider == "door_cash"
-      item.update!(status: :needs_manual, last_error: "Return cash to buyer, then record the return")
+      item.update!(status: :needs_manual, last_error: item.kind_pass_night? ?
+        "Return this pass holder's share in cash, then record the return" : "Return cash to buyer, then record the return")
       return nil
     end
     unless payment&.provider == "stripe"
@@ -115,17 +122,19 @@ class EventCancellationRefundJob < ApplicationJob
     end
 
     item.update!(status: :pending, last_error: nil)
-    amount
+    plan
   end
 
-  def submit_refund(item, run, amount)
+  def submit_refund(item, run, plan)
     error = nil
     begin
       payment = item.order.payments.where(status: [:succeeded, :partially_refunded])
         .excluding_isolated_captures.excluding_repayment_fenced
       payment = payment.merge(Payment.live_or_legacy_capture) if Rails.env.production?
-      Commerce::RefundCreator.call(order: item.order, payment: payment.order(:id).first, amount_cents: amount,
-        reason: "event_cancelled", requested_by: AuditContext.actor || run.started_by, idempotency_key: item.refund_key)
+      Commerce::RefundCreator.call(order: item.order, payment: payment.order(:id).first, amount_cents: plan[:amount_cents],
+        reason: item.kind_pass_night? ? Passes::NightRefunds::REASON : "event_cancelled",
+        requested_by: AuditContext.actor || run.started_by, idempotency_key: item.refund_key,
+        pass_night: plan[:pass_night])
     rescue Commerce::RefundCreator::RefundError => e
       # A timeout remains reserved; retry_cancellation_refunds keeps its key.
       error = e.message

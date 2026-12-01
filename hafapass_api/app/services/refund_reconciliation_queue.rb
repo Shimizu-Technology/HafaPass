@@ -90,7 +90,9 @@ class RefundReconciliationQueue
       remaining = [captured - reserved - lost, 0].max
       next if remaining.zero? && !pending && !open_dispute
 
-      row(item, "cancellation", item.status, pending || open_dispute ? item.amount_cents : remaining,
+      # A cancelled pass night owes only the pass holder's share, not the order.
+      owed = item.kind_pass_night? ? [item.amount_cents, remaining].min : remaining
+      row(item, "cancellation", item.status, pending || open_dispute ? item.amount_cents : owed,
         item.last_error.presence || "Event cancelled", manual_type(order, item))
     end
     remaining_by_order = {}

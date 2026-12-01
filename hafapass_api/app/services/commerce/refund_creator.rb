@@ -106,7 +106,7 @@ module Commerce
 
     def initialize(order:, amount_cents: nil, reason: nil, requested_by: nil, idempotency_key: nil,
       provider_refund: nil, tickets: nil, payment: nil, cash_return: nil, manual_card_return: nil,
-      organizer_initiated: false, admin_initiated: false, preserve_tickets: false, repayment_source: nil)
+      organizer_initiated: false, admin_initiated: false, preserve_tickets: false, repayment_source: nil, pass_night: nil)
       @order = order
       @requested_amount_cents = amount_cents&.to_i
       @reason = reason
@@ -122,6 +122,11 @@ module Commerce
       @admin_initiated = admin_initiated
       @preserve_tickets = preserve_tickets
       @repayment_source = repayment_source
+      # A cancelled included night's pro-rated pass refund (Passes::NightRefunds):
+      # { event_id:, shares: { pass ticket id => cents }, final: true/false }.
+      @pass_night = pass_night && { event_id: pass_night.fetch(:event_id).to_i,
+        shares: pass_night.fetch(:shares).to_h { |ticket_id, cents| [ticket_id.to_i, cents.to_i] }.sort.to_h,
+        final: pass_night.fetch(:final, false) == true }
     end
 
     def call
@@ -225,6 +230,7 @@ module Commerce
           # The same caller request again is a replay of what it reserved.
           replayed = BuyerRepayment.request_refund(idempotency_key)
           next validate_replay!(replayed) if replayed && replayed.payment_id == fenced.id
+          raise RefundError, "HåfaPass returns this payment to the buyer separately" if @pass_night
 
           next reserve_repayment!(fenced)
         end
@@ -288,6 +294,7 @@ module Commerce
           end
         end
         validate_selected_allocations!(selected_tickets) if selected_tickets
+        validate_pass_night!(amount) if @pass_night
 
         refund = order.refunds.create!(
           payment: payment,
@@ -364,6 +371,11 @@ module Commerce
     def reservation_payload
       payload = organizer_ticket_selection? ? { organizer_ticket_selection: true } : {}
       payload[:preserve_tickets] = true if @preserve_tickets
+      if @pass_night
+        payload[:pass_night] = { event_id: @pass_night[:event_id], shares: @pass_night[:shares].transform_keys(&:to_s) }
+        # The pass keeps its other nights unless this was its last one.
+        payload[:preserve_tickets] = true unless @pass_night[:final]
+      end
       if cash_return || manual_card_return
         payload[:manual_record] = true
         payload[manual_card_return ? :manual_card_return : :cash_return] = @cash_return_evidence
@@ -491,6 +503,24 @@ module Commerce
       selected
     end
 
+    # Under the organization, event and order locks: each share is for an
+    # active pass ticket on this order and fits what is left on it after any
+    # earlier night's refund, so the shares never exceed the pass price.
+    def validate_pass_night!(amount)
+      raise RefundError, "A pass refund cannot also select tickets" unless tickets.nil?
+
+      shares = @pass_night[:shares]
+      raise RefundError, "Pass refund must match its pass shares" unless shares.any? && shares.values.all?(&:positive?) &&
+        shares.values.sum == amount
+      locked = order.tickets.where(id: shares.keys).includes(:ticket_type, :order_item, :inventory_retention).order(:id).lock.to_a
+      unless locked.length == shares.length && locked.all? { |ticket| ticket.pass_parent? && Passes::NightRefunds.active_parent?(ticket) }
+        raise RefundError, "Pass was refunded or cancelled since; review the pass refund"
+      end
+      if locked.any? { |ticket| shares.fetch(ticket.id) > ticket.refundable_cents }
+        raise RefundError, "Pass refund exceeds what is left on the pass"
+      end
+    end
+
     def validate_selected_allocations!(selected)
       selected.group_by(&:order_item).each do |item, item_tickets|
         successful = RefundItem.joins(:refund)
@@ -540,7 +570,9 @@ module Commerce
 
     def validate_replay!(refund)
       if (@organizer_initiated && tickets.nil? && refund.refund_tickets.exists?) ||
-          (@preserve_tickets && refund.pending? && !refund.preserves_tickets?)
+          (@preserve_tickets && refund.pending? && !refund.preserves_tickets?) ||
+          (@pass_night && (refund.pass_night_shares != @pass_night[:shares] ||
+            refund.pass_night["event_id"].to_i != @pass_night[:event_id]))
         raise RefundError, "Idempotency-Key was already used for a different refund request"
       end
       unless (requested_amount_cents.nil? || requested_amount_cents == refund.amount_cents) &&
@@ -813,6 +845,7 @@ module Commerce
 
     def allocate_items!(refund)
       return allocate_selected_tickets!(refund) if refund.refund_tickets.any?
+      return allocate_pass_night_shares!(refund) if refund.pass_night
 
       remaining = refund.amount_cents
       refund.order.order_items.order(:id).each do |item|
@@ -875,6 +908,39 @@ module Commerce
           organizer_fee_cents: components[2],
           tax_cents: components[3],
           quantity: entries.length
+        )
+      end
+    end
+
+    # Each pass ticket's share comes off its own order item, split across the
+    # item's remaining price, fee and tax in proportion (as a cancellation
+    # refund of the whole ticket would be). Tickets stay issued.
+    def allocate_pass_night_shares!(refund)
+      shares = refund.pass_night_shares
+      tickets = refund.order.tickets.where(id: shares.keys).includes(:order_item).order(:id).to_a
+      raise RefundError, "Pass refund could not be allocated to its tickets" unless tickets.length == shares.length
+
+      tickets.group_by(&:order_item).sort_by { |item, _| item.id }.each do |item, item_tickets|
+        allocation = item_tickets.sum { |ticket| shares.fetch(ticket.id) }
+        successful_allocations = RefundItem.joins(:refund)
+          .where(order_item: item, refunds: { status: Refund.statuses[:succeeded] })
+        weights = [
+          item.organizer_proceeds_cents - successful_allocations.sum(:organizer_proceeds_cents),
+          item.fee_cents - successful_allocations.sum(:fee_cents),
+          item.organizer_fee_cents - successful_allocations.sum(:organizer_fee_cents),
+          item.tax_cents - successful_allocations.sum(:tax_cents)
+        ].map { |value| [value, 0].max }
+        raise RefundError, "Pass refund could not be allocated to its tickets" if weights.sum < allocation
+
+        components = MoneyAllocator.call(allocation, weights)
+        refund.refund_items.create!(
+          order_item: item,
+          amount_cents: allocation,
+          organizer_proceeds_cents: components[0],
+          fee_cents: components[1],
+          organizer_fee_cents: components[2],
+          tax_cents: components[3],
+          quantity: 0
         )
       end
     end

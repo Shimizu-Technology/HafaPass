@@ -19,7 +19,8 @@ class EventCancellationRefundRun < ApplicationRecord
       waiting_on_pending_refund: counts.fetch("waiting_on_pending_refund", 0),
       waiting_on_dispute: counts.fetch("waiting_on_dispute", 0), completed_at: completed_at,
       items: items.includes(:order).order(:id).offset((page - 1) * 50).limit(50).map { |item| {
-        id: item.id, order_id: item.order_id, order_reference: item.order.reference,
+        id: item.id, order_id: item.order_id, order_reference: item.order.reference, kind: item.kind,
+        pass_ticket_count: item.pass_ticket_shares.size,
         status: item.status, amount_cents: item.amount_cents, error: item.last_error,
         payment_method: item.order.payment_method, order_created_at: item.order.created_at
       } } }
@@ -40,6 +41,14 @@ class EventCancellationRefundRun < ApplicationRecord
     end
     if completed? && !EventCancellationRefunds.unresolved?(event)
       event.payouts.status_held.find_each do |payout|
+        PayoutHoldRelease.call(payout: payout, actor: started_by, automatic: true)
+      end
+    end
+    # Pass events whose payouts a cancelled night's pass refunds held
+    # (Passes::NightRefunds). The release rechecks their own liabilities.
+    if completed?
+      pass_event_ids = Order.where(id: items.kind_pass_night.select(:order_id)).distinct.pluck(:event_id)
+      Payout.status_held.where(event_id: pass_event_ids, failure_code: "event_cancellation").order(:id).each do |payout|
         PayoutHoldRelease.call(payout: payout, actor: started_by, automatic: true)
       end
     end

@@ -1636,6 +1636,8 @@
       "amount_cents": "financial",
       "retry_generation": "non-personal",
       "last_error": "pii",
+      "kind": "system",
+      "pass_ticket_shares": "financial",
       "created_at": "system",
       "updated_at": "system"
     },
@@ -1771,6 +1773,7 @@
       "revenue_share_bps": "financial",
       "revenue_share_includes_door_cash": "financial",
       "revenue_share_label": "non-personal",
+      "pass_night_refunds_enabled": "financial",
       "slug": "pii",
       "status": "system",
       "updated_at": "system"
@@ -3299,7 +3302,9 @@
       "translation_status": "system",
       "translation_requested_at": "system",
       "attendee_info_mode": "non-personal",
-      "scanner_show_buyer": "non-personal"
+      "scanner_show_buyer": "non-personal",
+      "sales_paused_at": "system",
+      "sales_pause_reason": "non-personal"
     },
     "tickets": {
       "id": "system",

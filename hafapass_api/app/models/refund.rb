@@ -34,6 +34,16 @@ class Refund < ApplicationRecord
     provider_payload["preserve_tickets"] == true
   end
 
+  # A pro-rated pass refund for one cancelled included night:
+  # { "event_id" => night id, "shares" => { "<pass ticket id>" => cents } }.
+  def pass_night
+    provider_payload["pass_night"].presence
+  end
+
+  def pass_night_shares
+    pass_night&.fetch("shares", nil).to_h.transform_keys(&:to_i)
+  end
+
   validates :provider, :idempotency_key, :currency, presence: true
   validates :idempotency_key, uniqueness: true
   validates :provider_refund_id, uniqueness: { scope: :provider }, allow_nil: true
@@ -53,9 +63,12 @@ class Refund < ApplicationRecord
     provider_payload["historical_observation"] == true
   end
 
+  # A pass order can have items in its own event's run and in each cancelled
+  # included night's run.
   def resume_event_cancellation_refunds
-    run = order.event.event_cancellation_refund_run
-    EventCancellationRefundJob.perform_later(run.id) if run && run.items.where(order_id: order_id).exists?
+    EventCancellationRefundItem.where(order_id: order_id).distinct.pluck(:event_cancellation_refund_run_id).sort.each do |run_id|
+      EventCancellationRefundJob.perform_later(run_id)
+    end
   end
 
   attr_readonly :order_id, :payment_id, :requested_by_id, :provider, :idempotency_key, :amount_cents, :currency

@@ -230,13 +230,15 @@ class RefundReconciliationActions
     item = @record
     result = nil
     event.organization.with_lock do
+      order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
       order.with_lock do
         item.with_lock do
           raise ActionError, "This return has already been resolved" unless item.needs_manual?
           payments = order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures
           payments = payments.merge(Payment.live_or_legacy_capture) if Rails.env.production?
           payment = payments.order(:id).first
-          amount = EventCancellationRefunds.balance_cents(order)
+          plan = EventCancellationRefunds.refund_plan(item)
+          amount = plan[:amount_cents]
           raise ActionError, "The buyer balance is already resolved" unless amount.positive?
 
           kind = if order.payment_method == "door_cash" && payment&.provider == "door_cash"
@@ -247,9 +249,13 @@ class RefundReconciliationActions
           raise ActionError, "This payment does not support manual return recording" unless kind
           raise Forbidden, "Only an administrator can record non-Stripe card returns" if kind == :manual_card_return && !@actor.admin?
 
+          reason = if item.kind_pass_night?
+            kind == :cash_return ? Passes::NightRefunds::CASH_REASON : Passes::NightRefunds::CARD_REASON
+          else
+            kind == :cash_return ? "event_cancelled_cash_return" : "event_cancelled_manual_card_return"
+          end
           result = Commerce::RefundCreator.call(order: order, payment: payment, amount_cents: amount,
-            reason: kind == :cash_return ? "event_cancelled_cash_return" : "event_cancelled_manual_card_return",
-            requested_by: @actor, idempotency_key: item.refund_key,
+            reason: reason, requested_by: @actor, idempotency_key: item.refund_key, pass_night: plan[:pass_night],
             kind => { reference: reference, returned_at: returned_at })
           item.update!(status: :refunded, amount_cents: amount, last_error: nil) if result.succeeded?
           audit!("refund_reconciliation.manual_return", item,

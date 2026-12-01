@@ -77,7 +77,9 @@ RSpec.describe EventCancellationRefunds do
     end
     preview = described_class.preview(event)
     expect(preview).to include(count: 50, total_cents: 50 * 5250)
-    expect(selects.length).to be <= 5
+    # Orders, fenced payments, the three grouped sums, and one lookup for
+    # multi-night passes that include the event (Passes::NightRefunds).
+    expect(selects.length).to be <= 6
     %w[payments refunds disputes].each do |table|
       expect(selects).to include(a_string_matching(/GROUP BY \"#{table}\"\.\"order_id\"/))
     end

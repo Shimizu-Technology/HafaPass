@@ -38,12 +38,16 @@ module CancellationRefundActions
     return render json: { error: "Cash refund item not found" }, status: :not_found unless item&.needs_manual?
 
     @event.organization.with_lock do
+      # A pass order belongs to its pass event: take it before the order.
+      item.order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
       item.order.with_lock do
         item.with_lock do
           amount = EventCancellationRefunds.refresh_cash_item!(item, actor: current_user)
           if item.needs_manual? && amount.positive?
+            plan = EventCancellationRefunds.refund_plan(item)
             refund = Commerce::RefundCreator.call(order: item.order, amount_cents: amount,
-              reason: "event_cancelled_cash_return", requested_by: current_user, idempotency_key: item.refund_key,
+              reason: item.kind_pass_night? ? Passes::NightRefunds::CASH_REASON : "event_cancelled_cash_return",
+              requested_by: current_user, idempotency_key: item.refund_key, pass_night: plan[:pass_night],
               cash_return: { reference: params[:reference], returned_at: params[:returned_at] })
             item.update!(status: :refunded, last_error: nil) if refund.succeeded?
             AuditLogger.record!(action: "event.cancellation_cash_refunded", auditable: @event, actor: current_user,
@@ -66,6 +70,7 @@ module CancellationRefundActions
     return render json: { error: "Manual card refund item not found" }, status: :not_found unless item&.needs_manual?
 
     @event.organization.with_lock do
+      item.order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
       item.order.with_lock do
         item.with_lock do
           payments = item.order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures
@@ -75,12 +80,14 @@ module CancellationRefundActions
             return render json: { error: "Only captured non-Stripe card payments can use this action" },
               status: :unprocessable_entity
           end
-          amount = EventCancellationRefunds.balance_cents(item.order)
+          plan = EventCancellationRefunds.refund_plan(item)
+          amount = plan[:amount_cents]
           if amount.zero?
             item.update!(status: :skipped, last_error: "Buyer balance already resolved")
           else
             refund = Commerce::RefundCreator.call(order: item.order, payment: payment, amount_cents: amount,
-              reason: "event_cancelled_manual_card_return", requested_by: current_user, idempotency_key: item.refund_key,
+              reason: item.kind_pass_night? ? Passes::NightRefunds::CARD_REASON : "event_cancelled_manual_card_return",
+              requested_by: current_user, idempotency_key: item.refund_key, pass_night: plan[:pass_night],
               manual_card_return: { reference: params[:reference], returned_at: params[:returned_at] })
             item.update!(status: :refunded, amount_cents: amount, last_error: nil) if refund.succeeded?
             AuditLogger.record!(action: "event.cancellation_card_refunded", auditable: @event, actor: current_user,

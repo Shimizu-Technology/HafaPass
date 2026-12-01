@@ -897,6 +897,8 @@ module Api
                 regular_all_in_price_cents: Commerce::ServiceFee.for_event(event, tt.price_cents, terms: listing_fee_terms).all_in_price_cents,
                 quantity_remaining: tt.available_quantity,
                 on_sale: tt.on_sale?,
+                sales_paused_at: tt.sales_paused_at,
+                sales_pause_reason: tt.sales_pause_reason,
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
                 door_allocation: tt.door_allocation,

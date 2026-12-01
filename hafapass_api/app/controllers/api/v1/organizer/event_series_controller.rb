@@ -11,6 +11,8 @@ module Api
           revenue_share_label
           primary_share_label
         ].freeze
+        # Money settings: changing them takes the finance permission.
+        FINANCE_FIELDS = (REVENUE_SHARE_FIELDS + %w[pass_night_refunds_enabled]).freeze
 
         before_action :authorize_org_wide_event_viewer!, only: [:index, :show]
         before_action :authorize_finance_viewer!, only: [:report, :report_export]
@@ -164,8 +166,8 @@ module Api
 
         def authorize_series_update!(permitted)
           keys = permitted.keys.map(&:to_s)
-          has_revenue_share = (keys & REVENUE_SHARE_FIELDS).any?
-          has_non_revenue_share = (keys - REVENUE_SHARE_FIELDS).any?
+          has_revenue_share = (keys & FINANCE_FIELDS).any?
+          has_non_revenue_share = (keys - FINANCE_FIELDS).any?
 
           if has_revenue_share
             return false unless authorize_organization!(:manage_finance)
@@ -201,7 +203,7 @@ module Api
             :name, :slug, :description, :status,
             :revenue_share_bps, :revenue_share_base,
             :revenue_share_includes_door_cash,
-            :revenue_share_label, :primary_share_label
+            :revenue_share_label, :primary_share_label, :pass_night_refunds_enabled
           )
           permitted.delete(:slug) if permitted.key?(:slug) && permitted[:slug].blank? && action_name == "update"
           permitted
@@ -221,6 +223,7 @@ module Api
             revenue_share_includes_door_cash: series.revenue_share_includes_door_cash,
             revenue_share_label: series.revenue_share_label,
             primary_share_label: series.primary_share_label,
+            pass_night_refunds_enabled: series.pass_night_refunds_enabled,
             events_count: memberships.size,
             created_at: series.created_at,
             updated_at: series.updated_at

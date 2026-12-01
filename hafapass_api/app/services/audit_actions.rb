@@ -218,6 +218,12 @@ class AuditActions
 
     define registry, area: "refunds", audience: %w[org_owner org_finance],
       tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[run_id holder_count total_cents withheld_holder_count withheld_ticket_count], actions: {
+        "event.pass_night_refunds_prepared" => "Prepared pro-rated pass refunds for a cancelled night."
+      }
+
+    define registry, area: "refunds", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
       snapshots: %w[status amount_cents], metadata: %w[order_id amount_cents], actions: {
         "refund.created" => "Requested a refund."
       }
@@ -723,6 +729,13 @@ class AuditActions
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
+      snapshots: %w[sales_paused_at], metadata: %w[ticket_type_id cancelled_event_id], actions: {
+        "ticket_type.pass_sales_paused" => "Paused pass sales after an included night was cancelled.",
+        "ticket_type.pass_sales_resumed" => "Resumed pass sales."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
       snapshots: %w[ticket_type_id price_cents tier_type quantity_limit starts_at ends_at position], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "pricing_tier.created" => "Created a pricing tier.",
         "pricing_tier.updated" => "Updated a pricing tier.",
@@ -933,7 +946,8 @@ class AuditActions
 
     define registry, area: "events", audience: %w[org_owner org_manager],
       tenant: true, event_required: false,
-      snapshots: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash],
+      snapshots: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash
+        pass_night_refunds_enabled],
       manager_snapshots: %w[organization_id status],
       metadata: %w[event_series_id], actions: {
         "event_series.created" => "Created an event series.",

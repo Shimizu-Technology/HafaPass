@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_160100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -597,8 +597,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.text "last_error"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "kind", default: 0, null: false
+    t.jsonb "pass_ticket_shares", default: {}, null: false
+    t.index ["event_cancellation_refund_run_id", "order_id"], name: "index_cancellation_refund_items_on_run_and_order", unique: true
     t.index ["event_cancellation_refund_run_id"], name: "index_cancellation_refund_items_on_run"
-    t.index ["order_id"], name: "index_event_cancellation_refund_items_on_order_id", unique: true
+    t.index ["order_id"], name: "index_cancellation_refund_items_on_order"
   end
 
   create_table "event_cancellation_refund_runs", force: :cascade do |t|
@@ -783,6 +786,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.string "primary_share_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "pass_night_refunds_enabled", default: true, null: false
     t.index ["organization_id", "slug"], name: "index_event_series_on_organization_id_and_slug", unique: true
     t.index ["organization_id"], name: "index_event_series_on_organization_id"
     t.check_constraint "revenue_share_base::text = ANY (ARRAY['admissions_net_proceeds'::character varying::text, 'admissions_gross'::character varying::text, 'admissions_net_after_processing'::character varying::text, 'all_net_proceeds'::character varying::text])", name: "chk_event_series_revenue_share_base"
@@ -2903,6 +2907,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.string "door_alert_label", limit: 120
     t.text "door_instructions"
     t.boolean "scanner_show_buyer", default: false, null: false
+    t.datetime "sales_paused_at"
+    t.string "sales_pause_reason"
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"

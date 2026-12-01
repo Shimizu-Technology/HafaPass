@@ -42,7 +42,13 @@ class EventCancellationRefunds
   end
 
   def self.balances(event, exclude_nonlive: Rails.env.production?)
-    rows = event.orders.where(status: PAID_STATUSES).order(:id).pluck(:id, :payment_method)
+    order_balances(event.orders.where(status: PAID_STATUSES).order(:id).pluck(:id, :payment_method),
+      exclude_nonlive: exclude_nonlive)
+  end
+
+  # rows: [[order_id, payment_method], ...] in order ID order.
+  def self.order_balances(rows, exclude_nonlive: Rails.env.production?)
+    rows = rows.dup
     ids = rows.map(&:first)
     return [] if ids.empty?
 
@@ -88,11 +94,25 @@ class EventCancellationRefunds
     end
   end
 
+  # What the item still has to return, read under the organization, order
+  # and item locks: the order's balance for its own event's cancellation, or
+  # the pass shares still owed for a cancelled included night.
+  # { amount_cents:, pass_night: nil | { event_id:, shares:, final: } }
+  def self.refund_plan(item)
+    return { amount_cents: balance_cents(item.order), pass_night: nil } unless item.kind_pass_night?
+
+    Passes::NightRefunds.refund_plan(item)
+  end
+
+  def self.item_amount_cents(item)
+    refund_plan(item)[:amount_cents]
+  end
+
   # Caller holds the order and item locks (and the organization lock first).
   def self.refresh_cash_item!(item, actor:)
     return unless item.needs_manual?
 
-    amount = balance_cents(item.order)
+    amount = item_amount_cents(item)
     if amount != item.amount_cents
       previous_amount = item.amount_cents
       item.update!(amount_cents: amount)
@@ -109,10 +129,18 @@ class EventCancellationRefunds
     amount
   end
 
+  # count, total_cents and cash_count cover every refund the cancellation
+  # starts: the event's own orders and, for an included night, the pass
+  # holders' pro-rated shares (pass). The cancel request echoes count and
+  # total_cents back so the organizer confirms exactly these numbers.
   def self.preview(event)
     refundable = balances(event).select { |entry| entry[:amount_cents].positive? }
-    { count: refundable.length, total_cents: refundable.sum { |entry| entry[:amount_cents] },
-      cash_count: refundable.count { |entry| entry[:payment_method] == "door_cash" } }
+    order_total = refundable.sum { |entry| entry[:amount_cents] }
+    order_cash = refundable.count { |entry| entry[:payment_method] == "door_cash" }
+    pass = Passes::NightRefunds.preview(event)
+    { count: refundable.length + pass[:holder_count], total_cents: order_total + pass[:total_cents],
+      cash_count: order_cash + pass[:cash_count],
+      order_count: refundable.length, order_total_cents: order_total, order_cash_count: order_cash, pass: pass }
   end
 
   def self.prepare!(event:, actor:)
@@ -145,8 +173,9 @@ class EventCancellationRefunds
         end
       end
     end
+    Passes::NightRefunds.prepare!(event: event, run: run, actor: actor) if event.pass_inclusions.exists?
     AuditLogger.record!(action: "event.cancellation_refunds_started", auditable: event, actor: actor,
-      organization: event.organization, metadata: preview(event))
+      organization: event.organization, metadata: preview(event).except(:pass))
     run
   end
 

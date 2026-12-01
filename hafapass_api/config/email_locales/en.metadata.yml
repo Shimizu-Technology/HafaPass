@@ -44,12 +44,20 @@ emails:
       context: "%{reason} is the organizer's own explanation, inserted as written."
   pass_event_change:
     cancelled_body:
-      context: Informational notice sent to a multi-night pass holder when one included night is cancelled. Other nights remain active; no single-night refund is offered.
+      context: Informational notice sent to a multi-night pass holder when one included night is cancelled. Other nights remain active. Any refund for the night is announced in a separate refund email; do not mention or promise one here.
     intro:
       context: Informational notice sent to a multi-night pass holder when one included night changes schedule or venue.
     informational_note:
       context: Informational notice only; do not suggest or offer a self-serve refund button.
   refund:
+    pass_night_subject:
+      context: "%{amount} is a US dollar amount such as $16.67; %{event} is the cancelled night. Sent to the buyer of a multi-night pass when one night is cancelled and that night's share of the pass is refunded."
+    pass_night_body:
+      context: "%{event} is the cancelled night and %{pass_event} the multi-night pass it belonged to. %{amount} is a US dollar amount. The refund is the night's share of the pass price, including the service fee."
+    pass_night_remaining:
+      context: The pass holder's other included nights are still valid with the same pass.
+    pass_night_final:
+      context: Every included night of the pass was cancelled, so this last refund returns the rest of the pass price.
     returned:
       context: "%{amount} is a US dollar amount such as $25.00."
     late_capture_subject:
