@@ -541,6 +541,38 @@ RSpec.describe ExpireInventoryHoldsJob do
     end
   end
 
+  describe "the public cache grace" do
+    let(:event) { create(:event, :published, starts_at: 5.days.from_now) }
+    let(:ticket_type) { create(:ticket_type, event: event, price_cents: 2500, quantity_available: 10) }
+
+    def order_lapsed(seconds_ago)
+      order = Commerce::OrderCreator.call(event: event, line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        buyer_email: "grace-#{seconds_ago}@example.com", buyer_name: "Grace Buyer", payment_required: true).order
+      order.update_columns(expires_at: seconds_ago.seconds.ago)
+      order.inventory_holds.update_all(expires_at: seconds_ago.seconds.ago)
+      order
+    end
+
+    it "clears an order only once no cached public page can count its holds, without invalidating the cache" do
+      allow(StripeService).to receive_messages(payment_enabled?: true, card_only_intent?: true)
+      allow(StripeService).to receive(:create_payment_intent) { OpenStruct.new(id: "pi_grace_#{SecureRandom.hex(4)}", client_secret: "s") }
+      allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
+        OpenStruct.new(id: payment.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+      allow(StripeService).to receive(:cancel_payment_intent).and_return(OpenStruct.new(status: "canceled"))
+      SiteSetting.instance.update!(payment_mode: "test")
+      recent = order_lapsed(5)
+      settled = order_lapsed(InventoryHold::PUBLIC_RELEASE_LOOKBACK.to_i + 5)
+
+      expect { described_class.perform_now(Time.current) }.not_to(change { PublicEventCache.generation })
+
+      expect(recent.reload).to be_pending
+      expect(settled.reload).to be_expired
+      # The recent order's lapsed hold already stopped counting.
+      expect(ticket_type.reload.available_quantity).to eq(10)
+    end
+  end
+
   describe ".provider_concurrency" do
     it "defaults to four and caps a configured value" do
       allow(ENV).to receive(:fetch).and_call_original

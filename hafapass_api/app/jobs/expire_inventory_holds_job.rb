@@ -48,7 +48,15 @@ class ExpireInventoryHoldsJob < ApplicationJob
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     over_budget = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= budget.to_f }
     follow_up_cancels(now, concurrency)
-    due = Order.pending.where(expires_at: ..now)
+    # Holds stop counting at expires_at, so clearing an order a little later
+    # costs no buyer anything. Waiting until no cached public page can still
+    # count its holds (InventoryHold::PUBLIC_RELEASE_LOOKBACK) lets the release
+    # skip invalidating the public event cache, which keeps listings warm
+    # while abandoned checkouts are cleared during a sale. Box office card
+    # sales, where staff wait at the counter, are cleared as soon as they lapse.
+    pending = Order.pending
+    due = pending.where(expires_at: ..(now - InventoryHold::PUBLIC_RELEASE_LOOKBACK))
+      .or(pending.where(expires_at: ..now, payment_method: Order::ONLINE_DOOR_CARD_METHODS))
     deferred = 0
     @lookups_deferred = 0
     # Start each run at a random point in the due orders and wrap around, so
