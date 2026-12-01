@@ -1,3 +1,4 @@
+import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 import { isCheckoutBusy, retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 import { approvedImageUrl, focalPosition } from '../utils/eventPageDesign'
 import useContentLanguage from '../hooks/useContentLanguage'
@@ -130,6 +131,12 @@ function CheckoutContent({ buyerId }) {
   const [loading, setLoading] = useState(!navigationMatches || !location.state?.event)
   // Keep this checkout selection stable while a lazy confirmation route is loading.
   const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
+  const returnToWaitingRoom = useCallback(selection => {
+    clearWaitingRoomAdmission(slug)
+    navigate(`${waitingRoomPath(slug)}${location.search}`, {
+      replace: true, state: { ...location.state, lineItems: selection },
+    })
+  }, [slug, location.search, location.state, navigate])
   const waitlistOfferToken = location.state?.waitlistOfferToken || null
   const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
   const seatHoldToken = location.state?.seatHoldToken || null
@@ -256,6 +263,10 @@ function CheckoutContent({ buyerId }) {
           if (current() && checkoutDefinitelyRejected(err)
             && clearCheckoutAttempt(slug, pendingAttemptKey, context.buyerId)) {
             pendingAttemptKey = null
+            if (waitingRoomRequired(err)) {
+              returnToWaitingRoom(attempt.payload.line_items)
+              return
+            }
             rejectionContext.current = context
             setCanStartNewCheckout(true)
           }
@@ -267,6 +278,7 @@ function CheckoutContent({ buyerId }) {
           if (current()) throw new Error('Checkout outcome is not confirmed')
           return
         }
+        clearWaitingRoomAdmission(slug)
         expectedActiveId = String(id)
         pendingAttemptKey = null
       }
@@ -302,7 +314,7 @@ function CheckoutContent({ buyerId }) {
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
     return () => { cancelled = true }
-  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent])
+  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom])
 
   const retrySavedCheckout = () => {
     setError(null)
@@ -505,6 +517,11 @@ function CheckoutContent({ buyerId }) {
       else navigate(`/events/${slug}`, { replace: true })
       return
     }
+    const admissionToken = getWaitingRoomAdmission(slug)
+    if (event.checkout_waiting_room_enabled && !admissionToken && !getCheckoutAttempt(slug)) {
+      returnToWaitingRoom(lineItems)
+      return
+    }
     setSubmitError(null)
     setCanStartNewCheckout(false)
     setCheckoutNeedsRecovery(false)
@@ -562,6 +579,7 @@ function CheckoutContent({ buyerId }) {
           anonymous_id: anonymousId(),
         },
         waitlist_offer_token: waitlistOfferToken,
+        ...(admissionToken && { waiting_room_token: admissionToken }),
         seat_hold_token: seatHoldToken,
         terms_accepted: termsAccepted,
         terms_version: config.buyer_terms_version,
@@ -577,6 +595,7 @@ function CheckoutContent({ buyerId }) {
         return
       }
 
+      clearWaitingRoomAdmission(slug)
       if (order.client_secret && order.stripe_publishable_key) {
         paymentContext.current = { ...context, orderId: String(order.id) }
         setClientSecret(order.client_secret)
@@ -592,6 +611,10 @@ function CheckoutContent({ buyerId }) {
       if (!current()) return
       let needsRecovery = false
       if (attempt && checkoutDefinitelyRejected(err) && clearCheckoutAttempt(slug, attempt.payload.checkout_key, context.buyerId)) {
+        if (waitingRoomRequired(err)) {
+          returnToWaitingRoom(lineItems)
+          return
+        }
         const conflict = checkoutPricingConflict(err)
         if (conflict) {
           const endedTier = conflict.items?.map(item => {

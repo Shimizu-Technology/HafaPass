@@ -250,6 +250,11 @@ function EventOverviewSession({ id, identity }) {
         <h2 id="overview-status" className="text-lg font-semibold text-neutral-950">Overview</h2>
         {event.status === 'published' && verificationState && <span className="mt-2 inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-950">{t(suspendedOrganizer ? 'organizerVerification.suspendedChip' : 'organizerVerification.waitingChip')}</span>}
         <p className="mt-1 text-sm text-neutral-700">{event.status === 'published' && verificationState ? t(suspendedOrganizer ? 'organizerVerification.suspendedBody' : 'organizerVerification.publishExplanation') : event.status === 'published' && !onSale ? 'Published — tickets are not on sale yet.' : statusCopy[event.status] || 'Event status unavailable.'}</p>
+        {event.checkout_waiting_room_enabled === true && <p className="mt-3 text-sm font-medium text-neutral-700">
+          {event.checkout_waiting_room_rate
+            ? t('checkoutWaitingRoom.organizerStatus', { count: event.checkout_waiting_room_rate })
+            : t('checkoutWaitingRoom.organizerActive')}
+        </p>}
         <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
           <div className="flex items-start gap-2"><CalendarDays aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-neutral-500" /><div><span className="sr-only">Date: </span><span className="text-neutral-900">{event.starts_at ? formatEventDateTime(event.starts_at, event.timezone) : 'Date not set yet'}</span></div></div>
           <div className="flex items-start gap-2"><MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-neutral-500" /><div className="min-w-0"><span className="sr-only">Venue: </span><span className="break-words text-neutral-900">{event.venue_name || 'Venue not set yet'}{event.venue_city ? `, ${event.venue_city}` : ''}</span></div></div>

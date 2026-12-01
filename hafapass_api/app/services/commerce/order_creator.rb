@@ -68,7 +68,7 @@ module Commerce
       payment_provider: nil, buyer_terms_version: nil, buyer_terms_digest: nil, buyer_terms_accepted_at: nil,
       catalog_items: nil, registration_answers: nil, attendee_assignments: nil, require_registration_answers: false,
       waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
-      cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
+      waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT)
       @event = event
@@ -106,6 +106,7 @@ module Commerce
       @referral_code = referral_code
       @attribution = attribution || {}
       @waitlist_offer_token = waitlist_offer_token
+      @waiting_room_token = waiting_room_token
       @seat_hold_token = seat_hold_token
       @live_money_proof_authorization = live_money_proof_authorization
       @checkout_key_digest = checkout_key_digest
@@ -162,6 +163,9 @@ module Commerce
           end
 
           raise SalesClosed.new("This event is not currently on sale", at: at)
+        end
+        admission = if @enforce_buyer_limits && event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
+          CheckoutWaitingRooms::Queue.lock_admission!(event: event, token: @waiting_room_token)
         end
         offer = claimable_waitlist_offer!
         offer&.update!(status: :claimed, claimed_at: Time.current)
@@ -247,6 +251,7 @@ module Commerce
           )
         end
 
+        admission&.update!(order: order, consumed_at: Time.current)
         ticket_holds = create_ledger!(order, selections, catalog_selections, totals, expires_at)
         claim_seat_hold!(order)
         reserve_promo!(order, totals[:promo_code], totals[:discount_cents], expires_at)

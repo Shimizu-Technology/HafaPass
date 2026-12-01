@@ -14,6 +14,7 @@ const EventsPage = lazy(() => import('./pages/EventsPage'))
 const EventDetailPage = lazy(() => import('./pages/purchaseFlow').then(module => ({ default: module.EventDetailPage })))
 const SignInPage = lazy(() => import('./pages/SignInPage'))
 const SignUpPage = lazy(() => import('./pages/SignUpPage'))
+const CheckoutWaitingRoomPage = lazy(() => import('./pages/CheckoutWaitingRoomPage'))
 const CheckoutPage = lazy(() => import('./pages/purchaseFlow').then(module => ({ default: module.CheckoutPage })))
 const OrderConfirmationPage = lazy(() => import('./pages/purchaseFlow').then(module => ({ default: module.OrderConfirmationPage })))
 const OrderRecoveryPage = lazy(() => import('./pages/purchaseFlow').then(module => ({ default: module.OrderRecoveryPage })))
@@ -97,6 +98,7 @@ function App() {
           <Route path="/pricing" element={<Navigate to="/host#pricing" replace />} />
           <Route path="/go/:code" element={<DistributionRedirectPage />} />
           <Route path="/refer/:code" element={<DistributionRedirectPage />} />
+          <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
           <Route path="/checkout/:slug" element={<CheckoutPage />} />
           <Route path="/door-payment" element={<DoorPaymentReturnPage />} />
           <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />

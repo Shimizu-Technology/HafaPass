@@ -134,6 +134,8 @@ Rails.application.routes.draw do
       get "event_categories", to: "events#categories"
       get "events/:slug", to: "events#show", as: :event
       get "events/:slug/private_preview", to: "events#private_preview"
+      get "events/:slug/waiting_room", to: "checkout_waiting_rooms#show"
+      post "events/:slug/waiting_room", to: "checkout_waiting_rooms#create"
       get "events/:slug/seating", to: "event_seating#show"
       post "events/:slug/seat_holds", to: "event_seating#create_hold"
       delete "events/:slug/seat_holds", to: "event_seating#destroy_hold"
@@ -353,6 +355,8 @@ Rails.application.routes.draw do
           post :retranslate, on: :member
           post :unarchive, on: :member
         end
+        get "events/:event_id/waiting_room", to: "checkout_waiting_rooms#show"
+        patch "events/:event_id/waiting_room", to: "checkout_waiting_rooms#update"
         get "events/:event_id/pilot_readiness", to: "pilot_readiness_reviews#show"
         post "events/:event_id/pilot_readiness_reviews", to: "pilot_readiness_reviews#create"
         resources :pilot_readiness_reviews, only: [] do

@@ -56,3 +56,36 @@ for (const [name, viewport] of [['390', { width: 390, height: 844 }], ['1280', {
     if (shots) await page.screenshot({ path: `${shots}/monitoring-${name}-incident.png`, fullPage: true })
   })
 }
+
+test('admin can enable an event waiting room, change the rate, and see live counts', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const event = { id: 100, title: 'Copa queue fixture', slug: 'copa-queue', status: 'draft', tickets_sold: 0, revenue_cents: 0 }
+  let settings = { enabled: false, admissions_per_second: 3, waiting: 0, admitted: 0, completed: 0 }
+  let saved
+  await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
+  await page.route('**/api/v1/admin/events?*', route => json(route, { events: [event], meta: { page: 1, total_pages: 1 } }))
+  await page.route('**/api/v1/admin/events/100/waiting_room', route => {
+    if (route.request().method() === 'PATCH') {
+      saved = route.request().postDataJSON()
+      settings = { ...settings, ...saved }
+    }
+    return json(route, settings)
+  })
+
+  await page.goto('/admin/events')
+  await page.getByRole('button', { name: 'Checkout waiting room Copa queue fixture' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Checkout waiting room' })
+  const toggle = dialog.getByRole('checkbox', { name: 'Turn on the waiting room' })
+  const rate = dialog.getByRole('spinbutton', { name: 'Buyers admitted per second' })
+  await expect(toggle).not.toBeChecked()
+  await expect(rate).toHaveValue('3')
+  await toggle.check()
+  await rate.fill('4')
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog.getByText('Waiting room settings saved.')).toBeVisible()
+  expect(saved).toEqual({ enabled: true, admissions_per_second: 4 })
+  settings = { ...settings, waiting: 23, admitted: 11, completed: 10 }
+  await expect(dialog.getByText('23', { exact: true })).toBeVisible({ timeout: 8_000 })
+  await expect(dialog.getByText('11', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('10', { exact: true })).toBeVisible()
+})

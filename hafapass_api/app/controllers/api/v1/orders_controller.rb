@@ -4,7 +4,7 @@ class Api::V1::OrdersController < ApplicationController
   prepend_before_action :ensure_public_checkout_event, only: :create
   CHECKOUT_DIGEST_FIELDS = %w[event_id buyer_email buyer_name buyer_phone line_items promo_code_id promo_code catalog_items
     registration_answers waiver_acceptances referral_code attribution waitlist_offer_token seat_hold_token
-    terms_accepted terms_version live_money_proof marketing_opt_in expected_total_cents attendee_assignments].freeze
+    terms_accepted terms_version live_money_proof marketing_opt_in expected_total_cents attendee_assignments waiting_room_token].freeze
   skip_before_action :authenticate_user!, only: [
     :create, :show, :receipt, :payment_resume, :cancel, :resend, :event_change_response, :rotate_scan, :cancel_ticket,
     :create_transfer, :cancel_transfer, :exchange_seat
@@ -97,6 +97,7 @@ class Api::V1::OrdersController < ApplicationController
       referral_code: params[:referral_code],
       attribution: params[:attribution],
       waitlist_offer_token: params[:waitlist_offer_token],
+      waiting_room_token: params[:waiting_room_token],
       seat_hold_token: params[:seat_hold_token],
       buyer_terms_version: buyer_terms[:version],
       buyer_terms_digest: buyer_terms[:digest],
@@ -130,6 +131,8 @@ class Api::V1::OrdersController < ApplicationController
     end
 
     render json: response_payload, status: :created
+  rescue CheckoutWaitingRooms::Queue::AdmissionRequired
+    render_checkout_rejection("Enter the waiting room to continue checkout", status: :conflict, code: "waiting_room_required")
   rescue Commerce::CheckoutLock::Busy
     response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
     render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable

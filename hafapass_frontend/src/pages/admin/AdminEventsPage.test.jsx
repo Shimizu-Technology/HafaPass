@@ -39,6 +39,28 @@ describe('AdminEventsPage', () => {
     apiClient.get.mockResolvedValue({ data: { events: [proofEvent], meta: { page: 1, total_pages: 1 } } })
   })
 
+  it('shows and saves the event waiting room settings', async () => {
+    const disabled = { enabled: false, admissions_per_second: 3, waiting: 0, admitted: 0, completed: 0 }
+    apiClient.get.mockResolvedValueOnce({ data: { events: [proofEvent], meta: { page: 1, total_pages: 1 } } })
+    apiClient.get.mockResolvedValueOnce({ data: disabled })
+    apiClient.patch.mockResolvedValue({ data: { ...disabled, enabled: true, admissions_per_second: 5, waiting: 14 } })
+    render(<MemoryRouter initialEntries={['/admin/events']}><AdminEventsPage /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Checkout waiting room/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Checkout waiting room' })
+    const toggle = await within(dialog).findByRole('checkbox', { name: 'Turn on the waiting room' })
+    expect(toggle).not.toBeChecked()
+
+    fireEvent.click(toggle)
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: 'Buyers admitted per second' }), { target: { value: '5' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+    expect(await within(dialog).findByText('Waiting room settings saved.')).toBeInTheDocument()
+    expect(within(dialog).getByText('14')).toBeInTheDocument()
+    expect(apiClient.patch).toHaveBeenCalledWith('/admin/events/42/waiting_room',
+      { enabled: true, admissions_per_second: 5 }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
   it('shows the server rejection when the proof-candidate flag cannot change', async () => {
     apiClient.patch.mockRejectedValue({ response: { data: { errors: ['Candidate cannot change after orders exist.'] } } })
     render(<MemoryRouter initialEntries={['/admin/events']}><AdminEventsPage /></MemoryRouter>)

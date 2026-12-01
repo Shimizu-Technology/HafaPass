@@ -1959,5 +1959,29 @@
     "moreActions": "More actions",
     "reserveTickets": "Reserve tickets",
     "cardOnSale": "On sale {{date}}"
+  },
+  "checkoutWaitingRoom": {
+    "title": "Checkout waiting room",
+    "join": "Join the waiting room",
+    "joining": "Joining the waiting room…",
+    "position": "You’re number {{position}} in line.",
+    "description": "We’ll move you forward when it’s your turn. You can refresh this page and keep your place. Tickets are subject to availability.",
+    "pollError": "We couldn’t check your place in line. Try again from this browser.",
+    "tryAgain": "Try again",
+    "enable": "Turn on the waiting room",
+    "rate": "Buyers admitted per second",
+    "waiting": "Waiting",
+    "admitted": "Admitted",
+    "completed": "Completed",
+    "close": "Close",
+    "save": "Save changes",
+    "saved": "Waiting room settings saved.",
+    "saving": "Saving…",
+    "loading": "Loading waiting room settings…",
+    "loadError": "We couldn’t refresh the waiting room status. We’ll try again.",
+    "saveError": "We couldn’t save the waiting room settings. Check the rate and try again.",
+    "organizerStatus_one": "The waiting room is on. HåfaPass is admitting {{count}} buyer per second.",
+    "organizerStatus_other": "The waiting room is on. HåfaPass is admitting {{count}} buyers per second.",
+    "organizerActive": "The checkout waiting room is on."
   }
 }

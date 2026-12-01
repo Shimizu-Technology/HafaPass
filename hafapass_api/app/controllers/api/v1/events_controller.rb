@@ -424,6 +424,7 @@ module Api
 
       def show_json(event, at: Time.current)
         json = event_json(event, include_ticket_types: true, include_design: true, at: at)
+        json[:checkout_waiting_room_enabled] = event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
         json[:pricing_as_of] = at.utc.iso8601(3)
         json[:redirected_from] = params[:slug] if event.slug != params[:slug]
         json

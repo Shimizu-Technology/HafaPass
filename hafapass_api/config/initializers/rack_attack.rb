@@ -104,13 +104,27 @@ class Rack::Attack
     req.get? && ticket_view_credential.call(req).present?
   end
 
+  waiting_room_request = lambda do |req|
+    (req.get? || req.head? || req.post?) &&
+      req.path.to_s.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+/+waiting_room(?:\.[a-z0-9]+)?/*\z})
+  end
+
+  # Up to 32,000 requests/minute per shared address for a busy venue. Split
+  # the counter into 16 buckets so one NAT does not contend on one SQL row.
+  throttle("checkout-waiting-room/ip-bucket", limit: 2_000, period: 1.minute) do |req|
+    if waiting_room_request.call(req)
+      bucket = req.get_header("HTTP_X_WAITING_ROOM_ID").to_s[/\A[0-9a-f](?=[0-9a-f]{63}\z)/] || "invalid"
+      "#{req.ip}:#{bucket}"
+    end
+  end
+
   # Throttle all requests by IP (CGNAT-safe default: 3000 requests per 5 minutes;
   # tunable via RACK_ATTACK_REQ_PER_IP_5M). Wallet devices and the email provider's
   # PDF fetches share venue/carrier NAT or a small provider IP pool, so they have
   # their own limits below.
   throttle("req/ip", limit: proc { |_req| env_limit("RACK_ATTACK_REQ_PER_IP_5M", 3000) }, period: 5.minutes) do |req|
     req.ip unless req.path.start_with?("/assets", "/api/v1/wallet/apple/", "/api/v1/ticket_email_attachments/") ||
-      provider_webhook.call(req) || ticket_view.call(req) || scanner_user.call(req)
+      provider_webhook.call(req) || ticket_view.call(req) || scanner_user.call(req) || waiting_room_request.call(req)
   end
 
   throttle("webhooks/ip", limit: 600, period: 1.minute) do |req|

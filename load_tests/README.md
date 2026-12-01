@@ -148,6 +148,8 @@ k6 run load_tests/fd_championship_rush.js
 
 For an 8-buyer/s single-event comparison with a 200-ticket cap, add `PROFILE=ramp RAMP_PEAK_RATE=8 RAMP_UP=1s RAMP_HOLD=32s RAMP_DOWN=1s RETRY_CHECKOUT_BUSY=true`. This option sends a stable key with each free cart and retries only `503 checkout_busy` on that same payload. The summary counts busy responses and how many affected buyers eventually obtained a completed order or a sold-out response. Free-order percentiles in this mode include retry delays. Other failures retain the existing thresholds.
 
+To exercise the waiting room at the same arrival rate, enable it at three admissions per second on a fresh isolated free-booking fixture and add `REHEARSE_WAITING_ROOM=true RAMP_PREALLOCATED_VUS=300`. Buyers join and poll with stable identities before they place orders. The summary separates time in the queue from order latency. The ramp allows a three-minute drain after the last arrival. Verify the final ticket count and the largest admission batch in PostgreSQL.
+
 Each virtual buyer requests the listing, the event page and an order with no pause between them, so all 600 orders arrive within about a second. That is harsher than a real sales open.
 
 ---

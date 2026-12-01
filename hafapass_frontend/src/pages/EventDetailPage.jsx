@@ -1,3 +1,4 @@
+import { getWaitingRoomAdmission, waitingRoomPath } from '../utils/checkoutWaitingRoom'
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
@@ -242,19 +243,23 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
+  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${location.search}`, { state })
+
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
-    navigate(`/checkout/${slug}`, { state: { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom } })
+    const state = { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
+    else navigate(`/checkout/${slug}`, { state })
   }
 
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    navigate(`/checkout/${slug}`, {
-      state: { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom },
-    })
+    const state = { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom }
+    if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
+    else navigate(`/checkout/${slug}`, { state })
   }
 
   const marketplaceAction = async (kind, ensureOn = false) => {
@@ -374,6 +379,9 @@ function EventDetailContent() {
   const openPrimaryAction = click => {
     click.preventDefault()
     if (primaryAction.kind === 'notify') return void marketplaceAction('reminder')
+    if (onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) {
+      return joinCheckoutWaitingRoom({ event, browseFrom })
+    }
     const panel = document.getElementById(primaryAction.target || 'tickets')
     panel?.scrollIntoView({ behavior: 'auto', block: 'start' })
     if (primaryAction.kind === 'waitlist') panel?.querySelector('input')?.focus({ preventScroll: true })
@@ -531,6 +539,10 @@ function EventDetailContent() {
                       <button type="button" disabled aria-describedby="preview-ticket-explanation" className="btn-primary w-full min-h-11 opacity-60">{t('buyer.EventDetail.getTickets')}</button>
                       <p id="preview-ticket-explanation" className="mt-2">{t('organizerVerification.previewTicketsDisabled')}</p>
                     </div>
+                  ) : event.assigned_seating && onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug) ? (
+                    <button type="button" className="btn-primary min-h-11 w-full" onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
+                      {t('checkoutWaitingRoom.join')}
+                    </button>
                   ) : event.assigned_seating ? (
                     <SeatSelector event={event} onReserved={handleSeatCheckout} />
                   ) : event.ticket_types && event.ticket_types.length > 0 ? (
