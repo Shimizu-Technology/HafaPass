@@ -109,7 +109,11 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     vi.unstubAllEnvs()
   })
 
-  it('completes a donation-only purchase with ?ref= carried through checkout to order confirmation without tickets', async () => {
+  it('completes a donation-only purchase with ?ref= carried through checkout to order confirmation without tickets or waivers', async () => {
+    const eventWithWaiver = {
+      ...fundraiserEvent,
+      waivers: [{ id: 55, title: 'Attendance Liability Waiver', body: 'Attendees assume risk.', version: '1.0', required: true }],
+    }
     const confirmedOrder = {
       id: 777,
       reference: 'HP-FUND-777',
@@ -123,7 +127,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
       buyer_name: 'Maria Santos',
       buyer_email: 'maria@example.com',
       completed_at: '2099-03-01T10:00:00Z',
-      event: fundraiserEvent,
+      event: eventWithWaiver,
       order_items: [
         {
           id: 901,
@@ -142,7 +146,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
 
     apiClient.get.mockImplementation(url => {
       if (url === '/config') return Promise.resolve({ data: config })
-      if (url.startsWith('/events/alumni-fundraiser')) return Promise.resolve({ data: fundraiserEvent })
+      if (url.startsWith('/events/alumni-fundraiser')) return Promise.resolve({ data: eventWithWaiver })
       if (url === '/orders/777') return Promise.resolve({ data: confirmedOrder })
       return Promise.resolve({ data: {} })
     })
@@ -164,9 +168,10 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
 
     expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98')
 
-    // Checkout shows $0.00 service fee, hides promo code box, and lists the donation.
+    // Checkout shows $0.00 service fee, hides promo code box and event waivers, and lists the donation.
     expect(await screen.findByText('No HåfaPass buyer fee on donations or extras.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /promo code/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('Attendance Liability Waiver')).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText('Full name'), 'Maria Santos')
     await user.type(screen.getByLabelText('Email address'), 'maria@example.com')
@@ -177,6 +182,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
       event_id: 42,
       line_items: [],
       referral_code: 'CLASS98',
+      waiver_acceptances: [],
       catalog_items: [{ catalog_item_id: 101, quantity: 1, amount_cents: 2500 }],
     })))
 
@@ -207,7 +213,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
 
     // 1. Merch-only routes to waiting room
     const first = renderApp('/events/alumni-fundraiser?ref=CLASS98')
-    await user.click(await screen.findByRole('button', { name: 'Increase quantity for Alumni Polo Shirt' }))
+    await user.click(await screen.findByRole('button', { name: 'Add one Alumni Polo Shirt' }))
     await user.click(screen.getByRole('button', { name: /Continue to checkout.*\$35\.00/ }))
     expect(screen.getByTestId('waiting-room')).toBeInTheDocument()
     first.unmount()
@@ -217,5 +223,14 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     await user.click(await screen.findByRole('button', { name: '$25.00' }))
     await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
     expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98')
+  })
+
+  it('hides the donation and catalog section when catalog_purchasable is false', async () => {
+    const closedCatalogEvent = { ...fundraiserEvent, catalog_purchasable: false }
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : closedCatalogEvent }))
+    renderApp('/events/alumni-fundraiser')
+
+    expect(await screen.findByText('Alumni Scholarship Fundraiser')).toBeInTheDocument()
+    expect(screen.queryByText('Scholarship Fund Donation')).not.toBeInTheDocument()
   })
 })

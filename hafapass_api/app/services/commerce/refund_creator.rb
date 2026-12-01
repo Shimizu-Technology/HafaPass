@@ -958,9 +958,10 @@ module Commerce
       entries = refund.order.promoter_commission_entries
       earned = entries.earned.sum(:amount_cents)
       already_reversed = entries.refund_reversal.sum(:amount_cents).abs
-      cumulative_refunded_proceeds = RefundItem.joins(:refund)
+      cumulative_refunded_proceeds = RefundItem.joins(:refund, :order_item)
         .where(refunds: { order_id: refund.order_id, status: Refund.statuses[:succeeded] })
-        .sum(:organizer_proceeds_cents)
+        .where.not(order_items: { item_kind: OrderItem.item_kinds[:donation] })
+        .sum("refund_items.organizer_proceeds_cents")
       desired_reversal = [attribution.promoter.commission_for(cumulative_refunded_proceeds), earned].min
       amount = desired_reversal - already_reversed
       return unless amount.positive?

@@ -204,6 +204,12 @@ module Commerce
         promoter = locked_promoter
         settings = SiteSetting.instance
         totals = calculate_totals(selections, catalog_selections, settings: settings)
+        # Public catalog-only orders must meet the $0.50 minimum even when
+        # payment is simulated or items are $0, preventing zero-dollar email
+        # spam and free-stock drain without waiting-room or ticket caps.
+        if @enforce_buyer_limits && selections.empty? && totals[:total_cents] < MINIMUM_CHARGE_CENTS
+          raise CheckoutError, MINIMUM_CATALOG_CHARGE_MESSAGE
+        end
         # Only buyer checkout can come from a stale cached page; server-side
         # callers such as guest list redemption never send a displayed total.
         if @client_quote_required && @expected_total_cents.blank? && FeeChange.where.not(activated_at: nil)
@@ -1328,7 +1334,9 @@ module Commerce
       end
       @attendee_payloads = validated_attendee_payloads(selections, questions.select(&:scope_ticket?))
 
-      @published_waivers = event.event_waivers.published.to_a
+      # Event attendance waivers apply only to orders containing tickets;
+      # standalone donation and merch-only orders do not ask for or require them.
+      @published_waivers = selections.any? ? event.event_waivers.published.to_a : []
       @published_waivers.each do |waiver|
         supplied = @accepted_waivers[waiver.id]
         next if !waiver.required? && supplied.blank?

@@ -57,9 +57,10 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
       if (path.endsWith('/promo_codes')) {
         return Promise.resolve({
           data: [
-            { id: 9, code: 'ALUMNI20', kind: 'promo', active: true },
-            { id: 10, code: 'VIPDOOR', kind: 'access', active: true },
-            { id: 11, code: 'EXPIRED', kind: 'promo', active: false },
+            { id: 9, code: 'ALUMNI20', kind: 'promo', active: true, usable: true, batch_id: null },
+            { id: 10, code: 'VIPDOOR', kind: 'access', active: true, usable: true, batch_id: null },
+            { id: 11, code: 'EXPIRED', kind: 'promo', active: true, usable: false, batch_id: null },
+            { id: 12, code: 'BULK0001', kind: 'promo', active: true, usable: true, batch_id: 'batch-123' },
           ],
         })
       }
@@ -93,10 +94,13 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
     const baseLink = `${eventLinkUrl('alumni-gala')}?ref=MARIA10`
     expect(await screen.findByText(baseLink)).toBeInTheDocument()
 
-    // Inactive promo codes are omitted from the picker.
+    // Unusable (expired/used-up/future) and bulk single-use codes are omitted from the picker.
     const picker = screen.getByLabelText('Promo or access code for Maria Cruz')
     expect(picker).toHaveDisplayValue('Promoter link only')
     expect(screen.queryByRole('option', { name: /EXPIRED/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /BULK0001/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /ALUMNI20/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /VIPDOOR/ })).toBeInTheDocument()
 
     // Copy base ?ref= link
     await user.click(screen.getByRole('button', { name: 'Copy link for Maria Cruz' }))
@@ -122,5 +126,19 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
 
     const fallback = await screen.findByLabelText('Copy this link manually')
     expect(fallback).toHaveValue(`${eventLinkUrl('alumni-gala')}?ref=MARIA10`)
+  })
+
+  it('requires donations in the Sales Tools form to have a minimum of at least $0.50', async () => {
+    const user = userEvent.setup()
+    renderSalesTools()
+
+    await screen.findByRole('heading', { name: 'Extras, merchandise and donations' })
+    await user.type(screen.getByLabelText('Item name'), 'Tiny Donation')
+    await user.selectOptions(screen.getByLabelText('Type'), 'donation')
+    await user.type(screen.getByLabelText('Minimum donation ($)'), '0.25')
+    await user.click(screen.getByRole('button', { name: 'Add item' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Donations require a minimum amount of at least $0.50.')
+    expect(apiClient.post).not.toHaveBeenCalled()
   })
 })

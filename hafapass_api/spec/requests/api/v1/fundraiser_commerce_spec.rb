@@ -117,6 +117,40 @@ RSpec.describe "Fundraiser commerce (catalog-only checkout and promoter links)",
       expect(Order.count).to eq(0)
     end
 
+    it "refuses $0 catalog-only public orders (free add-ons or $0 donations) with no order or confirmation email created" do
+      free_addon = create(:catalog_item, event: event, name: "Free Sticker", kind: :add_on, price_cents: 0, inventory_quantity: 5)
+      zero_donation = create(:catalog_item, :donation, event: event, name: "Zero Min Donation", price_cents: 0, minimum_price_cents: 0)
+
+      expect do
+        post_order(catalog_items: [{ catalog_item_id: free_addon.id, quantity: 1 }])
+      end.not_to change { [Order.count, MessageDelivery.count] }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq(Commerce::OrderCreator::MINIMUM_CATALOG_CHARGE_MESSAGE)
+      expect(free_addon.reload.available_quantity).to eq(5)
+
+      expect do
+        post_order(catalog_items: [{ catalog_item_id: zero_donation.id, quantity: 1, amount_cents: 0 }])
+      end.not_to change { [Order.count, MessageDelivery.count] }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq(Commerce::OrderCreator::MINIMUM_CATALOG_CHARGE_MESSAGE)
+    end
+
+    it "does not require event waivers for donation-only or merch-only orders while still requiring them for ticket orders" do
+      create(:event_waiver, event: event, title: "Attendance Liability Waiver", version: "1.0", required: true)
+
+      post_order(catalog_items: [{ catalog_item_id: donation.id, quantity: 1, amount_cents: 1000 }])
+      expect(response).to have_http_status(:created), response.body
+      expect(Order.find(response.parsed_body.fetch("id")).waiver_acceptances).to be_empty
+
+      post_order(catalog_items: [{ catalog_item_id: merch.id, quantity: 1 }])
+      expect(response).to have_http_status(:created), response.body
+      expect(Order.find(response.parsed_body.fetch("id")).waiver_acceptances).to be_empty
+
+      post_order(line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }])
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Attendance Liability Waiver")
+    end
+
     it "handles merch-only inventory locking, fulfillment creation, stock enforcement, and expiry release" do
       allow(StripeService).to receive(:create_payment_intent).and_return(double(id: "pi_merch_1", client_secret: "cs_1"))
 
@@ -221,6 +255,9 @@ RSpec.describe "Fundraiser commerce (catalog-only checkout and promoter links)",
       options = Commerce::OrganizerRefundOptions.call(catalog_order)
       expect(options).to include(tickets: [], refundable_cents: 6000, unavailable_reason: nil)
 
+      # Mixed merch ($35) + donation ($25) order earns promoter commission on merch only ($3.50)
+      expect(catalog_order.promoter_commission_entries.earned.sum(:amount_cents)).to eq(350)
+
       # Partial refund ($20.00)
       partial = Commerce::RefundCreator.call(
         order: catalog_order,
@@ -313,8 +350,8 @@ RSpec.describe "Fundraiser commerce (catalog-only checkout and promoter links)",
   end
 
   describe "promoter ?ref= attribution end-to-end" do
-    it "attributes both ticket and catalog-only orders to the promoter and reports them in the promoter report" do
-      # 1. Ticket order with ?ref=
+    it "attributes ticket, merch, and donation orders to the promoter while earning commission only on tickets and merch (excluding donations)" do
+      # 1. Ticket order ($50.00) with ?ref= earns 10% = $5.00
       post_order(
         line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
         referral_code: promoter.code.downcase
@@ -322,8 +359,19 @@ RSpec.describe "Fundraiser commerce (catalog-only checkout and promoter links)",
       expect(response).to have_http_status(:created), response.body
       ticket_order = Order.find(response.parsed_body.fetch("id"))
       expect(ticket_order.referral_attribution.promoter).to eq(promoter)
+      expect(ticket_order.promoter_commission_entries.earned.sum(:amount_cents)).to eq(500)
 
-      # 2. Donation-only order with ?ref=
+      # 2. Merch-only order ($35.00) with ?ref= earns 10% = $3.50
+      post_order(
+        catalog_items: [{ catalog_item_id: merch.id, quantity: 1 }],
+        referral_code: promoter.code
+      )
+      expect(response).to have_http_status(:created), response.body
+      merch_order = Order.find(response.parsed_body.fetch("id"))
+      expect(merch_order.referral_attribution.promoter).to eq(promoter)
+      expect(merch_order.promoter_commission_entries.earned.sum(:amount_cents)).to eq(350)
+
+      # 3. Donation-only order ($40.00) with ?ref= is attributed but earns $0 commission
       post_order(
         catalog_items: [{ catalog_item_id: donation.id, quantity: 1, amount_cents: 4000 }],
         referral_code: promoter.code
@@ -331,17 +379,18 @@ RSpec.describe "Fundraiser commerce (catalog-only checkout and promoter links)",
       expect(response).to have_http_status(:created), response.body
       donation_order = Order.find(response.parsed_body.fetch("id"))
       expect(donation_order.referral_attribution.promoter).to eq(promoter)
+      expect(donation_order.promoter_commission_entries).to be_empty
 
-      # 3. Promoter report reflects both orders and combined commission (10% of $50 + $40 = $9.00)
+      # 4. Promoter report reflects all 3 attributed orders and commission on ticket + merch only ($5.00 + $3.50 = $8.50)
       get "/api/v1/organizer/events/#{event.id}/promoters", headers: auth_headers(owner)
       expect(response).to have_http_status(:ok)
       row = response.parsed_body.fetch("promoters").find { |entry| entry["id"] == promoter.id }
       expect(row).to include(
         "code" => "CLASS98",
-        "attributed_orders" => 2,
-        "earned_cents" => 900,
+        "attributed_orders" => 3,
+        "earned_cents" => 850,
         "reversed_cents" => 0,
-        "net_commission_cents" => 900
+        "net_commission_cents" => 850
       )
     end
 

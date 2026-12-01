@@ -492,8 +492,8 @@
       "checkoutExtrasTotal": "Continue to checkout · {{total}}",
       "remainingCount": "{{count}} left",
       "soldOutItem": "Sold out",
-      "increaseItemQuantity": "Increase quantity for {{name}}",
-      "decreaseItemQuantity": "Decrease quantity for {{name}}"
+      "increaseItemQuantity": "Add one {{name}}",
+      "decreaseItemQuantity": "Remove one {{name}}"
     },
     "Events": {
       "browseEvents": "Browse events",

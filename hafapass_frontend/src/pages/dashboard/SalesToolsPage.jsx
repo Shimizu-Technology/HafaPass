@@ -177,15 +177,19 @@ function SalesToolsSession({ eventId, identity }) {
       if (String(saved.id) !== String(eventId) || (identity.organizationId != null && saved.organization_id != null && String(saved.organization_id) !== String(identity.organizationId))) throw new Error('Wrong event context')
       const adv = capabilities.advanced_sales_tools === true
       const resources = [
-        ['catalog_items', adv && saved.permissions?.manage_inventory === true],
-        ['registration_questions', saved.permissions?.manage_events === true],
-        ['event_waivers', saved.permissions?.manage_events === true],
-        ['promoters', adv && saved.permissions?.manage_marketing === true],
-        ['communication_campaigns', adv && saved.permissions?.manage_marketing === true],
-        ['crm/segments', adv && saved.permissions?.view_attendees === true],
-        ['promo_codes', adv && saved.permissions?.manage_marketing === true],
+        ['catalog_items', adv && saved.permissions?.manage_inventory === true, false],
+        ['registration_questions', saved.permissions?.manage_events === true, false],
+        ['event_waivers', saved.permissions?.manage_events === true, false],
+        ['promoters', adv && saved.permissions?.manage_marketing === true, false],
+        ['communication_campaigns', adv && saved.permissions?.manage_marketing === true, false],
+        ['crm/segments', adv && saved.permissions?.view_attendees === true, false],
+        ['promo_codes', adv && saved.permissions?.manage_marketing === true, true],
       ]
-      const responses = await Promise.all(resources.map(([path, canLoad]) => canLoad ? apiClient.get(`/organizer/events/${eventId}/${path}`, request.config) : Promise.resolve(null)))
+      const responses = await Promise.all(resources.map(([path, canLoad, optional]) => {
+        if (!canLoad) return Promise.resolve(null)
+        const req = apiClient.get(`/organizer/events/${eventId}/${path}`, request.config)
+        return optional ? req.catch(() => null) : req
+      }))
       if (!canApply()) return
       setEvent(saved)
       setCatalog(responses[0]?.data.catalog_items || [])
@@ -390,9 +394,16 @@ function SalesToolsSession({ eventId, identity }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Field label="Item name"><input className="input font-normal" placeholder="e.g. Event T-shirt" value={catalogForm.name} onChange={e => setCatalogForm({ ...catalogForm, name: e.target.value })} /></Field>
         <Field label="Type"><select className="input font-normal" value={catalogForm.kind} onChange={e => setCatalogForm({ ...catalogForm, kind: e.target.value })}><option value="add_on">Add-on</option><option value="merchandise">Merchandise</option><option value="concession">Concession</option><option value="donation">Donation</option></select></Field>
-        <Field label="Price ($)"><input className="input font-normal" type="number" step="0.01" placeholder="e.g. 25" value={catalogForm.price} onChange={e => setCatalogForm({ ...catalogForm, price: e.target.value })} /></Field>
+        <Field label={catalogForm.kind === 'donation' ? 'Minimum donation ($)' : 'Price ($)'}><input className="input font-normal" type="number" step="0.01" min={catalogForm.kind === 'donation' ? '0.50' : '0'} placeholder={catalogForm.kind === 'donation' ? 'Minimum 0.50' : 'e.g. 25'} value={catalogForm.price} onChange={e => setCatalogForm({ ...catalogForm, price: e.target.value })} /></Field>
         <Field label="Inventory"><input className="input font-normal" type="number" placeholder="Leave blank for unlimited" value={catalogForm.inventory} onChange={e => setCatalogForm({ ...catalogForm, inventory: e.target.value })} /></Field>
-        <button className={addButtonClass} onClick={() => create('catalog_items', { name: catalogForm.name, description: catalogForm.description.trim() || null, kind: catalogForm.kind, price_cents: Math.round(Number(catalogForm.price) * 100), minimum_price_cents: catalogForm.kind === 'donation' ? Math.round(Number(catalogForm.price) * 100) : null, inventory_quantity: catalogForm.inventory ? Number(catalogForm.inventory) : null }, () => setCatalogForm(emptyCatalog))}><Plus className="h-4 w-4" /> Add item</button>
+        <button className={addButtonClass} onClick={() => {
+          const priceCents = Math.round(Number(catalogForm.price) * 100)
+          if (catalogForm.kind === 'donation' && (!Number.isFinite(priceCents) || priceCents < 50)) {
+            setError('Donations require a minimum amount of at least $0.50.')
+            return
+          }
+          create('catalog_items', { name: catalogForm.name, description: catalogForm.description.trim() || null, kind: catalogForm.kind, price_cents: priceCents, minimum_price_cents: catalogForm.kind === 'donation' ? priceCents : null, inventory_quantity: catalogForm.inventory ? Number(catalogForm.inventory) : null }, () => setCatalogForm(emptyCatalog))
+        }}><Plus className="h-4 w-4" /> Add item</button>
         <Field label="Description (optional)" className="sm:col-span-2 lg:col-span-5"><input className="input font-normal" placeholder="Optional details or tax-deductibility note shown on receipts" value={catalogForm.description} onChange={e => setCatalogForm({ ...catalogForm, description: e.target.value })} /></Field>
       </div>
       <div className="mt-4 divide-y divide-neutral-100">{catalog.map(item => <div key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm"><div className="min-w-0 flex-1"><span><strong>{item.name}</strong> · {item.kind.replace('_', ' ')} · ${(item.price_cents / 100).toFixed(2)} · {item.quantity_remaining ?? 'unlimited'} left</span>{item.description && <p className="mt-0.5 text-xs text-neutral-600 break-words">{item.description}</p>}</div><button className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center" aria-label={`Remove ${item.name}`} onClick={() => remove('catalog_items', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button></div>)}</div>
@@ -469,7 +480,7 @@ function SalesToolsSession({ eventId, identity }) {
     {(advancedSalesEnabled && permission('manage_marketing')) && (<Section title="Promoters and referral commission" description="Referral codes attribute orders and commission entries reverse automatically with refunds.">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><Field label="Promoter name"><input className="input font-normal" placeholder="e.g. Maria Cruz" value={promoterForm.name} onChange={e => setPromoterForm({ ...promoterForm, name: e.target.value })} /></Field><Field label="Promoter email"><input className="input font-normal" type="email" placeholder="e.g. maria@example.com" value={promoterForm.email} onChange={e => setPromoterForm({ ...promoterForm, email: e.target.value })} /></Field><Field label="Referral code"><input className="input font-normal uppercase" placeholder="e.g. MARIA10" value={promoterForm.code} onChange={e => setPromoterForm({ ...promoterForm, code: e.target.value.toUpperCase() })} /></Field><Field label="Commission (%)"><input className="input font-normal" type="number" placeholder="e.g. 10" value={promoterForm.commission} onChange={e => setPromoterForm({ ...promoterForm, commission: e.target.value })} /></Field><button className={addButtonClass} onClick={() => create('promoters', { name: promoterForm.name, email: promoterForm.email, code: promoterForm.code, commission_bps: Math.round(Number(promoterForm.commission) * 100) }, () => setPromoterForm(emptyPromoter))}>Add promoter</button></div>
       <div className="mt-4 divide-y divide-neutral-100">{promoters.map(item => {
-        const activeCodes = promoCodes.filter(pc => pc.active !== false)
+        const usableCodes = promoCodes.filter(pc => pc.usable === true && !pc.batch_id)
         const selectedCode = promoterCodeChoice[item.id] || ''
         const linkParams = new URLSearchParams({ ref: item.code })
         if (selectedCode) linkParams.set('code', selectedCode)
@@ -493,7 +504,7 @@ function SalesToolsSession({ eventId, identity }) {
           {shareUrl && (
             <div className="flex flex-col gap-2 rounded-xl bg-neutral-50 p-3 sm:flex-row sm:items-end sm:justify-between">
               <div className="min-w-0 flex-1 space-y-2">
-                {activeCodes.length > 0 && (
+                {usableCodes.length > 0 && (
                   <label className="block text-xs font-medium text-neutral-700">
                     Include promo or access code (optional)
                     <select
@@ -503,7 +514,7 @@ function SalesToolsSession({ eventId, identity }) {
                       onChange={e => setPromoterCodeChoice(prev => ({ ...prev, [item.id]: e.target.value }))}
                     >
                       <option value="">Promoter link only</option>
-                      {activeCodes.map(pc => (
+                      {usableCodes.map(pc => (
                         <option key={pc.id} value={pc.code}>{pc.code} ({pc.kind === 'access' ? 'access code' : 'promo code'})</option>
                       ))}
                     </select>

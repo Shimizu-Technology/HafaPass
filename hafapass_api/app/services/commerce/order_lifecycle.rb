@@ -818,7 +818,9 @@ module Commerce
         attribution = order.referral_attribution
         return unless attribution
 
-        amount = attribution.promoter.commission_for(order.order_items.sum(:organizer_proceeds_cents))
+        # Donations are excluded from promoter commission; tickets and merch/extras still earn it.
+        commissionable_cents = order.order_items.where.not(item_kind: OrderItem.item_kinds[:donation]).sum(:organizer_proceeds_cents)
+        amount = attribution.promoter.commission_for(commissionable_cents)
         return unless amount.positive?
 
         PromoterCommissionEntry.find_or_create_by!(idempotency_key: "commission:order:#{order.id}") do |entry|

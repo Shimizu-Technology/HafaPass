@@ -562,9 +562,11 @@ function CheckoutContent({ buyerId }) {
       const message = questionAnswerError(question, registrationAnswers[question.id], t)
       if (message) errors[`question_${question.id}`] = message
     })
-    event?.waivers?.forEach(waiver => {
-      if (waiver.required && !acceptedWaivers[waiver.id]) errors[`waiver_${waiver.id}`] = t('buyer.Checkout.waiverRequired')
-    })
+    if (lineItems?.length > 0) {
+      event?.waivers?.forEach(waiver => {
+        if (waiver.required && !acceptedWaivers[waiver.id]) errors[`waiver_${waiver.id}`] = t('buyer.Checkout.waiverRequired')
+      })
+    }
     const activeCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
     if ((!lineItems || lineItems.length === 0) && activeCatalogEntries.length === 0) {
       errors.catalog = t('buyer.Checkout.selectAtLeastOneItem')
@@ -657,7 +659,9 @@ function CheckoutContent({ buyerId }) {
             registration_answers: answersPayload(slot.questions, details.answers || {}),
           }
         }) } : {}),
-        waiver_acceptances: (event.waivers || []).filter(waiver => acceptedWaivers[waiver.id]).map(waiver => ({ event_waiver_id: waiver.id, version: waiver.version })),
+        waiver_acceptances: lineItems?.length > 0
+          ? (event.waivers || []).filter(waiver => acceptedWaivers[waiver.id]).map(waiver => ({ event_waiver_id: waiver.id, version: waiver.version }))
+          : [],
         referral_code: carriedRef,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
@@ -1180,7 +1184,7 @@ function CheckoutContent({ buyerId }) {
                     </div>
                   </fieldset>
                 )}
-                {event.waivers?.map(waiver => (
+                {lineItems?.length > 0 && event.waivers?.map(waiver => (
                   <div key={waiver.id} className="rounded-xl border border-neutral-200 p-4">
                     <p className="text-sm font-semibold text-neutral-900">{waiver.title}</p>
                     <div className="my-2 max-h-32 overflow-y-auto whitespace-pre-wrap text-sm text-neutral-600">{waiver.body}</div>

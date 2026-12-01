@@ -674,7 +674,7 @@ function EventDetailContent() {
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
-                  {!closedStatus && !event.private_preview && event.catalog_items?.length > 0 && (
+                  {!closedStatus && !event.private_preview && event.catalog_purchasable === true && event.catalog_items?.length > 0 && (
                     <EventCatalogSection
                       items={event.catalog_items}
                       onCheckout={handleCatalogCheckout}

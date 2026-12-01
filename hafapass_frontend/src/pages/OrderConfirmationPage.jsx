@@ -707,13 +707,12 @@ function OrderConfirmationContent() {
             {order.order_items.map(item => (
               <div key={item.id} className="flex justify-between gap-4 items-start">
                 <div className="min-w-0 flex-1 break-words">
-                  <span className="font-medium text-neutral-900">{item.name || item.item_name}</span>
+                  <span className="font-medium text-neutral-900">{item.name || item.item_name} × {item.quantity}</span>
                   {item.item_kind && item.item_kind !== 'ticket' && (
                     <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">
                       {t(`buyerAccount.orderConfirmationPage.itemKind.${item.item_kind}`, { defaultValue: item.item_kind.replace('_', ' ') })}
                     </span>
                   )}
-                  <span className="ml-1.5 text-neutral-600">× {item.quantity}</span>
                   {item.fulfillment_status && (
                     <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
                       {t(`buyerAccount.orderConfirmationPage.fulfillmentStatus.${item.fulfillment_status}`, { defaultValue: item.fulfillment_status })}
