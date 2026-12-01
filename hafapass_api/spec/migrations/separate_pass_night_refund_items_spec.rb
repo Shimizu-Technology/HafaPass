@@ -37,4 +37,15 @@ RSpec.describe SeparatePassNightRefundItems do
     expect { migrate_down }.not_to raise_error
     expect(Ticket.connection.column_exists?(:tickets, :pass_night_event_ids)).to be(false)
   end
+
+  it "refuses to roll back while a pass-night item exists, even with a matching basis" do
+    add_nights(nights)
+    parent.update_columns(pass_night_event_ids: nights.map(&:id).sort)
+    run = create(:event, :cancelled).create_event_cancellation_refund_run!(started_by: create(:user))
+    item = EventCancellationRefundItem.create!(pass_night_run: run, order: order, kind: :pass_night, amount_cents: 1000,
+      pass_ticket_shares: { parent.id.to_s => 1000 })
+
+    expect { migrate_down }.to raise_error(ActiveRecord::IrreversibleMigration, /Pass-night refund items exist/)
+    expect(item.reload).to have_attributes(pass_night_run_id: run.id, event_cancellation_refund_run_id: nil)
+  end
 end

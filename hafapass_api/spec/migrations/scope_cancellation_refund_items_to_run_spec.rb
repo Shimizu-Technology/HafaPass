@@ -19,4 +19,16 @@ RSpec.describe ScopeCancellationRefundItemsToRun do
     expect(ActiveRecord::Base.connection.index_exists?(:event_cancellation_refund_items, [:event_cancellation_refund_run_id, :order_id],
       name: "index_cancellation_refund_items_on_run_and_order")).to be(true)
   end
+
+  it "refuses to roll back while a single pass-night item exists" do
+    order = create(:order, :completed)
+    run = create(:event, :cancelled).create_event_cancellation_refund_run!(started_by: create(:user))
+    EventCancellationRefundItem.create!(pass_night_run: run, order: order, kind: :pass_night, amount_cents: 1000,
+      pass_ticket_shares: { "1" => 1000 })
+
+    expect do
+      ActiveRecord::Migration.suppress_messages { described_class.new.migrate(:down) }
+    end.to raise_error(ActiveRecord::IrreversibleMigration, /Pass-night refund items exist/)
+    expect(EventCancellationRefundItem.where(order: order).count).to eq(1)
+  end
 end

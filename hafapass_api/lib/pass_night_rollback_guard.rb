@@ -19,8 +19,24 @@ module PassNightRollbackGuard
         "#{shared} order(s) have cancellation refund items in more than one run (pass shares for several " \
         "cancelled nights). One item per order cannot be restored without deleting refund history; fix forward instead."
     end
-    return unless connection.column_exists?(:tickets, :pass_night_event_ids)
+    if connection.column_exists?(:tickets, :pass_night_event_ids)
+      check_basis!(connection)
+    end
+    check_pass_items!(connection)
+  end
 
+  # Rolling 160200 back moves pass-night items onto
+  # event_cancellation_refund_run_id, where the previous release's job would
+  # refund each one as the pass order's whole balance.
+  def check_pass_items!(connection)
+    return unless connection.column_exists?(:event_cancellation_refund_items, :kind)
+    return unless connection.select_value("SELECT 1 FROM event_cancellation_refund_items WHERE kind = 1 LIMIT 1")
+
+    raise ActiveRecord::IrreversibleMigration,
+      "Pass-night refund items exist. The previous release would refund each as a whole pass order; fix forward instead."
+  end
+
+  def check_basis!(connection)
     # Running 160200 up again rebuilds each pass's basis from its current
     # night tickets, which would turn a bonus night added after purchase
     # into a paid one and change later shares.

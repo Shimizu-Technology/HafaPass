@@ -37,9 +37,11 @@ module CancellationRefundActions
     item = run&.all_items&.find_by(order_id: params[:order_id])
     return render json: { error: "Cash refund item not found" }, status: :not_found unless item&.needs_manual?
 
-    @event.organization.with_lock do
-      # A pass order belongs to its pass event: take it before the order.
-      item.order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
+    # RefundCreator's prefix: organization (FOR NO KEY UPDATE, so an order
+    # completion's audit KEY SHARE never waits on it) -> the order's event
+    # (the pass event for a pass share), in RefundCreator's own mode -> order.
+    @event.organization.with_lock("FOR NO KEY UPDATE") do
+      item.order.event.lock!
       item.order.with_lock do
         item.with_lock do
           amount = EventCancellationRefunds.refresh_cash_item!(item, actor: current_user)
@@ -69,8 +71,8 @@ module CancellationRefundActions
     item = run&.all_items&.find_by(order_id: params[:order_id])
     return render json: { error: "Manual card refund item not found" }, status: :not_found unless item&.needs_manual?
 
-    @event.organization.with_lock do
-      item.order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
+    @event.organization.with_lock("FOR NO KEY UPDATE") do
+      item.order.event.lock!
       item.order.with_lock do
         item.with_lock do
           payments = item.order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures

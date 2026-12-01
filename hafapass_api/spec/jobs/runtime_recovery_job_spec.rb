@@ -59,6 +59,24 @@ RSpec.describe RuntimeRecoveryJob do
     expect(cancellation_jobs(lost).count).to eq(1)
   end
 
+  it "re-enqueues a run still waiting on a dispute only once that dispute has closed" do
+    # The dispute's own wake-up was lost; only the sweep can find the run.
+    allow(EventCancellationRefundItem).to receive(:resume_runs_for_order!)
+    closed_run = stale_cancellation_run
+    closed_run.items.sole.update_columns(status: EventCancellationRefundItem.statuses[:waiting_on_dispute])
+    order = closed_run.items.sole.order
+    Dispute.create!(order: order, provider: "stripe", provider_dispute_id: "dp_closed", status: :won, amount_cents: 100,
+      currency: "usd", opened_at: 2.days.ago, closed_at: 1.day.ago)
+    open_run = stale_cancellation_run
+    open_run.items.sole.update_columns(status: EventCancellationRefundItem.statuses[:waiting_on_dispute])
+    Dispute.create!(order: open_run.items.sole.order, provider: "stripe", provider_dispute_id: "dp_open", status: :open,
+      amount_cents: 100, currency: "usd", opened_at: 1.day.ago)
+
+    described_class.perform_now
+    expect(cancellation_jobs(closed_run).count).to eq(1)
+    expect(cancellation_jobs(open_run)).to be_empty
+  end
+
   it "retries a cancellation run whose only job failed, once the failure is ten minutes old" do
     run = stale_cancellation_run
     EventCancellationRefundJob.perform_later(run.id)

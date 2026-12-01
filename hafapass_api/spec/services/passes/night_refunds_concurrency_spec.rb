@@ -248,4 +248,45 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       expect(data[:ticket_type].reload).not_to be_sales_paused
     end
   end
+
+  describe "recording a pass holder's manual return racing a pass-event order completion" do
+    # The completion holds the pass event, then needs the organization
+    # KEY SHARE for its audit row (LockRaceHelpers#race_against_event_audit).
+    def cash_pass_item
+      data = setup_pass(nights_count: 3)
+      order = data[:order]
+      order.update_columns(payment_method: "door_cash", created_at: 1.hour.ago)
+      Payment.where(order_id: order.id).update_all(provider: "door_cash", provider_payment_id: "cash_race_#{order.id}")
+      cancel(data[:nights].first, data[:owner])
+      item = Event.find(data[:nights].first.id).event_cancellation_refund_run.pass_items.sole
+      expect(item).to be_needs_manual
+      data.merge(item: item, pass_event: order.event)
+    end
+
+    it "deadlocks with the old organization FOR UPDATE prefix" do
+      data = cash_pass_item
+      outcome = race_against_event_audit(event: data[:pass_event], organization: data[:org]) do
+        Order.transaction do
+          Organization.lock("FOR UPDATE").find(data[:org].id)
+          Event.lock("FOR UPDATE").find(data[:pass_event].id)
+        end
+        :committed
+      end
+      errors = outcome.values.grep(StandardError)
+      expect(errors.map { |error| "#{error.class} #{error.message}" }.join(" ")).to match(/Deadlock|deadlock/)
+    end
+
+    it "records the return after the completion commits" do
+      data = cash_pass_item
+      admin = create(:user, :admin)
+      outcome = race_against_event_audit(event: data[:pass_event], organization: data[:org]) do
+        RefundReconciliationActions.call(type: "cancellation", id: data[:item].id, action: "manual_return", actor: User.find(admin.id),
+          params: { reference: "Envelope 7", returned_at: Time.current.iso8601, note: "Returned at the door" })
+      end
+      expect(outcome[:holder]).to eq(:committed)
+      expect(outcome[:worker]).to be_a(Refund).and(be_succeeded)
+      expect(data[:item].reload).to be_refunded
+      expect(outcome[:worker].pass_night_shares).to eq(data[:parent].id => data[:parent].price_share_cents / 3)
+    end
+  end
 end

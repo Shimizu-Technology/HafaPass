@@ -97,7 +97,9 @@ class RuntimeRecoveryJob < ApplicationJob
   def recover_cancellation_refund_runs
     cutoff = CANCELLATION_ITEM_STALE_AFTER.ago
     waiting = EventCancellationRefundItem.waiting_on_pending_refund.where.not(order_id: Refund.pending.select(:order_id))
-    stale = EventCancellationRefundItem.pending.or(waiting).where(updated_at: ..cutoff)
+    # ...and an item still waiting on a dispute that has since closed.
+    disputed = EventCancellationRefundItem.waiting_on_dispute.where.not(order_id: Dispute.open.select(:order_id))
+    stale = EventCancellationRefundItem.pending.or(waiting).or(disputed).where(updated_at: ..cutoff)
     jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
       .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(event_cancellation_refund_runs.id)")
     active = jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))

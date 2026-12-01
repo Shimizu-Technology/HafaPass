@@ -924,12 +924,22 @@ module Commerce
         organizer_fee_remaining = item.organizer_fee_cents - successful_allocations.sum(:organizer_fee_cents)
         tax_remaining = item.tax_cents - successful_allocations.sum(:tax_cents)
         available = organizer_remaining + fee_remaining + organizer_fee_remaining + tax_remaining
-        available = [available - LineLedger.reserved_pass_night_cents(item, except_refund_id: refund.id), 0].max if pass_reserved
-        allocation = [remaining, available].min
-        next if allocation.zero?
+        reserved_here = pass_reserved ? LineLedger.reserved_pass_night_cents(item, except_refund_id: refund.id) : 0
+        if reserved_here.positive?
+          # A pending pass-night share is reserved on this line: take only
+          # what the buyer funded beyond it, from funded components only, so
+          # the share can still be booked when Stripe confirms it.
+          allocation = [remaining, LineLedger.capacity(item, except_refund_id: refund.id)].min
+          next if allocation.zero?
 
-        components = MoneyAllocator.call(allocation,
-          [organizer_remaining, fee_remaining, organizer_fee_remaining, tax_remaining])
+          components = LineLedger.allocate(item, allocation)
+        else
+          allocation = [remaining, available].min
+          next if allocation.zero?
+
+          components = MoneyAllocator.call(allocation,
+            [organizer_remaining, fee_remaining, organizer_fee_remaining, tax_remaining])
+        end
         refund.refund_items.create!(
           order_item: item,
           amount_cents: allocation,

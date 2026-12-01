@@ -87,6 +87,9 @@ class RefundReconciliationActions
     raise ActionError, "Only a failed or cancelled Stripe refund can be retried" unless
       @type == "refund" && (@record.failed? || @record.cancelled?) && @record.provider == "stripe"
     raise ActionError, "Historical provider observations are not refund requests to retry" if @record.historical_observation?
+    if RefundReconciliationQueue.cancellation_item_refund?(@record)
+      raise ActionError, "This refund belongs to an event cancellation refund. Retry it from the cancellation item."
+    end
     raise ActionError, "Resolve the unknown provider result before retrying" if @record.failure_code == "provider_result_unknown"
 
     replacement = order.refunds.find_by(idempotency_key: "refund-reconciliation/#{@record.id}")
@@ -229,8 +232,10 @@ class RefundReconciliationActions
 
     item = @record
     result = nil
-    event.organization.with_lock do
-      order.event.lock!("FOR NO KEY UPDATE") if item.kind_pass_night?
+    # RefundCreator's prefix: organization (FOR NO KEY UPDATE) -> the order's
+    # event in RefundCreator's mode -> order (docs/LOCKING.md).
+    event.organization.with_lock("FOR NO KEY UPDATE") do
+      order.event.lock!
       order.with_lock do
         item.with_lock do
           raise ActionError, "This return has already been resolved" unless item.needs_manual?

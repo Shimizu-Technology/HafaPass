@@ -64,4 +64,12 @@ RSpec.describe IndexPassNightRefundItems do
     expect { migrate_down }.to raise_error(ActiveRecord::IrreversibleMigration, /more than one run/)
     expect_intact(parent, items, nights)
   end
+
+  it "refuses before any change while one pass-night item exists, with a matching basis" do
+    parent = pass_with_nights(basis: nights)
+    items = refund_items(1)
+
+    expect { migrate_down }.to raise_error(ActiveRecord::IrreversibleMigration, /Pass-night refund items exist.*fix forward/)
+    expect_intact(parent, items, nights)
+  end
 end

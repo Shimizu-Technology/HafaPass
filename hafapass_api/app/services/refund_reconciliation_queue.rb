@@ -9,6 +9,10 @@ class RefundReconciliationQueue
     new(**options).call
   end
 
+  def self.cancellation_item_refund?(refund)
+    refund.pass_night.present? || refund.idempotency_key.to_s.start_with?("event-cancellation/")
+  end
+
   def self.outstanding_for_event?(event)
     new(event_id: event.id).entries.any?
   end
@@ -95,11 +99,14 @@ class RefundReconciliationQueue
       next if remaining.zero? && !pending && !open_dispute
 
       amount = if item.kind_pass_night?
-        # A cancelled pass night owes only the pass holder's share. While
-        # another refund (say a whole-pass refund) is pending, that refund's
-        # own row carries the money; the share counts only beyond it.
-        other_pending = applicable_refunds.select { |refund| refund.pending? && refund.pass_night.nil? }.sum(&:amount_cents)
-        pending ? [item.pass_ticket_shares.values.sum(&:to_i) - other_pending, 0].max : [item.amount_cents, remaining].min
+        # A cancelled pass night owes its own attempt still in flight plus
+        # what it would refund now, capped as the job caps it (ticket value,
+        # pass line, order balance net of other pending refunds). Another
+        # pending refund (say a whole-pass or custom refund) keeps its own
+        # row, so together they never count the same money twice.
+        own_pending = applicable_refunds.select { |refund| refund.pending? && refund.idempotency_key.start_with?(item.refund_key_prefix) }
+          .sum(&:amount_cents)
+        own_pending + EventCancellationRefunds.item_amount_cents(item)
       else
         pending || open_dispute ? item.amount_cents : remaining
       end
@@ -108,7 +115,11 @@ class RefundReconciliationQueue
     remaining_by_order = {}
     refunds.sort_by { |refund| [-refund.created_at.to_i, -refund.id] }.each do |refund|
       next if order_item_order_ids.include?(refund.order_id) || retry_parent_ids.include?(refund.id)
-      next if refund.pass_night && cancellation_order_ids.include?(refund.order_id)
+      # A refund a cancellation item made (any attempt, pending, failed or
+      # cancelled) belongs to that item: the item's own row carries what is
+      # still actionable, and its retries move to a new key. A superseded
+      # failed attempt must not stay outstanding or be retried on its own.
+      next if self.class.cancellation_item_refund?(refund)
       remaining = remaining_by_order.fetch(refund.order_id) { refund.order.refundable_cents }
       amount = refund.pending? ? refund.amount_cents : [refund.amount_cents, remaining].min
       next if amount.zero?

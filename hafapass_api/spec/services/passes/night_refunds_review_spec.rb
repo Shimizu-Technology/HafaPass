@@ -367,4 +367,141 @@ RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
       expect(entries.sum { |entry| entry[:amount_cents] }).to eq(whole.amount_cents)
     end
   end
+
+  describe "round 4 (Gemini on 3e5a6228)" do
+    let(:admin) { create(:user, :admin) }
+
+    def fail_first_stripe_refund
+      calls = 0
+      allow(StripeService).to receive(:refund_payment) do |_pi, amount_cents:, **|
+        calls += 1
+        raise Stripe::InvalidRequestError.new("Card closed", nil) if calls == 1
+
+        stripe_refunds << amount_cents
+        OpenStruct.new(id: "re_retry_#{SecureRandom.hex(6)}", status: "succeeded", amount: amount_cents, currency: "usd")
+      end
+    end
+
+    def retry_item(item)
+      perform_enqueued_jobs(only: EventCancellationRefundJob) do
+        RefundReconciliationActions.call(type: "cancellation", id: item.id, action: "retry", actor: admin)
+      end
+    end
+
+    it "drops a superseded failed pass-night attempt from the queue and refuses a generic retry of it (H1)" do
+      fail_first_stripe_refund
+      order = buy_pass
+      share = parent_of(order).price_share_cents / 3
+      cancel(nights.first)
+      item = pass_item(nights.first, order)
+      failed = order.reload.refunds.failed.sole
+      expect(item).to be_failed
+      expect(failed.pass_night_shares).to eq(parent_of(order).id => share)
+
+      retry_item(item)
+      expect(item.reload).to be_refunded
+      expect(order.reload.refunds.succeeded.sum(:amount_cents)).to eq(share)
+      expect(RefundReconciliationQueue.new(event_id: pass_event.id).entries).to be_empty
+      expect(RefundReconciliationQueue.outstanding_for_event?(pass_event)).to be(false)
+
+      expect do
+        RefundReconciliationActions.call(type: "refund", id: failed.id, action: "retry", actor: admin)
+      end.to raise_error(RefundReconciliationActions::ActionError, /Retry it from the cancellation item/)
+      expect(stripe_refunds).to eq([share])
+      expect(order.reload.refunds.count).to eq(2)
+    end
+
+    it "keeps an ordinary refund off the funded balance a pending night share needs on its line (M2)" do
+      pass_event.update!(fee_policy: :split_fees, buyer_fee_percent: 50)
+      promo = build(:promo_code, event: pass_event, code: "PASSFREE", discount_type: "percentage", discount_value: 100)
+      promo.promo_code_ticket_types.build(ticket_type: pass_tt)
+      promo.save!
+      single = create(:ticket_type, event: pass_event, name: "Opening Night", price_cents: 6000, quantity_available: 10)
+      order = complete(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }, { ticket_type_id: single.id, quantity: 1 }],
+        promo_code: "PASSFREE"))
+      pass_line = order.order_items.find_by!(ticket_type: pass_tt)
+      expect(Commerce::LineLedger.funded(pass_line)).to eq([0, pass_line.fee_cents, 0, 0])
+      expect(pass_line.organizer_fee_cents).to be_positive
+
+      allow(StripeService).to receive(:refund_payment) do |_pi, amount_cents:, **|
+        status = stripe_refunds.empty? ? "pending" : "succeeded"
+        stripe_refunds << amount_cents
+        OpenStruct.new(id: "re_m2_#{stripe_refunds.size}", status: status, amount: amount_cents, currency: "usd")
+      end
+      cancel(nights.first)
+      night = pass_refunds(order).sole
+      expect(night).to be_pending
+      share = night.amount_cents
+
+      custom = Commerce::RefundCreator.call(order: order.reload, amount_cents: 500, reason: "goodwill", requested_by: owner,
+        organizer_initiated: true, preserve_tickets: true, idempotency_key: "custom-m2")
+      expect(custom).to be_succeeded
+      on_pass_line = custom.refund_items.find_by(order_item: pass_line)
+      expect(on_pass_line.amount_cents).to eq(pass_line.fee_cents - share)
+      expect(on_pass_line).to have_attributes(organizer_fee_cents: 0, organizer_proceeds_cents: 0)
+
+      settled = Commerce::RefundCreator.reconcile_refund!(refund: night.reload, identity_verified: true,
+        provider_refund: OpenStruct.new(id: "re_m2_1", status: "succeeded", amount: share, currency: "usd"))
+      expect(settled).to be_succeeded
+      expect(settled.refund_items.sole).to have_attributes(order_item_id: pass_line.id, fee_cents: share, organizer_fee_cents: 0)
+      expect(Commerce::LineLedger.capacity(pass_line)).to eq(0)
+    end
+
+    def pending_custom(order, cents, key)
+      allow(StripeService).to receive(:refund_payment).and_return(
+        OpenStruct.new(id: "re_#{key}", status: "pending", amount: cents, currency: "usd"))
+      Commerce::RefundCreator.call(order: order.reload, amount_cents: cents, reason: "goodwill", requested_by: owner,
+        organizer_initiated: true, preserve_tickets: true, idempotency_key: key)
+    end
+
+    def queue_rows
+      RefundReconciliationQueue.new(event_id: pass_event.id).entries
+    end
+
+    it "shows the night row at its capped amount after an earlier custom refund (L4)" do
+      order = buy_pass
+      price = parent_of(order).price_share_cents
+      Commerce::RefundCreator.call(order: order, amount_cents: price - 1000, reason: "goodwill", requested_by: owner,
+        organizer_initiated: true, preserve_tickets: true, idempotency_key: "custom-earlier")
+      pending = pending_custom(order, 500, "custom-pending-l4")
+      EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+      expect(pass_item(nights.first, order)).to be_waiting_on_pending_refund
+
+      night_row = queue_rows.find { |entry| entry[:type] == "cancellation" }
+      refund_row = queue_rows.find { |entry| entry[:type] == "refund" }
+      expect(refund_row).to include(id: pending.id, amount_cents: 500)
+      expect(night_row[:amount_cents]).to eq(500)
+      expect(queue_rows.sum { |entry| entry[:amount_cents] }).to eq(1000)
+    end
+
+    it "adds a pending partial refund and the night share without undercounting either (L4)" do
+      order = buy_pass
+      share = parent_of(order).price_share_cents / 3
+      pending_custom(order, 500, "custom-pending-only")
+      EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+
+      expect(queue_rows.find { |entry| entry[:type] == "cancellation" }[:amount_cents]).to eq(share)
+      expect(queue_rows.sum { |entry| entry[:amount_cents] }).to eq(share + 500)
+    end
+
+    it "does the same for an ordinary single-night order's superseded failed attempt" do
+      fail_first_stripe_refund
+      night_tt = create(:ticket_type, event: nights.second, name: "Night 2 GA", price_cents: 2000, quantity_available: 10)
+      checkout = Commerce::OrderCreator.call(event: nights.second, line_items: [{ ticket_type_id: night_tt.id, quantity: 1 }],
+        buyer_email: "single@example.com", buyer_name: "Single", payment_required: true)
+      order = complete(checkout)
+      cancel(nights.second)
+      item = nights.second.reload.event_cancellation_refund_run.items.find_by!(order: order)
+      failed = order.reload.refunds.failed.sole
+      expect(item).to be_failed
+
+      retry_item(item)
+      expect(item.reload).to be_refunded
+      expect(RefundReconciliationQueue.outstanding_for_event?(nights.second)).to be(false)
+      expect do
+        RefundReconciliationActions.call(type: "refund", id: failed.id, action: "retry", actor: admin)
+      end.to raise_error(RefundReconciliationActions::ActionError, /Retry it from the cancellation item/)
+      expect(stripe_refunds).to eq([order.total_cents])
+    end
+  end
 end
