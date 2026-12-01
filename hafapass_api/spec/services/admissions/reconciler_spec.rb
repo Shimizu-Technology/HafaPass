@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe Admissions::Reconciler do
+RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
   include ActiveSupport::Testing::TimeHelpers
   let(:profile) { create(:organizer_profile) }
   let(:organization) { profile.organization }
@@ -702,7 +702,8 @@ RSpec.describe Admissions::Reconciler do
     end
   end
 
-  it "clamps uninitialized nil cutoffs to now, clamps old-code writes in the boot+grace overlap to cutoff, accepts post-cutoff staff scans, and preserves manager journal recovery", :uninitialized_scan_access_tracking do
+  it "rejects offline backlog before initialization and during the rollout overlap while preserving journal recovery",
+    post_rollout_scan_access: false do
     start_time = Time.current.change(usec: 0) - 2.hours
     boot_time = start_time + 30.minutes
     grace_cutoff = boot_time + Admissions::ScanAccessBackfill::DEFAULT_ROLLOUT_GRACE_SECONDS.seconds
@@ -822,13 +823,13 @@ RSpec.describe Admissions::Reconciler do
       expect(recovered.sole.action).to be_result_accepted
       expect(ticket_before_null.reload).to be_checked_in
 
-      # Backfill clamps NULL rows to grace_cutoff without moving scan_access_tracking_started_at
+      # Backfill records the original timestamps without moving the independent rollout cutoff.
       Admissions::ScanAccessBackfill.call
-      expect(null_membership.reload.active_since).to eq(grace_cutoff)
-      expect(null_assignment.reload.scan_access_started_at).to eq(grace_cutoff)
-      expect(null_device.reload.authorization_started_at).to eq(grace_cutoff)
-      expect(overlap_membership.reload.active_since).to eq(grace_cutoff)
-      expect(overlap_membership.scan_access_started_at).to eq(grace_cutoff)
+      expect(null_membership.reload.active_since).to eq(start_time)
+      expect(null_assignment.reload.scan_access_started_at).to eq(start_time)
+      expect(null_device.reload.authorization_started_at).to eq(start_time)
+      expect(overlap_membership.reload.active_since).to eq(boot_time + 5.minutes)
+      expect(overlap_membership.scan_access_started_at).to eq(boot_time + 5.minutes)
       expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(grace_cutoff)
 
       # Normal post-cutoff new-code staff scan is accepted
@@ -947,7 +948,7 @@ RSpec.describe Admissions::Reconciler do
       expect(org_results[1].action).to be_result_accepted
       expect(ticket_after_org_reinstatement.reload).to be_checked_in
 
-      # 3) Event sales suspension lift stamps event.suspension_lifted_at with ZERO redemption locks/writes and audits event.sales_resumed
+      # 3) Event sales suspension preserves volunteer admission.
       admin = create(:user, :admin)
       travel_to(start_time + 110.minutes)
       local_event.update!(sales_suspended_at: Time.current, sales_suspension_reason: "Safety review")
@@ -956,9 +957,8 @@ RSpec.describe Admissions::Reconciler do
         EventSalesSuspension.lift!(event: local_event, actor: admin, note: "Cleared")
       end
       expect(sales_lift_queries).to be_empty
-      expect(local_event.reload.suspension_lifted_at).to eq(start_time + 125.minutes)
-      resumed_audit = AuditLog.find_by!(action: "event.sales_resumed", auditable: local_event)
-      expect(resumed_audit.after_data["suspension_lifted_at"]).to be_present
+      expect(local_event.reload.suspension_lifted_at).to be_nil
+      expect(AuditLog.where(action: "event.sales_resumed", auditable: local_event)).to exist
 
       travel_to(start_time + 135.minutes)
       sales_results = described_class.call(
@@ -977,8 +977,8 @@ RSpec.describe Admissions::Reconciler do
           }
         ]
       )
-      expect(sales_results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
-      expect(ticket_before_sales_resume.reload).to be_issued
+      expect(sales_results[0].action).to be_result_accepted
+      expect(ticket_before_sales_resume.reload).to be_checked_in
       expect(sales_results[1].action).to be_result_accepted
       expect(ticket_after_sales_resume.reload).to be_checked_in
 
@@ -998,6 +998,32 @@ RSpec.describe Admissions::Reconciler do
       expect(draft_event.reload.suspension_lifted_at).to eq(start_time + 155.minutes)
       expect(draft_redemption.reload.scan_access_started_at).to eq(draft_original_started_at)
       expect(AuditLog.where(action: "event.unarchived", auditable: draft_event)).to exist
+    end
+  end
+
+  %w[sales hidden].each do |scope|
+    it "syncs a volunteer scan recorded during a #{scope} policy hold after it is lifted" do
+      profile.update!(verification_status: :verified)
+      volunteer = create(:user)
+      admin = create(:user, :admin)
+      _link, token = ScannerInvites::Manager.create!(event: event, actor: actor)
+      ScannerInvites::Manager.join!(token: token, user: volunteer)
+      volunteer_device = Admissions::DeviceRegistrar.call(event: event, user: volunteer, identifier: "policy-hold", name: "Gate")
+      prepared = Admissions::ManifestBuilder.call(event: event, actor: volunteer)
+
+      EventPolicyHold.place!(event: event, actor: admin, scope: scope, reason: "Safety review")
+      expect(ScannerInvites::Manager.event_eligible_for_link?(event)).to be(true)
+      recorded_at = 1.minute.from_now
+      travel_to(recorded_at + 2.minutes) do
+        EventPolicyHold.lift!(event: event, actor: admin, reason: "Review complete")
+        expect(event.reload.suspension_lifted_at).to be_nil
+
+        input = scan_input(sequence: 1, uuid: "queued-during-policy-hold", scanner_manifest: prepared,
+          occurred_at: recorded_at.iso8601(6))
+        results = described_class.call(device: volunteer_device, actor: volunteer, actions: [input])
+        expect(results.sole.action).to be_result_accepted
+        expect(ticket.reload).to be_checked_in
+      end
     end
   end
 end

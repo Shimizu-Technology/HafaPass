@@ -390,7 +390,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
     end
   end
 
-  describe "revoking links and individual volunteers" do
+  describe "revoking links and individual volunteers", :post_rollout_scan_access do
     let(:volunteer) { create(:user, first_name: "Niko", last_name: "Reyes", email: "niko@example.com") }
 
     it "revokes a link to stop new joins while keeping joined volunteers active" do
@@ -666,7 +666,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
     end
   end
 
-  describe "organizer verification gate" do
+  describe "organizer verification gate", :post_rollout_scan_access do
     let(:volunteer) { create(:user) }
 
     it "blocks create and join when verification gate is enabled and organizer is unverified" do
@@ -880,7 +880,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
     end
   end
 
-  describe "round-3 security and authority invariants" do
+  describe "round-3 security and authority invariants", :post_rollout_scan_access do
     it "returns the lean scanner payload for mixed-membership callers and hides unassigned pass nights" do
       night_allowed = create(:event, :published, organization: organization, organizer_profile: profile, title: "Night 1 Allowed")
       night_hidden = create(:event, :published, organization: organization, organizer_profile: profile, title: "Night 2 Secret")

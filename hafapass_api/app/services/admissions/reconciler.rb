@@ -14,6 +14,7 @@ module Admissions
     # only conflict as out-of-order when they predate the opposite transition by
     # more than this tolerance.
     CLOCK_SKEW_TOLERANCE = 2.minutes
+    LIVE_SCAN_TOLERANCE = 60.seconds
     MAX_BATCH_SIZE = 500
     CLIENT_KINDS = %w[admit reverse exit].freeze
     CLIENT_SOURCES = %w[online offline].freeze
@@ -30,6 +31,7 @@ module Admissions
     end
 
     def call
+      @sync_received_at = Time.current
       validate_batch!
       results = normalized_actions.sort_by { |action| action.fetch(:sequence) }.map { |action| reconcile(action) }
       device.with_lock do
@@ -68,10 +70,9 @@ module Admissions
             ticket_id: ticket_id,
             credential_hash: credential_hash,
             manifest_version: Integer(manifest_version, exception: false),
-            occurred_at: preview_now,
-            preview_now: preview_now
+            occurred_at: preview_now
           }
-          ticket, entry, rejection = resolve_ticket(input)
+          ticket, entry, rejection = resolve_ticket(input, observed_at: preview_now)
           return { status: "rejected", reason_code: rejection } if rejection
 
           if device.event.re_entry_enabled?
@@ -163,7 +164,7 @@ module Admissions
       @normalized_actions ||= actions.map do |raw|
         raise SyncError, "Each action must be an object" unless raw.respond_to?(:to_h)
 
-        action = raw.to_h.symbolize_keys
+        action = raw.to_h.symbolize_keys.except(:preview_now)
         sequence = Integer(action[:sequence], exception: false)
         manifest_version = Integer(action[:manifest_version], exception: false)
         occurred_at = Time.zone.parse(action[:occurred_at].to_s)
@@ -684,15 +685,15 @@ module Admissions
         kind: :reverse, reverses_action: original)
     end
 
-    def resolve_ticket(input)
+    def resolve_ticket(input, observed_at: Time.current)
       version = input.fetch(:manifest_version)
       manifest = manifest_for(version)
       return [nil, nil, "manifest_not_found"] unless manifest
       occurred_at = input.fetch(:occurred_at)
       return [nil, nil, "manifest_not_active"] if occurred_at < manifest.generated_at || occurred_at >= manifest.expires_at
-      return [nil, nil, "scan_time_invalid"] if occurred_at > Time.current + FUTURE_TOLERANCE
+      return [nil, nil, "scan_time_invalid"] if occurred_at > observed_at + FUTURE_TOLERANCE
       return [nil, nil, "device_authorization_expired"] if occurred_at >= device.authorization_expires_at
-      return [nil, nil, "device_authorization_expired"] unless authorized_for_scan_at?(input, manifest)
+      return [nil, nil, "device_authorization_expired"] unless authorized_for_scan_at?(input, observed_at: observed_at)
 
       entry = entries_for(manifest)[input[:ticket_id].to_i]
       entry = nil unless entry && secure_equal?(entry["credential_hash"], input[:credential_hash])
@@ -708,12 +709,16 @@ module Admissions
       [ticket, entry, nil]
     end
 
-    def authorized_for_scan_at?(input, _manifest)
-      current_authority.allowed_scan_at?(
-        at: input.fetch(:occurred_at),
-        device: device,
-        now: input[:preview_now] || Time.current
-      )
+    def authorized_for_scan_at?(input, observed_at:)
+      # Preview uses the server clock. For sync, treat an online action within
+      # 60 seconds of server receipt as live, allowing for phone clock skew
+      # and submission delay. Every action still has to clear the actual lease
+      # and grant floors under the locks. The rollout cutoff still applies to
+      # older online actions.
+      occurred_at = input.fetch(:occurred_at)
+      receipt_time = @sync_received_at || observed_at
+      live = input[:source] == "online" && (occurred_at - receipt_time).abs <= LIVE_SCAN_TOLERANCE
+      current_authority.allowed_scan_at?(at: occurred_at, device: device, now: observed_at, live: live)
     end
 
     def manifest_for(version)

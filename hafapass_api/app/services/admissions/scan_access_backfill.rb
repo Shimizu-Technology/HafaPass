@@ -8,7 +8,8 @@ module Admissions
   #
   # Runs on scheduler boot and periodically via RuntimeRecoveryJob for 24 hours.
   # Updates only the continuity columns (never updated_at) so legacy snapshot-less
-  # HistoricalScanAuthority checks are never disturbed.
+  # HistoricalScanAuthority checks are never disturbed. LiveScanAuthority applies
+  # the rollout cutoff to queued scans separately from these row timestamps.
   class ScanAccessBackfill
     POST_BOOT_WINDOW_SECONDS = 24.hours.to_i
     DEFAULT_ROLLOUT_GRACE_SECONDS = 900
@@ -47,7 +48,7 @@ module Admissions
       end
 
       def call(now: Time.current)
-        cutoff = ensure_tracking_started_at!(now: now)
+        ensure_tracking_started_at!(now: now)
         direct_scan_role_values = OrganizationMembership.roles.values_at(
           *OrganizationMembership.roles.keys.select { |role| OrganizationMembership.direct_scan_role?(role) }
         )
@@ -58,31 +59,31 @@ module Admissions
         memberships_active_since = OrganizationMembership
           .where(status: OrganizationMembership.statuses[:active], active_since: nil)
           .where("expires_at IS NULL OR expires_at > ?", now)
-          .update_all(sanitize_greatest("active_since", "COALESCE(accepted_at, created_at)", cutoff))
+          .update_all("active_since = COALESCE(accepted_at, created_at)")
 
         memberships_scan_access = OrganizationMembership
           .where(status: OrganizationMembership.statuses[:active], role: direct_scan_role_values, scan_access_started_at: nil)
           .where("expires_at IS NULL OR expires_at > ?", now)
-          .update_all(sanitize_greatest("scan_access_started_at", "COALESCE(accepted_at, created_at)", cutoff))
+          .update_all("scan_access_started_at = COALESCE(accepted_at, created_at)")
 
         assignments = EventStaffAssignment
           .where(status: EventStaffAssignment.statuses[:active], role: assignment_scan_role_values, scan_access_started_at: nil)
           .where("expires_at IS NULL OR expires_at > ?", now)
-          .update_all(sanitize_greatest("scan_access_started_at", "created_at", cutoff))
+          .update_all("scan_access_started_at = created_at")
 
         redemptions = EventScannerInviteRedemption
           .where(status: EventScannerInviteRedemption.statuses[:active], scan_access_started_at: nil)
           .where("joined_at <= ? AND expires_at > ? AND (revoked_at IS NULL OR revoked_at > ?)", now, now, now)
-          .update_all(sanitize_greatest("scan_access_started_at", "COALESCE(joined_at, created_at)", cutoff))
+          .update_all("scan_access_started_at = COALESCE(joined_at, created_at)")
 
         admins = User
           .where(role: User.roles[:admin], admin_since: nil)
-          .update_all(sanitize_greatest("admin_since", "COALESCE(updated_at, created_at)", cutoff))
+          .update_all("admin_since = COALESCE(updated_at, created_at)")
 
         devices = ScannerDevice
           .where(status: ScannerDevice.statuses[:active], authorization_started_at: nil)
           .where("authorization_expires_at > ?", now)
-          .update_all(sanitize_greatest("authorization_started_at", "created_at", cutoff))
+          .update_all("authorization_started_at = created_at")
 
         {
           memberships_active_since: memberships_active_since,
@@ -92,12 +93,6 @@ module Admissions
           admins: admins,
           devices: devices
         }
-      end
-
-      private
-
-      def sanitize_greatest(column, expression, cutoff)
-        ActiveRecord::Base.sanitize_sql_array(["#{column} = GREATEST(#{expression}, ?)", cutoff])
       end
     end
   end

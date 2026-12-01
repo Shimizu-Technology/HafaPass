@@ -1,10 +1,8 @@
 # frozen_string_literal: true
 
-# Simulates a deployed environment where SolidQueue.on_scheduler_start has
-# already recorded site_settings.scan_access_tracking_started_at in the past.
-# Examples exercising uninitialized fail-closed behavior or rollout cutoff
-# initialization pass `uninitialized_scan_access_tracking: true` (or clear
-# site_settings.scan_access_tracking_started_at directly).
+# Opt in with :post_rollout_scan_access when exercising established offline
+# grants. By default the scheduler has not initialized the cutoff in tests.
+# Non-transactional specs can initialize explicitly after resetting their data.
 module ScanAccessTrackingTestHelper
   POST_ROLLOUT_TEST_CUTOFF = Time.utc(2020, 1, 1)
 
@@ -20,9 +18,7 @@ module ScanAccessTrackingTestHelper
 end
 
 RSpec.configure do |config|
-  config.before do |example|
-    next if example.metadata[:uninitialized_scan_access_tracking]
-
+  config.before(post_rollout_scan_access: true) do
     ScanAccessTrackingTestHelper.initialize_cutoff!
   end
 end

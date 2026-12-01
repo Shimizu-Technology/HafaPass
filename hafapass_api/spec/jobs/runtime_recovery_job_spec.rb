@@ -199,7 +199,7 @@ RSpec.describe RuntimeRecoveryJob do
     expect(jobs.count).to eq(1)
   end
 
-  it "runs idempotent post-deploy scan continuity backfill with a one-time boot+grace cutoff without touching updated_at or non-effective rows, and stops after the 24h window", :uninitialized_scan_access_tracking do
+  it "runs idempotent post-deploy scan continuity backfill with a one-time boot+grace cutoff without touching updated_at or non-effective rows, and stops after the 24h window" do
     profile = create(:organizer_profile, :verified)
     org = profile.organization
     event = create(:event, :published, organizer_profile: profile)
@@ -244,24 +244,24 @@ RSpec.describe RuntimeRecoveryJob do
     cutoff = SiteSetting.pick(:scan_access_tracking_started_at)
     expect(cutoff).to be_within(1.second).of(expected_cutoff)
 
-    # Pre-cutoff rows are clamped to at least boot + grace cutoff (never predating it)
-    expect(manager_membership.reload.active_since).to eq(cutoff)
-    expect(manager_membership.scan_access_started_at).to eq(cutoff)
+    # Keep row timestamps independent of the cutoff, which sync applies to queued scans.
+    expect(manager_membership.reload.active_since).to eq(manager_membership.accepted_at)
+    expect(manager_membership.scan_access_started_at).to eq(manager_membership.accepted_at)
     expect(manager_membership.updated_at).to eq(manager_updated_at)
 
-    expect(assignment.reload.scan_access_started_at).to eq(cutoff)
+    expect(assignment.reload.scan_access_started_at).to eq(assignment.created_at)
     expect(assignment.updated_at).to eq(assignment_updated_at)
 
-    expect(redemption.reload.scan_access_started_at).to eq(cutoff)
+    expect(redemption.reload.scan_access_started_at).to eq(redemption.joined_at)
     expect(redemption.updated_at).to eq(redemption_updated_at)
 
-    expect(admin.reload.admin_since).to eq(cutoff)
+    expect(admin.reload.admin_since).to eq(admin_updated_at)
     expect(admin.updated_at).to eq(admin_updated_at)
 
-    expect(device.reload.authorization_started_at).to eq(cutoff)
+    expect(device.reload.authorization_started_at).to eq(device.created_at)
     expect(device.updated_at).to eq(device_updated_at)
 
-    # An old-code write arriving between T0 and T0 + grace is also clamped to cutoff by backfill
+    # An old-code write during the rollout overlap keeps its original timestamp too.
     overlap_staff = create(:user, email: "overlap-backfill@example.com")
     travel_to(first_run_at + 5.minutes) do
       overlap_membership = create(:organization_membership, organization: org, user: overlap_staff, role: :manager,
@@ -269,8 +269,8 @@ RSpec.describe RuntimeRecoveryJob do
       OrganizationMembership.where(id: overlap_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
 
       expect(Admissions::ScanAccessBackfill.call).to include(memberships_active_since: 1, memberships_scan_access: 1)
-      expect(overlap_membership.reload.active_since).to eq(cutoff)
-      expect(overlap_membership.scan_access_started_at).to eq(cutoff)
+      expect(overlap_membership.reload.active_since).to eq(overlap_membership.accepted_at)
+      expect(overlap_membership.scan_access_started_at).to eq(overlap_membership.accepted_at)
       expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(cutoff)
     end
 

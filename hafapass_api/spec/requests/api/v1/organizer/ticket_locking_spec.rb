@@ -11,6 +11,7 @@ RSpec.describe "Ticket mutation and admission lock ordering", type: :request, we
       ActiveRecord::Base.connection.adapter_name == "PostgreSQL"
 
     clean_data
+    ScanAccessTrackingTestHelper.initialize_cutoff!
     allow(EmailService).to receive(:send_ticket_transfer_async)
     allow(Stripe::StripeClient).to receive(:new).and_raise("NO PROVIDER CLIENTS ALLOWED")
     @event = create(:event, :published, starts_at: 1.day.from_now)

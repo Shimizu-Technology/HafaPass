@@ -181,7 +181,7 @@ class AuditActions
 
     define registry, area: "events", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[sales_suspended_at suspension_lifted_at], metadata: %w[], actions: {
+      snapshots: %w[sales_suspended_at], metadata: %w[], actions: {
         "event.sales_resumed" => "Resumed event ticket sales.",
         "event.sales_suspended" => "Paused event ticket sales.",
         "event.preview_link_rotated" => "Replaced the event preview link.",

@@ -12,7 +12,7 @@ RSpec.describe "Organizer event-day admissions", type: :request do
   let!(:ticket) { create(:ticket, event: event, order: order, ticket_type: ticket_type) }
   let(:headers) { auth_headers(owner).merge("X-Organization-Id" => organization.id.to_s) }
 
-  it "authorizes a device, downloads a signed manifest, syncs a scan, and shows live counts" do
+  it "authorizes a device, downloads a signed manifest, syncs a scan, and shows live counts", :post_rollout_scan_access do
     post "/api/v1/organizer/events/#{event.id}/scanner_devices",
       params: { identifier: "browser-a", name: "North door" }, headers: headers
 

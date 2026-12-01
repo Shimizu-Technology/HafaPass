@@ -1091,27 +1091,17 @@ class Event < ApplicationRecord
     AuditLogger.record!(action: sales_suspended_at ? "event.sales_suspended" : "event.sales_resumed",
       auditable: self, event: self,
       before_data: { sales_suspended_at: sales_suspended_at_before_last_save,
-        sales_suspension_reason: sales_suspension_reason_before_last_save,
-        suspension_lifted_at: suspension_lifted_at_before_last_save }.compact,
-      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason,
-        suspension_lifted_at: suspension_lifted_at }.compact,
+        sales_suspension_reason: sales_suspension_reason_before_last_save }.compact,
+      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason }.compact,
       metadata: { note: audit_sales_note }.compact)
   end
 
   def stamp_suspension_lifted_at
     return if new_record? || will_save_change_to_suspension_lifted_at?
 
-    reinstated_status = will_save_change_to_status? &&
-      %w[archived cancelled].include?(status_in_database) &&
-      !cancelled? && !archived?
-    lifted_sales_suspension = will_save_change_to_sales_suspended_at? &&
-      sales_suspended_at_in_database.present? && sales_suspended_at.nil?
-    lifted_organizer_sales_suspension = will_save_change_to_organizer_sales_suspended_at? &&
-      organizer_sales_suspended_at_in_database.present? && organizer_sales_suspended_at.nil?
-    lifted_policy_hold = will_save_change_to_policy_hold_at? &&
-      policy_hold_at_in_database.present? && policy_hold_at.nil?
-
-    return unless reinstated_status || lifted_sales_suspension || lifted_organizer_sales_suspension || lifted_policy_hold
+    # Only archived and cancelled events cut off volunteer scanning.
+    return unless will_save_change_to_status? &&
+      %w[archived cancelled].include?(status_in_database) && !archived? && !cancelled?
 
     self.suspension_lifted_at = Time.current
   end

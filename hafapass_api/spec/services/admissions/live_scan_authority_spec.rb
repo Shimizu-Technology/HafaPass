@@ -415,11 +415,11 @@ RSpec.describe Admissions::LiveScanAuthority do
       profile.update!(verification_status: :verified)
       expect(profile.reload.suspension_lifted_at).to eq(start_time + 30.minutes)
 
-      # Event sales suspended at +40m, lifted at +50m -> event.suspension_lifted_at = +50m
+      # Cancelled event restored at +50m -> event.suspension_lifted_at = +50m
       travel_to(start_time + 40.minutes)
-      event.update!(sales_suspended_at: Time.current, sales_suspension_reason: "Check")
+      event.update!(status: :cancelled)
       travel_to(start_time + 50.minutes)
-      EventSalesSuspension.lift!(event: event, actor: create(:user, :admin), note: "Cleared")
+      event.update!(status: :published)
       expect(event.reload.suspension_lifted_at).to eq(start_time + 50.minutes)
 
       vol_auth = described_class.new(
