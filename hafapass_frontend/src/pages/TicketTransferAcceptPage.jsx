@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle, Loader2, AlertTriangle } from 'lucide-react'
 import apiClient from '../api/client'
@@ -11,18 +11,37 @@ export default function TicketTransferAcceptPage() {
   const [messageKey, setMessageKey] = useState('acceptingYourTicket')
   const [errorMessage, setErrorMessage] = useState(null)
 
+  const token = searchParams.get('token')
+  const acceptance = useRef(null)
+
   useEffect(() => {
-    const token = searchParams.get('token')
     if (!token) {
       setStatus('error')
       setMessageKey('thisTransferLinkIsIncomplete')
       return
     }
 
-    apiClient.post('/me/ticket_transfers/accept', { token })
-      .then(() => { setStatus('accepted'); setMessageKey('theTicketIsNowInYourHFaPass') })
-      .catch(err => { setStatus('error'); setMessageKey('thisTransferCouldNotBeAccepted'); setErrorMessage(err.response?.data?.error || null) })
-  }, [searchParams])
+    // A signed link can be accepted once. Reuse the in-flight request when
+    // React replays effects in development.
+    if (acceptance.current?.token !== token) {
+      acceptance.current = { token, request: apiClient.post('/me/ticket_transfers/accept', { token }) }
+    }
+    let active = true
+    acceptance.current.request
+      .then(() => {
+        if (!active) return
+        setStatus('accepted')
+        setMessageKey('theTicketIsNowInYourHFaPass')
+        setErrorMessage(null)
+      })
+      .catch(err => {
+        if (!active) return
+        setStatus('error')
+        setMessageKey('thisTransferCouldNotBeAccepted')
+        setErrorMessage(err.response?.data?.error || null)
+      })
+    return () => { active = false }
+  }, [token])
 
   return <div className="mx-auto max-w-md px-4 py-20"><div className="card p-8 text-center">
     {status === 'accepting' && <Loader2 className="mx-auto mb-4 h-10 w-10 animate-spin text-brand-500" />}

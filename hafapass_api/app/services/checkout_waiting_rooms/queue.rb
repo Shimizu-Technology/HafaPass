@@ -368,7 +368,17 @@ module CheckoutWaitingRooms
       return [false, nil] unless current_event.sales_open?(at: at)
 
       types = current_event.ticket_types
-      return [true, nil] if types.any? { |type| type.on_sale?(at: at) }
+      on_sale = types.select { |type| type.on_sale?(at: at) }
+      return [true, nil] if on_sale.any? { |type| type.admissions_for_pass == 1 }
+
+      if on_sale.any?
+        ActiveRecord::Associations::Preloader.new(records: on_sale, associations: :included_events).call
+        nights_by_type = on_sale.index_with { |type| type.included_events.select(&:eligible_pass_night?) }
+        remaining = EventCapacity.remaining_for_events(nights_by_type.values.flatten, at: at)
+        return [true, nil] if nights_by_type.any? { |type, nights|
+          nights.any? && nights.all? { |night| remaining.fetch(night.id, Float::INFINITY) >= type.admissions_per_night }
+        }
+      end
 
       # Only a public type's start is shown, so a hidden presale's time stays private.
       [false, types.filter_map { |type| type.sales_start_at if type.publicly_listed? && type.sales_start_at&.>(at) }.min]

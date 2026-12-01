@@ -255,7 +255,7 @@ module Api
           params.permit(
             :name, :description, :price_cents, :quantity_available,
             :max_per_order, :max_per_buyer, :door_allocation, :sales_start_at, :sales_end_at, :sort_order,
-            :attendee_info_mode, :door_check_mode, :door_alert_label, :door_instructions, :scanner_show_buyer, :visibility
+            :admissions_per_night, :pass_transfer_cap, :attendee_info_mode, :door_check_mode, :door_alert_label, :door_instructions, :scanner_show_buyer, :visibility
           )
         end
 
@@ -299,6 +299,8 @@ module Api
             sales_pause_reason: tt.sales_pause_reason,
             sort_order: tt.sort_order,
             is_pass: tt.is_pass?,
+            admissions_per_night: tt.admissions_for_pass,
+            pass_transfer_cap: tt.pass_transfer_cap,
             included_event_ids: tt.ticket_type_included_events.map(&:included_event_id),
             included_events: tt.ticket_type_included_events.includes(:included_event).filter_map { |link|
               link.included_event && Passes::TicketPayload.included_event_json(link.included_event)

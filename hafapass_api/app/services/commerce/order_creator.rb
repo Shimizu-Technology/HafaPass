@@ -1013,8 +1013,8 @@ module Commerce
         next unless ticket_type.pass?
 
         ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).each do |included_event|
-          pass_demand_by_event[included_event] += additional_capacity_demand(selection)
-          pass_offer_credit[included_event] = offer.quantity if offer&.ticket_type_id == ticket_type.id
+          pass_demand_by_event[included_event] += additional_capacity_demand(selection) * ticket_type.admissions_per_night
+          pass_offer_credit[included_event] = offer.quantity * ticket_type.admissions_per_night if offer&.ticket_type_id == ticket_type.id
         end
       end
       committed = EventCapacity.committed_for_events([event, *pass_demand_by_event.keys], at: at)
@@ -1407,9 +1407,13 @@ module Commerce
         questions = ticket_questions.select { |question| question.applies_to_ticket_type?(ticket_type.id) }
         next unless ticket_type.collects_attendee_name? || questions.any?
 
-        payloads[ticket_type.id] = Array.new(selection[:quantity]) do |index|
+        admissions = ticket_type.admissions_for_pass
+        payloads[ticket_type.id] = Array.new(selection[:quantity] * admissions) do |index|
+          primary = (index % admissions).zero?
+          next {} unless ticket_type.collects_attendee_name? || primary
+
           expected << [ticket_type.id, index]
-          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}), questions)
+          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}), primary ? questions : [])
         end
       end
       raise CheckoutError, "Attendee details do not match the tickets in this order" if (supplied.keys - expected).any?
@@ -1422,11 +1426,11 @@ module Commerce
       name = attendee_text(assignment, :attendee_name, label)&.squish.presence if ticket_type.collects_attendee_name?
       email = attendee_text(assignment, :attendee_email, label)&.strip&.downcase.presence if ticket_type.collects_attendee_email?
       if ticket_type.collects_attendee_name?
-        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && @require_registration_answers
+        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && @require_registration_answers && ticket_type.admissions_for_pass == 1
         raise CheckoutError, "The attendee name for #{label} is too long" if name && name.length > 120
       end
       if ticket_type.collects_attendee_email?
-        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && @require_registration_answers
+        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && @require_registration_answers && ticket_type.admissions_for_pass == 1
         if email && (email.length > 254 || !email.match?(RegistrationQuestion::EMAIL_FORMAT))
           raise CheckoutError, "Enter a valid attendee email for #{label}"
         end

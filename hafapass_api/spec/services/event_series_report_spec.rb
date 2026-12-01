@@ -20,10 +20,10 @@ RSpec.describe EventSeriesReport, type: :service do
     )
   end
 
-  it "reports held pass spots on each affected event without counting them as sold" do
+  it "reports family pass holds as pass units on sale night and admission spots on the included night" do
     pass_event = create(:event, :published, organizer_profile: profile)
     night = create(:event, :published, organizer_profile: profile)
-    type = create(:ticket_type, event: pass_event)
+    type = create(:ticket_type, event: pass_event, admissions_per_night: 4)
     TicketTypeIncludedEvent.create!(ticket_type: type, included_event: night, position: 0)
     create(:event_series_membership, event_series: series, event: pass_event, role: :pass_sale, position: 0)
     create(:event_series_membership, event_series: series, event: night, role: :regular_night, position: 1)
@@ -35,8 +35,8 @@ RSpec.describe EventSeriesReport, type: :service do
     report = described_class.call(series)
 
     expect(report.fetch(:events).map { |row| row.values_at(:event_id, :held_tickets_count, :tickets_issued_count) })
-      .to eq([[pass_event.id, 3, 0], [night.id, 3, 0]])
-    expect(report.dig(:groups, :combined, :held_tickets_count)).to eq(6)
+      .to eq([[pass_event.id, 3, 0], [night.id, 12, 0]])
+    expect(report.dig(:groups, :combined, :held_tickets_count)).to eq(15)
   end
 
   def create_paid_order!(

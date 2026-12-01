@@ -173,6 +173,64 @@ RSpec.describe "Multi-night passes core behavior" do
       expect { children1.first.release_inventory! }.not_to change { pass_tt.reload.quantity_sold }
     end
 
+    it "reserves family admissions on every night, keeps pass units at sale, and syncs a new night atomically" do
+      pass_tt.update!(admissions_per_night: 4, attendee_info_mode: "name_only")
+      hold = InventoryAllocation.new(ticket_type: pass_tt, name: "Family hold", purpose: :box_office)
+      expect { InventoryAllocationManager.new(hold).save!(quantity: 3) }
+        .to raise_error(InventoryAllocationManager::Invalid, /not enough/)
+      InventoryAllocationManager.new(hold).save!(quantity: 1)
+      expect(EventCapacity.pass_allocations_by_event([night_1.id, night_2.id]).values).to contain_exactly(4, 4)
+
+      checkout = Commerce::OrderCreator.call(event: pass_event, buyer_email: "family@example.com",
+        buyer_name: "Family Buyer", payment_required: true,
+        line_items: [{ ticket_type_id: pass_tt.id, quantity: 1 }],
+        attendee_assignments: [{ ticket_type_id: pass_tt.id, index: 1, attendee_name: "Avery Sample" }])
+      expect(EventCapacity.committed_for_events([pass_event, night_1, night_2]))
+        .to eq(pass_event.id => 2, night_1.id => 8, night_2.id => 8)
+      expect(EventCapacity.pass_committed_by_event_ids([night_1.id, night_2.id]).values).to contain_exactly(8, 8)
+      expect(EventCapacity.remaining_for(night_1)).to eq(2)
+      expect { pass_tt.update!(admissions_per_night: 2) }.to raise_error(ActiveRecord::RecordInvalid, /cannot change/)
+      expect do
+        Commerce::OrderCreator.call(event: pass_event, buyer_email: "more@example.com", buyer_name: "Next Family",
+          payment_required: false, line_items: [{ ticket_type_id: pass_tt.id, quantity: 1 }])
+      end.to raise_error(Commerce::OrderCreator::CheckoutError, /spots remain/)
+
+      Commerce::OrderLifecycle.complete!(checkout.order, payment: checkout.payment,
+        provider_amount_cents: checkout.payment.amount_cents, provider_currency: checkout.payment.currency)
+      parent = checkout.order.tickets.find_by!(parent_ticket_id: nil)
+      expect(pass_tt.reload.quantity_sold).to eq(1)
+      [night_1, night_2].each do |night|
+        expect(parent.child_tickets.where(event: night).order(:pass_admission_number).pluck(:attendee_name))
+          .to eq(["Family Buyer", "Avery Sample", "Family Buyer", "Family Buyer"])
+        expect(EventCapacity.committed_for(night)).to eq(8)
+      end
+      expect(parent.child_tickets.map(&:scan_credential).uniq.size).to eq(8)
+      expect(Passes::Issuance.call(order: parent.order, parent_ticket: parent)).to be_empty
+      admission_two = parent.child_tickets.find_by!(event: night_1, pass_admission_number: 2)
+      expect(Admissions::DoorPayload.call(admission_two)).to include(pass_admission_number: 2, admissions_per_night: 4)
+
+      InventoryAllocationManager.new(hold).release!
+      night_3 = create(:event, :published, organizer_profile: profile, organization: org, max_capacity: 3)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: night_3, position: 2)
+      expect { Passes::SyncPassHolders.call(ticket_type: pass_tt, actor: owner) }
+        .to raise_error(Passes::SyncPassHolders::SyncError, /needs 4 additional/)
+      expect(parent.child_tickets.where(event: night_3)).to be_empty
+      night_3.update!(max_capacity: 4)
+      expect(Passes::SyncPassHolders.call(ticket_type: pass_tt, actor: owner).issued_ticket_count).to eq(4)
+      expect(parent.child_tickets.where(event: night_3).pluck(:pass_admission_number)).to contain_exactly(1, 2, 3, 4)
+      expect(parent.reload.pass_night_event_ids).to contain_exactly(night_1.id, night_2.id)
+    end
+
+    it "keeps the admission count for a checkout whose hold has already expired" do
+      pass_tt.update!(admissions_per_night: 4)
+      checkout = Commerce::OrderCreator.call(event: pass_event, buyer_email: "late@example.com",
+        buyer_name: "Late Family", payment_required: true,
+        line_items: [{ ticket_type_id: pass_tt.id, quantity: 1 }])
+      checkout.order.inventory_holds.update_all(status: InventoryHold.statuses.fetch("expired"))
+
+      expect { pass_tt.reload.update!(admissions_per_night: 2) }.to raise_error(ActiveRecord::RecordInvalid, /cannot change/)
+    end
+
     it "enforces night capacity across all 6 sites (discoverable, remaining_capacity, publish_checklist, validation, checkout, late completion)" do
       night_1.update!(max_capacity: 2)
       night_1_tt.update!(quantity_available: 2)
@@ -351,15 +409,15 @@ RSpec.describe "Multi-night passes core behavior" do
         )
       end.to raise_error(Commerce::RefundCreator::RefundError, /already been used on one or more nights/i)
 
-      # Safety fences: TicketTransfers::Manager rejects both pass parent and pass child
+      # The used pass is ineligible. Individual admissions cannot be transferred.
       pass_event.update!(transfers_enabled: true)
       night_2.update!(transfers_enabled: true)
       expect do
         TicketTransfers::Manager.create!(ticket: parent, recipient_email: "other@example.com")
-      end.to raise_error(TicketTransfers::Manager::TransferError, "Multi-night passes cannot be transferred")
+      end.to raise_error(TicketTransfers::Manager::TransferError, /first included night starts/)
       expect do
         TicketTransfers::Manager.create!(ticket: night_2_child, recipient_email: "other@example.com")
-      end.to raise_error(TicketTransfers::Manager::TransferError, "Multi-night passes cannot be transferred")
+      end.to raise_error(TicketTransfers::Manager::TransferError, /Transfer the whole pass/)
     end
 
     it "allows whole-order pass refund cancelling parent and all children while failing closed on orphaned children" do

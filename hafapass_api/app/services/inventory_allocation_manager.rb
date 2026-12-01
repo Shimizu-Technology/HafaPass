@@ -42,7 +42,7 @@ class InventoryAllocationManager
 
         at = Time.current
         bounded = EventCapacity.remaining_for_events(events.select { |event| event.id == @event.id || event.eligible_pass_night? }, at: at)
-        if delta > type.checkout_available_quantity(at: at) || bounded.values.any? { |remaining| delta > remaining }
+        if delta > type.checkout_available_quantity(at: at) || bounded.any? { |id, remaining| delta * (id == @event.id ? 1 : type.admissions_per_night) > remaining }
           raise Invalid, "There are not enough tickets available for this hold."
         end
       end

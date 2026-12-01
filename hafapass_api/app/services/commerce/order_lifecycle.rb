@@ -495,7 +495,7 @@ module Commerce
           next unless hold.ticket_type.pass?
 
           hold.ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).each do |included_event|
-            pass_demand[included_event] += hold.quantity
+            pass_demand[included_event] += hold.quantity * hold.ticket_type.admissions_per_night
           end
         end
         pass_demand.all? do |included_event, demand|
@@ -704,6 +704,7 @@ module Commerce
           existing = fresh_items ? [] : order.tickets.where(order_item_id: item.id).order(:id).to_a
           # Attendee details validated at checkout, in ticket order.
           attendees = Array(item.metadata.to_h["attendees"])
+          admissions = item.ticket_type.admissions_for_pass
           assigned_holds = fresh_items ? [] : item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
           if assigned_holds.any?
             if item.ticket_type.pass?
@@ -744,15 +745,17 @@ module Commerce
               qr_code: SecureRandom.uuid,
               inventory_allocation_id: allocation_ids[existing.length],
               pass_night_event_ids: pass_basis.presence,
-              **attendee_attributes(order, attendees[existing.length])
+              **attendee_attributes(order, attendees[existing.length * admissions])
             )
           end
           existing.each { |ticket| ticket.pass_nights_missed = pass_missed } if item.ticket_type.pass?
           existing.each_with_index do |ticket, index|
             ticket.issue_qr_code!
-            record_ticket_responses!(order, item, ticket, attendees[index])
-            # Night tickets copy the pass holder's attendee name and email.
-            Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights) if ticket.pass_parent?
+            record_ticket_responses!(order, item, ticket, attendees[index * admissions])
+            if ticket.pass_parent?
+              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights,
+                attendees: attendees.slice(index * admissions, admissions))
+            end
           end
           issued.concat(existing)
         end

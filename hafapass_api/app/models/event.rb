@@ -302,8 +302,9 @@ class Event < ApplicationRecord
             AND pass_child_tickets.parent_ticket_id IS NOT NULL
             AND pass_child_tickets.status <> :cancelled
         ), 0) - COALESCE((
-          SELECT SUM(pass_holds.quantity)
+          SELECT SUM(pass_holds.quantity * pass_hold_types.admissions_per_night)
           FROM inventory_holds pass_holds
+          JOIN ticket_types pass_hold_types ON pass_hold_types.id = pass_holds.ticket_type_id
           INNER JOIN ticket_type_included_events pass_links
             ON pass_links.ticket_type_id = pass_holds.ticket_type_id
           WHERE pass_links.included_event_id = events.id
@@ -314,13 +315,15 @@ class Event < ApplicationRecord
           FROM inventory_allocations JOIN ticket_types allocation_types ON allocation_types.id = inventory_allocations.ticket_type_id
           WHERE allocation_types.event_id = events.id
         ), 0) - COALESCE((
-          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
-          FROM inventory_allocations JOIN ticket_type_included_events allocation_links
+          SELECT SUM((#{InventoryAllocation::COMMITTED_SQL}) * pass_allocation_types.admissions_per_night)
+          FROM inventory_allocations JOIN ticket_types pass_allocation_types ON pass_allocation_types.id = inventory_allocations.ticket_type_id
+          JOIN ticket_type_included_events allocation_links
             ON allocation_links.ticket_type_id = inventory_allocations.ticket_type_id
           WHERE allocation_links.included_event_id = events.id
         ), 0) - COALESCE((
-          SELECT SUM(pass_offers.quantity)
-          FROM waitlist_offers pass_offers JOIN ticket_type_included_events offer_links ON offer_links.ticket_type_id = pass_offers.ticket_type_id
+          SELECT SUM(pass_offers.quantity * pass_offer_types.admissions_per_night)
+          FROM waitlist_offers pass_offers JOIN ticket_types pass_offer_types ON pass_offer_types.id = pass_offers.ticket_type_id
+          JOIN ticket_type_included_events offer_links ON offer_links.ticket_type_id = pass_offers.ticket_type_id
           WHERE offer_links.included_event_id = events.id AND pass_offers.status = 0 AND pass_offers.expires_at > :at
         ), 0) > 0)
       SQL

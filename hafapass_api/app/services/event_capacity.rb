@@ -41,15 +41,15 @@ class EventCapacity
           UNION ALL
           #{direct_allocations_for(ids).group("ticket_types.event_id").select("ticket_types.event_id", "SUM(#{InventoryAllocation.committed_sql(at)}) AS quantity").to_sql}
           UNION ALL
-          #{pass_allocations_for(ids).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(#{InventoryAllocation.committed_sql(at)}) AS quantity").to_sql}
+          #{pass_allocations_for(ids).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM((#{InventoryAllocation.committed_sql(at)}) * ticket_types.admissions_per_night) AS quantity").to_sql}
           UNION ALL
           #{direct_seat_holds_for(ids, at: at).group("event_seating_configurations.event_id").select("event_seating_configurations.event_id", "COUNT(*) AS quantity").to_sql}
           UNION ALL
           #{pass_child_tickets_for(ids).group(:event_id).select(:event_id, "COUNT(*) AS quantity").to_sql}
           UNION ALL
-          #{pass_waitlist_offers_for(ids, at: at).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(waitlist_offers.quantity) AS quantity").to_sql}
+          #{pass_waitlist_offers_for(ids, at: at).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(waitlist_offers.quantity * ticket_types.admissions_per_night) AS quantity").to_sql}
           UNION ALL
-          #{pass_holds_for(ids, at: at).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(inventory_holds.quantity) AS quantity").to_sql}
+          #{pass_holds_for(ids, at: at).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(inventory_holds.quantity * ticket_types.admissions_per_night) AS quantity").to_sql}
         ) AS commitments
         GROUP BY event_id
       SQL
@@ -74,9 +74,9 @@ class EventCapacity
 
       child_counts ||= pass_child_tickets_for(ids).group(:event_id).count
       group = "ticket_type_included_events.included_event_id"
-      holds = pass_holds_for(ids, at: at).group(group).select(group, "SUM(inventory_holds.quantity) AS quantity")
-      offers = pass_waitlist_offers_for(ids, at: at).group(group).select(group, "SUM(waitlist_offers.quantity)")
-      allocations = pass_allocations_for(ids).group(group).select(group, Arel.sql(InventoryAllocation::COMMITTED_SUM_SQL, at: at))
+      holds = pass_holds_for(ids, at: at).group(group).select(group, "SUM(inventory_holds.quantity * ticket_types.admissions_per_night) AS quantity")
+      offers = pass_waitlist_offers_for(ids, at: at).group(group).select(group, "SUM(waitlist_offers.quantity * ticket_types.admissions_per_night)")
+      allocations = pass_allocations_for(ids).group(group).select(group, "SUM((#{InventoryAllocation.committed_sql(at)}) * ticket_types.admissions_per_night)")
       totals = Event.connection.select_rows(<<~SQL, "Pass capacity").to_h
         SELECT included_event_id, SUM(quantity) FROM (
           #{holds.to_sql} UNION ALL #{offers.to_sql} UNION ALL #{allocations.to_sql}
@@ -94,7 +94,9 @@ class EventCapacity
     end
 
     def pass_allocations_by_event(event_ids, at: Time.current)
-      pass_allocations_for(event_ids).committed_by("ticket_type_included_events.included_event_id", at: at)
+      pass_allocations_for(event_ids).group("ticket_type_included_events.included_event_id")
+        .sum(Arel.sql("(#{InventoryAllocation.committed_sql(at)}) * ticket_types.admissions_per_night"))
+        .transform_values(&:to_i)
     end
 
     def direct_allocations(event, at: Time.current)
@@ -134,8 +136,9 @@ class EventCapacity
     def pass_holds_targeting(event, at: Time.current)
       return 0 unless event.persisted?
 
-      pass_holds_for(event.id, at: at).sum(:quantity) + pass_waitlist_offers_for(event.id, at: at).sum(:quantity) +
-        pass_allocations_for(event.id).sum(Arel.sql(InventoryAllocation.committed_sql(at))).to_i
+      pass_holds_for(event.id, at: at).sum(Arel.sql("inventory_holds.quantity * ticket_types.admissions_per_night")) +
+        pass_waitlist_offers_for(event.id, at: at).sum(Arel.sql("waitlist_offers.quantity * ticket_types.admissions_per_night")) +
+        pass_allocations_by_event(event.id, at: at).fetch(event.id, 0)
     end
 
     private
@@ -145,7 +148,7 @@ class EventCapacity
     end
 
     def pass_allocations_for(ids)
-      InventoryAllocation
+      InventoryAllocation.joins(:ticket_type)
         .joins("INNER JOIN ticket_type_included_events ON ticket_type_included_events.ticket_type_id = inventory_allocations.ticket_type_id")
         .where(ticket_type_included_events: { included_event_id: ids })
     end
@@ -164,6 +167,7 @@ class EventCapacity
 
     def pass_waitlist_offers_for(ids, at:)
       WaitlistOffer.holding_inventory(at)
+        .joins(:ticket_type)
         .joins("INNER JOIN ticket_type_included_events ON ticket_type_included_events.ticket_type_id = waitlist_offers.ticket_type_id")
         .where(ticket_type_included_events: { included_event_id: ids })
     end
@@ -171,6 +175,7 @@ class EventCapacity
     def pass_holds_for(ids, at:)
       InventoryHold.active
         .where("inventory_holds.expires_at > ?", at)
+        .joins(:ticket_type)
         .joins("INNER JOIN ticket_type_included_events ON ticket_type_included_events.ticket_type_id = inventory_holds.ticket_type_id")
         .where(ticket_type_included_events: { included_event_id: ids })
     end

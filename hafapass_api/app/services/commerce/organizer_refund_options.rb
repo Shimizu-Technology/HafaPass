@@ -79,7 +79,7 @@ module Commerce
         attendee_name: ticket.attendee_name, is_pass_parent: ticket.pass_parent?,
         selectable: blocked.nil?, unavailable_reason: blocked
       }.tap do |option|
-        option[:included_nights_count] = children.size if ticket.pass_parent?
+        option[:included_nights_count] = children.map(&:event_id).uniq.size if ticket.pass_parent?
       end
     end
   end

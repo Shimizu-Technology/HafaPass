@@ -1,0 +1,15 @@
+en:
+  activerecord:
+    errors:
+      models:
+        ticket_type:
+          attributes:
+            admissions_per_night:
+              pass_inventory_committed: "cannot change after passes have been sold or inventory has been reserved"
+  passes:
+    transfer:
+      child: "Transfer the whole pass from My Tickets."
+      cutoff: "Pass transfers close when the first included night starts or an admission is used."
+      cap: "This pass has reached its transfer limit."
+      retry: "The included nights changed. Try the transfer again."
+      unavailable: "This pass has no transferable admissions."
