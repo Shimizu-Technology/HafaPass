@@ -61,6 +61,8 @@ class ProviderCancelFollowUpJob < ApplicationJob
     checks = in_parallel(payments) { |payment| Commerce::ProviderCancelFollowUp.check(payment, at: now) }
     to_cancel = []
     payments.zip(checks).each do |payment, (check, error)|
+      # Never ran, so never claimed: the payment stays due for the next run.
+      next if error.is_a?(ParallelProviderCalls::Unavailable)
       raise error if error
       next unless check
 
@@ -68,8 +70,14 @@ class ProviderCancelFollowUpJob < ApplicationJob
     rescue StandardError => e
       report_failure(payment, e, check)
     end
-    in_parallel(to_cancel) { |check| Commerce::ProviderCancelFollowUp.cancel!(check) }
-      .each_with_index { |(_, error), index| report_failure(to_cancel[index].payment, error, to_cancel[index]) if error }
+    # A cancel the pool could not start never reached Stripe, so it isn't a
+    # failure (failed! would open a finance exception that blocks the payout).
+    # Its lease lapses and the next run retries it.
+    in_parallel(to_cancel) { |check| Commerce::ProviderCancelFollowUp.cancel!(check) }.each_with_index do |(_, error), index|
+      next if error.nil? || error.is_a?(ParallelProviderCalls::Unavailable)
+
+      report_failure(to_cancel[index].payment, error, to_cancel[index])
+    end
   end
 
   # An unexpected error still gets the lease-guarded backoff and the finance

@@ -45,26 +45,44 @@ RSpec.describe ParallelProviderCalls do
     expect(seen).not_to include(Thread.current)
   end
 
-  it "runs a call on the job's thread when no pool thread takes it, and never on the pool afterwards" do
-    stub_const("ParallelProviderCalls::START_TIMEOUT_SECONDS", 0.2)
-    pool = isolated_pool(1)
-    release = Concurrent::Event.new
-    pool.post { release.wait(5) } # the only pool thread stays busy
-    ran_on = Concurrent::Array.new
-
-    results = runner.in_parallel(%i[a b], pool: pool) do |item|
-      ran_on << [item, Thread.current]
-      item
-    end
-    release.set
-    pool.shutdown
-    pool.wait_for_termination(5)
-
-    expect(results).to eq([[:a, nil], [:b, nil]])
-    expect(ran_on).to contain_exactly([:a, Thread.current], [:b, Thread.current])
+  def synchronous_pool(max_threads)
+    Concurrent::ThreadPoolExecutor.new(min_threads: 0, max_threads: max_threads, max_queue: 0, synchronous: true,
+      fallback_policy: :abort, idletime: 600).tap { |pool| pools << pool }
   end
 
-  it "makes a new pool in a forked process" do
+  it "rejects calls no thread can start at once, and never runs them later" do
+    pool = synchronous_pool(1)
+    release = Concurrent::Event.new
+    pool.post { release.wait(5) } # the only thread stays busy
+    ran = Concurrent::Array.new
+
+    results = runner.in_parallel(%i[a b], pool: pool) { |item| ran << item }
+    release.set
+    pool.shutdown
+    expect(pool.wait_for_termination(5)).to be(true)
+
+    expect(results.map(&:first)).to eq([nil, nil])
+    expect(results.map(&:last)).to all(be_a(ParallelProviderCalls::Unavailable))
+    expect(ran).to be_empty
+  end
+
+  it "rejects calls when the system refuses a new thread" do
+    pool = synchronous_pool(4)
+    allow(Thread).to receive(:new).and_raise(ThreadError, "can't create Thread: Resource temporarily unavailable")
+
+    results = runner.in_parallel(%i[a b], pool: pool) { |item| item }
+
+    expect(results.map(&:last)).to all(be_a(ParallelProviderCalls::Unavailable))
+    expect(pool.queue_length).to eq(0)
+  end
+
+  it "re-raises an exception that isn't a StandardError, as Thread#value did" do
+    expect { runner.in_parallel([1, 2], pool: isolated_pool(2)) { raise NoMemoryError, "boom" } }
+      .to raise_error(NoMemoryError, "boom")
+  end
+
+  it "makes a new pool in a forked process, and the pool never queues" do
+    expect(ParallelProviderCalls.pool.synchronous).to be(true)
     parent = ParallelProviderCalls.pool
     allow(Process).to receive(:pid).and_return(Process.pid + 1)
 
