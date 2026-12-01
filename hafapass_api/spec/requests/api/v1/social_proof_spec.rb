@@ -55,6 +55,7 @@ RSpec.describe "Social Proof on Public Events", type: :request do
       create_attendee(name: "Madonna")
       create_attendee(name: "山田太郎")
       create_attendee(name: "山田　太郎")
+      create_attendee(name: "\u3000山田 太郎\u3000")
       order = create(:order, event: event, buyer_name: "Blank Attendee", status: :completed)
       create(:ticket, order: order, event: event, ticket_type: ticket_type, attendee_name: "   ")
 
@@ -62,7 +63,7 @@ RSpec.describe "Social Proof on Public Events", type: :request do
 
       expect(response).to have_http_status(:ok)
       json = JSON.parse(response.body)
-      expect(json["attendees_preview"]).to eq(["Maria S.", "M.", "山.", "山田 太.", "Guest"])
+      expect(json["attendees_preview"]).to eq(["Maria S.", "M.", "山.", "山田 太.", "山田 太.", "Guest"])
       expect(json["attendees_preview"]).not_to include("Madonna", "山田太郎")
     end
 

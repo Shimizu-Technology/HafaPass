@@ -27,7 +27,9 @@
 
 ### Capability audit against 2027 tournament needs
 
-| Tournament need | Verified state at `05a81ddb` | Evidence / gap |
+This audit started at `05a81ddb`. Rows marked **Done** were missing at that baseline and were added later by the slices in Section 6 (passes in `297365de`, `6dc6096c`, `3ca0572f` and `debe3fb9`). The status column shows `main` at `a2e9bb08`.
+
+| Tournament need | Status on `main` at `a2e9bb08` (Dec 1, 2026) | Evidence / gap |
 |---|---|---|
 | Daily tickets (Adult $16, Student $8, Free $0 QR for alumni/kids/seniors) | **Works today** | `TicketType`, `Commerce::OrderCreator` (free orders skip payment, 0 fee; `DEFAULT_MAX_FREE_TICKETS_PER_IP = 0` deliberately leaves the per-IP free cap off so venue Wi-Fi / Guam carrier NAT isn't blocked, relying on `max_per_order`/`max_per_buyer`), `TicketCredential`. |
 | Mar 6, 2027 5K/beer mile single-night fundraiser | **Works today (zero code)** | Needs only Leon-gated production org setup (`CO2017`) and event creation. |

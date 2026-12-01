@@ -754,7 +754,7 @@ class EmailService
       else
         ids = Array(order_ids_or_orders).map(&:to_i).select(&:positive?)
         by_id = Order.where(id: ids, user_id: nil)
-          .where("LOWER(buyer_email) = ?", normalized_recipient)
+          .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
           .includes(:event)
           .index_by(&:id)
         ids.filter_map { |id| by_id[id] }

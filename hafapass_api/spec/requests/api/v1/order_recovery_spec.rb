@@ -78,6 +78,45 @@ RSpec.describe "Order recovery", type: :request do
     expect(tokens.map { |t| GuestOrderAccess.find(t) }).to contain_exactly(order_one, order_two)
   end
 
+  it "includes guest orders whose stored email has surrounding spaces in the list email" do
+    allow(EmailService).to receive(:send_order_recovery_async).and_call_original
+    padded = create(:order, user: nil, buyer_email: "  padded@example.com ", status: :completed, created_at: 1.day.ago)
+    plain = create(:order, user: nil, buyer_email: "padded@example.com", status: :completed, created_at: 1.hour.ago)
+    captured = nil
+    allow(EmailService).to receive(:deliver) do |**kwargs|
+      captured = kwargs
+      { ok: true }
+    end
+
+    delivery = EmailService.send_order_recovery_async([plain, padded])
+    EmailService.prepare_delivery_payload(delivery)
+
+    expect(captured[:html]).to include(padded.reference, plain.reference)
+  end
+
+  it "refuses a request body larger than the throttle reads" do
+    post "/api/v1/order_lookup",
+      params: { buyer_email: "big@example.com", padding: "x" * 17_000 }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json" }
+
+    expect(response).to have_http_status(:content_too_large)
+    expect(EmailService).not_to have_received(:send_order_recovery_async)
+  end
+
+  it "takes the per-email advisory lock before locking orders" do
+    statements = []
+    callback = ->(*, payload) { statements << payload[:sql] }
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+      post "/api/v1/order_lookup", params: { buyer_email: order.buyer_email }
+    end
+
+    advisory = statements.index { |sql| sql.include?("pg_advisory_xact_lock") }
+    order_lock = statements.index { |sql| sql.match?(/FROM "orders".*FOR UPDATE/m) }
+    expect(advisory).not_to be_nil
+    expect(order_lock).not_to be_nil
+    expect(advisory).to be < order_lock
+  end
+
   it "enforces a per-email cooldown so one inbox cannot be spammed across orders" do
     order_one = create(:order, user: nil, buyer_email: "cooldown@example.com")
     order_two = create(:order, user: nil, buyer_email: "cooldown@example.com")
@@ -136,6 +175,14 @@ RSpec.describe "Order recovery", type: :request do
           input: { buyer_email: email }.to_json
         )
       ).first
+    end
+
+    it "lets an empty JSON body through to the controller instead of raising" do
+      status = rack_app.call(
+        Rack::MockRequest.env_for("/api/v1/order_lookup", method: "POST", "REMOTE_ADDR" => "203.0.113.9",
+          "CONTENT_TYPE" => "application/json", input: "")
+      ).first
+      expect(status).to eq(202)
     end
 
     it "allows a queue of distinct buyers on shared venue Wi-Fi / CGNAT IP without throttling at the 6th buyer" do

@@ -214,7 +214,7 @@ class Rack::Attack
 
     begin
       body = if req.media_type == "application/json"
-        raw = req.body.read(16_385)
+        raw = req.body.read(16_385).to_s
         req.body.rewind
         raw.bytesize <= 16_384 ? JSON.parse(raw) : {}
       else
