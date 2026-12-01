@@ -181,7 +181,7 @@ it('loads only marketing resources and does not expose attendee export or invent
   expect(screen.queryByRole('heading', { name: 'Extras, merchandise and donations' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Save languages' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled()
-  expect(apiClient.get.mock.calls.map(([path]) => path)).toEqual(['/organizer/events/11', '/organizer/events/11/promoters', '/organizer/events/11/communication_campaigns'])
+  expect(apiClient.get.mock.calls.map(([path]) => path)).toEqual(['/organizer/events/11', '/organizer/events/11/promoters', '/organizer/events/11/communication_campaigns', '/organizer/events/11/promo_codes'])
 })
 
 it('does not enable seating activation while layout details are pending or use an older layout mapping', async () => {

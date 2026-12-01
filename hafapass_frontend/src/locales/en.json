@@ -476,7 +476,24 @@
       "dateAndTime": "Date & time",
       "venue": "Venue",
       "doorsOpen": "Doors open",
-      "hostedBy": "Hosted by"
+      "hostedBy": "Hosted by",
+      "donationsAndExtras": "Donations & extras",
+      "donationsHeading": "Support this event",
+      "extrasHeading": "Merchandise & extras",
+      "noTicketNeeded": "Support this event or order extras — no ticket required.",
+      "noServiceFeeOnExtras": "No HåfaPass service fee on donations or extras.",
+      "donationAmountLabel": "Donation amount for {{name}}",
+      "donationMinimum": "Minimum {{amount}}",
+      "donationRange": "{{min}} to {{max}}",
+      "donationBelowMinimum": "Enter at least {{amount}}.",
+      "donationAboveMaximum": "Maximum donation is {{amount}}.",
+      "clearDonation": "Clear",
+      "donateTotal": "Donate {{total}}",
+      "checkoutExtrasTotal": "Continue to checkout · {{total}}",
+      "remainingCount": "{{count}} left",
+      "soldOutItem": "Sold out",
+      "increaseItemQuantity": "Add one {{name}}",
+      "decreaseItemQuantity": "Remove one {{name}}"
     },
     "Events": {
       "browseEvents": "Browse events",
@@ -648,7 +665,16 @@
       "checkingCarriedCode": "Checking code {{code}}…",
       "carriedCodeCheckFailed": "We couldn't check code {{code}}. Try again, or continue without it.",
       "retryCarriedCode": "Try the code again",
-      "continueWithoutCode": "Continue without the code"
+      "continueWithoutCode": "Continue without the code",
+      "minimumCardCharge": "Card payments must be at least $0.50. Enter $0.50 or more to continue.",
+      "selectAtLeastOneItem": "Choose at least one item or donation to continue.",
+      "orderHeldFor": "Order held for {{value1}}",
+      "yourOrderHoldExpired": "Your order hold expired. Return to the event page to try again.",
+      "donationLabel": "Donation",
+      "merchandiseLabel": "Merchandise",
+      "addOnLabel": "Add-on",
+      "concessionLabel": "Concession",
+      "noServiceFeeLine": "No HåfaPass buyer fee on donations or extras."
     },
     "TicketTypesSection": {
       "salesUnavailable": "Sales unavailable",
@@ -1235,7 +1261,20 @@
       "sellerWithOperator": "Event seller: {{seller}}. Ticketing service: {{service}}, operated by {{operator}}, which sells these tickets as the organizer’s agent and collects the service fee.",
       "seller": "Event seller: {{seller}}. Ticketing service: {{service}} which sells these tickets as the organizer’s agent and collects the service fee.",
       "tickets_one": "Tickets ({{count}})",
-      "tickets_other": "Tickets ({{count}})"
+      "tickets_other": "Tickets ({{count}})",
+      "orderEmail": "Order confirmation email",
+      "yourOrderIsHeldUntil": "Your order is held until {{time}}. Resume the original checkout to finish payment.",
+      "itemKind": {
+        "donation": "Donation",
+        "merchandise": "Merchandise",
+        "add_on": "Add-on",
+        "concession": "Concession"
+      },
+      "fulfillmentStatus": {
+        "pending": "Fulfillment pending",
+        "fulfilled": "Fulfilled",
+        "cancelled": "Cancelled"
+      }
     },
     "ticketPage": {
       "addToHomeScreen": "Add to Home Screen",

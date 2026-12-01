@@ -176,11 +176,11 @@ module Commerce
           seat_session&.lock!
           seat_hold_invalid = seat_session && (!seat_session.status_claimed? || seat_session.expires_at <= Time.current)
           inventory_valid = if reopen_expired
-            catalog_holds.empty? && holds.all? { |hold| hold.expired? && hold.release_reason == "hold_expired" }
+            catalog_holds.empty? && holds.any? && holds.all? { |hold| hold.expired? && hold.release_reason == "hold_expired" }
           else
             (holds + catalog_holds).all?(&:active?)
           end
-          unusable = holds.empty? || seat_hold_invalid || !inventory_valid
+          unusable = (holds.empty? && catalog_holds.empty?) || seat_hold_invalid || !inventory_valid
           if !reopen_expired && !holds.empty? && pass_nights_exhausted?(holds)
             release_locked_order!(order, reason: "pass_all_included_nights_cancelled", expired: false,
               claimed_offer: claimed_offer, holds: holds, catalog_holds: catalog_holds)
@@ -240,8 +240,8 @@ module Commerce
             end
           end
 
+          catalog_holds.map(&:catalog_item).uniq(&:id).sort_by(&:id).each(&:lock!)
           catalog_holds.each do |hold|
-            hold.catalog_item.lock!
             hold.catalog_item.increment!(:quantity_sold, hold.quantity)
             hold.consume!
           end
@@ -818,7 +818,9 @@ module Commerce
         attribution = order.referral_attribution
         return unless attribution
 
-        amount = attribution.promoter.commission_for(order.order_items.sum(:organizer_proceeds_cents))
+        # Donations are excluded from promoter commission; tickets and merch/extras still earn it.
+        commissionable_cents = order.order_items.where.not(item_kind: OrderItem.item_kinds[:donation]).sum(:organizer_proceeds_cents)
+        amount = attribution.promoter.commission_for(commissionable_cents)
         return unless amount.positive?
 
         PromoterCommissionEntry.find_or_create_by!(idempotency_key: "commission:order:#{order.id}") do |entry|

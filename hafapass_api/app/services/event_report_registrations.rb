@@ -72,6 +72,14 @@ class EventReportRegistrations
     tickets.where(answer_match(matches, question, answer).arel.exists)
   end
 
+  def self.filter_orders(orders, question, answer)
+    return orders.none unless question.scope_order? && question.ticket_type_ids.blank?
+
+    matches = question.registration_responses.where(retention_anonymized_at: nil, ticket_id: nil)
+      .where("registration_responses.order_id = orders.id")
+    orders.where(answer_match(matches, question, answer).arel.exists)
+  end
+
   def self.answer_match(matches, question, answer)
     case question.kind
     when "selection", "multi_select"

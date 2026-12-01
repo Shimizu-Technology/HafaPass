@@ -1,15 +1,16 @@
 import EventWorkspace from '../../components/EventWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { ChevronDown, ChevronUp, Download, Loader2, Pencil, Plus, Send, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Download, Link2, Loader2, Pencil, Plus, Send, Trash2 } from 'lucide-react'
 import apiClient from '../../api/client'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import { useLaunchCapabilityState } from '../../hooks/useLaunchCapabilities'
 import CapabilityCheckFailed from '../../components/CapabilityCheckFailed'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
 import { LANGUAGES } from '../../utils/locale'
+import { eventLinkUrl } from '../../utils/eventLink'
 
-const emptyCatalog = { name: '', kind: 'add_on', price: '', inventory: '' }
+const emptyCatalog = { name: '', description: '', kind: 'add_on', price: '', inventory: '' }
 const emptyQuestion = { prompt: '', kind: 'short_text', required: false, options: '', help_text: '', scope: 'order', ticket_type_ids: [], min: '', max: '', integer: false, show_on_scanner: false }
 const emptyQuestionEdit = emptyQuestion
 const QUESTION_KIND_LABELS = { short_text: 'Short text', long_text: 'Long text', selection: 'Choose one', multi_select: 'Choose several', checkbox: 'Checkbox', number: 'Number', phone: 'Phone number', email: 'Email address' }
@@ -130,6 +131,10 @@ function SalesToolsSession({ eventId, identity }) {
   const [questions, setQuestions] = useState([])
   const [waivers, setWaivers] = useState([])
   const [promoters, setPromoters] = useState([])
+  const [promoCodes, setPromoCodes] = useState([])
+  const [promoterCodeChoice, setPromoterCodeChoice] = useState({})
+  const [copiedPromoterId, setCopiedPromoterId] = useState(null)
+  const [copyFallbackPromoterId, setCopyFallbackPromoterId] = useState(null)
   const [campaigns, setCampaigns] = useState([])
   const [segments, setSegments] = useState(null)
   const [catalogForm, setCatalogForm] = useState(emptyCatalog)
@@ -172,14 +177,19 @@ function SalesToolsSession({ eventId, identity }) {
       if (String(saved.id) !== String(eventId) || (identity.organizationId != null && saved.organization_id != null && String(saved.organization_id) !== String(identity.organizationId))) throw new Error('Wrong event context')
       const adv = capabilities.advanced_sales_tools === true
       const resources = [
-        ['catalog_items', adv && saved.permissions?.manage_inventory === true],
-        ['registration_questions', saved.permissions?.manage_events === true],
-        ['event_waivers', saved.permissions?.manage_events === true],
-        ['promoters', adv && saved.permissions?.manage_marketing === true],
-        ['communication_campaigns', adv && saved.permissions?.manage_marketing === true],
-        ['crm/segments', adv && saved.permissions?.view_attendees === true],
+        ['catalog_items', adv && saved.permissions?.manage_inventory === true, false],
+        ['registration_questions', saved.permissions?.manage_events === true, false],
+        ['event_waivers', saved.permissions?.manage_events === true, false],
+        ['promoters', adv && saved.permissions?.manage_marketing === true, false],
+        ['communication_campaigns', adv && saved.permissions?.manage_marketing === true, false],
+        ['crm/segments', adv && saved.permissions?.view_attendees === true, false],
+        ['promo_codes', adv && saved.permissions?.manage_marketing === true, true],
       ]
-      const responses = await Promise.all(resources.map(([path, canLoad]) => canLoad ? apiClient.get(`/organizer/events/${eventId}/${path}`, request.config) : Promise.resolve(null)))
+      const responses = await Promise.all(resources.map(([path, canLoad, optional]) => {
+        if (!canLoad) return Promise.resolve(null)
+        const req = apiClient.get(`/organizer/events/${eventId}/${path}`, request.config)
+        return optional ? req.catch(() => null) : req
+      }))
       if (!canApply()) return
       setEvent(saved)
       setCatalog(responses[0]?.data.catalog_items || [])
@@ -188,6 +198,8 @@ function SalesToolsSession({ eventId, identity }) {
       setPromoters(responses[3]?.data.promoters || [])
       setCampaigns(responses[4]?.data.communication_campaigns || [])
       setSegments(responses[5]?.data.segments || null)
+      const promoPayload = responses[6]?.data
+      setPromoCodes(Array.isArray(promoPayload) ? promoPayload : (promoPayload?.promo_codes || []))
       if (!initialized.current) {
         const initial = { supported_locales: saved.supported_locales || [], localized_content: saved.localized_content || {} }
         setSettings(initial); setSavedSettings(initial)
@@ -379,8 +391,22 @@ function SalesToolsSession({ eventId, identity }) {
     </Section>)}
 
     {(advancedSalesEnabled && permission('manage_inventory')) && (<Section title="Extras, merchandise and donations" description="These items share the checkout and financial ledger with ticket revenue.">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><Field label="Item name"><input className="input font-normal" placeholder="e.g. Event T-shirt" value={catalogForm.name} onChange={e => setCatalogForm({ ...catalogForm, name: e.target.value })} /></Field><Field label="Type"><select className="input font-normal" value={catalogForm.kind} onChange={e => setCatalogForm({ ...catalogForm, kind: e.target.value })}><option value="add_on">Add-on</option><option value="merchandise">Merchandise</option><option value="concession">Concession</option><option value="donation">Donation</option></select></Field><Field label="Price ($)"><input className="input font-normal" type="number" placeholder="e.g. 25" value={catalogForm.price} onChange={e => setCatalogForm({ ...catalogForm, price: e.target.value })} /></Field><Field label="Inventory"><input className="input font-normal" type="number" placeholder="Leave blank for unlimited" value={catalogForm.inventory} onChange={e => setCatalogForm({ ...catalogForm, inventory: e.target.value })} /></Field><button className={addButtonClass} onClick={() => create('catalog_items', { name: catalogForm.name, kind: catalogForm.kind, price_cents: Math.round(Number(catalogForm.price) * 100), minimum_price_cents: catalogForm.kind === 'donation' ? Math.round(Number(catalogForm.price) * 100) : null, inventory_quantity: catalogForm.inventory ? Number(catalogForm.inventory) : null }, () => setCatalogForm(emptyCatalog))}><Plus className="h-4 w-4" /> Add item</button></div>
-      <div className="mt-4 divide-y divide-neutral-100">{catalog.map(item => <div key={item.id} className="flex items-center justify-between py-3 text-sm"><span><strong>{item.name}</strong> · {item.kind.replace('_', ' ')} · ${(item.price_cents / 100).toFixed(2)} · {item.quantity_remaining ?? 'unlimited'} left</span><button className="inline-flex min-h-11 min-w-11 items-center justify-center" aria-label={`Remove ${item.name}`} onClick={() => remove('catalog_items', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button></div>)}</div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Field label="Item name"><input className="input font-normal" placeholder="e.g. Event T-shirt" value={catalogForm.name} onChange={e => setCatalogForm({ ...catalogForm, name: e.target.value })} /></Field>
+        <Field label="Type"><select className="input font-normal" value={catalogForm.kind} onChange={e => setCatalogForm({ ...catalogForm, kind: e.target.value })}><option value="add_on">Add-on</option><option value="merchandise">Merchandise</option><option value="concession">Concession</option><option value="donation">Donation</option></select></Field>
+        <Field label={catalogForm.kind === 'donation' ? 'Minimum donation ($)' : 'Price ($)'}><input className="input font-normal" type="number" step="0.01" min={catalogForm.kind === 'donation' ? '0.50' : '0'} placeholder={catalogForm.kind === 'donation' ? 'Minimum 0.50' : 'e.g. 25'} value={catalogForm.price} onChange={e => setCatalogForm({ ...catalogForm, price: e.target.value })} /></Field>
+        <Field label="Inventory"><input className="input font-normal" type="number" placeholder="Leave blank for unlimited" value={catalogForm.inventory} onChange={e => setCatalogForm({ ...catalogForm, inventory: e.target.value })} /></Field>
+        <button className={addButtonClass} onClick={() => {
+          const priceCents = Math.round(Number(catalogForm.price) * 100)
+          if (catalogForm.kind === 'donation' && (!Number.isFinite(priceCents) || priceCents < 50)) {
+            setError('Donations require a minimum amount of at least $0.50.')
+            return
+          }
+          create('catalog_items', { name: catalogForm.name, description: catalogForm.description.trim() || null, kind: catalogForm.kind, price_cents: priceCents, minimum_price_cents: catalogForm.kind === 'donation' ? priceCents : null, inventory_quantity: catalogForm.inventory ? Number(catalogForm.inventory) : null }, () => setCatalogForm(emptyCatalog))
+        }}><Plus className="h-4 w-4" /> Add item</button>
+        <Field label="Description (optional)" className="sm:col-span-2 lg:col-span-5"><input className="input font-normal" placeholder="Optional details or tax-deductibility note shown on receipts" value={catalogForm.description} onChange={e => setCatalogForm({ ...catalogForm, description: e.target.value })} /></Field>
+      </div>
+      <div className="mt-4 divide-y divide-neutral-100">{catalog.map(item => <div key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm"><div className="min-w-0 flex-1"><span><strong>{item.name}</strong> · {item.kind.replace('_', ' ')} · ${(item.price_cents / 100).toFixed(2)} · {item.quantity_remaining ?? 'unlimited'} left</span>{item.description && <p className="mt-0.5 text-xs text-neutral-600 break-words">{item.description}</p>}</div><button className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center" aria-label={`Remove ${item.name}`} onClick={() => remove('catalog_items', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button></div>)}</div>
     </Section>)}
 
     {(permission('manage_events')) && (<Section title="Registration and waivers" description="Required answers and exact waiver versions are snapshotted on every order.">
@@ -453,7 +479,68 @@ function SalesToolsSession({ eventId, identity }) {
 
     {(advancedSalesEnabled && permission('manage_marketing')) && (<Section title="Promoters and referral commission" description="Referral codes attribute orders and commission entries reverse automatically with refunds.">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><Field label="Promoter name"><input className="input font-normal" placeholder="e.g. Maria Cruz" value={promoterForm.name} onChange={e => setPromoterForm({ ...promoterForm, name: e.target.value })} /></Field><Field label="Promoter email"><input className="input font-normal" type="email" placeholder="e.g. maria@example.com" value={promoterForm.email} onChange={e => setPromoterForm({ ...promoterForm, email: e.target.value })} /></Field><Field label="Referral code"><input className="input font-normal uppercase" placeholder="e.g. MARIA10" value={promoterForm.code} onChange={e => setPromoterForm({ ...promoterForm, code: e.target.value.toUpperCase() })} /></Field><Field label="Commission (%)"><input className="input font-normal" type="number" placeholder="e.g. 10" value={promoterForm.commission} onChange={e => setPromoterForm({ ...promoterForm, commission: e.target.value })} /></Field><button className={addButtonClass} onClick={() => create('promoters', { name: promoterForm.name, email: promoterForm.email, code: promoterForm.code, commission_bps: Math.round(Number(promoterForm.commission) * 100) }, () => setPromoterForm(emptyPromoter))}>Add promoter</button></div>
-      <div className="mt-4 divide-y divide-neutral-100">{promoters.map(item => <div key={item.id} className="flex items-center justify-between py-3 text-sm"><span><strong>{item.name}</strong> · <code>{item.code}</code> · {item.attributed_orders} orders · ${(item.net_commission_cents / 100).toFixed(2)} net</span><button onClick={() => remove('promoters', item.id)}><Trash2 className="h-4 w-4 text-red-500" /></button></div>)}</div>
+      <div className="mt-4 divide-y divide-neutral-100">{promoters.map(item => {
+        const usableCodes = promoCodes.filter(pc => pc.usable === true && !pc.batch_id)
+        const selectedCode = promoterCodeChoice[item.id] || ''
+        const linkParams = new URLSearchParams({ ref: item.code })
+        if (selectedCode) linkParams.set('code', selectedCode)
+        const shareUrl = event.slug ? `${eventLinkUrl(event.slug)}?${linkParams.toString()}` : ''
+        const copyLink = async () => {
+          if (!shareUrl) return
+          try {
+            await navigator.clipboard.writeText(shareUrl)
+            setCopyFallbackPromoterId(null)
+            setCopiedPromoterId(item.id)
+            window.setTimeout(() => setCopiedPromoterId(current => (current === item.id ? null : current)), 2000)
+          } catch {
+            setCopyFallbackPromoterId(item.id)
+          }
+        }
+        return <div key={item.id} className="space-y-2.5 py-3 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 break-words"><strong>{item.name}</strong> · <code>{item.code}</code> · {item.attributed_orders} orders · ${(item.net_commission_cents / 100).toFixed(2)} net</span>
+            <button type="button" aria-label={`Remove ${item.name}`} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg hover:bg-red-50" onClick={() => remove('promoters', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button>
+          </div>
+          {shareUrl && (
+            <div className="flex flex-col gap-2 rounded-xl bg-neutral-50 p-3 sm:flex-row sm:items-end sm:justify-between">
+              <div className="min-w-0 flex-1 space-y-2">
+                {usableCodes.length > 0 && (
+                  <label className="block text-xs font-medium text-neutral-700">
+                    Include promo or access code (optional)
+                    <select
+                      aria-label={`Promo or access code for ${item.name}`}
+                      className="input mt-1 min-h-11 font-normal text-sm"
+                      value={selectedCode}
+                      onChange={e => setPromoterCodeChoice(prev => ({ ...prev, [item.id]: e.target.value }))}
+                    >
+                      <option value="">Promoter link only</option>
+                      {usableCodes.map(pc => (
+                        <option key={pc.id} value={pc.code}>{pc.code} ({pc.kind === 'access' ? 'access code' : 'promo code'})</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <code className="block text-xs text-neutral-600 [overflow-wrap:anywhere]">{shareUrl}</code>
+              </div>
+              <button
+                type="button"
+                onClick={copyLink}
+                aria-label={`Copy link for ${item.name}`}
+                className="btn-secondary inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 px-3.5 text-sm"
+              >
+                {copiedPromoterId === item.id ? <Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> : <Link2 aria-hidden="true" className="h-4 w-4" />}
+                {copiedPromoterId === item.id ? 'Copied' : 'Copy link'}
+              </button>
+            </div>
+          )}
+          {copyFallbackPromoterId === item.id && shareUrl && (
+            <label className="block text-xs text-neutral-600">
+              Copy this link manually
+              <input readOnly className="input mt-1 text-xs" value={shareUrl} onFocus={e => e.target.select()} />
+            </label>
+          )}
+        </div>
+      })}</div>
     </Section>)}
 
     {(advancedSalesEnabled && (permission('manage_marketing') || permission('view_attendees'))) && (<Section title="CRM and attendee communication" description="Export current attendee data and send a durable, suppression-aware event message to a defined segment.">

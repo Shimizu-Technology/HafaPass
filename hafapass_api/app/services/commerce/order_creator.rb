@@ -14,6 +14,7 @@ module Commerce
     # Stripe's smallest USD card charge. A promo that leaves 1–49¢ cannot be paid.
     MINIMUM_CHARGE_CENTS = 50
     MINIMUM_CHARGE_MESSAGE = "Card payments must be at least $0.50. Remove the promo code or add tickets."
+    MINIMUM_CATALOG_CHARGE_MESSAGE = "Card payments must be at least $0.50. Enter $0.50 or more to continue."
     ACTIVE_CHECKOUT_EXISTS = "You already have a checkout in progress for this event. Finish or cancel it, " \
       "or try again in 10 minutes."
     NETWORK_HOLD_LIMIT = "Too many tickets are being held from your network right now. Try again in a few minutes."
@@ -191,16 +192,24 @@ module Commerce
         # Kept for the code check: a staff-issued offer may name a hidden type.
         @claimed_offer = offer
         selections, at = locked_selections!(offer: offer)
-        LivePilot.enforce_inventory_cap!(
-          event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
-        )
-        validate_seating_selection!(selections)
+        if selections.any?
+          LivePilot.enforce_inventory_cap!(
+            event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
+          )
+        end
+        validate_seating_selection!(selections) if selections.any? || seat_hold_token.present?
         catalog_selections = locked_catalog_selections!
         enforce_event_capacity!(selections, offer: offer, at: at)
         validate_registration!(selections)
         promoter = locked_promoter
         settings = SiteSetting.instance
         totals = calculate_totals(selections, catalog_selections, settings: settings)
+        # Public catalog-only orders must meet the $0.50 minimum even when
+        # payment is simulated or items are $0, preventing zero-dollar email
+        # spam and free-stock drain without waiting-room or ticket caps.
+        if @enforce_buyer_limits && selections.empty? && totals[:total_cents] < MINIMUM_CHARGE_CENTS
+          raise CheckoutError, MINIMUM_CATALOG_CHARGE_MESSAGE
+        end
         # Only buyer checkout can come from a stale cached page; server-side
         # callers such as guest list redemption never send a displayed total.
         if @client_quote_required && @expected_total_cents.blank? && FeeChange.where.not(activated_at: nil)
@@ -220,7 +229,7 @@ module Commerce
         validate_production_payment!(totals, requires_payment, settings: settings)
         # Stripe's minimum only; cash and card-present terminals have none.
         if requires_payment && stripe_payment? && totals[:total_cents] < MINIMUM_CHARGE_CENTS
-          raise CheckoutError, MINIMUM_CHARGE_MESSAGE
+          raise CheckoutError, selections.empty? ? MINIMUM_CATALOG_CHARGE_MESSAGE : MINIMUM_CHARGE_MESSAGE
         end
         validate_live_money_proof_scope!(totals)
         enforce_buyer_checkout_limits!(selections, totals) if @enforce_buyer_limits
@@ -434,7 +443,7 @@ module Commerce
     def validate_launch_scope!
       unless LaunchCapabilities.enabled?(:assigned_seating)
         selected_ids = normalized_quantities.keys
-        seated = event.event_seating_configuration&.event_seats&.where(ticket_type_id: selected_ids)&.exists?
+        seated = selected_ids.any? && event.event_seating_configuration&.event_seats&.where(ticket_type_id: selected_ids)&.exists?
         if seat_hold_token.present? || seated
           raise CheckoutError, "Assigned seating is not available in this release"
         end
@@ -621,7 +630,14 @@ module Commerce
     def normalized_quantities
       return @normalized_quantities if @normalized_quantities
 
-      raise CheckoutError, "line_items is required and must be a non-empty array" unless line_items.is_a?(Array) && line_items.any?
+      if line_items.nil? || (line_items.is_a?(Array) && line_items.empty?)
+        if catalog_items.is_a?(Array) && catalog_items.any?
+          return @normalized_quantities = {}
+        end
+
+        raise CheckoutError, "line_items is required and must be a non-empty array"
+      end
+      raise CheckoutError, "line_items is required and must be a non-empty array" unless line_items.is_a?(Array)
 
       @normalized_quantities = line_items.each_with_object(Hash.new(0)) do |item, quantities|
         ticket_type_id = item[:ticket_type_id] || item["ticket_type_id"]
@@ -688,6 +704,17 @@ module Commerce
       end
       enforce_offer_selection!(offer) if offer
       quantities = normalized_quantities.sort
+      if quantities.empty?
+        if @guest_list_entry.present? || offer.present? || seat_hold_token.present?
+          raise CheckoutError, "line_items is required and must be a non-empty array"
+        end
+
+        at = Time.current.utc
+        unless sales_open_under_lock?(at)
+          raise SalesClosed.new("This event is not currently on sale", at: at)
+        end
+        return [[], at]
+      end
       # docs/LOCKING.md: acquire every ticket type before any tier or seat
       # session, including checkouts with several ticket types.
       ticket_types = quantities.to_h do |ticket_type_id, _quantity|
@@ -859,9 +886,11 @@ module Commerce
       normalized_catalog_quantities.sort.map do |catalog_item_id, requested|
         item = event.catalog_items.lock.find_by(id: catalog_item_id)
         raise CheckoutError, "Catalog item #{catalog_item_id} is not available" unless item&.active?
-        if requested[:quantity] > item.available_quantity
-          raise CheckoutError, "Only #{item.available_quantity} remain for #{item.name}"
+        available = item.available_quantity
+        if requested[:quantity] > available
+          raise CheckoutError, "Only #{available} remain for #{item.name}"
         end
+        @inventory_exhausted = true if item.inventory_quantity.present? && requested[:quantity] == available
 
         unit_price = item.price_for(requested[:amount_cents])
         { catalog_item: item, quantity: requested[:quantity], unit_price_cents: unit_price }
@@ -909,6 +938,7 @@ module Commerce
       return if @checkout_ip_digest.blank?
 
       requested = selections.sum { |selection| selection[:quantity] }
+      return if requested.zero?
       held_cap = per_ip_cap("HAFAPASS_MAX_HELD_TICKETS_PER_IP", DEFAULT_MAX_HELD_TICKETS_PER_IP)
       if held_cap
         # Live holds only: an expired or released hold no longer counts.
@@ -971,6 +1001,8 @@ module Commerce
     # of aggregate queries covers all of them (EventCapacity.committed_for_events
     # sums the same rows as committed_for/remaining_for, per event).
     def enforce_event_capacity!(selections, offer: nil, at:)
+      return if selections.empty?
+
       requested_quantity = selections.sum { |selection| additional_capacity_demand(selection) }
 
       pass_demand_by_event = Hash.new(0)
@@ -1242,7 +1274,8 @@ module Commerce
           organizer_fee_cents: 0,
           tax_cents: 0,
           organizer_proceeds_cents: subtotal,
-          currency: order.currency
+          currency: order.currency,
+          metadata: catalog_item.description.present? ? { "description" => catalog_item.description } : {}
         )
         item.create_catalog_fulfillment! unless catalog_item.donation?
         order.catalog_item_holds.create!(
@@ -1288,8 +1321,10 @@ module Commerce
       questions = event.registration_questions.published.to_a
       cart_ticket_type_ids = selections.map { |selection| selection[:ticket_type].id }
       # Questions limited to other ticket types are neither asked nor stored.
+      # Event-wide order questions (blank ticket_type_ids) apply to every order,
+      # including catalog-only orders without tickets.
       @order_questions = questions.select do |question|
-        question.scope_order? && question.applies_to_any_ticket_type?(cart_ticket_type_ids)
+        question.scope_order? && (question.ticket_type_ids.blank? || question.applies_to_any_ticket_type?(cart_ticket_type_ids))
       end
       @order_questions.each do |question|
         answer = answer_for(question.id)
@@ -1299,7 +1334,9 @@ module Commerce
       end
       @attendee_payloads = validated_attendee_payloads(selections, questions.select(&:scope_ticket?))
 
-      @published_waivers = event.event_waivers.published.to_a
+      # Event attendance waivers apply only to orders containing tickets;
+      # standalone donation and merch-only orders do not ask for or require them.
+      @published_waivers = selections.any? ? event.event_waivers.published.to_a : []
       @published_waivers.each do |waiver|
         supplied = @accepted_waivers[waiver.id]
         next if !waiver.required? && supplied.blank?
@@ -1437,10 +1474,8 @@ module Commerce
     def locked_promoter
       return if referral_code.blank?
 
-      promoter = event.promoters.lock.find_by(code: referral_code.to_s.strip.upcase, active: true)
-      raise CheckoutError, "Referral code is invalid" unless promoter
-
-      promoter
+      # Unknown or paused ?ref= codes must never block a buyer's checkout.
+      event.promoters.lock.find_by(code: referral_code.to_s.strip.upcase, active: true)
     end
 
     def record_referral!(order, promoter)
