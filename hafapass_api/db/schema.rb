@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_101000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -424,6 +424,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_101000) do
     t.index ["checkout_waiting_room_id", "generation", "id"], name: "checkout_waiting_room_fifo", where: "((admitted_at IS NULL) AND (retired_at IS NULL))"
     t.index ["checkout_waiting_room_id", "generation", "ip_digest"], name: "checkout_waiting_room_live_network", where: "((retired_at IS NULL) AND (consumed_at IS NULL))"
     t.index ["checkout_waiting_room_id", "generation", "visitor_digest"], name: "checkout_waiting_room_current_visitor", unique: true, where: "(retired_at IS NULL)"
+    t.index ["checkout_waiting_room_id", "generation", "visitor_digest"], name: "checkout_waiting_room_retired_visitor", where: "(retired_at IS NOT NULL)"
     t.index ["checkout_waiting_room_id", "generation"], name: "checkout_waiting_room_counts"
     t.index ["created_at"], name: "index_checkout_waiting_room_entries_on_created_at"
     t.index ["order_id"], name: "index_checkout_waiting_room_entries_on_order_id", unique: true
@@ -440,6 +441,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_101000) do
     t.datetime "enabled_at"
     t.bigint "head_entry_id"
     t.datetime "sales_open_at"
+    t.bigint "position_frontier_id"
+    t.jsonb "position_frontiers", default: {}, null: false
     t.index ["event_id"], name: "index_checkout_waiting_rooms_on_event_id", unique: true
     t.check_constraint "admissions_per_second >= 1 AND admissions_per_second <= 30", name: "checkout_waiting_room_rate"
   end

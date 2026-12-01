@@ -259,3 +259,24 @@ SELECT COUNT(*) AS ready_jobs FROM solid_queue_ready_executions;
 1. Wait 10+ minutes after `paid_holds` to verify `ExpireInventoryHoldsJob` expires all unpaid holds and releases inventory back to `available_quantity`.
 2. Archive or purge the `[LOAD TEST]` fixtures and synthetic orders (`load-*@example.invalid`) in the isolated staging database using the approved staging purge process (never run synthetic purge against production).
 3. Save the `SUMMARY_OUT` JSON artifact (contains only aggregate counts and latency percentiles — zero PII or credentials) for the pre-June-10 readiness review.
+
+---
+
+## Local Waiting Room Position & Retirement Benchmark
+
+`load_tests/waiting_room_position_bench.rb` reproduces the PostgreSQL waiting-room benchmarks against a throwaway local `*_test` database (never run against staging or production):
+
+1. **Deep active queue (default 20,000 entries):** verifies `Index Only Scan` on `checkout_waiting_room_fifo` for multi-depth frontier computation (`1,000 / 2,500 / 5,000 / 10,000`), measures head vs deep poll latency and SQL count, and checks PostgreSQL HOT update percentage for `last_seen_at` heartbeats.
+2. **Abandoned head block (default 5,000 abandoned entries at the head of a 20,000-entry queue):** measures issuer pass time (`issue_under_lock!`) while draining the abandoned head block and full `Queue.sweep_stale_entries!` run time.
+
+```bash
+createdb -h localhost -U postgres hafapass_waiting_room_bench_test
+cd hafapass_api
+DATABASE_URL=postgres://postgres@localhost:5432/hafapass_waiting_room_bench_test \
+  RAILS_ENV=test bundle exec rails db:schema:load
+DATABASE_URL=postgres://postgres@localhost:5432/hafapass_waiting_room_bench_test \
+  RAILS_ENV=test bundle exec rails runner ../load_tests/waiting_room_position_bench.rb
+dropdb -h localhost -U postgres hafapass_waiting_room_bench_test
+```
+
+This local benchmark checks query plans and DB execution time; the hosted staging rehearsal in `docs/WAITING_ROOM_RUNBOOK.md` remains a required pre-on-sale step.
