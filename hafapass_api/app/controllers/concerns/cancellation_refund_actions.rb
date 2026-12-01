@@ -3,6 +3,9 @@
 module CancellationRefundActions
   extend ActiveSupport::Concern
 
+  # Another request recorded or closed this item first.
+  class ManualReturnResolved < StandardError; end
+
   def cancellation_refunds
     payload = if OrganizationAuthorization.allowed?(user: current_user, organization: @event.organization,
         permission: :view_finance, event: @event)
@@ -44,6 +47,10 @@ module CancellationRefundActions
       item.order.event.lock!
       item.order.with_lock do
         item.with_lock do
+          # Rechecked under the item lock: a concurrent request may have
+          # recorded the return since the check above.
+          raise ManualReturnResolved unless item.needs_manual?
+
           amount = EventCancellationRefunds.refresh_cash_item!(item, actor: current_user)
           if item.needs_manual? && amount.positive?
             plan = EventCancellationRefunds.refund_plan(item)
@@ -62,6 +69,8 @@ module CancellationRefundActions
     run.reconcile_status!
     EventCancellationRefundJob.perform_later(run.id)
     render json: cancellation_json
+  rescue ManualReturnResolved
+    render json: { error: "This return was already recorded or resolved. Refresh the refund status." }, status: :conflict
   rescue Commerce::RefundCreator::RefundError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
@@ -75,6 +84,8 @@ module CancellationRefundActions
       item.order.event.lock!
       item.order.with_lock do
         item.with_lock do
+          raise ManualReturnResolved unless item.needs_manual?
+
           payments = item.order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures
           payments = payments.merge(Payment.live_or_legacy_capture) if Rails.env.production?
           payment = payments.order(:id).first
@@ -102,6 +113,8 @@ module CancellationRefundActions
     run.reconcile_status!
     EventCancellationRefundJob.perform_later(run.id)
     render json: cancellation_json
+  rescue ManualReturnResolved
+    render json: { error: "This return was already recorded or resolved. Refresh the refund status." }, status: :conflict
   rescue Commerce::RefundCreator::RefundError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end

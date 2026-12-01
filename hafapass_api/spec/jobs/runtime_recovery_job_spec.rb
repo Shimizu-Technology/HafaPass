@@ -77,6 +77,21 @@ RSpec.describe RuntimeRecoveryJob do
     expect(cancellation_jobs(open_run)).to be_empty
   end
 
+  it "does not let runs whose failure is still cooling down crowd a later stale run out of the batch" do
+    stub_const("RuntimeRecoveryJob::BATCH_SIZE", 1)
+    cooling = stale_cancellation_run
+    EventCancellationRefundJob.perform_later(cooling.id)
+    job = cancellation_jobs(cooling).sole
+    job.ready_execution.destroy!
+    SolidQueue::FailedExecution.create!(job: job, created_at: 1.minute.ago,
+      error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "Worker died", backtrace: [] }.to_json)
+    later = stale_cancellation_run
+
+    described_class.perform_now
+    expect(cancellation_jobs(later).count).to eq(1)
+    expect(job.reload.failed_execution).to be_present
+  end
+
   it "retries a cancellation run whose only job failed, once the failure is ten minutes old" do
     run = stale_cancellation_run
     EventCancellationRefundJob.perform_later(run.id)

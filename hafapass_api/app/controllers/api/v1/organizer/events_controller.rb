@@ -627,6 +627,15 @@ module Api
               .where(id: candidate_ids).pluck(:id).to_set
         end
 
+        # The pause reason names the cancelled night; a member who cannot see
+        # every night in the pass gets the generic reason instead.
+        def visible_pause_reason(ticket_type, visible_links)
+          reason = ticket_type.sales_pause_reason
+          return reason if reason.blank? || visible_links.length == ticket_type.ticket_type_included_events.size
+
+          Passes::NightRefunds::GENERIC_PAUSE_REASON
+        end
+
         def visible_included_event_links(sorted_links)
           return sorted_links if sorted_links.empty? || org_wide_event_viewer?
 
@@ -1007,7 +1016,7 @@ module Api
                 quantity_remaining: available,
                 on_sale: tt.on_sale?,
                 sales_paused_at: tt.sales_paused_at,
-                sales_pause_reason: tt.sales_pause_reason,
+                sales_pause_reason: visible_pause_reason(tt, sorted_links),
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
                 door_allocation: tt.door_allocation,

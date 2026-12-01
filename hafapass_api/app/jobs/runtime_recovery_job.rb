@@ -103,20 +103,20 @@ class RuntimeRecoveryJob < ApplicationJob
     jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
       .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(event_cancellation_refund_runs.id)")
     active = jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))
+    # A failure still inside the ten-minute delay is skipped before the limit,
+    # so runs waiting it out never crowd later stale runs out of the batch.
+    cooling = SolidQueue::FailedExecution.where(job_id: jobs.select(:id)).where("solid_queue_failed_executions.created_at > ?", cutoff)
     run_ids = EventCancellationRefundRun
       .where(id: stale.select("COALESCE(event_cancellation_refund_items.event_cancellation_refund_run_id, " \
         "event_cancellation_refund_items.pass_night_run_id)"))
       .where("NOT EXISTS (?)", active.select(1))
+      .where("NOT EXISTS (?)", cooling.select(1))
       .order(:id).limit(BATCH_SIZE).pluck(:id)
     run_ids.each do |run_id|
       run_jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
         .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run_id].to_json)
       failure = SolidQueue::FailedExecution.where(job_id: run_jobs.select(:id)).order(created_at: :desc, id: :desc).first
-      if failure.nil?
-        EventCancellationRefundJob.perform_later(run_id)
-      elsif failure.created_at <= cutoff
-        failure.retry
-      end
+      failure ? failure.retry : EventCancellationRefundJob.perform_later(run_id)
     end
   end
 

@@ -33,8 +33,14 @@ module Passes
     COVERED_MESSAGE = "Pass already refunded; this night's share is covered"
     PAUSE_REASON = "An included night (%<night>s) was cancelled. Pass sales are paused so new buyers don't pay the full " \
       "price for fewer nights. Review the pass price, then resume sales."
+    # Shown instead of PAUSE_REASON to a member who cannot see every night
+    # included in the pass, since PAUSE_REASON names the cancelled night.
+    GENERIC_PAUSE_REASON = "An included night was cancelled. Pass sales are paused so new buyers don't pay the full " \
+      "price for fewer nights. Review the pass price, then resume sales."
     ACTIVE_ORDER_STATUSES = %w[completed partially_refunded].freeze
-    PARENT_INCLUDES = [:ticket_type, :order_item, :inventory_retention, :order, { child_tickets: :event }].freeze
+    # The order's refunds come with it, so each pass's returned share
+    # (Ticket#pass_night_returned_cents) is summed in memory.
+    PARENT_INCLUDES = [:ticket_type, :order_item, :inventory_retention, { order: :refunds }, { child_tickets: :event }].freeze
 
     class << self
       # Reserved (pending) or returned pro-rated refunds for one pass ticket.
@@ -54,10 +60,20 @@ module Passes
         series.all?(&:pass_night_refunds_enabled)
       end
 
-      # The nights a pass was bought with. Passes issued before the basis was
-      # recorded use their night tickets (the migration backfills them).
+      # The nights a pass was bought with (Ticket#pass_night_event_ids). A pass
+      # without one (the previous release sold it during a rolling deploy)
+      # falls back to the night tickets issued with it: those created no later
+      # than its order's completion, since order completion issues the pass
+      # and its nights before it marks the order completed, and a night added
+      # later reaches the pass through sync_pass_holders afterwards. So a
+      # bonus night never counts, whether or not sync recorded the basis.
       def basis_event_ids(parent)
-        parent.pass_night_event_ids.presence || parent.child_tickets.map(&:event_id)
+        return parent.pass_night_event_ids if parent.pass_night_event_ids.present?
+
+        children = parent.child_tickets.to_a
+        completed_at = parent.order&.completed_at
+        original = completed_at ? children.select { |child| child.created_at <= completed_at } : []
+        (original.presence || children).map(&:event_id).uniq.sort
       end
 
       # :active, :refund_pending (a whole-pass refund is reserved but not yet
@@ -212,8 +228,7 @@ module Passes
           refund.pass_night_shares.each { |ticket_id, cents| returned[ticket_id] += cents }
         end
         targets = item.pass_ticket_shares.to_h.transform_keys(&:to_i)
-        parents = order.tickets.where(id: targets.keys).includes(:ticket_type, :order_item, :inventory_retention, :order,
-          child_tickets: :event).index_by(&:id)
+        parents = order.tickets.where(id: targets.keys).includes(*PARENT_INCLUDES).index_by(&:id)
         refund_tickets = refund_tickets_for(parents.values)
         shares = {}
         targets.sort.each do |ticket_id, cents|

@@ -106,7 +106,12 @@ class RefundReconciliationQueue
         # row, so together they never count the same money twice.
         own_pending = applicable_refunds.select { |refund| refund.pending? && refund.idempotency_key.start_with?(item.refund_key_prefix) }
           .sum(&:amount_cents)
-        own_pending + EventCancellationRefunds.item_amount_cents(item)
+        # An open dispute keeps its own row; the share counts only within what
+        # the order would still hold if that dispute were lost.
+        disputed = applicable_disputes.select(&:open?).sum(&:amount_cents)
+        share = EventCancellationRefunds.item_amount_cents(item)
+        share = [share, [EventCancellationRefunds.balance_cents(order) - disputed, 0].max].min if disputed.positive?
+        own_pending + share
       else
         pending || open_dispute ? item.amount_cents : remaining
       end
@@ -137,7 +142,9 @@ class RefundReconciliationQueue
         "Buyer requested a refund after an event change", nil)
     end
     disputes.each do |dispute|
-      next if cancellation_order_ids.include?(dispute.order_id)
+      # Only a full-order cancellation item stands for the order's dispute; a
+      # pass night's item covers just its share, so the dispute keeps its row.
+      next if order_item_order_ids.include?(dispute.order_id)
 
       rows << row(dispute, "dispute", "dispute_open", dispute.amount_cents,
         dispute.reason.presence || "Payment dispute is open", nil)

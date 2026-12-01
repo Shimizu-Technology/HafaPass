@@ -618,6 +618,18 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
       }
     } catch (err) {
       if (!request.current()) return
+      // Another tab (or teammate) resumed it first: same outcome, so clear the
+      // banner and refresh instead of repeating the error.
+      if (err.response?.status === 422 && /not paused/i.test(err.response?.data?.error || '')) {
+        setResumedPauses(previous => ({ ...previous, [tt.id]: tt.sales_paused_at }))
+        setSyncNotice(t('ticketTypes.salesResumed', { name: tt.name }))
+        try {
+          await onRefresh?.()
+        } catch {
+          if (request.current()) setError(t('ticketTypes.resumedRefreshFailed', { name: tt.name }))
+        }
+        return
+      }
       setError(err.response?.data?.error || t('ticketTypes.resumeFailed'))
     } finally {
       request.release()

@@ -6,6 +6,7 @@ require "rails_helper"
 # reproduces a finding against the first version.
 RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
   include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:owner) { create(:user) }
   let(:profile) { create(:organizer_profile, user: owner) }
@@ -502,6 +503,129 @@ RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
         RefundReconciliationActions.call(type: "refund", id: failed.id, action: "retry", actor: admin)
       end.to raise_error(RefundReconciliationActions::ActionError, /Retry it from the cancellation item/)
       expect(stripe_refunds).to eq([order.total_cents])
+    end
+  end
+
+  describe "round 5 (CodeRabbit on 9abad73d)" do
+    let(:bonus) do
+      create(:event, :published, organizer_profile: profile, organization: org, title: "Bonus Night",
+        max_capacity: 50, starts_at: 6.days.from_now, ends_at: 6.days.from_now + 3.hours)
+    end
+
+    # A pass the previous release sold during the deploy overlap: no basis.
+    def legacy_pass
+      order = buy_pass
+      parent_of(order).update_columns(pass_night_event_ids: nil)
+      order
+    end
+
+    it "records a legacy pass's basis before a bonus night is synced, so the share keeps the original count" do
+      order = legacy_pass
+      price = parent_of(order).price_share_cents
+      TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: bonus, position: 3)
+      Passes::SyncPassHolders.call(ticket_type: pass_tt.reload, actor: owner)
+      expect(parent_of(order).reload.pass_night_event_ids).to eq(nights.map(&:id).sort)
+      expect(parent_of(order).child_tickets.count).to eq(4)
+
+      cancel(nights.first)
+      expect(pass_refunds(order).sole.amount_cents).to eq(price / 3)
+    end
+
+    it "keeps a legacy pass's bonus night out of its share even when nothing recorded the basis" do
+      order = legacy_pass
+      parent = parent_of(order)
+      price = parent.price_share_cents
+      # The previous release's sync added the bonus night without a basis.
+      travel_to(1.minute.from_now) do
+        Ticket.create!(order: order, event: bonus, ticket_type: pass_tt, parent_ticket: parent, qr_code: SecureRandom.uuid,
+          attendee_name: parent.attendee_name, attendee_email: parent.attendee_email)
+      end
+      expect(parent.reload.pass_night_event_ids).to be_nil
+      expect(Passes::NightRefunds.basis_event_ids(parent.reload)).to eq(nights.map(&:id).sort)
+
+      cancel(bonus)
+      expect(pass_refunds(order)).to be_empty
+      cancel(nights.first)
+      expect(pass_refunds(order).sole.amount_cents).to eq(price / 3)
+    end
+
+    it "leaves a legacy pass without a bonus night unchanged" do
+      order = legacy_pass
+      cancel(nights.first)
+      expect(pass_refunds(order).sole.amount_cents).to eq(parent_of(order).price_share_cents / 3)
+    end
+
+    it "keeps an open dispute's row next to a pass night's share without counting the overlap twice" do
+      order = buy_pass
+      price = parent_of(order).price_share_cents
+      Dispute.create!(order: order, payment: order.payments.first, provider: "stripe", status: :open,
+        provider_dispute_id: "dp_open_queue", amount_cents: price - 1000, currency: "usd", opened_at: Time.current)
+      EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+      expect(pass_item(nights.first, order)).to be_waiting_on_dispute
+
+      rows = RefundReconciliationQueue.new(event_id: pass_event.id).entries
+      expect(rows.find { |row| row[:type] == "dispute" }).to include(amount_cents: price - 1000)
+      expect(rows.find { |row| row[:type] == "cancellation" }[:amount_cents]).to eq(1000)
+      expect(rows.sum { |row| row[:amount_cents] }).to eq(price)
+    end
+
+    it "gives a generic pause reason to a member who cannot see the cancelled night" do
+      buy_pass
+      cancel(nights.first)
+      # Box office staff see only the events they are assigned to.
+      marketer = create(:user)
+      create(:organization_membership, organization: org, user: marketer, role: :box_office)
+      create(:event_staff_assignment, organization: org, event: pass_event, user: marketer, role: :manager)
+
+      get "/api/v1/organizer/events/#{pass_event.id}", headers: auth_headers(marketer).merge("X-Organization-Id" => org.id.to_s)
+      expect(response).to have_http_status(:ok)
+      reason = response.parsed_body.fetch("ticket_types").find { |type| type["id"] == pass_tt.id }["sales_pause_reason"]
+      expect(reason).to eq(Passes::NightRefunds::GENERIC_PAUSE_REASON)
+      expect(response.body).not_to include("Night 1")
+
+      get "/api/v1/organizer/events/#{pass_event.id}", headers: auth_headers(owner).merge("X-Organization-Id" => org.id.to_s)
+      expect(response.parsed_body.fetch("ticket_types").find { |type| type["id"] == pass_tt.id }["sales_pause_reason"])
+        .to include("Night 1")
+    end
+
+    it "answers a second concurrent manual card return with a conflict and leaves the recorded item alone" do
+      order = buy_pass
+      order.update_columns(payment_method: "door_card", created_at: 1.hour.ago)
+      Payment.where(order_id: order.id).update_all(provider: "square", provider_payment_id: "sq_#{order.id}")
+      cancel(nights.first)
+      item = pass_item(nights.first, order)
+      expect(item).to be_needs_manual
+      admin = create(:user, :admin)
+      allow_any_instance_of(EventCancellationRefundItem).to receive(:with_lock).and_wrap_original do |method, *args, &block|
+        # The first request committed in between: the item is already refunded.
+        EventCancellationRefundItem.where(id: method.receiver.id).update_all(status: EventCancellationRefundItem.statuses[:refunded])
+        method.call(*args, &block)
+      end
+
+      post "/api/v1/admin/events/#{nights.first.id}/cancellation_refunds/#{order.id}/mark_card_refunded",
+        headers: auth_headers(admin), params: { reference: "SQ-1", returned_at: Time.current.iso8601 }
+      expect(response).to have_http_status(:conflict)
+      # The simulated first request shares this test's transaction, which the
+      # conflict rolls back; what matters is that this one wrote nothing:
+      # no second return and no "skipped" overwrite.
+      expect(item.reload).not_to be_skipped
+      expect(order.reload.refunds).to be_empty
+    end
+
+    it "loads each order's refunds once for all of its passes in the preview" do
+      refunds_selects = lambda do |quantity|
+        order = complete(checkout([{ ticket_type_id: pass_tt.id, quantity: quantity }], email: "q#{quantity}@example.com"))
+        selects = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |_name, _start, _finish, _id, payload|
+          selects << payload[:sql] if payload[:sql].to_s.match?(/\ASELECT .* FROM "refunds"/m)
+        end
+        Passes::NightRefunds.preview(nights.first)
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+        Refund.where(order: order).delete_all
+        order.tickets.update_all(status: Ticket.statuses[:cancelled])
+        selects.length
+      end
+      expect(refunds_selects.call(3)).to eq(refunds_selects.call(1))
     end
   end
 end

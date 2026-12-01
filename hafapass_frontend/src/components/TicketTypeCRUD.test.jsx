@@ -372,4 +372,24 @@ describe('organizer ticket setup', () => {
     await waitFor(() => expect(screen.queryByTestId('ticket-type-paused-9')).not.toBeInTheDocument())
     expect(screen.getByRole('alert')).toHaveTextContent('Sales resumed for Tourney Pass, but the ticket list could not be refreshed.')
   })
+  it('clears the paused banner when another tab already resumed the pass, and keeps it for other failures', async () => {
+    const pausedPass = { id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
+      included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
+      sales_pause_reason: 'An included night was cancelled.' }
+    const onRefresh = vi.fn()
+    const user = userEvent.setup()
+    apiClient.post.mockRejectedValueOnce({ response: { status: 500, data: { error: 'Server error' } } })
+    const { unmount } = render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[pausedPass]} /></MemoryRouter>)
+    await user.click(within(screen.getByTestId('ticket-type-paused-9')).getByRole('button', { name: 'Resume sales' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server error')
+    expect(screen.getByTestId('ticket-type-paused-9')).toBeInTheDocument()
+    unmount()
+
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { error: 'Sales for this ticket type are not paused' } } })
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[pausedPass]} /></MemoryRouter>)
+    await user.click(within(screen.getByTestId('ticket-type-paused-9')).getByRole('button', { name: 'Resume sales' }))
+    await waitFor(() => expect(screen.queryByTestId('ticket-type-paused-9')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
 })
