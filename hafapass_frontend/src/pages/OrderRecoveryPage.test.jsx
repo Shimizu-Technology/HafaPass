@@ -51,10 +51,17 @@ describe('OrderRecoveryPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Please wait before requesting another access link.')
   })
 
-  it('explains the 100-order cap and how to recover an older order by reference', () => {
+  it('explains the 100-order cap, older-order reference recovery, and two-minute cooldown', async () => {
     render(<MemoryRouter><OrderRecoveryPage /></MemoryRouter>)
 
     expect(screen.getByText(/your most recent guest orders \(up to 100\)/i)).toBeInTheDocument()
     expect(screen.getByText(/enter an order reference to recover an older order/i)).toBeInTheDocument()
+    expect(screen.getByText(/wait at least two minutes between requests/i)).toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText('Email address'), 'guest@example.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Email secure links' }))
+
+    expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument()
+    expect(screen.getByText(/wait at least two minutes before requesting links for another order/i)).toBeInTheDocument()
   })
 })

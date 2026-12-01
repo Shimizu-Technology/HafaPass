@@ -178,22 +178,6 @@ class MessageDeliveryJob < ApplicationJob
       end
       return
     end
-    if waitlist_offer_closed_reason(delivery)
-      cancelled = with_delivery_lock(delivery) do
-        next false if terminal?(delivery)
-        if obsolete_waitlist?(delivery)
-          delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
-            provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
-          next true
-        end
-        reason = waitlist_offer_closed_reason(delivery)
-        next false unless reason
-
-        release_closed_waitlist_offer!(delivery, reason: reason, clear_lease: true, previously_unknown: previously_unknown)
-        true
-      end
-      return if cancelled
-    end
 
     if delivery.suppressed_recipient? || (delivery.promotional? &&
         (delivery.event || delivery.audience_mailing) &&
@@ -219,6 +203,35 @@ class MessageDeliveryJob < ApplicationJob
           metadata: { fee_change_notice_id: delivery.metadata.fetch("fee_change_notice_id"), reason: "owner_removed" })
       end
       return
+    end
+
+    if delivery.template == "waitlist_offer"
+      # Final locked sales/offer gate immediately before the provider call
+      # (docs/LOCKING.md): runs under WaitlistLocks.for_delivery after all
+      # suppression and mailing-address checks, releasing the DB lock before HTTP.
+      cancelled = with_delivery_lock(delivery) do
+        next true if terminal?(delivery)
+        unless delivery.send_lease_token == lease_token
+          raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+        end
+        if obsolete_waitlist?(delivery)
+          delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
+            provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+          next true
+        end
+        if (reason = waitlist_offer_closed_reason(delivery))
+          release_closed_waitlist_offer!(delivery, reason: reason, clear_lease: true, previously_unknown: previously_unknown)
+          next true
+        end
+        unless delivery.event&.reload&.publicly_visible?
+          release_closed_waitlist_offer!(delivery, reason: "Event is no longer public", clear_lease: true,
+            previously_unknown: previously_unknown)
+          next true
+        end
+
+        false
+      end
+      return if cancelled
     end
 
     # Lease, payload and unknown marker are durable before any network activity.

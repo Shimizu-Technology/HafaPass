@@ -8,13 +8,17 @@ RSpec.describe "Order recovery", type: :request do
   let(:order) { create(:order, user: nil, buyer_email: "guest@example.com") }
 
   before do
-    allow(EmailService).to receive(:send_order_recovery_async) do |matched, truncated: false|
+    allow(EmailService).to receive(:send_order_recovery_async) do |matched, truncated: false, idempotency_key: nil|
       orders = Array(matched)
       primary = orders.first
       metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
       metadata["truncated"] = true if truncated
-      create(:message_delivery, order: primary, event: primary.event, template: "order_recovery",
-        recipient: primary.buyer_email.strip.downcase, metadata: metadata)
+      attrs = {
+        order: primary, event: primary.event, template: "order_recovery",
+        recipient: primary.buyer_email.strip.downcase, metadata: metadata
+      }
+      attrs[:idempotency_key] = idempotency_key if idempotency_key.present?
+      create(:message_delivery, **attrs)
     end
   end
 
@@ -26,14 +30,18 @@ RSpec.describe "Order recovery", type: :request do
     ActiveSupport::Notifications.subscribed(->(*, payload) { matching_sql << payload[:sql] }, "sql.active_record") do
       expect {
         post "/api/v1/order_lookup", params: { reference: reference, buyer_email: "guest@example.com" }
-      }.to have_enqueued_job(OrderRecoveryRequestJob).with(email: "guest@example.com", reference: reference)
+      }.to have_enqueued_job(OrderRecoveryRequestJob).with(
+        email: "guest@example.com", reference: reference, request_id: kind_of(String)
+      )
     end
     matching = response.parsed_body
 
     ActiveSupport::Notifications.subscribed(->(*, payload) { miss_sql << payload[:sql] }, "sql.active_record") do
       expect {
         post "/api/v1/order_lookup", params: { buyer_email: "nobody@example.com" }
-      }.to have_enqueued_job(OrderRecoveryRequestJob).with(email: "nobody@example.com", reference: nil)
+      }.to have_enqueued_job(OrderRecoveryRequestJob).with(
+        email: "nobody@example.com", reference: nil, request_id: kind_of(String)
+      )
     end
     missing_email = response.parsed_body
 
@@ -57,7 +65,8 @@ RSpec.describe "Order recovery", type: :request do
     end
 
     expect(response).to have_http_status(:accepted)
-    expect(EmailService).to have_received(:send_order_recovery_async).with(order)
+    expect(EmailService).to have_received(:send_order_recovery_async)
+      .with(order, idempotency_key: a_string_starting_with("order-recovery/"))
     expect(GuestOrderAccess.find(old_token)).to eq(order)
   end
 
@@ -73,7 +82,8 @@ RSpec.describe "Order recovery", type: :request do
     end
 
     expect(response).to have_http_status(:accepted)
-    expect(EmailService).to have_received(:send_order_recovery_async).with([second_order, first_order], truncated: false)
+    expect(EmailService).to have_received(:send_order_recovery_async)
+      .with([second_order, first_order], truncated: false, idempotency_key: a_string_starting_with("order-recovery/"))
   end
 
   it "renders a multi-order recovery email with each recoverable order's private access link" do
@@ -153,7 +163,11 @@ RSpec.describe "Order recovery", type: :request do
     expect(captured[:html]).to include(padded.reference, plain.reference)
   end
 
-  it "refuses JSON and form request bodies larger than the throttle reads" do
+  it "refuses oversized JSON and form bodies in middleware before Rails parses parameters" do
+    expect_any_instance_of(Api::V1::OrderRecoveryController).not_to receive(:create)
+    expect_any_instance_of(ActionDispatch::Request).not_to receive(:request_parameters)
+    expect(JSON).not_to receive(:parse)
+
     post "/api/v1/order_lookup",
       params: { buyer_email: "big@example.com", padding: "x" * 17_000 }.to_json,
       headers: { "CONTENT_TYPE" => "application/json" }
@@ -161,7 +175,7 @@ RSpec.describe "Order recovery", type: :request do
     expect(response).to have_http_status(:content_too_large)
     expect(OrderRecoveryRequestJob).not_to have_been_enqueued
 
-    post "/api/v1/order_lookup",
+    post "//api/v1/order_lookup",
       params: "buyer_email=big%40example.com&padding=#{'x' * 17_000}",
       headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
 
@@ -265,7 +279,8 @@ RSpec.describe "Order recovery", type: :request do
       expect(response).to have_http_status(:too_many_requests)
 
       # Mail was only ever queued for the body email, never the query-string email.
-      expect(EmailService).to have_received(:send_order_recovery_async).with(body_order)
+      expect(EmailService).to have_received(:send_order_recovery_async)
+        .with(body_order, idempotency_key: a_string_starting_with("order-recovery/"))
       expect(MessageDelivery.where(recipient: "query-victim@example.com")).not_to exist
     end
 
@@ -287,8 +302,44 @@ RSpec.describe "Order recovery", type: :request do
         headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded", "REMOTE_ADDR" => "198.51.100.34" }
       expect(response).to have_http_status(:too_many_requests)
 
-      expect(EmailService).to have_received(:send_order_recovery_async).with(body_order)
+      expect(EmailService).to have_received(:send_order_recovery_async)
+        .with(body_order, idempotency_key: a_string_starting_with("order-recovery/"))
       expect(MessageDelivery.where(recipient: "query-victim-form@example.com")).not_to exist
+    end
+
+    it "increments all three order-recovery throttles when posted with repeated slashes" do
+      ip = "198.51.100.88"
+      email = "double-slash@example.com"
+
+      post "//api/v1/order_lookup",
+        params: { buyer_email: email }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => ip }
+      expect(response).to have_http_status(:accepted)
+
+      throttle_data = request.env.fetch("rack.attack.throttle_data")
+      expect(throttle_data.dig("order-recovery/ip", :count)).to eq(1)
+      expect(throttle_data.dig("order-recovery/ip-email", :count)).to eq(1)
+      expect(throttle_data.dig("order-recovery/email", :count)).to eq(1)
+
+      post "///api//v1///order_lookup//",
+        params: { buyer_email: email }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => ip }
+      expect(response).to have_http_status(:accepted)
+
+      throttle_data = request.env.fetch("rack.attack.throttle_data")
+      expect(throttle_data.dig("order-recovery/ip", :count)).to eq(2)
+      expect(throttle_data.dig("order-recovery/ip-email", :count)).to eq(2)
+      expect(throttle_data.dig("order-recovery/email", :count)).to eq(2)
+
+      post "//api/v1/order_lookup",
+        params: { buyer_email: email }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => ip }
+      expect(response).to have_http_status(:accepted)
+
+      post "//api/v1/order_lookup",
+        params: { buyer_email: email }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => ip }
+      expect(response).to have_http_status(:too_many_requests)
     end
 
     it "ignores a query-string-only email with no request body" do
@@ -352,6 +403,58 @@ RSpec.describe "Order recovery", type: :request do
         )
       )
       expect(throttle.block.call(req)).to eq("198.51.100.77:buyer@example.com")
+    end
+  end
+
+  describe OrderRecoveryBodyLimit do
+    let(:downstream) { instance_double(Proc, call: [202, {}, ["ok"]]) }
+    let(:middleware) { described_class.new(downstream, max_bytes: 16_384) }
+
+    it "rejects based on Content-Length without reading rack.input" do
+      unread_input = double("rack.input")
+      expect(unread_input).not_to receive(:read)
+      expect(downstream).not_to receive(:call)
+
+      status, = middleware.call(
+        "REQUEST_METHOD" => "POST",
+        "PATH_INFO" => "//api/v1/order_lookup",
+        "CONTENT_LENGTH" => "20000",
+        "rack.input" => unread_input
+      )
+      expect(status).to eq(413)
+    end
+
+    it "reads at most limit + 1 bytes when Content-Length is absent and returns 413" do
+      bytes_read = 0
+      chunked_input = Object.new
+      chunked_input.define_singleton_method(:read) do |limit = nil|
+        bytes_read += limit.to_i
+        "a" * limit.to_i
+      end
+      expect(downstream).not_to receive(:call)
+
+      status, = middleware.call(
+        "REQUEST_METHOD" => "POST",
+        "PATH_INFO" => "/api/v1/order_lookup",
+        "rack.input" => chunked_input
+      )
+      expect(status).to eq(413)
+      expect(bytes_read).to eq(16_385)
+    end
+
+    it "rewinds rack.input and forwards valid bodies within the limit" do
+      payload = { buyer_email: "ok@example.com" }.to_json
+      received_body = nil
+      passthrough = described_class.new(->(env) { received_body = env["rack.input"].read; [202, {}, []] })
+
+      status, = passthrough.call(
+        "REQUEST_METHOD" => "POST",
+        "PATH_INFO" => "/api/v1/order_lookup",
+        "CONTENT_LENGTH" => payload.bytesize.to_s,
+        "rack.input" => StringIO.new(payload)
+      )
+      expect(status).to eq(202)
+      expect(received_body).to eq(payload)
     end
   end
 end

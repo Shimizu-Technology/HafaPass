@@ -207,7 +207,7 @@ class Rack::Attack
   # buyers behind shared Wi-Fi or Guam carrier NAT isn't blocked, while keeping a tight
   # per-email ceiling so one inbox cannot be spammed across IPs.
   order_recovery_request = lambda do |req|
-    req.post? && req.path.to_s.downcase.match?(%r{\A/api/v1/order_lookup(?:\.[a-z0-9]+)?/*\z})
+    OrderRecoveryBodyLimit.match?(req)
   end
   order_recovery_email = lambda do |req|
     next unless order_recovery_request.call(req)

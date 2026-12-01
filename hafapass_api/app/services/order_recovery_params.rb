@@ -5,7 +5,8 @@
 # buyer_email and reference with identical precedence and size bounds, never
 # reading from the query string.
 class OrderRecoveryParams
-  MAX_BODY_BYTES = 16_384
+  MAX_BODY_BYTES = OrderRecoveryBodyLimit::MAX_BODY_BYTES
+  PATH_PATTERN = OrderRecoveryBodyLimit::PATH_PATTERN
 
   Result = Data.define(:buyer_email, :reference, :too_large) do
     def too_large?
@@ -14,6 +15,10 @@ class OrderRecoveryParams
   end
 
   def self.extract(request)
+    if OrderRecoveryBodyLimit.content_length_too_large?(request.env, max_bytes: MAX_BODY_BYTES)
+      return Result.new(buyer_email: nil, reference: nil, too_large: true)
+    end
+
     body_io = request.body
     if body_io
       body_io.rewind if body_io.respond_to?(:rewind)

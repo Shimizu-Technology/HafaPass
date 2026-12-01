@@ -1,17 +1,22 @@
 # frozen_string_literal: true
 
+require "digest"
+
 class OrderRecoveryRequestJob < ApplicationJob
   queue_as :emails
+  self.log_arguments = false
 
   RECOVERY_COOLDOWN = 2.minutes
   MAX_RECOVERY_ORDERS = 100
 
   retry_on ActiveRecord::Deadlocked, ActiveRecord::SerializationFailure, wait: :polynomially_longer, attempts: 5
 
-  def perform(email:, reference: nil)
+  def perform(email:, reference: nil, request_id: nil)
     normalized_email = email.to_s.strip.downcase
     normalized_reference = reference.to_s.strip.upcase.presence
     return if normalized_email.blank?
+
+    idempotency_key = delivery_idempotency_key(request_id)
 
     Order.transaction do
       # Lock order (docs/LOCKING.md):
@@ -25,6 +30,7 @@ class OrderRecoveryRequestJob < ApplicationJob
       Order.connection.select_value(Order.sanitize_sql_array(
         ["SELECT 1 FROM pg_advisory_xact_lock(hashtext(?))", "order_recovery_email:#{normalized_email}"]
       ))
+      return if MessageDelivery.exists?(idempotency_key: idempotency_key)
       return unless recovery_allowed_for_email?(normalized_email)
 
       candidates, truncated = find_recoverable_orders(email: normalized_email, reference: normalized_reference)
@@ -51,14 +57,20 @@ class OrderRecoveryRequestJob < ApplicationJob
       end
 
       if ordered.size == 1 && !truncated
-        EmailService.send_order_recovery_async(ordered.first)
+        EmailService.send_order_recovery_async(ordered.first, idempotency_key: idempotency_key)
       else
-        EmailService.send_order_recovery_async(ordered, truncated: truncated)
+        EmailService.send_order_recovery_async(ordered, truncated: truncated, idempotency_key: idempotency_key)
       end
     end
   end
 
   private
+
+  def delivery_idempotency_key(request_id)
+    stable_id = request_id.to_s.strip.presence || job_id.to_s
+    key_part = stable_id.length <= 128 ? stable_id : Digest::SHA256.hexdigest(stable_id)
+    "order-recovery/#{key_part}"
+  end
 
   def find_recoverable_orders(email:, reference:)
     scope = Order.where(user_id: nil).where("LOWER(BTRIM(buyer_email)) = ?", email)
@@ -82,11 +94,29 @@ class OrderRecoveryRequestJob < ApplicationJob
     !order.expired?
   end
 
-  def recovery_allowed_for_email?(email)
-    !MessageDelivery.where(template: "order_recovery")
-      .where.not(status: :failed)
+  def recovery_allowed_for_email?(email, now: Time.current)
+    deliveries = MessageDelivery.where(template: "order_recovery")
       .where("LOWER(recipient) = ?", email)
-      .where(created_at: RECOVERY_COOLDOWN.ago..)
+
+    return false if deliveries.where(created_at: (now - RECOVERY_COOLDOWN)..)
+      .where.not(status: :failed)
       .exists?
+
+    # A delivery whose provider outcome is unknown (or actively leased) may still
+    # have been accepted or be retried under its original idempotency key, so it
+    # must stay active for the cooldown and never trigger a fresh delivery with a
+    # second idempotency key while retryable.
+    return false if deliveries.where("send_lease_expires_at > ?", now).exists?
+
+    return false if deliveries.unconfirmed_provider_result
+      .where(status: [:queued, :failed])
+      .where("COALESCE(provider_attempted_at, created_at) > ?", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
+      .exists?
+
+    return false if deliveries.where(created_at: (now - RECOVERY_COOLDOWN)..)
+      .unconfirmed_provider_result
+      .exists?
+
+    true
   end
 end

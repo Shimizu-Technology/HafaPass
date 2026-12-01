@@ -26,7 +26,11 @@ class Api::V1::OrderRecoveryController < ApplicationController
   private
 
   def enqueue_recovery_request(email:, reference:)
-    OrderRecoveryRequestJob.perform_later(email: email, reference: reference)
+    OrderRecoveryRequestJob.perform_later(
+      email: email,
+      reference: reference,
+      request_id: SecureRandom.uuid
+    )
   rescue StandardError => e
     # Recovery must remain enumeration-safe even when the job queue is
     # temporarily unavailable. Never expose whether the order matched.

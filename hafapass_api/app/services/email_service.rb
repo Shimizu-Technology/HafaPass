@@ -240,7 +240,7 @@ class EmailService
       raise
     end
 
-    def send_order_recovery_async(order_or_orders, truncated: false)
+    def send_order_recovery_async(order_or_orders, truncated: false, idempotency_key: nil)
       orders = Array(order_or_orders).compact
       return nil if orders.empty?
 
@@ -249,8 +249,8 @@ class EmailService
       metadata["truncated"] = true if truncated
       recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
       delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
-        recipient: recipient, metadata: metadata)
-      MessageDeliveryJob.perform_later(delivery.id)
+        recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
+      MessageDeliveryJob.perform_later(delivery.id) if delivery.queued?
       delivery
     rescue StandardError => e
       record_enqueue_failure(delivery, e)
@@ -752,16 +752,24 @@ class EmailService
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       normalized_recipient = recipient.to_s.strip.downcase
-      orders = if order_ids_or_orders.first.is_a?(Order)
-        order_ids_or_orders.select { |o| o.user_id.nil? && o.buyer_email.to_s.strip.downcase == normalized_recipient }
+      ids = if order_ids_or_orders.first.is_a?(Order)
+        order_ids_or_orders.map(&:id).compact.uniq
       else
-        ids = Array(order_ids_or_orders).map(&:to_i).select(&:positive?)
-        by_id = Order.where(id: ids, user_id: nil)
-          .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
-          .includes(:event)
-          .index_by(&:id)
-        ids.filter_map { |id| by_id[id] }
+        Array(order_ids_or_orders).map(&:to_i).select(&:positive?).uniq
       end
+      return if ids.empty?
+
+      # Acquire order row locks in ascending ID order (docs/LOCKING.md, Rank 3)
+      # before issuing guest access links so delayed rendering cannot invert order
+      # locks against a later OrderRecoveryRequestJob, then preserve newest-first
+      # presentation order for the email body.
+      by_id = Order.where(id: ids, user_id: nil)
+        .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
+        .order(:id)
+        .lock
+        .preload(:event)
+        .index_by(&:id)
+      orders = ids.filter_map { |id| by_id[id] }
       return if orders.empty?
       return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
@@ -1463,8 +1471,14 @@ class EmailService
     end
 
     def build_order_recovery_list_html(orders, truncated: false)
+      # Issue guest links (which lock each order via GuestOrderAccess.issue!) in
+      # ascending ID order before rendering the newest-first display list.
+      links_by_order_id = orders.uniq(&:id).sort_by(&:id).each_with_object({}) do |order, acc|
+        acc[order.id] = order_access_url(order)
+      end
+
       items_html = orders.map do |order|
-        link = order_access_url(order)
+        link = links_by_order_id.fetch(order.id)
         title = ERB::Util.html_escape(order.event&.title.presence || "Event")
         reference = ERB::Util.html_escape(order.reference)
         <<~ITEM

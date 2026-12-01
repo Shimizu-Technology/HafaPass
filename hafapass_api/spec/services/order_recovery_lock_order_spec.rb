@@ -182,4 +182,96 @@ RSpec.describe "Order recovery lock order", :non_transactional do
       thread.join(5)
     end
   end
+
+  it "completes without deadlock when delayed multi-order list rendering overlaps a later recovery request" do
+    older = create(:order, user: nil, buyer_email: "render-race@example.com", status: :completed, created_at: 2.days.ago)
+    newer = create(:order, user: nil, buyer_email: "render-race@example.com", status: :completed, created_at: 1.hour.ago)
+    expect(older.id).to be < newer.id
+
+    prior_delivery = create(:message_delivery,
+      order: newer,
+      event: newer.event,
+      template: "order_recovery",
+      recipient: "render-race@example.com",
+      provider: "simulated",
+      status: :queued,
+      metadata: { "order_ids" => [newer.id, older.id] },
+      created_at: 5.minutes.ago)
+
+    first_order_issued = Queue.new
+    recovery_pid = Queue.new
+    results = Queue.new
+    render_issue_count = 0
+
+    allow(GuestOrderAccess).to receive(:issue!).and_wrap_original do |original, *args, **kwargs|
+      token = original.call(*args, **kwargs)
+      if Thread.current[:role] == :render
+        render_issue_count += 1
+        if render_issue_count == 1
+          # Previously, list rendering called GuestOrderAccess.issue! in newest-first order,
+          # holding only newer.id here while the later OrderRecoveryRequestJob locked older.id
+          # and blocked on newer.id -> deadlock when rendering proceeded to older.id.
+          # With ascending render-time locking, both orders are locked ascending first so the
+          # later recovery job blocks cleanly on older.id and both transactions commit.
+          first_order_issued << true
+          pid = recovery_pid.pop(timeout: RACE_DEADLINE_SECONDS) || raise("recovery worker never started")
+          wait_until_blocked(Order.connection, pid)
+        end
+      end
+      token
+    end
+
+    render_thread = Thread.new do
+      Thread.current[:role] = :render
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+        connection.execute("SET lock_timeout = '#{RACE_LOCK_TIMEOUT}'")
+        begin
+          MessageDeliveryJob.perform_now(prior_delivery.id)
+          results << [:render, :committed]
+        ensure
+          connection.execute("RESET lock_timeout")
+        end
+      end
+    rescue StandardError => error
+      results << [:render, error]
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+
+    recovery_thread = Thread.new do
+      Thread.current[:role] = :recovery
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+        first_order_issued.pop(timeout: RACE_DEADLINE_SECONDS) || raise("renderer never issued first order link")
+        recovery_pid << connection.select_value("SELECT pg_backend_pid()")
+        connection.execute("SET lock_timeout = '#{RACE_LOCK_TIMEOUT}'")
+        begin
+          OrderRecoveryRequestJob.perform_now(email: "render-race@example.com", request_id: "later-request")
+          results << [:recovery, :committed]
+        ensure
+          connection.execute("RESET lock_timeout")
+        end
+      end
+    rescue StandardError => error
+      results << [:recovery, error]
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+
+    [render_thread, recovery_thread].each { |thread| thread.join(RACE_DEADLINE_SECONDS * 2) }
+    outcome = Array.new(2) { results.pop(timeout: 1) }.compact.to_h
+
+    expect(outcome.fetch(:render)).to eq(:committed)
+    expect(outcome.fetch(:recovery)).to eq(:committed)
+
+    prior_delivery.reload
+    expect(prior_delivery).to be_sent
+    html = prior_delivery.outbound_payload.fetch("html")
+    expect(html.index(newer.reference)).to be < html.index(older.reference)
+    expect(MessageDelivery.where(template: "order_recovery", recipient: "render-race@example.com").count).to eq(2)
+  ensure
+    [render_thread, recovery_thread].compact.each do |thread|
+      thread.kill if thread.alive?
+      thread.join(5)
+    end
+  end
 end
