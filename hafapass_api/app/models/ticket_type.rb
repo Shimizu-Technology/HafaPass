@@ -67,7 +67,9 @@ class TicketType < ApplicationRecord
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
-  before_destroy :kept_by_codes
+  # Prepended so the check runs before any dependent: :destroy association
+  # deletes rows.
+  before_destroy :kept_by_codes, prepend: true
 
   delegate :machine_translation_eligible?, to: :event
 

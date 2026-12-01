@@ -127,7 +127,10 @@ RSpec.describe "Promo and access code caps under concurrent checkout", :non_tran
   # its stock: here 5 are asked for and only 2 exist.
   { "expires" => ["UPDATE promo_codes SET expires_at = NOW() - INTERVAL '1 second' WHERE id = %d", "Promo code is no longer available"],
     "is used up" => ["UPDATE promo_codes SET current_uses = max_uses WHERE id = %d",
-      "Code VIP is no longer available: it has reached its usage limit"] }.each do |change, (sql, message)|
+      "Code VIP is no longer available: it has reached its usage limit"],
+    "is renamed" => ["UPDATE promo_codes SET code = 'VIP2' WHERE id = %d", "Promo code is no longer available"],
+    "drops the hidden type" => ["DELETE FROM promo_code_ticket_types WHERE promo_code_id = %d",
+      ->(vip) { "Ticket type #{vip.id} not found for this event" }] }.each do |change, (sql, message)|
     it "refuses the hidden type with the code's own message when the code #{change} while checkout waits for the event lock" do
       vip.update!(quantity_available: 2)
       code = access_code(max_uses: 10)
@@ -150,7 +153,7 @@ RSpec.describe "Promo and access code caps under concurrent checkout", :non_tran
       end
 
       result = outcome.pop
-      expect(result).to eq(message)
+      expect(result).to eq(message.respond_to?(:call) ? message.call(vip) : message)
       expect(result).not_to include("tickets available for VIP")
       expect(code.promo_redemptions.count).to eq(0)
     ensure

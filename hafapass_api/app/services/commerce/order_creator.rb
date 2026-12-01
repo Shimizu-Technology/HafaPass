@@ -1093,21 +1093,31 @@ module Commerce
     end
 
     # The access code was read before this checkout waited for the event
-    # lock. If it closed meanwhile (expired, paused, used up or deleted), the
-    # hidden types it unlocked are refused with the code's own message here,
-    # before any stock or limit check could name them. A plain read: the code
-    # row is locked later, at its own rank, by locked_promo_code.
+    # lock. If it closed meanwhile (expired, paused, used up, deleted, renamed
+    # or turned into a promo code), the hidden types it unlocked are refused
+    # with the code's own message here, before any stock or limit check could
+    # name them; if its ticket types changed, the current list applies. A
+    # plain read: the code row is locked later, at its own rank, by
+    # locked_promo_code.
     def recheck_code_unlocks!(ticket_types, offer, at)
       return if @code_unlock_ids.blank? || @code_unlock_promo_id.nil?
 
       promo = event.promo_codes.find_by(id: @code_unlock_promo_id)
-      reason = promo ? promo.unavailable_code(at: at) : "inactive"
-      return unless reason
+      reason = if promo.nil? || !promo.access? || promo.code != PromoCode.normalize(@promo_code_input)
+        "inactive"
+      else
+        promo.unavailable_code(at: at)
+      end
+      if reason
+        @code_unlock_ids = []
+        @code_refusal = code_refusal_for(reason, promo)
+      elsif ticket_types.each_value.any? { |ticket_type| ticket_type.hidden? && offer&.ticket_type_id != ticket_type.id }
+        @code_unlock_ids = promo.promo_code_ticket_types.pluck(:ticket_type_id)
+      end
+      ticket_types.each do |ticket_type_id, ticket_type|
+        next if buyer_may_see?(ticket_type, offer)
 
-      @code_unlock_ids = []
-      @code_refusal = code_refusal_for(reason, promo)
-      ticket_types.each_value do |ticket_type|
-        raise CheckoutError, @code_refusal unless buyer_may_see?(ticket_type, offer)
+        raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
       end
     end
 

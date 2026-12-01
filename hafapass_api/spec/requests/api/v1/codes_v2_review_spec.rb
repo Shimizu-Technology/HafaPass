@@ -50,6 +50,23 @@ RSpec.describe "Codes v2 review fixes", type: :request do
       expect(response).to have_http_status(:no_content)
     end
 
+    it "keeps every child row when a delete is refused, whichever check refuses it" do
+      vip_tier = create(:pricing_tier, ticket_type: vip, tier_type: :quantity_based, quantity_limit: 1, price_cents: 9_000, position: 0)
+      access_code(code: "SPONSOR")
+      delete "/api/v1/organizer/events/#{event.id}/ticket_types/#{vip.id}", headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(PricingTier.exists?(vip_tier.id)).to be(true)
+
+      # A restrict_with_error association declared after pricing tiers.
+      ga_tier = create(:pricing_tier, ticket_type: ga, tier_type: :quantity_based, quantity_limit: 1, price_cents: 2_000, position: 0)
+      entry = create(:waitlist_entry, event: event, ticket_type: ga, email: "wait@example.com", quantity: 1)
+      create(:waitlist_offer, waitlist_entry: entry, event: event, ticket_type: ga, quantity: 1, unit_price_cents: 2_500)
+      delete "/api/v1/organizer/events/#{event.id}/ticket_types/#{ga.id}", headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(ga.reload).to be_persisted
+      expect(PricingTier.exists?(ga_tier.id)).to be(true)
+    end
+
     it "still deletes a draft event whose codes name its ticket types" do
       draft = create(:event, organizer_profile: profile, organization: organization)
       type = create(:ticket_type, event: draft, visibility: "hidden")

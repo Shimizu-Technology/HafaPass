@@ -96,11 +96,16 @@ module Api
         end
 
         def destroy
-          destroyed = TicketType.transaction do
+          # destroy joins this transaction without a savepoint, so a refusal
+          # from a later callback or restrict_with_error would otherwise
+          # commit the rows earlier dependent: :destroy associations deleted.
+          destroyed = false
+          TicketType.transaction do
             @event.organization.lock!("FOR KEY SHARE")
             @event.lock!("FOR NO KEY UPDATE")
             @ticket_type.lock!
-            @ticket_type.destroy
+            destroyed = @ticket_type.destroy
+            raise ActiveRecord::Rollback unless destroyed
           end
           if destroyed
             head :no_content
