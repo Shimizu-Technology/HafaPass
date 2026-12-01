@@ -9,7 +9,7 @@ vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId:
 const seo = vi.hoisted(() => ({ props: null }))
 vi.mock('../components/SEO', () => ({ default: props => { seo.props = props; return null } }))
 vi.mock('../components/ui/ScrollReveal', () => ({ FadeUp: ({ children }) => children }))
-vi.mock('../utils/marketplaceAttribution', () => ({ captureQueryAttribution: vi.fn(), trackFunnel: vi.fn() }))
+vi.mock('../utils/marketplaceAttribution', async importOriginal => ({ ...(await importOriginal()), captureQueryAttribution: vi.fn(), trackFunnel: vi.fn() }))
 
 const baseEvent = {
   id: 7, slug: 'reef-night', title: 'Reef Night', description: 'Snorkel social', status: 'published', purchasable: true,

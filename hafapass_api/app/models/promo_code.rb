@@ -121,17 +121,28 @@ class PromoCode < ApplicationRecord
     window_open? && (max_uses.nil? || current_uses < max_uses)
   end
 
-  # The reason a buyer sees for a code that cannot be used right now, or nil.
-  def unavailable_reason(at: Time.current)
+  UNAVAILABLE_MESSAGES = {
+    "inactive" => "This code is no longer active",
+    "not_started" => "This code is not active yet",
+    "expired" => "This code has expired",
+    "used_up" => "This code has reached its usage limit"
+  }.freeze
+
+  # Why a buyer cannot use this code right now (a key of UNAVAILABLE_MESSAGES), or nil.
+  def unavailable_code(at: Time.current)
     if !active?
-      "This code is no longer active"
+      "inactive"
     elsif starts_at && starts_at > at
-      "This code is not active yet"
+      "not_started"
     elsif expires_at && expires_at <= at
-      "This code has expired"
+      "expired"
     elsif max_uses && current_uses >= max_uses
-      "This code has reached its usage limit"
+      "used_up"
     end
+  end
+
+  def unavailable_reason(at: Time.current)
+    UNAVAILABLE_MESSAGES[unavailable_code(at: at)]
   end
 
   # Discount in cents for a given subtotal: the original order-level rule,

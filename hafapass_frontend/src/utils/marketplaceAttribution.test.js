@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { anonymousId, captureQueryAttribution, currentAttribution, trackFunnel } from './marketplaceAttribution'
+import { anonymousId, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from './marketplaceAttribution'
 
 describe('marketplace attribution', () => {
   beforeEach(() => localStorage.clear())
@@ -35,5 +35,28 @@ describe('marketplace attribution', () => {
 
     captureQueryAttribution('?utm_source=search&utm_medium=organic')
     expect(currentAttribution()).not.toHaveProperty('event_referral_code')
+  })
+})
+
+describe('promoter ref', () => {
+  beforeEach(() => localStorage.clear())
+
+  it('keeps a ?ref= code for its own event only and out of funnel payloads', async () => {
+    captureQueryAttribution('?ref=JOSE10&utm_source=instagram')
+    capturePromoterRef('?ref=JOSE10&utm_source=instagram', 'copa-2027')
+
+    expect(promoterRefFor('copa-2027')).toBe('JOSE10')
+    expect(promoterRefFor('fd-tourney')).toBeNull()
+    expect(currentAttribution()).not.toHaveProperty('ref')
+    const apiClient = { post: vi.fn().mockResolvedValue({}) }
+    await trackFunnel(apiClient, 1, 'event_view')
+    expect(apiClient.post.mock.calls[0][1]).not.toHaveProperty('ref')
+  })
+
+  it('ignores malformed refs and builds the checkout query string', () => {
+    capturePromoterRef('?ref=%3Cscript%3E', 'copa-2027')
+    expect(promoterRefFor('copa-2027')).toBeNull()
+    expect(checkoutCarrySearch({ code: 'VIP', ref: 'JOSE10' })).toBe('?code=VIP&ref=JOSE10')
+    expect(checkoutCarrySearch({})).toBe('')
   })
 })

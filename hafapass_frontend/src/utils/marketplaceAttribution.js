@@ -48,3 +48,39 @@ export function trackFunnel(apiClient, eventId, stage) {
     event_id: eventId, stage, anonymous_id: anonymousId(), ...attribution,
   }).catch(() => {})
 }
+
+// A promoter's ?ref= code belongs to one event, so it is kept per event slug
+// (apart from the campaign data posted with funnel events) and only offered
+// back to checkout for that same event.
+const PROMOTER_REF_KEY = 'hafapass_promoter_ref'
+const PROMOTER_REF_FORMAT = /^[A-Za-z0-9_-]{1,40}$/
+
+export function capturePromoterRef(search, eventSlug) {
+  const ref = new URLSearchParams(search).get('ref')?.trim()
+  if (!eventSlug || !ref || !PROMOTER_REF_FORMAT.test(ref)) return
+  try {
+    localStorage.setItem(PROMOTER_REF_KEY, JSON.stringify({ code: ref, event_slug: eventSlug, captured_at: new Date().toISOString() }))
+  } catch {
+    // Storage can be unavailable (private mode); the ref still travels in the URL.
+  }
+}
+
+export function promoterRefFor(eventSlug) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(PROMOTER_REF_KEY) || 'null')
+    if (!stored || stored.event_slug !== eventSlug || !PROMOTER_REF_FORMAT.test(stored.code || '')) return null
+    if (Date.now() - new Date(stored.captured_at).getTime() > 30 * 24 * 60 * 60 * 1000) return null
+    return stored.code
+  } catch {
+    return null
+  }
+}
+
+// The query string that carries a code and promoter ref from the event page
+// to checkout (and through the waiting room).
+export function checkoutCarrySearch({ code, ref }) {
+  const params = new URLSearchParams()
+  if (code) params.set('code', code)
+  if (ref) params.set('ref', ref)
+  return params.size ? `?${params}` : ''
+}

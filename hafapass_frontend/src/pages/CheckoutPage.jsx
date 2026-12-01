@@ -20,7 +20,7 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { anonymousId, currentAttribution, trackFunnel } from '../utils/marketplaceAttribution'
+import { anonymousId, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -76,6 +76,12 @@ function selectionMatchesEvent(event, lineItems, slug) {
   return event?.slug === slug && Array.isArray(lineItems) && lineItems.length > 0
     && lineItems.every(item => Number.isInteger(item.quantity) && item.quantity > 0
       && selectedTicketType(event, item.ticket_type_id))
+}
+
+// The event request for checkout: live-money proof events, or the public page
+// plus any hidden types the link's code unlocked.
+function eventRequestParams(liveMoneyProof, code) {
+  return { ...(liveMoneyProof ? { live_money_proof: true } : {}), ...(code ? { code } : {}) }
 }
 
 function checkoutPricingConflict(error) {
@@ -143,6 +149,15 @@ function CheckoutContent({ buyerId }) {
   const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
   const selectedSeats = location.state?.selectedSeats || []
   const liveMoneyProof = location.state?.liveMoneyProof === true
+  // A code from the event page link (?code=) is applied once the summary is
+  // ready; it also loads hidden ticket types the code unlocked, so a reload
+  // keeps the selection. A promoter's ?ref= rides along the same way.
+  const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, 40)
+  const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
+  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
+  const autoCode = useRef(carriedCode)
+  const validateCode = useRef(null)
+  validateCode.current = null
   const [error, setError] = useState(null)
   const [configError, setConfigError] = useState(null)
   const [config, setConfig] = useState(null)
@@ -190,7 +205,7 @@ function CheckoutContent({ buyerId }) {
   const [recovering, setRecovering] = useState(false)
   const [orderId, setOrderId] = useState(null)
   const [orderData, setOrderData] = useState(null)
-  const refreshEventUrl = `/events/${slug}${liveMoneyProof ? '?live_money_proof=true' : ''}`
+  const refreshEventUrl = `/events/${slug}${liveMoneyProof ? '?live_money_proof=true' : carriedCode ? `?code=${encodeURIComponent(carriedCode)}` : ''}`
   const pricingConflictLatestRef = useRef(null)
   pricingConflictLatestRef.current = pricingConflict
   const handleScheduleRefresh = useCallback((nextEvent) => {
@@ -213,15 +228,26 @@ function CheckoutContent({ buyerId }) {
     loadedLanguage.current = contentLanguage
     if (!event || orderData) return undefined
     let active = true
-    apiClient.get(`/events/${slug}`, { params: liveMoneyProof ? { live_money_proof: true } : {} })
+    apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
       .then(response => { if (active && response.data.slug === slug) setEvent(response.data) })
       .catch(() => { /* Keep the current selection and retry on the next navigation. */ })
     return () => { active = false }
-  }, [contentLanguage, event, orderData, slug, liveMoneyProof])
+  }, [contentLanguage, event, orderData, slug, liveMoneyProof, carriedCode])
+
 
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
   const [step, setStep] = useState('info')
   const [secondsRemaining, setSecondsRemaining] = useState(null)
+
+  useEffect(() => {
+    if (!autoCode.current || !validateCode.current || orderData || step !== 'info') return
+    const code = autoCode.current
+    autoCode.current = null
+    setShowPromo(true)
+    setPromoInput(code)
+    validateCode.current(code)
+    // validateCode is refreshed on every render that reaches the order summary.
+  }, [event, lineItems, config, orderData, step, loading])
 
   useEffect(() => {
     if (!location.pathname.startsWith('/checkout/')) return undefined
@@ -331,7 +357,7 @@ function CheckoutContent({ buyerId }) {
     setError(null)
     setSubmitError(null)
     // Re-select against current inventory and load fresh buyer terms/config.
-    navigate(`/events/${slug}`, { replace: true })
+    navigate(eventPath, { replace: true })
   }
 
   useEffect(() => {
@@ -358,11 +384,11 @@ function CheckoutContent({ buyerId }) {
       || canStartNewCheckout || checkoutNeedsRecovery) return
     if (!lineItems || lineItems.length === 0) {
       const activeOrderId = getActiveCheckout(slug)
-      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(`/events/${slug}`, { replace: true })
+      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, { replace: true })
       return
     }
     if (event && !selectionMatchesEvent(event, lineItems, slug)) {
-      navigate(`/events/${slug}`, { replace: true })
+      navigate(eventPath, { replace: true })
       return
     }
     if (!event) {
@@ -370,11 +396,11 @@ function CheckoutContent({ buyerId }) {
       const context = captureContext()
       const current = () => active && contextCurrent(context)
       setLoading(true)
-      apiClient.get(`/events/${slug}`, { params: liveMoneyProof ? { live_money_proof: true } : {} })
+      apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
         .then(res => {
           if (!current()) return
           if (!selectionMatchesEvent(res.data, lineItems, slug)) {
-            navigate(`/events/${slug}`, { replace: true })
+            navigate(eventPath, { replace: true })
             return
           }
           setEvent(res.data)
@@ -383,7 +409,7 @@ function CheckoutContent({ buyerId }) {
         .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
       return () => { active = false }
     }
-  }, [slug, event, lineItems, navigate, liveMoneyProof, location.pathname, location.search, recoveryVersion,
+  }, [slug, event, lineItems, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent])
 
   useEffect(() => {
@@ -409,15 +435,19 @@ function CheckoutContent({ buyerId }) {
   const formatDate = (dateStr) => formatEventDate(dateStr, event?.timezone, { weekday: 'short' })
 
   // Promo code validation
-  const handlePromoValidate = async () => {
-    if (!promoInput.trim()) return
+  const handlePromoValidate = async (codeOverride) => {
+    const code = (typeof codeOverride === 'string' ? codeOverride : promoInput).trim()
+    if (!code) return
 
     setPromoLoading(true)
     setPromoError(null)
     try {
       const res = await apiClient.post('/promo_codes/validate', {
         event_id: event.id,
-        code: promoInput.trim(),
+        code,
+        // Codes can target ticket types and discount each ticket, so the
+        // server prices the selected lines itself.
+        line_items: lineItems.map(item => ({ ticket_type_id: item.ticket_type_id, quantity: item.quantity })),
         subtotal_cents: subtotalCents,
         // The pre-discount all-in total lets the server refuse a code that
         // would leave less than the minimum card charge.
@@ -514,7 +544,7 @@ function CheckoutContent({ buyerId }) {
     if (pricingConflict?.code === 'sales_closed') return
     if (!selectionMatchesEvent(event, lineItems, slug)) {
       if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) retrySavedCheckout()
-      else navigate(`/events/${slug}`, { replace: true })
+      else navigate(eventPath, { replace: true })
       return
     }
     const admissionToken = getWaitingRoomAdmission(slug)
@@ -569,7 +599,7 @@ function CheckoutContent({ buyerId }) {
           }
         }) } : {}),
         waiver_acceptances: (event.waivers || []).filter(waiver => acceptedWaivers[waiver.id]).map(waiver => ({ event_waiver_id: waiver.id, version: waiver.version })),
-        referral_code: new URLSearchParams(location.search).get('ref'),
+        referral_code: carriedRef,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
           medium: new URLSearchParams(location.search).get('utm_medium') || storedAttribution.medium,
@@ -674,7 +704,7 @@ function CheckoutContent({ buyerId }) {
           : canStartNewCheckout
           ? <button type="button" onClick={startNewCheckout} className="btn-primary mb-3">{t('buyer.Checkout.startANewCheckout')}</button>
           : <button type="button" onClick={retrySavedCheckout} className="btn-primary mb-3">{t('buyer.Checkout.retrySavedCheckout')}</button>}
-        <Link to={`/events/${slug}`} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -716,7 +746,7 @@ function CheckoutContent({ buyerId }) {
       <div className="card p-8 text-center" role="alert">
         <p className="text-red-600 mb-4">{t('checkout.feesUnavailable')}</p>
         <button type="button" onClick={retryFees} className="btn-primary mb-3">{t('checkout.retryFees')}</button>
-        <Link to={`/events/${slug}`} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -738,6 +768,11 @@ function CheckoutContent({ buyerId }) {
   const feeIncludesProcessing = feeBearer === 'platform' && displayedFee > 0
   const displayedDiscount = orderData?.discount_cents ?? discountCents
   const displayedTotal = orderData?.total_cents ?? (sameQuote ? refreshedQuote.current_total_cents : totalCents)
+  validateCode.current = handlePromoValidate
+  // An access code that unlocked a ticket in this cart has to stay on the order.
+  const unlockedNames = promoData?.kind === 'access' ? lineItems
+    .filter(item => event.applied_code?.unlocked_ticket_type_ids?.includes(item.ticket_type_id))
+    .map(item => selectedTicketType(event, item.ticket_type_id)?.name).filter(Boolean) : []
   // While production payments are in Stripe test mode only platform admins may
   // buy paid tickets; the API refuses everyone else. Free orders stay open.
   const paidCheckoutAdminOnly = config?.paid_checkout_admin_only === true && displayedTotal > 0
@@ -754,7 +789,7 @@ function CheckoutContent({ buyerId }) {
       <SEO title={event ? t('buyer.Checkout.checkout', { value1: event.title }) : t('buyer.Checkout.checkout2')} noIndex />
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8">
         {/* Back link */}
-        <Link to={`/events/${slug}`} state={{ browseFrom: location.state?.browseFrom }} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
+        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
           <ArrowLeft className="w-4 h-4" />
           {t('checkout.backToEvent')}
         </Link>
@@ -823,7 +858,7 @@ function CheckoutContent({ buyerId }) {
               )}
             </> : <>
               <p className="font-semibold">{t('buyer.Checkout.salesClosed')}</p>
-              <Link to={`/events/${slug}`} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
+              <Link to={eventPath} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
             </>}
           </div>
         )}
@@ -894,11 +929,12 @@ function CheckoutContent({ buyerId }) {
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <Tag className="w-4 h-4 shrink-0 text-success-700" />
                   <span className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-medium text-success-800">{promoData.code}</span>
-                  <span className="min-w-0 break-words text-sm text-success-700">{promoData.description}</span>
+                  <span className="min-w-0 break-words text-sm text-success-700">{promoData.description || t('buyer.Checkout.accessCodeApplied')}</span>
+                  {unlockedNames.length > 0 && <span className="w-full min-w-0 break-words text-sm text-success-700">{t('buyer.Checkout.codeUnlocks', { names: unlockedNames.join(', ') })}</span>}
                 </div>
-                <button aria-label={t('buyer.Checkout.removePromoCode')} onClick={clearPromo} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-success-700 hover:text-success-900 transition-colors">
+                {unlockedNames.length === 0 && <button aria-label={t('buyer.Checkout.removePromoCode')} onClick={clearPromo} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-success-700 hover:text-success-900 transition-colors">
                   <X className="w-4 h-4" />
-                </button>
+                </button>}
               </div>
             ) : (
               <div className="flex gap-2">
@@ -1127,7 +1163,7 @@ function CheckoutContent({ buyerId }) {
                   if (checkoutRecovered) {
                     // Recovery has the server order, not the original editable
                     // selection and buyer form. Re-select against fresh inventory.
-                    navigate(`/events/${slug}`, { replace: true, state: { browseFrom: location.state?.browseFrom } })
+                    navigate(eventPath, { replace: true, state: { browseFrom: location.state?.browseFrom } })
                     return
                   }
                   setStep('info')
@@ -1153,7 +1189,7 @@ function CheckoutContent({ buyerId }) {
               </div>
             )}
             {checkoutExpired && !submitting && (
-              <Link to={`/events/${slug}`} replace className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
+              <Link to={eventPath} replace className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
             )}
             <PaymentModeBanner mode={paymentMode} />
             <div className="relative z-[60]">

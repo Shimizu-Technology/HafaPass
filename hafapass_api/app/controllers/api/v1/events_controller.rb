@@ -437,11 +437,12 @@ module Api
         code = PromoCode.normalize(params[:code])
         promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code) if code && code.length <= PromoCode::MAX_CODE_LENGTH
         at = Time.current
-        reason = promo ? promo.unavailable_reason(at: at) : "This code isn't valid for this event"
-        unlocked = reason ? [] : promo.scoped_ticket_type_ids.select { |id| promo.unlocks?(id) }
+        error_code = promo ? promo.unavailable_code(at: at) : "not_found"
+        unlocked = error_code ? [] : promo.scoped_ticket_type_ids.select { |id| promo.unlocks?(id) }
         json = prepare_show_json(event, at: at, unlocked_ticket_type_ids: unlocked)
-        json[:applied_code] = if reason
-          { code: code.to_s.first(PromoCode::MAX_CODE_LENGTH), valid: false, error: reason }
+        json[:applied_code] = if error_code
+          { code: code.to_s.first(PromoCode::MAX_CODE_LENGTH), valid: false, error_code: error_code,
+            error: PromoCode::UNAVAILABLE_MESSAGES.fetch(error_code, "This code isn't valid for this event") }
         else
           visible_ids = json[:ticket_types].map { |type| type[:id] }
           {

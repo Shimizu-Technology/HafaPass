@@ -942,6 +942,12 @@
       },
       "enterAWholeNumber": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "accessCodeApplied": {
+        "context": "Checkout summary label for an applied access code that unlocks hidden tickets and gives no discount."
+      },
+      "codeUnlocks": {
+        "context": "Checkout note under an applied access code: the code must stay because it unlocked these tickets in the cart. Keep {{names}}."
       }
     },
     "TicketTypesSection": {
@@ -2128,6 +2134,41 @@
     },
     "organizerActive": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    }
+  },
+  "eventCodes": {
+    "haveCode": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "label": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "applied": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "unlocked": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "discountAtCheckout": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "remove": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "notFound": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "inactive": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "notStarted": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "expired": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "usedUp": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
     }
   }
 }

@@ -10,6 +10,18 @@
 4. Agree on spectator capacity with the venue after accounting for competitors, staff and all reserved space. Set the event cap and ticket quantities. Budget room for paid tickets, free tickets, guest-list comps and retail/door cash. Create actual comp tickets through the guest list so each attendee has a QR.
 5. For Copa, use buyer-paid HåfaPass fees of 5% + $1 per paid ticket, included in the price shown to the buyer. Shimizu covers card processing. Review the displayed all-in prices before publishing. Put the approved refund policy and re-entry rule on the event page. Preview on a phone and test Adult, Child and Under 5 together before sharing the URL.
 
+## Codes, presales and hidden tickets
+
+Use **Promo codes** in the event workspace. A buyer uses one code per order.
+
+- **Hidden tickets (presales, sponsor VIP).** On **Tickets**, set the ticket type's **Who can buy online** to **Hidden**. Buyers cannot see it, its price or its stock until they open your code link. Then create an **Access code** that unlocks it. You can give it a usage limit in tickets, a limit per buyer, start and end times and an optional discount. One access code can unlock several ticket types. Box office and guest list still sell hidden types. **Off** stops all sales of a type, online and at the door, until you switch it back on.
+- **Discounts.** A **Promo code** takes money off once per order or off each ticket. It can apply to every ticket type or only the ones you tick, such as an academy discount on competitor-family tickets. Usage limits count orders or tickets. Choose this before the code is used, because it can't change afterwards. A per-buyer limit counts by buyer email and HåfaPass account. Fees are calculated on the regular ticket price, so the code reduces only the ticket price.
+- **Share a link.** Each code has **Copy link** and a **QR code**. Opening `hafapass.shimizu-technology.com/events/<event>?code=CODE` applies the code. The buyer sees the unlocked tickets and the code carries through checkout. A promoter link with `&ref=CODE` keeps its credit too. If a code is wrong, expired or used up, the event page says so and still shows the public tickets.
+- **One code per person (class reunions, sponsor lists).** Use **Generate codes**. Choose how many (up to 500), an optional prefix such as `CLASS97-` and the discount. Each code works for one order. The CSV download lists every code with its link. Hand out one code per person.
+- **Results.** Each code shows orders, tickets, discount given, gross (sales before the code) and net (after the code). **Export CSV** downloads the same figures with each code's link.
+
+Before sharing a presale link, open it on a phone in a private window. Check that the hidden ticket appears with the code and not without it. Then buy one test ticket and confirm the usage count goes up.
+
 ## Retail cash sales and check-in
 
 1. Set the cash outlet, inventory allocation, sale hours and till owner with the event lead. For an approved retail partner such as Deal Depot, assign named staff the minimum Box Office permissions for this event. Each person uses their own account.

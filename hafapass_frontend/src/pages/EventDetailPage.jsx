@@ -31,7 +31,8 @@ import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../util
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
-import { captureQueryAttribution, trackFunnel } from '../utils/marketplaceAttribution'
+import { capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import EventCodeEntry from '../components/EventCodeEntry'
 
 // React 18 does not know `inert` and only renders it from a string (''), while React 19
 // treats it as a boolean and drops ''. Emit the value each version needs.
@@ -75,6 +76,8 @@ function MobileBuyBar({ priceLabel, targets, endMarker, label, onAction, actionT
     </div>
   )
 }
+
+const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeURIComponent(code)}` : ''}`
 
 // When an old event link resolves, the event already loaded is handed to the
 // page mounted at the current link so the swap needs no second request or
@@ -138,6 +141,13 @@ function EventDetailContent() {
   const pageEnd = useRef(null)
   const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
   const waitlistOfferToken = searchParams.get('waitlist_offer')
+  // /events/:slug?code=X opens hidden ticket types an access code unlocks and
+  // carries the code (and a promoter's ?ref=) on to checkout.
+  const codeParam = (searchParams.get('code') || '').trim().toUpperCase().slice(0, 40)
+  const codeRoute = !tokenRoute && !isPreview && !isLiveMoneyProof
+  const currentCode = useRef(codeParam)
+  currentCode.current = codeParam
+  const loadedCode = useRef(codeParam)
   const content = useTranslatedContent(event)
   useLayoutEffect(() => {
     const panel = ticketPanel.current
@@ -167,7 +177,10 @@ function EventDetailContent() {
     let active = true
     const current = () => active && liveRoute.current.slug === slug
     if (!current() || legacyPreviewToken) return undefined
-    if (!previewToken) captureQueryAttribution(window.location.search)
+    if (!previewToken) {
+      captureQueryAttribution(window.location.search)
+      capturePromoterRef(window.location.search, slug)
+    }
     const initialEvent = handedOffEvent.current
     if (initialEvent && loadAttempt === 0) {
       resolvedEventHandoff = null
@@ -179,7 +192,8 @@ function EventDetailContent() {
     setEvent(null)
     setError(null)
     const url = tokenRoute ? `/events/${slug}/private_preview` : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` :
-      (isPreview ? `/events/${slug}?preview=true` : `/events/${slug}`)
+      (isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, currentCode.current))
+    loadedCode.current = currentCode.current
     const request = tokenRoute ? apiClient.get(url, { headers: { 'X-Preview-Token': previewToken || '' } }) : apiClient.get(url)
     request
       .then(res => {
@@ -210,7 +224,20 @@ function EventDetailContent() {
   }, [slug, isPreview, previewToken, tokenRoute, legacyPreviewToken, isLiveMoneyProof, loadAttempt, navigate])
 
   usePricingScheduleRefresh(event, tokenRoute || isPreview ? null
-    : `/events/${slug}${isLiveMoneyProof ? '?live_money_proof=true' : ''}`, setEvent)
+    : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : publicEventUrl(slug, codeParam), setEvent)
+
+  // Applying or removing a code reloads the event quietly in place, keeping
+  // the page and scroll position; the first load already used the URL's code.
+  useEffect(() => {
+    if (!codeRoute || loadedCode.current === codeParam) return undefined
+    loadedCode.current = codeParam
+    if (!event) return undefined
+    let active = true
+    apiClient.get(publicEventUrl(slug, codeParam))
+      .then(res => { if (active && liveRoute.current.slug === slug && res.data.slug === slug) setEvent(res.data) })
+      .catch(() => { /* Keep the tickets already shown; the buyer can try the code again. */ })
+    return () => { active = false }
+  }, [codeParam, codeRoute, event, slug])
 
   // Switching language reloads the event text quietly, keeping the page (and any
   // ticket selection) in place; the first load already used the current language.
@@ -220,7 +247,7 @@ function EventDetailContent() {
     if (!event) return undefined
     let active = true
     const url = tokenRoute ? `/events/${slug}/private_preview` : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` :
-      (isPreview ? `/events/${slug}?preview=true` : `/events/${slug}`)
+      (isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, currentCode.current))
     const request = tokenRoute ? apiClient.get(url, { headers: { 'X-Preview-Token': previewToken || '' } }) : apiClient.get(url)
     request
       .then(res => { if (active && liveRoute.current.slug === slug && res.data.slug === slug) setEvent(res.data) })
@@ -243,7 +270,19 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
-  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${location.search}`, { state })
+  // Only a code the server accepted travels on; a rejected one stays here with its message.
+  const checkoutSearch = () => checkoutCarrySearch({
+    code: event?.applied_code?.valid ? event.applied_code.code : null,
+    ref: searchParams.get('ref') || promoterRefFor(slug),
+  })
+  const setCode = code => {
+    const params = new URLSearchParams(location.search)
+    if (code) params.set('code', code)
+    else params.delete('code')
+    navigate(`${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`, { replace: true, state: location.state })
+  }
+
+  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${checkoutSearch()}`, { state })
 
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
@@ -251,14 +290,14 @@ function EventDetailContent() {
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
     const state = { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom }
     if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
-    else navigate(`/checkout/${slug}`, { state })
+    else navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
   }
 
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const state = { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom }
-    navigate(`/checkout/${slug}`, { state })
+    navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
   }
 
   const marketplaceAction = async (kind, ensureOn = false) => {
@@ -560,6 +599,8 @@ function EventDetailContent() {
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
+                  {!closedStatus && codeRoute && !event.private_preview && <EventCodeEntry appliedCode={event.applied_code}
+                    acceptsCodes={event.accepts_codes === true} ticketTypes={event.ticket_types} onApply={setCode} onRemove={() => setCode(null)} />}
                   {!closedStatus && <div className="mt-4 space-y-1 border-t border-neutral-100 pt-3">
                     <AllInPriceNote ticketTypes={event.ticket_types || []} includesProcessing={event.service_fee_includes_processing === true}
                       platform={event.seller?.ticketing_service} />

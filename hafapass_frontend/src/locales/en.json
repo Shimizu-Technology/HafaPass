@@ -573,7 +573,9 @@
       "enterANumberAtLeast": "Enter a number of at least {{min}}",
       "enterANumberAtMost": "Enter a number no more than {{max}}",
       "enterAValidPhoneNumber": "Enter a valid phone number",
-      "enterAWholeNumber": "Enter a whole number"
+      "enterAWholeNumber": "Enter a whole number",
+      "accessCodeApplied": "Access code",
+      "codeUnlocks": "Needed for {{names}}"
     },
     "TicketTypesSection": {
       "salesUnavailable": "Sales unavailable",
@@ -2105,5 +2107,18 @@
     "addLocationPlaceholder": "e.g., Deal Depot",
     "addLocation": "Add location",
     "removeLocation": "Remove {{location}}"
+  },
+  "eventCodes": {
+    "haveCode": "Have a code?",
+    "label": "Ticket code",
+    "applied": "Code {{code}} applied",
+    "unlocked": "Unlocked: {{names}}",
+    "discountAtCheckout": "{{discount}} at checkout",
+    "remove": "Remove code",
+    "notFound": "Code {{code}} isn't valid for this event. Check the spelling or ask the organizer.",
+    "inactive": "Code {{code}} is no longer active.",
+    "notStarted": "Code {{code}} is not active yet. Try again when the presale opens.",
+    "expired": "Code {{code}} has expired.",
+    "usedUp": "Code {{code}} has reached its limit. No more tickets are available with it."
   }
 }

@@ -70,6 +70,7 @@ RSpec.describe "Codes v2: hidden ticket types, access codes and scoped promo cod
         expect(response).to have_http_status(:ok)
         expect(type_names).to eq(["General Admission"])
         expect(response.parsed_body.fetch("applied_code")).to include("valid" => false, "error" => message)
+        expect(response.parsed_body.dig("applied_code", "error_code")).to eq({ "NOPE" => "not_found", "LATE" => "expired", "VIP" => "used_up" }.fetch(code))
       end
     end
 
