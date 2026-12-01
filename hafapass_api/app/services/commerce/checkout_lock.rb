@@ -14,7 +14,7 @@ module Commerce
       previous = connection.select_value("SHOW lock_timeout")
       timeout = Integer(ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"], exception: false)
       timeout = DEFAULT_TIMEOUT_MS unless timeout&.between?(1, 60_000)
-      connection.execute("SET LOCAL lock_timeout = '#{timeout}ms'")
+      connection.execute("SET LOCAL lock_timeout = #{connection.quote("#{timeout}ms")}")
       result = yield
       connection.execute("SET LOCAL lock_timeout = #{connection.quote(previous)}")
       result
