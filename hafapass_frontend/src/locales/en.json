@@ -1959,5 +1959,14 @@
     "moreActions": "More actions",
     "reserveTickets": "Reserve tickets",
     "cardOnSale": "On sale {{date}}"
+  },
+  "eventClone": {
+    "passNightsUnlinked": "Some pass nights were not copied. Link the missing nights to the new pass before selling it.",
+    "questionTargetsMissing": "A registration question was skipped because its ticket types no longer exist.",
+    "onlineDoorCardApprovalRequired": "Online card payments at the door require separate HåfaPass approval for the new event.",
+    "catalogUnavailable": "Catalog items were skipped because advanced sales tools are unavailable.",
+    "occurrenceTemplate": "Template for this event",
+    "occurrenceRole": "Series role for this event",
+    "useDefault": "Use default"
   }
 }

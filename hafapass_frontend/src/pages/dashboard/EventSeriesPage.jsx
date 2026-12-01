@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import CloneWarnings from '../../components/CloneWarnings'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Archive, BarChart3, Calendar, Copy, Layers, Pencil, Plus, Trash2, X } from 'lucide-react'
@@ -198,6 +200,7 @@ function SeriesFormDialog({ series, onClose, onSaved, beginRequest }) {
 }
 
 function BulkCloneDialog({ series, allEvents, onClose, onCloned, beginRequest }) {
+  const { t } = useTranslation()
   const titleId = useId()
   const templateRef = useRef(null)
   const defaultTemplateId = useMemo(() => {
@@ -249,6 +252,8 @@ function BulkCloneDialog({ series, allEvents, onClose, onCloned, beginRequest })
         starts_at: row.starts_at,
         ends_at: row.ends_at,
         ...(row.doors_open_at ? { doors_open_at: row.doors_open_at } : {}),
+        ...(row.source_event_id ? { source_event_id: row.source_event_id } : {}),
+        ...(row.series_role ? { series_role: row.series_role } : {}),
       }))
       const res = await apiClient.post(
         `/organizer/events/${templateEventId}/bulk_clone`,
@@ -376,6 +381,24 @@ function BulkCloneDialog({ series, allEvents, onClose, onCloned, beginRequest })
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={`occ-template-${index}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                      {t('eventClone.occurrenceTemplate')}
+                    </label>
+                    <select id={`occ-template-${index}`} value={row.source_event_id || ''} onChange={(e) => updateRow(index, 'source_event_id', e.target.value)} className="input" disabled={submitting}>
+                      <option value="">{t('eventClone.useDefault')}</option>
+                      {allEvents.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor={`occ-role-${index}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                      {t('eventClone.occurrenceRole')}
+                    </label>
+                    <select id={`occ-role-${index}`} value={row.series_role || ''} onChange={(e) => updateRow(index, 'series_role', e.target.value)} className="input" disabled={submitting}>
+                      <option value="">{t('eventClone.useDefault')}</option>
+                      {SERIES_ROLES.map(role => <option key={role.value} value={role.value}>{role.label}</option>)}
+                    </select>
+                  </div>
                   <div className="sm:col-span-2">
                     <label htmlFor={`occ-title-${index}`} className="mb-1 block text-xs font-medium text-neutral-700">
                       Title <span className="text-red-600">*</span>
@@ -526,6 +549,7 @@ export default function EventSeriesPage() {
   const [selectedSeriesId, setSelectedSeriesId] = useState(null)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
+  const [cloneWarnings, setCloneWarnings] = useState([])
 
   const [showSeriesDialog, setShowSeriesDialog] = useState(false)
   const [editingSeries, setEditingSeries] = useState(null)
@@ -789,6 +813,8 @@ export default function EventSeriesPage() {
           {notice}
         </div>
       )}
+
+      <CloneWarnings warnings={cloneWarnings} />
 
       {seriesList.length === 0 ? (
         <section className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
@@ -1060,6 +1086,7 @@ export default function EventSeriesPage() {
           onClose={() => setShowBulkCloneDialog(false)}
           onCloned={(data) => {
             setShowBulkCloneDialog(false)
+            setCloneWarnings(data.warnings || [])
             setNotice(`Created ${data.created_count} ${data.created_count === 1 ? 'night' : 'nights'} and added them to "${selectedSeries.name}".`)
             loadData()
           }}
