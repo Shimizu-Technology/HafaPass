@@ -57,9 +57,13 @@ RSpec.describe "Assigned seating APIs", type: :request do
       params: { venue_layout_id: layout.fetch("id"), zone_ticket_types: { zone_id => ticket_type.id } }
     event_seat_id = response.parsed_body.dig("sections", 0, "rows", 0, "seats", 0, "id")
 
-    post "/api/v1/events/#{event.slug}/seat_holds",
-      params: { event_seat_ids: [event_seat_id], accessibility_attested: false }
+    statements = []
+    ActiveSupport::Notifications.subscribed(->(*args) { statements << args.last[:sql] }, "sql.active_record") do
+      post "/api/v1/events/#{event.slug}/seat_holds",
+        params: { event_seat_ids: [event_seat_id], accessibility_attested: false }
+    end
     expect(response).to have_http_status(:created)
+    expect(statements.grep(/FROM "(events|organizations)".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)).to be_empty
     token = response.parsed_body.fetch("token")
     expect(token.length).to be >= 40
     expect(SeatHoldSession.last.token_digest).not_to eq(token)
@@ -99,11 +103,51 @@ RSpec.describe "Assigned seating APIs", type: :request do
     expect(response).to have_http_status(:created), response.body
     expect(CheckoutWaitingRoomEntry.sole.consumed_at).to be_nil
 
+    ga_type = create(:ticket_type, :free, event: event, quantity_available: 1)
+    post "/api/v1/orders", params: { event_id: event.id, buyer_name: "Buyer", buyer_email: "seat@example.invalid",
+      seat_hold_token: pre_enable_token, terms_accepted: true, terms_version: PolicyRegistry.buyer_terms[:version],
+      line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }, { ticket_type_id: ga_type.id, quantity: 1 }] }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "waiting_room_required")
+    expect(event.orders).to be_empty
+
     post "/api/v1/orders", params: { event_id: event.id, buyer_name: "Buyer", buyer_email: "seat@example.invalid",
       seat_hold_token: pre_enable_token, terms_accepted: true, terms_version: PolicyRegistry.buyer_terms[:version],
       line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }] }, as: :json
     expect(response).to have_http_status(:created), response.body
     expect(event.orders.sole.tickets.sole.event_seat_id).to eq(seats.first)
+  end
+
+  it "lets assigned box-office staff reserve and sell seats while the room is on" do
+    layout = create_layout
+    zone_id = layout.fetch("price_zones").first.fetch("id")
+    post "/api/v1/organizer/events/#{event.id}/seating", headers: headers,
+      params: { venue_layout_id: layout.fetch("id"), zone_ticket_types: { zone_id => ticket_type.id } }
+    seat_id = response.parsed_body.dig("sections", 0, "rows", 0, "seats", 0, "id")
+    patch "/api/v1/admin/events/#{event.id}/waiting_room", headers: auth_headers(create(:user, :admin)),
+      params: { enabled: true, admissions_per_second: 3 }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    staff = create(:user)
+    create(:organization_membership, organization: organization, user: staff, role: :box_office)
+    path = "/api/v1/events/#{event.slug}/seat_holds"
+    hold = { event_seat_ids: [seat_id], source: "box_office" }
+    post path, headers: auth_headers(staff), params: hold, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "waiting_room_required")
+
+    create(:event_staff_assignment, organization: organization, event: event, user: staff, role: :box_office)
+    post path, headers: auth_headers(staff), params: hold, as: :json
+    expect(response).to have_http_status(:created), response.body
+    expect(SeatHoldSession.sole).to have_attributes(user: staff, source: "box_office")
+
+    post "/api/v1/organizer/events/#{event.id}/box_office",
+      headers: auth_headers(staff).merge("Idempotency-Key" => SecureRandom.uuid),
+      params: { seat_hold_token: response.parsed_body.fetch("token"), payment_method: "door_cash",
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }] }, as: :json
+    expect(response).to have_http_status(:created), response.body
+    expect(event.orders.sole.tickets.sole.event_seat_id).to eq(seat_id)
+    expect(CheckoutWaitingRoomEntry.count).to eq(0)
   end
 
   it "refuses to release a seat session after checkout has claimed it" do

@@ -117,7 +117,7 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     travel CheckoutWaitingRooms::Queue::ADMISSION_TTL + 1.second do
       submit(key: "a", token: old_token)
       expect(response.parsed_body).to include("code" => "waiting_room_required")
-      expect(visit(1)).to include("status" => "rejoin")
+      expect(visit(1)).to include("status" => "rejoin", "place_lost" => true)
       second_token = visit(1, join: true).fetch("admission_token")
       expect(second_token).not_to eq(old_token)
 
@@ -172,32 +172,71 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     expect(CheckoutWaitingRoomEntry.sole.admitted_at).to be_nil
   end
 
-  it "uses delayed, count-free polls and ignores abandoned entries" do
+  it "uses the room's own rank even before issuance, with gaps in the global sequence" do
+    configure
+    room = CheckoutWaitingRoom.sole
+    room.update!(next_admission_at: 1.minute.from_now)
+    expect(visit(1)).to include("status" => "rejoin", "place_lost" => false)
+    expect(visit(1, join: true)).to include("position" => 1)
+    other_room = CheckoutWaitingRoom.create!(event: create(:event))
+    other_room.current_entries.create!(visitor_digest: "unrelated")
+    expect(visit(2, join: true)).to include("position" => 2)
+  end
+
+  it "bounds rank scans on deep queues and shows position again near the front" do
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_SCAN_LIMIT", 2)
+    configure(rate: 1)
+    room = CheckoutWaitingRoom.sole
+    room.update!(next_admission_at: 1.minute.from_now)
+    visit(1, join: true)
+    visit(2, join: true)
+    expect(visit(3, join: true)).to include("position" => nil, "poll_after" => be_between(2, 3))
+    room.update!(next_admission_at: nil)
+    expect(visit(3)).to include("position" => 2)
+  end
+
+  it "skips an absent buyer at issuance and restores their original place after two minutes" do
     freeze_time do
       configure(rate: 1)
-      room = CheckoutWaitingRoom.find_by!(event: event)
-      room.update!(next_admission_at: 70.seconds.from_now)
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 110.seconds.from_now)
       visit(1, join: true)
-      expect(visit(2, join: true)).to include("poll_after" => be_between(2, 3))
-      # An ID gap may include entries from another event.
-      room.current_entries.insert_all!([{ id: 300, visitor_digest: Digest::SHA256.hexdigest("0" * 63 + "3"), last_seen_at: Time.current }])
-      statements = []
-      recorder = ->(*args) { statements << args.last[:sql] }
-      travel 40.seconds
-      ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
-        expect(visit(3)).to include("poll_after" => be_between(15, 16))
-        expect(visit(2)).to include("status" => "waiting")
-      end
-      expect(statements.grep(/COUNT.*checkout_waiting_room_entries/i)).to be_empty
-      expect(room.current_entries.find_by!(id: 300).last_seen_at).to eq(Time.current)
+      original = room.current_entries.sole
+      travel 110.seconds
+      expect(visit(2, join: true)).to include("status" => "admitted")
+      expect(original.reload.admitted_at).to be_nil
+      room.update!(next_admission_at: 30.seconds.from_now)
+      expect(visit(3, join: true)).to include("position" => 1)
 
-      travel 30.seconds
-      second = visit(3)
-      expect(second).to include("status" => "waiting", "position" => be < 300)
-      expect(visit(1)).to include("status" => "rejoin")
-      expect(visit(2)).to include("status" => "admitted")
-      travel 1.second
-      expect(visit(3)).to include("status" => "admitted")
+      travel 10.seconds
+      expect(visit(1)).to include("status" => "waiting", "position" => 1)
+      expect(original.reload.last_seen_at).to eq(Time.current)
+      expect(original.retired_at).to be_nil
+      expect(visit(3)).to include("position" => 2)
+      expect(room.current_entries.count).to eq(3)
+
+      travel 20.seconds
+      expect(visit(3)).to include("status" => "waiting", "position" => 1)
+      expect(visit(1)).to include("status" => "admitted")
+    end
+  end
+
+  it "reports a lost place after the configured grace and gives an explicit rejoin a new place" do
+    freeze_time do
+      configure
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS").and_return("120")
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 30.minutes.from_now)
+      visit(1, join: true)
+      original = room.current_entries.sole
+
+      travel 121.seconds
+      expect(visit(2, join: true)).to include("position" => 1)
+      expect(visit(1)).to include("status" => "rejoin", "place_lost" => true)
+      expect(original.reload.retired_at).to be_nil
+      expect(visit(1, join: true)).to include("position" => 2)
+      expect(original.reload.retired_at).to be_present
     end
   end
 
@@ -224,6 +263,12 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     expect(response.parsed_body).to include("code" => "waiting_room_network_limit")
     travel 61.seconds
     expect(visit(2, join: true)).to include("status" => "waiting")
+    allow(Rails.logger).to receive(:warn).and_call_original
+    expect(Rails.logger).to receive(:warn).with(/"event":"waiting_room_network_limit".*"limit":"live_entries"/)
+    get public_path, headers: { "X-Waiting-Room-Id" => "0" * 63 + "1" }
+    expect(response).to have_http_status(:too_many_requests)
+    expect(response.parsed_body).to include("code" => "waiting_room_network_limit")
+    expect(CheckoutWaitingRoomEntry.order(:id).first.retired_at).to be_nil
   end
 
   it "grandfathers only the original in-flight checkout during the hold window" do

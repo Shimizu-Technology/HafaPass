@@ -29,7 +29,9 @@ class Api::V1::CheckoutWaitingRoomsController < ApplicationController
     render json: CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
   rescue CheckoutWaitingRooms::Queue::NetworkLimit
     response.headers["Retry-After"] = CheckoutWaitingRooms::Queue::PRESENCE_TTL.to_i.to_s
-    render json: { code: "waiting_room_network_limit" }, status: :too_many_requests
+    code = CheckoutWaitingRooms::Queue::NETWORK_LIMIT_CODE
+    Rails.logger.warn({ event: code, event_id: event.id, limit: "live_entries" }.to_json)
+    render json: { code: code }, status: :too_many_requests
   rescue Commerce::CheckoutLock::Busy
     response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
     render json: { code: Commerce::CheckoutLock::CODE }, status: :service_unavailable

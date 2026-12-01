@@ -104,13 +104,15 @@ class Rack::Attack
     req.get? && ticket_view_credential.call(req).present?
   end
 
+  # Match repeated slashes before Rails normalizes the path. Both throttles
+  # and the generic IP budget exclusion use this same predicate.
   waiting_room_request = lambda do |req|
     (req.get? || req.head? || req.post?) &&
       Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+/+waiting_room(?:\.[a-z0-9]+)?/*\z})
   end
 
   throttle("checkout-waiting-room/join-ip", period: 10.minutes,
-    limit: proc { |_req| env_limit("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M", 300) }) do |req|
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M", 3_000) }) do |req|
     req.ip if req.post? && waiting_room_request.call(req)
   end
 
@@ -356,13 +358,19 @@ class Rack::Attack
       "Retry-After" => (match_data[:period] - (now % match_data[:period])).to_s
     }
 
+    matched = req.env["rack.attack.matched"].to_s
     body = {
-      error: req.env["rack.attack.matched"].to_s.start_with?("tax-sensitive/") ?
+      error: matched.start_with?("tax-sensitive/") ?
         "Too many full-TIN requests. Please try again later." : "Rate limit exceeded",
       retry_after: headers["Retry-After"].to_i
-    }.to_json
+    }
+    if matched.start_with?("checkout-waiting-room/")
+      code = CheckoutWaitingRooms::Queue::NETWORK_LIMIT_CODE
+      Rails.logger.warn({ event: code, limit: matched }.to_json)
+      body[:code] = code
+    end
 
-    [429, headers, [body]]
+    [429, headers, [body.to_json]]
   end
 end
 

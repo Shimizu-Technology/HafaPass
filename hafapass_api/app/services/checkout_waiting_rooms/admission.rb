@@ -13,7 +13,7 @@ module CheckoutWaitingRooms
       event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
     end
 
-    def preflight!(event:, token:, key_digest: nil, request_digest: nil, seat_hold_token: nil, user: nil)
+    def preflight!(event:, token:, key_digest: nil, request_digest: nil, seat_hold_token: nil, user: nil, line_items: nil, catalog_items: nil)
       return unless required?(event)
 
       room = CheckoutWaitingRoom.find_by(event_id: event.id)
@@ -25,18 +25,20 @@ module CheckoutWaitingRooms
 
         attempt = CheckoutAttempt.status_processing.find_by(checkout_key_digest: key_digest, request_digest: request_digest)
       end
-      return if grace?(room, event: event, attempt: attempt, seat_hold_token: seat_hold_token, user: user)
+      return if grace?(room, event: event, attempt: attempt, seat_hold_token: seat_hold_token, user: user,
+        line_items: line_items, catalog_items: catalog_items)
 
       raise Required
     end
 
     # The caller holds the event lock. Only checkout takes the entry lock and
     # consumes the token. A seat hold reserves seats, but leaves it available.
-    def check!(event:, token:, consume: false, attempt: nil, seat_hold_token: nil, user: nil)
+    def check!(event:, token:, consume: false, attempt: nil, seat_hold_token: nil, user: nil, line_items: nil, catalog_items: nil)
       return unless required?(event)
 
       room = CheckoutWaitingRoom.find_by(event_id: event.id)
-      return if grace?(room, event: event, attempt: attempt, seat_hold_token: seat_hold_token, user: user)
+      return if grace?(room, event: event, attempt: attempt, seat_hold_token: seat_hold_token, user: user,
+        line_items: line_items, catalog_items: catalog_items)
 
       available_entry(room, token, lock: consume) || raise(Required)
     end
@@ -61,7 +63,7 @@ module CheckoutWaitingRooms
       Rails.application.message_verifier(PURPOSE)
     end
 
-    def grace?(room, event:, attempt:, seat_hold_token:, user:)
+    def grace?(room, event:, attempt:, seat_hold_token:, user:, line_items:, catalog_items:)
       enabled_at = room&.enabled_at
       now = Time.current
       return false unless enabled_at && now < enabled_at + Commerce::OrderCreator::HOLD_DURATION
@@ -71,10 +73,26 @@ module CheckoutWaitingRooms
       return true if attempt&.status_processing? && attempt.created_at < enabled_at &&
         attempt.created_at > now - Commerce::OrderCreator::HOLD_DURATION
 
+      return false if catalog_items.present? || !line_items.is_a?(Array) || line_items.empty?
+
       session = Seating::Credential.find_session(seat_hold_token)
-      session&.status_active? && session.expires_at > now && session.created_at < enabled_at &&
+      return false unless session&.status_active? && session.expires_at > now && session.created_at < enabled_at &&
         session.event_seating_configuration.event_id == event.id &&
         (session.user_id.nil? || session.user_id == user&.id)
+
+      requested = Hash.new(0)
+      line_items.each do |item|
+        return false unless item.is_a?(Hash) || item.is_a?(ActionController::Parameters)
+
+        ticket_type_id = item[:ticket_type_id] || item["ticket_type_id"]
+        quantity = item[:quantity] || item["quantity"]
+        return false unless ticket_type_id.respond_to?(:to_i) && quantity.respond_to?(:to_i)
+        return false unless ticket_type_id.to_i.positive? && quantity.to_i.positive?
+
+        requested[ticket_type_id.to_i] += quantity.to_i
+      end
+      held = session.seat_holds.status_active.joins(:event_seat).group("event_seats.ticket_type_id").count
+      requested == held
     end
   end
 end

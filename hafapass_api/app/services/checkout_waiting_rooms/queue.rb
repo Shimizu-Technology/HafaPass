@@ -6,7 +6,10 @@ module CheckoutWaitingRooms
     ADMISSION_TTL = Commerce::OrderCreator::HOLD_DURATION + 5.minutes
     PRESENCE_TTL = 60.seconds
     HEARTBEAT_INTERVAL = 15.seconds
-    DEFAULT_NETWORK_LIMIT = 250
+    DEFAULT_NETWORK_LIMIT = 1_000
+    DEFAULT_RETURN_GRACE = 15.minutes
+    POSITION_SCAN_LIMIT = 1_000
+    NETWORK_LIMIT_CODE = "waiting_room_network_limit"
     ACTIVE_VISITOR_INDEX = :checkout_waiting_room_current_visitor
 
     class NetworkLimit < StandardError; end
@@ -26,11 +29,13 @@ module CheckoutWaitingRooms
       now = Time.current
       entry = current_entry(room)
       entry = join!(room) if join && needs_entry?(entry, now)
-      return result("rejoin") if needs_entry?(entry, Time.current)
+      return rejoin(entry) if needs_entry?(entry, now)
 
       if entry.admitted_at.nil?
-        refresh_presence(entry, now)
-        if room.next_admission_at.nil? || room.next_admission_at <= now
+        entry = refresh_presence(room, entry, now)
+        return rejoin(entry) if needs_entry?(entry, now)
+
+        if entry.admitted_at.nil? && (room.next_admission_at.nil? || room.next_admission_at <= now)
           room, entry = issue_due(room, entry)
         end
       end
@@ -39,11 +44,11 @@ module CheckoutWaitingRooms
         result("admitted", admission_token: Admission.token_for(entry), expires_at: entry.expires_at.iso8601(3),
           expires_in_seconds: [(entry.expires_at - Time.current).floor, 0].max)
       elsif entry.admitted_at.nil?
-        position = [entry.id - room.head_entry_id.to_i, 1].max
-        result("waiting", position: position, poll_after: poll_after(position, room),
+        position = position_in_room(room, entry, now)
+        result("waiting", position: position, poll_after: poll_after(position || POSITION_SCAN_LIMIT, room),
           sales_open_at: room.sales_open_at&.iso8601(3))
       else
-        result("rejoin")
+        rejoin(entry)
       end
     end
 
@@ -71,49 +76,88 @@ module CheckoutWaitingRooms
       return true unless entry
       return !entry.available_admission?(at) if entry.admitted_at
 
-      entry.last_presence_at <= at - PRESENCE_TTL
+      entry.retired_at.present? || entry.last_presence_at <= at - return_grace
+    end
+
+    def rejoin(entry)
+      result("rejoin", place_lost: entry.present?)
+    end
+
+    def return_grace
+      seconds = Integer(ENV["HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS"], exception: false)
+      seconds && seconds >= PRESENCE_TTL.to_i ? seconds.seconds : DEFAULT_RETURN_GRACE
     end
 
     def join!(room)
+      with_network_lock(room, ip_digest) do
+        now = Time.current
+        entry = current_entry(room)
+        next entry unless needs_entry?(entry, now)
+
+        ensure_network_capacity!(room, ip_digest, now)
+        entry&.update!(retired_at: now)
+        room.current_entries.insert_all(
+          [{ visitor_digest: visitor_digest, ip_digest: ip_digest, last_seen_at: now }],
+          unique_by: ACTIVE_VISITOR_INDEX
+        )
+        current_entry(room)
+      end
+    end
+
+    def with_network_lock(room, network)
       CheckoutWaitingRoomEntry.transaction(requires_new: true) do
         Commerce::CheckoutLock.with_timeout do
-          # Serialize the cap check only for the same room, generation and
-          # network. No room lock. The FK's key share is compatible with the issuer.
+          # Match the cap's room, generation and network without locking the room.
           connection = CheckoutWaitingRoomEntry.connection
-          key = Digest::SHA256.digest("waiting-room/#{room.id}/#{room.generation}/#{ip_digest}").unpack1("q>")
+          key = Digest::SHA256.digest("waiting-room/#{room.id}/#{room.generation}/#{network}").unpack1("q>")
           connection.execute("SELECT pg_advisory_xact_lock(#{connection.quote(key)}) IS NULL")
-
-          now = Time.current
-          entry = current_entry(room)
-          next entry unless needs_entry?(entry, now)
-
-          live = room.current_entries.where(ip_digest: ip_digest, retired_at: nil, consumed_at: nil)
-            .where("expires_at > :now OR (admitted_at IS NULL AND COALESCE(last_seen_at, created_at) > :cutoff)",
-              now: now, cutoff: now - PRESENCE_TTL)
-          limit = Integer(ENV["HAFAPASS_WAITING_ROOM_LIVE_ENTRIES_PER_IP"], exception: false)
-          limit = DEFAULT_NETWORK_LIMIT unless limit&.positive?
-          raise NetworkLimit if live.limit(limit).count >= limit
-
-          entry&.update!(retired_at: now)
-          room.current_entries.insert_all(
-            [{ visitor_digest: visitor_digest, ip_digest: ip_digest, last_seen_at: now }],
-            unique_by: ACTIVE_VISITOR_INDEX
-          )
-          current_entry(room)
+          yield
         end
       end
     end
 
-    def refresh_presence(entry, now)
-      return if entry.last_presence_at > now - HEARTBEAT_INTERVAL
+    def ensure_network_capacity!(room, network, now)
+      live = room.current_entries.where(ip_digest: network, retired_at: nil, consumed_at: nil)
+        .where("expires_at > :now OR (admitted_at IS NULL AND COALESCE(last_seen_at, created_at) > :cutoff)",
+          now: now, cutoff: now - PRESENCE_TTL)
+      limit = Integer(ENV["HAFAPASS_WAITING_ROOM_LIVE_ENTRIES_PER_IP"], exception: false)
+      limit = DEFAULT_NETWORK_LIMIT unless limit&.positive?
+      raise NetworkLimit if live.limit(limit).count >= limit
+    end
+
+    def refresh_presence(room, entry, now)
+      return entry if entry.last_presence_at > now - HEARTBEAT_INTERVAL
+
+      if entry.last_presence_at <= now - PRESENCE_TTL
+        return with_network_lock(room, entry.ip_digest) do
+          entry = current_entry(room)
+          next entry if needs_entry?(entry, now) || entry.admitted_at || entry.last_presence_at > now - PRESENCE_TTL
+
+          ensure_network_capacity!(room, entry.ip_digest, now)
+          entry.update!(last_seen_at: now)
+          entry
+        end
+      end
 
       CheckoutWaitingRoomEntry.transaction(requires_new: true) do
         Commerce::CheckoutLock.with_timeout do
-          CheckoutWaitingRoomEntry.waiting.where(id: entry.id)
+          updated = CheckoutWaitingRoomEntry.waiting.where(id: entry.id)
             .where("COALESCE(last_seen_at, created_at) > ? AND COALESCE(last_seen_at, created_at) <= ?",
               now - PRESENCE_TTL, now - HEARTBEAT_INTERVAL).update_all(last_seen_at: now)
+          updated.positive? ? entry : current_entry(room)
         end
       end
+    end
+
+    def position_in_room(room, entry, now)
+      # Bound the scan even if many abandoned entries remain in the FIFO index.
+      ahead = room.current_entries.waiting.where(id: ...entry.id).order(id: :desc)
+        .limit(POSITION_SCAN_LIMIT).select(:last_seen_at, :created_at)
+      scanned, present = CheckoutWaitingRoomEntry.from(ahead, :ahead).pick(
+        Arel.sql("COUNT(*)"),
+        Arel.sql("COUNT(*) FILTER (WHERE COALESCE(last_seen_at, created_at) > ?)", now - PRESENCE_TTL)
+      )
+      present + 1 if scanned < POSITION_SCAN_LIMIT
     end
 
     def issue_due(room, entry)
@@ -144,8 +188,7 @@ module CheckoutWaitingRooms
       ids = room.current_entries.waiting.recently_seen(at - PRESENCE_TTL).order(:id)
         .limit(room.admissions_per_second).lock("FOR NO KEY UPDATE SKIP LOCKED").ids
       room.current_entries.where(id: ids).update_all(admitted_at: at, expires_at: at + ADMISSION_TTL, updated_at: at)
-      room.update!(next_admission_at: at + 1.second, sales_open_at: nil,
-        head_entry_id: [room.head_entry_id, ids.last].compact.max)
+      room.update!(next_admission_at: at + 1.second, sales_open_at: nil)
       ids
     end
 

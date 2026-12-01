@@ -23,7 +23,8 @@ module Seating
     end
 
     def call
-      if @public_checkout
+      waiting_room_required = @public_checkout && CheckoutWaitingRooms::Admission.required?(event)
+      if waiting_room_required
         CheckoutWaitingRooms::Admission.preflight!(event: event, token: @waiting_room_token)
       end
       raise HoldError, "Select at least one seat" if event_seat_ids.empty?
@@ -31,7 +32,7 @@ module Seating
 
       result = nil
       SeatHoldSession.transaction do
-        if @public_checkout
+        if waiting_room_required
           Commerce::CheckoutLock.with_timeout do
             event.organization.lock!("FOR KEY SHARE")
             event.lock!("FOR NO KEY UPDATE")

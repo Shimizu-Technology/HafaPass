@@ -185,15 +185,19 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   await prepare(page)
   const queuedEvent = { ...event, checkout_waiting_room_enabled: true }
   await page.route('**/api/v1/events/guam-community-night', route => json(route, queuedEvent))
-  const joins = []
+  const visits = []
+  let joined = false
   const opensAt = '2099-01-04T00:00:00Z'
   let admitted = false
   await page.route('**/api/v1/events/guam-community-night/waiting_room', route => {
     const visitor = route.request().headers()['x-waiting-room-id']
-    if (route.request().method() === 'POST') joins.push(visitor)
+    const method = route.request().method()
+    visits.push({ method, visitor })
+    if (method === 'POST') joined = true
+    if (!joined) return json(route, { status: 'rejoin', place_lost: false })
     if (admitted) return json(route, { status: 'admitted', slug: event.slug,
       admission_token: 'qa-signed-admission', expires_at: new Date(Date.now() + 900_000).toISOString() })
-    return json(route, { status: 'waiting', slug: event.slug, title: event.title, position: 4, sales_open_at: opensAt, poll_after: 2 })
+    return json(route, { status: 'waiting', slug: event.slug, title: event.title, position: 4, sales_open_at: opensAt, poll_after: 15 })
   })
   let request
   const completed = {
@@ -215,12 +219,14 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   await expect(page.getByText(/Sales open at.*10:00 AM.*Guam time/)).toBeVisible()
   await page.reload()
   await expect(page.getByRole('status').filter({ hasText: 'number 4 in line' })).toBeVisible()
-  expect(joins).toHaveLength(2)
-  expect(joins[0]).toMatch(/^[0-9a-f]{64}$/)
-  expect(joins[1]).toBe(joins[0])
+  expect(visits.slice(0, 2).map(visit => visit.method)).toEqual(['GET', 'POST'])
+  expect(visits.filter(visit => visit.method === 'POST')).toHaveLength(1)
+  expect(visits[0].visitor).toMatch(/^[0-9a-f]{64}$/)
+  expect(new Set(visits.map(visit => visit.visitor)).size).toBe(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 
   admitted = true
+  await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
   await expect(page).toHaveURL(/\/checkout\/guam-community-night$/)
   await expect(page.getByText('General admission with dinner and entertainment', { exact: true })).toBeVisible()
   await page.getByLabel('Full name').fill('Queue Buyer')

@@ -14,14 +14,18 @@ class Api::V1::EventSeatingController < ApplicationController
   end
 
   def create_hold
+    box_office = params[:source] == "box_office" && @current_user &&
+      OrganizationAuthorization.allowed?(user: @current_user, organization: @event.organization,
+        permission: :box_office, event: @event)
+
     result = Seating::HoldAllocator.call(
       event: @event,
       event_seat_ids: params[:event_seat_ids],
       accessibility_attested: params[:accessibility_attested],
       user: @current_user,
-      public_checkout: true,
+      public_checkout: !box_office,
       waiting_room_token: params[:waiting_room_token],
-      source: params[:source].presence || "online"
+      source: box_office ? "box_office" : "online"
     )
     render json: {
       token: result.token,

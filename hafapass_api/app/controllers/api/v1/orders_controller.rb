@@ -37,7 +37,8 @@ class Api::V1::OrdersController < ApplicationController
     event = @public_checkout_event
 
     CheckoutWaitingRooms::Admission.preflight!(event: event, token: params[:waiting_room_token],
-      key_digest: key_digest, request_digest: checkout_digest, seat_hold_token: params[:seat_hold_token], user: @current_user)
+      key_digest: key_digest, request_digest: checkout_digest, seat_hold_token: params[:seat_hold_token], user: @current_user,
+      line_items: params[:line_items], catalog_items: params[:catalog_items])
     @checkout_claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: checkout_digest) if key_digest
     existing_order = @checkout_claim&.attempt&.order
 

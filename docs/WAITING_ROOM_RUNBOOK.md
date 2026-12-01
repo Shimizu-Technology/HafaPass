@@ -1,0 +1,20 @@
+# Checkout waiting room
+
+## Before the on-sale
+
+- Use the waiting room when many buyers are expected at once, such as a Copa ticket drop. A platform admin can turn it on under **Admin → Events → Checkout waiting room**. Enable it before tickets go on sale so buyers can line up ahead of opening.
+- Start Copa at **3 admissions per second**. Keep **1,000 live entries per network per room** (`HAFAPASS_WAITING_ROOM_LIVE_ENTRIES_PER_IP`) and **3,000 join requests per IP per 10 minutes** (`RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M`). The extra join capacity covers retries and churn behind shared carrier IPs.
+- Deploy the frontend before enabling the room. Keep the room off until the API and frontend releases are live and verified. Don’t toggle the room during a deploy or run payouts during an on-sale.
+
+## During the on-sale
+
+- In the event’s waiting-room dialog, watch **Waiting**, **Admitted**, and **Completed**. Waiting counts buyers seen in the past minute. Admitted includes buyers with a current admission or a pending checkout, and Completed counts finished orders tied to admissions.
+- Watch the API logs for HTTP 429s, `waiting_room_network_limit`, and `[Rack::Attack] Throttled`. Group the limit events by `limit` to distinguish live-entry caps, join throttles, and status-poll throttles. Check checkout latency and `checkout_busy` responses before adjusting the admission rate. Settings changes appear in the audit log as `event.checkout_waiting_room_updated`.
+- If you need to turn it off mid-sale, let the waiting count drain while checkout is healthy. Lower the rate if checkout is under pressure. Turning the room off opens checkout to everyone at once. In the dialog, clear **Turn on the waiting room** and save. Buyers leave the queue on their next successful status check and return to checkout or ticket selection. Existing orders and valid holds continue on their usual timers. Turning the room back on starts a new line.
+
+## Hosted rehearsal
+
+- [ ] From an IPv4 connection on the public Cloudflare path, confirm the production `rack_attack_client_ip_source` log reports `cf_connecting_ip: "matches"`. Use the request’s source detail on the token-protected readiness endpoint if the process already logged its first request.
+- [ ] On real iOS and Android devices, lock the screen for two minutes and return. Confirm the page checks immediately and restores the same place relative to buyers still waiting. Repeat after the 15-minute default grace window and confirm the page explains how to rejoin.
+- [ ] Queue several phones that share a carrier IP. Confirm they can join and refresh, and that a 429 shows the network-limit message with an automatic retry.
+- [ ] Have an assigned box-office seller reserve and sell a seat with the room on. Confirm an ordinary buyer still needs admission.

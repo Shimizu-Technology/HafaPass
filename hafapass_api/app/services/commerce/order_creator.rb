@@ -129,7 +129,8 @@ module Commerce
     def call
       if @enforce_buyer_limits && !@checkout_attempt
         CheckoutWaitingRooms::Admission.preflight!(event: event, token: @waiting_room_token,
-          key_digest: @checkout_key_digest, request_digest: @checkout_request_digest, seat_hold_token: seat_hold_token, user: user)
+          key_digest: @checkout_key_digest, request_digest: @checkout_request_digest, seat_hold_token: seat_hold_token, user: user,
+          line_items: line_items, catalog_items: catalog_items)
       end
       if @checkout_key_digest && !@checkout_attempt
         claim = CheckoutAttempt.claim!(key_digest: @checkout_key_digest, request_digest: @checkout_request_digest)
@@ -162,7 +163,8 @@ module Commerce
         admission = if @enforce_buyer_limits && CheckoutWaitingRooms::Admission.required?(event)
           CheckoutLock.with_timeout do
             CheckoutWaitingRooms::Admission.check!(event: event, token: @waiting_room_token, consume: true,
-              attempt: @checkout_attempt, seat_hold_token: seat_hold_token, user: user)
+              attempt: @checkout_attempt, seat_hold_token: seat_hold_token, user: user,
+              line_items: line_items, catalog_items: catalog_items)
           end
         end
         validate_launch_scope!

@@ -1881,6 +1881,18 @@
     "title": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },
+    "inLine": {
+      "context": "Waiting-room status for a buyer whose queue position is not available."
+    },
+    "placeLost": {
+      "context": "Shown when a buyer's place in the checkout line or admission has expired."
+    },
+    "rejoin": {
+      "context": "Button to join the back of the checkout line after the prior place expires."
+    },
+    "networkLimit": {
+      "context": "Shown on an HTTP 429 when too many buyers or requests share one network address."
+    },
     "join": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },
