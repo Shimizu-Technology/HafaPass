@@ -116,15 +116,30 @@ RSpec.describe ExpireInventoryHoldsJob do
       order = lapsed_order(3)
       event.update!(venue: create(:venue))
       configuration = create(:event_seating_configuration, event: event)
-      configuration.seat_hold_sessions.create!(token_digest: Digest::SHA256.hexdigest("seat-#{order.id}"),
+      session = configuration.seat_hold_sessions.create!(token_digest: Digest::SHA256.hexdigest("seat-#{order.id}"),
         status: :claimed, order: order, expires_at: 1.minute.ago)
+      seat = create(:event_seat, event_seating_configuration: configuration)
+      session.seat_holds.create!(event_seat: seat, status: :claimed, unit_price_cents: 2500)
       allow(StripeService).to receive(:retrieve_payment_intent) { sleep 1 }
+      # The release's own cancel fails too, so the payment stays unresolved.
+      allow(StripeService).to receive(:cancel_payment_intent).and_raise(Stripe::RateLimitError.new("slow"))
       allow(Rails.logger).to receive(:warn).and_call_original
 
-      expect { Commerce::OrderLifecycle.expiry_provider_check(order.reload, at: Time.current) }
-        .not_to raise_error
+      described_class.perform_now(Time.current, concurrency: 1)
+
       expect(Rails.logger).to have_received(:warn)
         .with(a_string_including('"event":"order_expiry_payment_check_failed"', '"outcome":"released_with_follow_up"'))
+      expect(order.reload).to be_expired
+      expect(session.reload).to be_status_expired
+      expect(session.seat_holds.pluck(:status)).to all(eq("expired"))
+      # The seat can be held again right away.
+      fresh = configuration.seat_hold_sessions.create!(token_digest: Digest::SHA256.hexdigest("fresh-#{order.id}"),
+        expires_at: 5.minutes.from_now)
+      expect { fresh.seat_holds.create!(event_seat: seat, status: :active, unit_price_cents: 2500) }.not_to raise_error
+      # The unresolved intent is due for the cancel follow-up.
+      payment = order.payments.order(:id).last
+      expect(payment.provider_cancel_due_at).to be_present
+      expect(Commerce::ProviderCancelFollowUp.due(at: payment.provider_cancel_due_at)).to include(payment)
     end
   end
 
