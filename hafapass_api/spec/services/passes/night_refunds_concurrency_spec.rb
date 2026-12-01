@@ -212,6 +212,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
 
     def pending_pass(nights_count: 2, admissions: 3)
       data = setup_pass(nights_count: nights_count, admissions: admissions)
+      data[:parent].ticket_type.update!(pass_transfer_cap: 1)
       data[:parent].update!(holder_user: data[:owner], holder_email: data[:owner].email)
       allow(ClerkIdentity).to receive(:verified_email_addresses).with(recipient.clerk_id).and_return([recipient.email])
       transfer = TicketTransfers::Manager.create!(ticket: data[:parent], recipient_email: recipient.email,
@@ -251,7 +252,14 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       [true, false].each do |transfer_first|
         it "serializes #{source} admission and transfer when #{transfer_first ? 'transfer' : 'admission'} wins" do
           data = pending_pass
-          scanner = create(:scanner_device, event: data[:nights].first, organization: data[:org], user: data[:owner])
+          night = data[:nights].first
+          # Move doors forward after sending the invite. Its signed token is
+          # still valid, so acceptance must recheck the event under the lock.
+          unless transfer_first
+            night.update!(doors_open_at: 1.minute.ago)
+            expect { accept_pass(data) }.to raise_error(TicketTransfers::Manager::TransferError, /door opening/)
+          end
+          scanner = create(:scanner_device, event: night, organization: data[:org], user: data[:owner])
           manifest = Admissions::ManifestBuilder.call(event: scanner.event, actor: data[:owner])
           child = data[:parent].child_tickets.find_by!(event: scanner.event, pass_admission_number: 2)
           input = {
@@ -271,11 +279,14 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
 
           if transfer_first
             expect(outcome[:holder]).to be_accepted
-            expect(outcome[:worker]).to have_attributes(result: "rejected", reason_code: "credential_revoked")
+            expected_result = source == "offline" ? "conflict" : "rejected"
+            expect(outcome[:worker]).to have_attributes(result: expected_result, reason_code: "credential_revoked")
+            expect(outcome[:worker].metadata).to include("offline_conflict" => true) if source == "offline"
             expect(child.reload).to be_issued
           else
             expect(outcome[:holder]).to be_result_accepted
             expect(outcome[:worker]).to be_a(TicketTransfers::Manager::TransferError)
+            expect(outcome[:worker].message).to include("door opening")
             expect(data[:transfer].reload).to be_pending
             expect(child.reload).to be_checked_in
           end

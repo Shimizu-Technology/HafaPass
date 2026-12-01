@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { I18nextProvider } from 'react-i18next'
 import i18next from 'i18next'
 import en from '../locales/en.json'
@@ -102,6 +102,28 @@ describe('buyer account pages in another language', () => {
     await act(() => i18n.changeLanguage('en'))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Ticket accepted' })).toBeInTheDocument())
     expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses the first acceptance when navigating A → B → A and ignores a late result from B', async () => {
+    let rejectSecond
+    apiClient.post.mockResolvedValueOnce({ data: {} }).mockImplementationOnce(() => new Promise((_, reject) => {
+      rejectSecond = reject
+    }))
+    await mount(<>
+      <Link to="/accept?token=a">First invitation</Link>
+      <Link to="/accept?token=b">Second invitation</Link>
+      <TicketTransferAcceptPage />
+    </>, '/accept', '/accept?token=a')
+    const accepted = translated('buyerAccount.ticketTransferAcceptPage.ticketAccepted')
+    expect(await screen.findByRole('heading', { name: accepted })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('link', { name: 'Second invitation' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(2))
+    await userEvent.click(screen.getByRole('link', { name: 'First invitation' }))
+    await act(async () => { rejectSecond(new Error('The second invitation expired')) })
+
+    expect(await screen.findByRole('heading', { name: accepted })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.map(([, payload]) => payload.token)).toEqual(['a', 'b'])
   })
 
   it('extracts the send transfer form and the complete interpolated confirmation', async () => {

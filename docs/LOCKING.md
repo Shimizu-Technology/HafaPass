@@ -64,12 +64,15 @@ night seat. Admission count cannot change once there are sales or reservations.
 Adding a night and syncing holders checks capacity for all missing admissions
 before issuing any. Refunds use the parent and its purchase-time night basis.
 
-Whole-pass acceptance closes when the earliest included night starts, including
-a cancelled purchase-basis night, or after any child is admitted, including an
+Whole-pass acceptance closes before doors open for the first included night,
+or its start if earlier. This includes cancelled purchase-basis nights. Any
+child admission also closes transfers, including an
 admission later reversed. A synced bonus night also participates in the cutoff.
 The cap counts accepted transfers. Both transfer creation and acceptance apply
 the current cap and cutoff. A cancelled child remains cancelled when its pass
-changes holders.
+changes holders. A late offline admit with a revoked credential and a time
+before an accepted transfer is saved as a conflict in the door journal. It
+does not change admission state.
 
 ## Path order
 

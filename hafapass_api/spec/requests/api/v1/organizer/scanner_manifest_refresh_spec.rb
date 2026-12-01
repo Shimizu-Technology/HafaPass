@@ -135,7 +135,7 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     transfer_owner = create(:user)
     recipient = create(:user)
     sale_event = create(:event, :published, organizer_profile: profile, transfers_enabled: true)
-    pass_type = create(:ticket_type, event: sale_event, admissions_per_night: 2, price_cents: 0)
+    pass_type = create(:ticket_type, event: sale_event, admissions_per_night: 2, pass_transfer_cap: 1, price_cents: 0)
     TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: event, position: 0)
     sale = Commerce::OrderCreator.call(event: sale_event, user: transfer_owner, buyer_name: "Original Holder",
       buyer_email: transfer_owner.email, payment_required: false,

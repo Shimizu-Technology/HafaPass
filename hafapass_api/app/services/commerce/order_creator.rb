@@ -1413,7 +1413,8 @@ module Commerce
           next {} unless ticket_type.collects_attendee_name? || primary
 
           expected << [ticket_type.id, index]
-          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}), primary ? questions : [])
+          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}),
+            primary ? questions : [], required: primary && @require_registration_answers)
         end
       end
       raise CheckoutError, "Attendee details do not match the tickets in this order" if (supplied.keys - expected).any?
@@ -1421,16 +1422,16 @@ module Commerce
       payloads
     end
 
-    def attendee_payload(ticket_type, index, assignment, questions)
+    def attendee_payload(ticket_type, index, assignment, questions, required:)
       label = "#{ticket_type.name} ticket ##{index + 1}"
       name = attendee_text(assignment, :attendee_name, label)&.squish.presence if ticket_type.collects_attendee_name?
       email = attendee_text(assignment, :attendee_email, label)&.strip&.downcase.presence if ticket_type.collects_attendee_email?
       if ticket_type.collects_attendee_name?
-        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && @require_registration_answers && ticket_type.admissions_for_pass == 1
+        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && required
         raise CheckoutError, "The attendee name for #{label} is too long" if name && name.length > 120
       end
       if ticket_type.collects_attendee_email?
-        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && @require_registration_answers && ticket_type.admissions_for_pass == 1
+        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && required
         if email && (email.length > 254 || !email.match?(RegistrationQuestion::EMAIL_FORMAT))
           raise CheckoutError, "Enter a valid attendee email for #{label}"
         end

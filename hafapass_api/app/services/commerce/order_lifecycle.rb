@@ -765,10 +765,12 @@ module Commerce
       # The buyer stays the ticket holder; only the name (and email, when
       # collected) printed on the ticket and shown at the door change.
       def attendee_attributes(order, attendee)
-        name = attendee.to_h["attendee_name"].presence
-        return {} unless name
+        details = attendee.to_h
+        name = details["attendee_name"].presence
+        email = details["attendee_email"].presence
+        return {} unless name || email
 
-        { attendee_name: name, attendee_email: attendee["attendee_email"].presence || order.buyer_email,
+        { attendee_name: name || order.buyer_name, attendee_email: email || order.buyer_email,
           holder_email: order.buyer_email }
       end
 

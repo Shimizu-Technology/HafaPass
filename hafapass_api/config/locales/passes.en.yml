@@ -9,7 +9,7 @@ en:
   passes:
     transfer:
       child: "Transfer the whole pass from My Tickets."
-      cutoff: "Pass transfers close when the first included night starts or an admission is used."
+      cutoff: "Pass transfers close at the first included night’s door opening or start, whichever is earlier, or when an admission is used."
       cap: "This pass has reached its transfer limit."
       retry: "The included nights changed. Try the transfer again."
       unavailable: "This pass has no transferable admissions."

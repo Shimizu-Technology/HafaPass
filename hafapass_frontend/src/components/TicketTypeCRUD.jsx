@@ -53,7 +53,7 @@ const VISIBILITY_OPTIONS = [
 ]
 const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
 const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
-  admissions_per_night: '1', pass_transfer_cap: '1', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
+  admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
 
 function TicketTypeForm({
   initial,
@@ -262,7 +262,7 @@ function TicketTypeForm({
     } else if (wasPass) {
       payload.included_event_ids = []
       payload.admissions_per_night = 1
-      payload.pass_transfer_cap = 1
+      payload.pass_transfer_cap = 0
     }
     onSave(payload)
   }
@@ -729,7 +729,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     max_per_order: tt.max_per_order ? String(tt.max_per_order) : '',
                     max_per_buyer: tt.max_per_buyer ? String(tt.max_per_buyer) : '',
                     admissions_per_night: String(tt.admissions_per_night ?? 1),
-                    pass_transfer_cap: String(tt.pass_transfer_cap ?? 1),
+                    pass_transfer_cap: String(tt.pass_transfer_cap ?? 0),
                     attendee_info_mode: tt.attendee_info_mode || 'none',
                     visibility: tt.visibility || 'public',
                     door_check_mode: tt.door_check_mode || 'instant',

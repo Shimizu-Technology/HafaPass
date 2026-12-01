@@ -7,7 +7,6 @@ import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-route
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
-import { getActiveCheckout, getOrderAccess, getCheckoutAttempt } from '../utils/orderAccess'
 import * as orderAccess from '../utils/orderAccess'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -59,8 +58,8 @@ describe('checkout navigation', () => {
     expect(await screen.findByText('Same buyer legacy recovery')).toBeInTheDocument()
     expect(apiClient.post).toHaveBeenNthCalledWith(1, '/orders', payload)
     expect(apiClient.post).toHaveBeenCalledTimes(2)
-    expect(getOrderAccess(929)).toBe('authorized-buyer-token')
-    expect(getCheckoutAttempt('free-event')).toBeNull()
+    expect(orderAccess.getOrderAccess(929)).toBe('authorized-buyer-token')
+    expect(orderAccess.getCheckoutAttempt('free-event')).toBeNull()
   })
 
   it('requires server authenticated ownership for automatic legacy active-order recovery', async () => {
@@ -160,7 +159,7 @@ describe('checkout navigation', () => {
     const banner = await screen.findByRole('alert')
     expect(screen.getByLabelText(/Full name/i)).toHaveValue('Ana Cruz')
     expect(screen.getByRole('textbox', { name: /^email address$/i })).toHaveValue('ana@example.test')
-    expect(getCheckoutAttempt('paid-event')).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('paid-event')).toBeNull()
     const firstPayload = apiClient.post.mock.calls[0][1]
     expect(firstPayload.expected_total_cents).toBe(42016)
     if (code === 'sales_closed') {
@@ -304,8 +303,8 @@ describe('checkout navigation', () => {
     await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
     await user.click(screen.getByRole('button', { name: /Place order/ }))
     await waitFor(() => expect(openConfirmation).toBeTypeOf('function'))
-    expect(getOrderAccess(922)).toBe('guest-token')
-    expect(getActiveCheckout('free-event')).toBe('922')
+    expect(orderAccess.getOrderAccess(922)).toBe('guest-token')
+    expect(orderAccess.getActiveCheckout('free-event')).toBe('922')
     openConfirmation()
     expect(await screen.findByRole('heading', { name: 'Confirmed order 922' })).toBeInTheDocument()
     expect(screen.queryByText('Unexpected event redirect')).not.toBeInTheDocument()
@@ -446,12 +445,12 @@ describe('checkout navigation', () => {
     expect(edit).toBeDisabled()
     await user.click(edit)
     expect(apiClient.post).toHaveBeenCalledTimes(2)
-    expect(getActiveCheckout('paid-event')).toBe('923')
+    expect(orderAccess.getActiveCheckout('paid-event')).toBe('923')
     await act(async () => confirmCancellation({ data: { status: 'cancelled' } }))
     expect(await screen.findByRole('heading', { name: 'Choose available tickets again' })).toBeInTheDocument()
-    expect(getActiveCheckout('paid-event')).toBeNull()
-    expect(getCheckoutAttempt('paid-event')).toBeNull()
-    expect(getOrderAccess(923)).toBe('saved-buyer-token')
+    expect(orderAccess.getActiveCheckout('paid-event')).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('paid-event')).toBeNull()
+    expect(orderAccess.getOrderAccess(923)).toBe('saved-buyer-token')
     expect(apiClient.post).toHaveBeenNthCalledWith(2, '/orders/923/cancel', {}, { headers: { 'X-Guest-Order-Token': 'saved-buyer-token' } })
     expect(apiClient.post).toHaveBeenCalledTimes(2)
   })
@@ -495,8 +494,8 @@ describe('checkout navigation', () => {
     expect(screen.queryByText('Payment form')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Reload checkout' })).toBeInTheDocument()
     vi.restoreAllMocks()
-    expect(getActiveCheckout('paid-event')).toBe(outcome === 'partial clear' ? null : '923')
-    expect(getOrderAccess(923)).toBe('saved-buyer-token')
+    expect(orderAccess.getActiveCheckout('paid-event')).toBe(outcome === 'partial clear' ? null : '923')
+    expect(orderAccess.getOrderAccess(923)).toBe('saved-buyer-token')
     expect(apiClient.post).toHaveBeenCalledTimes(2)
   })
 
@@ -521,9 +520,9 @@ describe('checkout navigation', () => {
       ? 'Payment is processing; cancellation unavailable' : 'We could not confirm cancellation')
     expect(screen.getByText('Payment form')).toBeInTheDocument()
     expect(screen.queryByText('Unsafe new selection')).not.toBeInTheDocument()
-    expect(getActiveCheckout('paid-event')).toBe('923')
-    expect(getOrderAccess(923)).toBe('saved-buyer-token')
-    expect(getCheckoutAttempt('paid-event')).toBeNull()
+    expect(orderAccess.getActiveCheckout('paid-event')).toBe('923')
+    expect(orderAccess.getOrderAccess(923)).toBe('saved-buyer-token')
+    expect(orderAccess.getCheckoutAttempt('paid-event')).toBeNull()
     expect(apiClient.post).toHaveBeenCalledTimes(2)
     // A page reload still recovers the same reservation with the same capability.
     view.unmount()
@@ -556,7 +555,7 @@ describe('checkout navigation', () => {
     expect(screen.getByLabelText("Email address")).toHaveValue('guest@example.invalid')
     expect(screen.getByText('Admission')).toBeInTheDocument()
     expect(screen.queryByText('Selection unnecessarily lost')).not.toBeInTheDocument()
-    expect(getActiveCheckout('paid-event')).toBeNull()
+    expect(orderAccess.getActiveCheckout('paid-event')).toBeNull()
     expect(apiClient.post).toHaveBeenCalledTimes(2)
     expect(apiClient.post).toHaveBeenNthCalledWith(2, '/orders/923/cancel', {}, { headers: { 'X-Guest-Order-Token': 'new-buyer-token' } })
   })
@@ -623,7 +622,7 @@ describe('checkout navigation', () => {
     </Routes></MemoryRouter>)
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Start a new checkout' }))
     expect(await screen.findByText('Select tickets again')).toBeInTheDocument()
-    expect(getCheckoutAttempt('paid-event')).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('paid-event')).toBeNull()
     expect(apiClient.post).toHaveBeenCalledTimes(1)
   })
 
@@ -640,7 +639,7 @@ describe('checkout navigation', () => {
     const newer = { buyerId: null, payload: { event_id: 37, checkout_key: 'b'.repeat(64) }, expiresAt: Date.now() + 300000 }
     window.sessionStorage.setItem('hafapass:checkout-attempt:free-event', JSON.stringify(newer))
     await userEvent.setup().click(action)
-    expect(getCheckoutAttempt('free-event')).toEqual(newer)
+    expect(orderAccess.getCheckoutAttempt('free-event')).toEqual(newer)
     expect(screen.queryByText('Unexpected new checkout')).not.toBeInTheDocument()
     expect(apiClient.post).toHaveBeenCalledTimes(1)
   })
@@ -653,7 +652,7 @@ describe('checkout navigation', () => {
     render(<MemoryRouter initialEntries={['/checkout/paid-event']}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>)
     expect(await screen.findByRole('button', { name: 'Retry saved checkout' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Start a new checkout' })).not.toBeInTheDocument()
-    expect(getCheckoutAttempt('paid-event').payload).toEqual(payload)
+    expect(orderAccess.getCheckoutAttempt('paid-event').payload).toEqual(payload)
   })
 
   it.each(['reject', 'resolve'])('does not let an unmounted initial submission %s replace a newer uncertain attempt', async outcome => {
@@ -677,9 +676,9 @@ describe('checkout navigation', () => {
     await act(async () => finish(outcome === 'resolve'
       ? { data: { id: 927, status: 'completed', guest_access_token: 'old-token' } }
       : { response: { status: 422, data: { checkout_recovery_required: false } } }))
-    expect(getCheckoutAttempt('free-event')).toEqual(newer)
-    expect(getActiveCheckout('free-event')).toBeNull()
-    expect(getOrderAccess(927)).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('free-event')).toEqual(newer)
+    expect(orderAccess.getActiveCheckout('free-event')).toBeNull()
+    expect(orderAccess.getOrderAccess(927)).toBeNull()
   })
 
   it.each(['reject', 'resolve'])('does not let a cancelled recovery %s alter a newer attempt or follow its order', async outcome => {
@@ -696,9 +695,9 @@ describe('checkout navigation', () => {
     await act(async () => finish(outcome === 'resolve'
       ? { data: { id: 927, status: 'completed', guest_access_token: 'old-token' } }
       : { response: { status: 422, data: { checkout_recovery_required: false } } }))
-    expect(getCheckoutAttempt('free-event')).toEqual(newer)
-    expect(getActiveCheckout('free-event')).toBeNull()
-    expect(getOrderAccess(927)).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('free-event')).toEqual(newer)
+    expect(orderAccess.getActiveCheckout('free-event')).toBeNull()
+    expect(orderAccess.getOrderAccess(927)).toBeNull()
     expect(apiClient.post).toHaveBeenCalledTimes(1)
   })
 
@@ -718,8 +717,8 @@ describe('checkout navigation', () => {
     window.localStorage.setItem('hafapass_scanner_user_id', 'buyer-b')
     await act(async () => finish({ data: { id: 928, status: 'completed', guest_access_token: 'buyer-a-token' } }))
     expect(screen.queryByText('Old account order exposed')).not.toBeInTheDocument()
-    expect(getCheckoutAttempt('free-event')).toEqual(initial)
-    expect(getOrderAccess(928)).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('free-event')).toEqual(initial)
+    expect(orderAccess.getOrderAccess(928)).toBeNull()
     expect(apiClient.post).toHaveBeenCalledTimes(1)
   })
 
@@ -738,7 +737,7 @@ describe('checkout navigation', () => {
     await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
     await user.click(screen.getByRole('button', { name: /Place order/ }))
     await screen.findByRole('button', { name: 'Start a new checkout' })
-    expect(getCheckoutAttempt('free-event')).toBeNull()
+    expect(orderAccess.getCheckoutAttempt('free-event')).toBeNull()
     const originalKey = apiClient.post.mock.calls[0][1].checkout_key
     await user.clear(email)
     await user.type(email, 'corrected@example.invalid')
@@ -817,7 +816,7 @@ describe('checkout navigation', () => {
     expect(await screen.findByText(/earlier checkout is still unconfirmed/)).toBeInTheDocument()
     expect(email).toHaveValue('edited@example.invalid')
     expect(apiClient.post).toHaveBeenCalledTimes(1)
-    expect(getCheckoutAttempt('free-event').payload).toEqual(original)
+    expect(orderAccess.getCheckoutAttempt('free-event').payload).toEqual(original)
     apiClient.post.mockResolvedValueOnce({ data: { id: 925, guest_access_token: 'original-access' } })
     apiClient.post.mockResolvedValueOnce({ data: { id: 925, status: 'completed' } })
     await user.click(screen.getByRole('button', { name: 'Recover earlier checkout' }))
@@ -889,7 +888,7 @@ describe('per-ticket attendee details and scoped questions', () => {
     { id: 31, prompt: 'Class Name', kind: 'short_text', required: true, scope: 'order', ticket_type_ids: [3] },
     { id: 32, prompt: 'Shirt sizes', kind: 'multi_select', required: true, scope: 'order', ticket_type_ids: [], options: ['S', 'M', 'L'] },
     { id: 33, prompt: 'Join the mailing list?', kind: 'checkbox', required: false, scope: 'order', ticket_type_ids: [] }] }
-  function mount(lineItems) { render(<MemoryRouter initialEntries={[{ pathname: '/checkout/alumni', state: { event, lineItems } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>) }
+  function mount(lineItems, selectedEvent = event) { render(<MemoryRouter initialEntries={[{ pathname: '/checkout/alumni', state: { event: selectedEvent, lineItems } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>) }
   async function fillBuyer(user) {
     await user.type(await screen.findByLabelText('Full name', { selector: '#buyerName' }), 'Pat Buyer')
     await user.type(screen.getByLabelText('Email address', { selector: '#buyerEmail' }), 'pat@example.invalid')
@@ -952,6 +951,26 @@ describe('per-ticket attendee details and scoped questions', () => {
         { ticket_type_id: 2, index: 0, attendee_name: 'Pat Buyer', registration_answers: { 30: 1998 } },
         { ticket_type_id: 2, index: 1, attendee_name: 'Jesse Perez', registration_answers: { 30: 2004 } },
       ],
+    })
+  })
+
+  it('requires the first admission and lets the remaining family admissions be blank', async () => {
+    const family = { ...event.ticket_types[2], admissions_per_night: 3 }
+    mount([{ ticket_type_id: 3, quantity: 1 }], { ...event, ticket_types: [family], registration_questions: [] })
+    const user = userEvent.setup()
+    await fillBuyer(user)
+
+    const first = screen.getByRole('region', { name: 'Team Entry · Pass 1, admission 1' })
+    const second = screen.getByRole('region', { name: 'Team Entry · Pass 1, admission 2' })
+    expect(within(first).getByLabelText('Email address *')).toBeInTheDocument()
+    expect(within(second).getByLabelText('Email address (optional)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Place order/ }))
+    expect(apiClient.post).not.toHaveBeenCalled()
+    await user.click(within(first).getByRole('button', { name: /Use my info/ }))
+    await user.click(screen.getByRole('button', { name: /Place order/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+    expect(apiClient.post.mock.calls[0][1].attendee_assignments[0]).toMatchObject({
+      index: 0, attendee_name: 'Pat Buyer', attendee_email: 'pat@example.invalid',
     })
   })
 

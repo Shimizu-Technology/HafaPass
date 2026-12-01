@@ -12,22 +12,24 @@ export default function TicketTransferAcceptPage() {
   const [errorMessage, setErrorMessage] = useState(null)
 
   const token = searchParams.get('token')
-  const acceptance = useRef(null)
+  const requests = useRef(new Map())
 
   useEffect(() => {
+    setErrorMessage(null)
     if (!token) {
       setStatus('error')
       setMessageKey('thisTransferLinkIsIncomplete')
       return
     }
 
-    // A signed link can be accepted once. Reuse the in-flight request when
-    // React replays effects in development.
-    if (acceptance.current?.token !== token) {
-      acceptance.current = { token, request: apiClient.post('/me/ticket_transfers/accept', { token }) }
+    setStatus('accepting')
+    setMessageKey('acceptingYourTicket')
+    // Returning to a token must reuse its result, even after visiting another link.
+    if (!requests.current.has(token)) {
+      requests.current.set(token, apiClient.post('/me/ticket_transfers/accept', { token }))
     }
     let active = true
-    acceptance.current.request
+    requests.current.get(token)
       .then(() => {
         if (!active) return
         setStatus('accepted')

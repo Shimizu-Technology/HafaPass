@@ -68,7 +68,7 @@ function attendeeSlotsFor(event, lineItems) {
     if (mode === 'none' && questions.length === 0) return []
     const admissions = ticketType.admissions_per_night || 1
     return Array.from({ length: quantity * admissions }, (_, index) => ({
-      key: `${ticketType.id}_${index}`, ticketType, index, mode, admissions,
+      key: `${ticketType.id}_${index}`, ticketType, index, mode, admissions, optional: index % admissions !== 0,
       questions: index % admissions === 0 ? questions : [],
     })).filter(slot => mode !== 'none' || slot.questions.length > 0)
   })
@@ -554,9 +554,9 @@ function CheckoutContent({ buyerId }) {
     attendeeSlots.forEach(slot => {
       const details = attendees[slot.key] || {}
       const base = `attendee_${slot.key}`
-      if (slot.admissions === 1 && slot.mode !== 'none' && !details.name?.trim()) errors[`${base}_name`] = t('buyer.Checkout.enterTheAttendeesFullName')
+      if (!slot.optional && slot.mode !== 'none' && !details.name?.trim()) errors[`${base}_name`] = t('buyer.Checkout.enterTheAttendeesFullName')
       if (slot.mode === 'name_and_email') {
-        if (slot.admissions === 1 && !details.email?.trim()) errors[`${base}_email`] = t('buyer.Checkout.enterTheAttendeesEmail')
+        if (!slot.optional && !details.email?.trim()) errors[`${base}_email`] = t('buyer.Checkout.enterTheAttendeesEmail')
         else if (details.email?.trim() && !BUYER_EMAIL_PATTERN.test(details.email.trim())) errors[`${base}_email`] = t('buyer.Checkout.pleaseEnterAValidEmail')
       }
       slot.questions.forEach(question => {
@@ -1135,14 +1135,14 @@ function CheckoutContent({ buyerId }) {
                           </div>
                           <div className="space-y-4">
                             {slot.mode !== 'none' && <div>
-                              <label htmlFor={`${base}-name`} className="mb-1 block text-base font-medium text-neutral-800">{slot.admissions > 1 ? t('familyPass.optionalName') : `${t('checkout.fullName')} *`}</label>
+                              <label htmlFor={`${base}-name`} className="mb-1 block text-base font-medium text-neutral-800">{slot.optional ? t('familyPass.optionalName') : `${t('checkout.fullName')} *`}</label>
                               <input id={`${base}-name`} type="text" autoComplete="off" value={details.name || ''} disabled={submitting}
                                 aria-invalid={Boolean(formErrors[errorKey('name')])} aria-describedby={formErrors[errorKey('name')] ? `${base}-name-error` : undefined}
                                 onChange={e => updateAttendee(slot, { name: e.target.value }, 'name')} className={`input text-base ${formErrors[errorKey('name')] ? 'input-error' : ''}`} />
                               {formErrors[errorKey('name')] && <p id={`${base}-name-error`} className="mt-1 text-base text-danger-700">{formErrors[errorKey('name')]}</p>}
                             </div>}
                             {slot.mode === 'name_and_email' && <div>
-                              <label htmlFor={`${base}-email`} className="mb-1 block text-base font-medium text-neutral-800">{slot.admissions > 1 ? t('familyPass.optionalEmail') : `${t('checkout.emailAddress')} *`}</label>
+                              <label htmlFor={`${base}-email`} className="mb-1 block text-base font-medium text-neutral-800">{slot.optional ? t('familyPass.optionalEmail') : `${t('checkout.emailAddress')} *`}</label>
                               <input id={`${base}-email`} type="email" inputMode="email" autoComplete="off" value={details.email || ''} disabled={submitting}
                                 aria-invalid={Boolean(formErrors[errorKey('email')])} aria-describedby={formErrors[errorKey('email')] ? `${base}-email-error` : undefined}
                                 onChange={e => updateAttendee(slot, { email: e.target.value }, 'email')} className={`input text-base ${formErrors[errorKey('email')] ? 'input-error' : ''}`} />

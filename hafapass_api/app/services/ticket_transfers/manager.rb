@@ -29,12 +29,13 @@ module TicketTransfers
             next
           end
 
+          closes_at = children ? Passes::Transfer.cutoff(ticket, children) : ticket.event.starts_at
           transfer = ticket.ticket_transfers.create!(
             initiated_by_user: initiated_by,
             recipient_email: normalized,
             recipient_name: recipient_name,
             locale: locale,
-            expires_at: [7.days.from_now, children ? Passes::Transfer.cutoff(ticket, children) : ticket.event.starts_at].compact.min
+            expires_at: [7.days.from_now, closes_at].compact.min
           )
           audit_seat!(ticket, "seat.transfer_started", initiated_by,
             recipient_email: normalized, ticket_transfer_id: transfer.id)

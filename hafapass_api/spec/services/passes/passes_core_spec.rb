@@ -184,7 +184,10 @@ RSpec.describe "Multi-night passes core behavior" do
       checkout = Commerce::OrderCreator.call(event: pass_event, buyer_email: "family@example.com",
         buyer_name: "Family Buyer", payment_required: true,
         line_items: [{ ticket_type_id: pass_tt.id, quantity: 1 }],
-        attendee_assignments: [{ ticket_type_id: pass_tt.id, index: 1, attendee_name: "Avery Sample" }])
+        attendee_assignments: [
+          { ticket_type_id: pass_tt.id, index: 0, attendee_name: "Family Buyer" },
+          { ticket_type_id: pass_tt.id, index: 1, attendee_name: "Avery Sample" }
+        ])
       expect(EventCapacity.committed_for_events([pass_event, night_1, night_2]))
         .to eq(pass_event.id => 2, night_1.id => 8, night_2.id => 8)
       expect(EventCapacity.pass_committed_by_event_ids([night_1.id, night_2.id]).values).to contain_exactly(8, 8)
@@ -219,6 +222,45 @@ RSpec.describe "Multi-night passes core behavior" do
       expect(Passes::SyncPassHolders.call(ticket_type: pass_tt, actor: owner).issued_ticket_count).to eq(4)
       expect(parent.child_tickets.where(event: night_3).pluck(:pass_admission_number)).to contain_exactly(1, 2, 3, 4)
       expect(parent.reload.pass_night_event_ids).to contain_exactly(night_1.id, night_2.id)
+    end
+
+    it "requires the first admission for every family pass and preserves an email without a name when entry is optional" do
+      pass_tt.update!(admissions_per_night: 2, attendee_info_mode: "name_and_email")
+      params = { event: pass_event, buyer_name: "Family Buyer", buyer_email: "buyer@example.com", payment_required: false,
+        line_items: [{ ticket_type_id: pass_tt.id, quantity: 2 }] }
+      primary = { ticket_type_id: pass_tt.id, index: 0, attendee_name: "First Adult", attendee_email: "first@example.com" }
+      expect do
+        Commerce::OrderCreator.call(**params, require_registration_answers: true, attendee_assignments: [primary])
+      end.to raise_error(Commerce::OrderCreator::CheckoutError, /full name.*#3/)
+
+      other = primary.merge(index: 2, attendee_name: "Second Adult", attendee_email: nil)
+      expect do
+        Commerce::OrderCreator.call(**params, require_registration_answers: true, attendee_assignments: [primary, other])
+      end.to raise_error(Commerce::OrderCreator::CheckoutError, /email.*#3/)
+      order = Commerce::OrderCreator.call(**params, require_registration_answers: true,
+        attendee_assignments: [primary, other.merge(attendee_email: "second@example.com")]).order
+      expect(order.tickets.where(parent_ticket_id: nil).order(:id).pluck(:attendee_name)).to eq(["First Adult", "Second Adult"])
+
+      email_only = primary.merge(attendee_name: nil)
+      optional = Commerce::OrderCreator.call(**params.merge(buyer_email: "other@example.com"),
+        attendee_assignments: [email_only]).order
+      expect(optional.tickets.where(parent_ticket_id: nil).order(:id).first)
+        .to have_attributes(attendee_name: "Family Buyer", attendee_email: "first@example.com")
+    end
+
+    it "lists a family pass only when a full group fits on every eligible night" do
+      pass_tt.update!(admissions_per_night: 4)
+      night_1.update!(max_capacity: 3)
+      expect(Event.discoverable.where(id: pass_event.id)).not_to exist
+
+      single = create(:ticket_type, event: pass_event, sales_paused_at: Time.current)
+      expect(Event.discoverable.where(id: pass_event.id)).not_to exist
+      single.update!(sales_paused_at: nil)
+      expect(Event.discoverable.where(id: pass_event.id)).to exist
+
+      single.update!(visibility: "off")
+      night_1.update!(max_capacity: 4)
+      expect(Event.discoverable.where(id: pass_event.id)).to exist
     end
 
     it "keeps the admission count for a checkout whose hold has already expired" do
@@ -411,10 +453,11 @@ RSpec.describe "Multi-night passes core behavior" do
 
       # The used pass is ineligible. Individual admissions cannot be transferred.
       pass_event.update!(transfers_enabled: true)
+      pass_tt.update!(pass_transfer_cap: 1)
       night_2.update!(transfers_enabled: true)
       expect do
         TicketTransfers::Manager.create!(ticket: parent, recipient_email: "other@example.com")
-      end.to raise_error(TicketTransfers::Manager::TransferError, /first included night starts/)
+      end.to raise_error(TicketTransfers::Manager::TransferError, /first included night/)
       expect do
         TicketTransfers::Manager.create!(ticket: night_2_child, recipient_email: "other@example.com")
       end.to raise_error(TicketTransfers::Manager::TransferError, /Transfer the whole pass/)

@@ -24,11 +24,11 @@ module Passes
     end
 
     def cutoff(ticket, children)
-      child_dates = children.map { |child| child.event.starts_at }
+      child_dates = children.map { |child| [child.event.doors_open_at, child.event.starts_at].compact.min }
       # Includes a purchase-time night that cancelled before issuance and
       # therefore never got a child. Synced bonus nights also count.
       missing_ids = Array(ticket.pass_night_event_ids) - children.map(&:event_id)
-      child_dates.concat(Event.where(id: missing_ids).pluck(:starts_at)) if missing_ids.any?
+      child_dates.concat(Event.where(id: missing_ids).pluck(:doors_open_at, :starts_at).map { |times| times.compact.min })
       child_dates.compact.min
     end
 
@@ -39,8 +39,8 @@ module Passes
       return :cap if ticket.ticket_transfers.count(&:accepted?) >= ticket.ticket_type.pass_transfer_cap
       return :unavailable unless children.any? { |child| child.issued? && child.event.eligible_pass_night? }
 
-      starts_at = cutoff(ticket, children)
-      return :cutoff unless starts_at && starts_at > at
+      closes_at = cutoff(ticket, children)
+      return :cutoff unless closes_at && closes_at > at
       return :cutoff if children.any? { |child| child.checked_in? || child.first_admitted_at.present? }
       return :cutoff if AdmissionAction.where(ticket_id: children.map(&:id)).kind_admit.result_accepted.exists?
 

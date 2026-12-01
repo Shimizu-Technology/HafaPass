@@ -74,7 +74,7 @@ RSpec.describe TicketTransfers::Manager do
     display = child.display_credential
     scan = child.scan_credential
 
-    ticket_type.update!(pass_transfer_cap: 0)
+    expect(ticket_type.pass_transfer_cap).to eq(0)
     expect do
       described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
     end.to raise_error(described_class::TransferError, /transfer limit/)
@@ -83,7 +83,7 @@ RSpec.describe TicketTransfers::Manager do
     first = described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
     described_class.cancel!(first, initiated_by: owner)
     second = described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
-    expect(second.expires_at).to be_within(1.second).of(night.starts_at)
+    expect(second.expires_at).to be_within(1.second).of(night.doors_open_at)
     described_class.accept!(token: TicketTransferCredential.issue(second), user: recipient)
     expect(child.reload).to have_attributes(holder_user: recipient, attendee_email: recipient.email)
     expect(TicketCredential.find_display(display)).to be_nil
