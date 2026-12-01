@@ -1,3 +1,4 @@
+import { isCheckoutBusy, retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 import { approvedImageUrl, focalPosition } from '../utils/eventPageDesign'
 import useContentLanguage from '../hooks/useContentLanguage'
 import BuyerEventText from '../components/BuyerEventText'
@@ -153,6 +154,10 @@ function CheckoutContent({ buyerId }) {
   const [acceptedWaivers, setAcceptedWaivers] = useState({})
   const [formErrors, setFormErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const [retryingBusy, setRetryingBusy] = useState(false)
+  const busyStatus = <p role="status" className={retryingBusy ? 'my-3 text-sm text-neutral-700' : 'sr-only'}>
+    {retryingBusy ? t('buyer.Checkout.busyRetrying') : ''}
+  </p>
   const [submitError, setSubmitError] = useState(null)
   const [pricingConflict, setPricingConflict] = useState(null)
   const pricingConflictRef = useRef(null)
@@ -246,7 +251,7 @@ function CheckoutContent({ buyerId }) {
       if (!id) {
         let response
         try {
-          response = await apiClient.post('/orders', attempt.payload)
+          response = await retryCheckoutBusy(() => apiClient.post('/orders', attempt.payload), { current, onRetry: setRetryingBusy })
         } catch (err) {
           if (current() && checkoutDefinitelyRejected(err)
             && clearCheckoutAttempt(slug, pendingAttemptKey, context.buyerId)) {
@@ -291,7 +296,8 @@ function CheckoutContent({ buyerId }) {
     }
     recover().catch(err => {
       if (current()) {
-        setError(apiErrorMessage(err, translation.current('buyer.Checkout.weCouldNotRestoreYourCheckoutRetryThis')))
+        setError(isCheckoutBusy(err) ? translation.current('buyer.Checkout.busyTryAgain')
+          : apiErrorMessage(err, translation.current('buyer.Checkout.weCouldNotRestoreYourCheckoutRetryThis')))
         setLoading(false)
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
@@ -563,7 +569,7 @@ function CheckoutContent({ buyerId }) {
       }
       attempt = prepareCheckoutAttempt(slug, payload)
       if (!current()) return
-      const response = await apiClient.post('/orders', attempt.payload)
+      const response = await retryCheckoutBusy(() => apiClient.post('/orders', attempt.payload), { current, onRetry: setRetryingBusy })
       if (!current()) return
       const order = response.data
       if (!recordCheckoutOutcome(slug, attempt.payload.checkout_key, context.buyerId, order)) {
@@ -602,7 +608,7 @@ function CheckoutContent({ buyerId }) {
         setCheckoutNeedsRecovery(true)
       }
       // A timed-out order may still have been created; keep the recovery promise.
-      setSubmitError(err.response?.data?.error || (err instanceof CheckoutAttemptConflict ? err.message
+      setSubmitError(isCheckoutBusy(err) ? t('buyer.Checkout.busyTryAgain') : err.response?.data?.error || (err instanceof CheckoutAttemptConflict ? err.message
         : isTimeoutError(err) ? [slowConnectionMessage(), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
           : t('buyer.Checkout.somethingWentWrongRetryToRecoverTheSame')))
     } finally {
@@ -630,7 +636,8 @@ function CheckoutContent({ buyerId }) {
   )
 
   if (loading || recovering) return (
-    <div className="flex justify-center py-20">
+    <div className="flex flex-col items-center py-20">
+      {busyStatus}
       <Loader2 className="w-8 h-8 text-brand-500 animate-spin" />
     </div>
   )
@@ -1045,6 +1052,7 @@ function CheckoutContent({ buyerId }) {
                 <DemoCheckoutNotice />
               ) : (
                 <PaidCheckoutGate active={paidCheckoutAdminOnly}>
+                {busyStatus}
                 <button type="submit" disabled={submitting || checkoutExpired || pricingConflict?.code === 'sales_closed'} className="w-full mt-6 btn-primary text-base !py-4 transition-colors duration-150">
                   {submitting
                     ? (isSimulate || displayedTotal === 0 ? t('checkout.placingOrder') : t('checkout.settingUpPayment'))

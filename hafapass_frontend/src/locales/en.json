@@ -485,6 +485,8 @@
       "pleaseEnterAValidEmail": "Please enter a valid email",
       "youMustAcceptTheBuyerTermsToContinue": "You must accept the buyer terms to continue",
       "somethingWentWrongRetryToRecoverTheSame": "Something went wrong. Retry to recover the same checkout.",
+      "busyRetrying": "Lots of people are buying right now — we’ll keep trying with your selection.",
+      "busyTryAgain": "Checkout is still busy. Try your saved checkout again. Your selection is saved.",
       "retryToRecoverTheSameCheckout": "Retry to recover the same checkout.",
       "retry": "Retry",
       "reloadCheckout": "Reload checkout",
@@ -1867,6 +1869,8 @@
     }
   },
   "boxOfficeCard": {
+    "busyRetrying": "Checkout is busy. Retrying this sale…",
+    "busyTryAgain": "Checkout is still busy. Try this saved sale again.",
     "link": "Pay on buyer’s phone",
     "keyed": "Enter card on this device",
     "prepare": "Prepare Stripe checkout",
