@@ -188,6 +188,10 @@ RSpec.describe Commerce::OrderCreator do
       intent
     end
     allow(StripeService).to receive(:cancel_payment_intent).and_return(OpenStruct.new(status: "canceled"))
+    # Expiry asks Stripe first: the intent is still unpaid.
+    allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
+      OpenStruct.new(id: payment.provider_payment_id, status: "requires_payment_method", livemode: false)
+    end
     result = described_class.call(event: event, line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
       buyer_email: "expired@example.invalid", buyer_name: "Expired Buyer", payment_required: true)
     expect(result.payment_intent).to be_nil

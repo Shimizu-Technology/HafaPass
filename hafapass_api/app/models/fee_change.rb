@@ -53,6 +53,7 @@ class FeeChange < ApplicationRecord
   end
 
   def self.activate_due!(settings)
+    Commerce::OrderLifecycle.refuse_inside_order_only_lock!("Fee change activation")
     pending.where("effective_at <= ?", Time.current).order(:effective_at, :id).each do |change|
       change.with_lock do
         next if change.activated_at? || change.blocked_at?

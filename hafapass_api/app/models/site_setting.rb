@@ -49,13 +49,26 @@ class SiteSetting < ApplicationRecord
       processing_fee_bearer: "platform",
       payout_schedule_text: DEFAULT_PAYOUT_SCHEDULE_TEXT
     )
-    FeeChange.activate_due!(settings) if FeeChange.table_exists?
+    activate_due_fee_changes!(settings)
     settings
   rescue ActiveRecord::RecordNotUnique
     # Another process beat us to it — just fetch the existing row
     settings = first!
-    FeeChange.activate_due!(settings) if FeeChange.table_exists?
+    activate_due_fee_changes!(settings)
     settings
+  end
+
+  # Activation locks this row and the fee change and writes audits that
+  # reference organizations (docs/LOCKING.md ranks those above an order). Code
+  # holding only an order lock (Commerce::OrderLifecycle.with_order_only_lock!)
+  # reads the settings as they are; its caller activates due changes before
+  # taking that lock, and the next reader outside it activates any that came
+  # due meanwhile.
+  def self.activate_due_fee_changes!(settings)
+    return unless FeeChange.table_exists?
+    return if Commerce::OrderLifecycle.order_only_lock_held?
+
+    FeeChange.activate_due!(settings)
   end
 
   LEGACY_SERVICE_FEE_PERCENT = 3.0

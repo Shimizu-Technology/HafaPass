@@ -2491,7 +2491,9 @@
       "provider_account_id": "system",
       "provider_platform_account_id": "system",
       "retention_anonymized_at": "system",
-      "capture_recorded_at": "system"
+      "capture_recorded_at": "system",
+      "provider_cancel_due_at": "system",
+      "provider_cancel_attempts": "system"
     },
     "payout_check_adjustments": {
       "id": "system",

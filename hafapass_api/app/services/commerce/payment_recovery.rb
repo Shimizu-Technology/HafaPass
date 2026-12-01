@@ -7,6 +7,11 @@ module Commerce
     class RecoveryError < StandardError; end
     Result = Data.define(:order, :payment_intent, :payment_state, :publishable_key)
     RESUMABLE = %w[requires_payment_method requires_confirmation requires_action].freeze
+    # Provider states that complete or fail the order (OrderLifecycle), which
+    # needs the event context. Every other state only reads the reservation
+    # and records the provider status on the payment, so it takes the order
+    # row alone and never waits behind the event's checkouts.
+    LIFECYCLE_STATES = %w[succeeded canceled].freeze
     PROVIDER_REQUEST_TIMEOUT = 30.seconds
 
     def self.call(order:)
@@ -24,7 +29,9 @@ module Commerce
 
       card_policy_blocked = false
       expired = false
-      snapshot = OrderLifecycle.with_order_lock!(@order) do
+      # Read-only: the order lock keeps the order, its holds and payment
+      # consistent (every writer of those takes the order lock).
+      snapshot = OrderLifecycle.with_order_only_lock!(@order) do
         payment = @order.payments.order(:id).last
         return result(nil, nil) unless @order.pending?
         if @order.expires_at.present? && @order.expires_at <= Time.current
@@ -43,7 +50,17 @@ module Commerce
       # Account verification and provider retrieval must not hold the order's
       # row lock. Reload the reservation and exact payment identity afterwards.
       intent = Timeout.timeout(PROVIDER_REQUEST_TIMEOUT) { StripeService.retrieve_payment_intent(payment) }
-      recovery = OrderLifecycle.with_order_lock!(@order) do
+      # Activate any due fee change now, holding no lock. Inside the order-only
+      # lock below the policy checks read settings without activating
+      # (SiteSetting.activate_due_fee_changes!): activation locks site
+      # settings and audits each organization, and a waitlist order's cancel
+      # holds its organization while it waits for this order.
+      SiteSetting.instance
+      # Only a succeeded or canceled intent reaches complete!/fail! below, and
+      # those take event -> order. Decide the lock from the same status the
+      # block branches on; with_order_only_lock! raises if that ever drifts.
+      lock = LIFECYCLE_STATES.include?(intent.status) ? :with_order_lock! : :with_order_only_lock!
+      recovery = OrderLifecycle.public_send(lock, @order) do
         payment = @order.payments.order(:id).last
         payment&.lock!
         return result(nil, nil) unless @order.pending?
@@ -107,6 +124,8 @@ module Commerce
       end
     end
 
+    # A lapsed reservation. expire! leaves the order pending when Stripe could
+    # not say whether it was paid; the expiry job retries it.
     def expire_reservation!
       OrderLifecycle.expire!(@order)
       result(nil, nil)

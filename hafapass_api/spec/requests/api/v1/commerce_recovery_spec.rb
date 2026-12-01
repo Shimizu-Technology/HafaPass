@@ -124,7 +124,12 @@ RSpec.describe "Commerce recovery regressions", type: :request, webmock: true do
         # take it away so this exercises the release-and-repay path.
         type.update_column(:quantity_available, 1)
       end
-      Commerce::OrderLifecycle.expire!(order) unless terminal == :hold_expired
+      unless terminal == :hold_expired
+        # Expiry asks Stripe first: at that moment the intent is still unpaid.
+        allow(StripeService).to receive(:retrieve_payment_intent).and_return(OpenStruct.new(
+          id: payment.provider_payment_id, status: "requires_payment_method", livemode: false))
+        Commerce::OrderLifecycle.expire!(order)
+      end
     end
     id = signed_webhook("payment_intent.succeeded", { id: payment.provider_payment_id, amount_received: 5250, currency: "usd" })
     expect(response).to have_http_status(:ok), response.body
