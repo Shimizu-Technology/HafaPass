@@ -7,12 +7,15 @@ module Waivers
     class NotEligibleError < Error; end
 
     class << self
-      # Caller may already hold ticket/order/event locks (e.g. OrderLifecycle,
-      # TicketTransfers::Manager). Always targets the signing ticket (for pass
-      # night children, the parent pass ticket) and reuses an active link for
-      # its current holder_generation so repeated calls remain idempotent.
-      def issue!(ticket:, recipient_email: nil, participant_name: nil, locale: nil, send_email: true, requested_by: nil, resend: false)
+      # Caller ALREADY holds the transaction and parent/ticket locks (e.g.
+      # OrderLifecycle, TicketTransfers::Manager, resend!, SendWaiverRemindersJob).
+      # Never acquires with_entry_lock or upgrades any event lock.
+      # Always targets the signing ticket (parent pass ticket for pass children)
+      # and keys by (holder_generation, pass_admission_number) so family passes
+      # get one link per admission and repeated calls remain idempotent.
+      def issue!(ticket:, pass_admission_number: nil, recipient_email: nil, participant_name: nil, locale: nil, send_email: true, requested_by: nil, resend: false)
         target_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
+        admission_number = Waivers::TicketStatus.admission_number_for(ticket, pass_admission_number: pass_admission_number)
         target_email = recipient_email.to_s.strip.downcase.presence ||
           target_ticket.attendee_email.to_s.strip.downcase.presence ||
           target_ticket.order.buyer_email.to_s.strip.downcase
@@ -20,7 +23,12 @@ module Waivers
 
         now = Time.current
         link = target_ticket.waiver_signing_links
-          .where(holder_generation: target_ticket.waiver_generation, used_at: nil, revoked_at: nil)
+          .where(
+            holder_generation: target_ticket.waiver_generation,
+            pass_admission_number: admission_number,
+            used_at: nil,
+            revoked_at: nil
+          )
           .order(:id).last
 
         if link&.expired?(at: now)
@@ -33,6 +41,7 @@ module Waivers
             order: target_ticket.order,
             event: target_ticket.event,
             holder_generation: target_ticket.waiver_generation,
+            pass_admission_number: admission_number,
             recipient_email: target_email,
             participant_name: participant_name.presence || target_ticket.attendee_name,
             locale: locale.presence || target_ticket.order.locale || AppLocale::DEFAULT,
@@ -49,8 +58,9 @@ module Waivers
         { link: link, delivery: delivery }
       end
 
-      def resend!(ticket:, actor:, recipient_email: nil, request: nil)
+      def resend!(ticket:, actor:, recipient_email: nil, pass_admission_number: nil, request: nil)
         target_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
+        admission_number = Waivers::TicketStatus.admission_number_for(ticket, pass_admission_number: pass_admission_number)
         result = nil
         target_ticket.with_entry_lock(actor: actor) do
           target_ticket.reload
@@ -61,14 +71,19 @@ module Waivers
             raise NotEligibleError, "This order is no longer active"
           end
 
-          status = Waivers::TicketStatus.for(target_ticket)
+          status = Waivers::TicketStatus.for(target_ticket, pass_admission_number: admission_number)
           unless status.waiver_required? && !status.waiver_signed?
             raise NotEligibleError, "This ticket has no pending waivers"
           end
 
           now = Time.current
           existing = target_ticket.waiver_signing_links
-            .where(holder_generation: target_ticket.waiver_generation, used_at: nil, revoked_at: nil)
+            .where(
+              holder_generation: target_ticket.waiver_generation,
+              pass_admission_number: admission_number,
+              used_at: nil,
+              revoked_at: nil
+            )
             .lock.order(:id).last
           if existing&.resend_cooldown_active?(at: now)
             raise CooldownError, "A waiver link was already sent recently. Wait two minutes before resending."
@@ -89,8 +104,9 @@ module Waivers
             existing&.revoke!(at: now)
             issued = issue!(
               ticket: target_ticket,
+              pass_admission_number: admission_number,
               recipient_email: recipient_email,
-              participant_name: target_ticket.attendee_name,
+              participant_name: ticket.attendee_name.presence || target_ticket.attendee_name,
               locale: target_ticket.order.locale,
               send_email: true,
               requested_by: actor,

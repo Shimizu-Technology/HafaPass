@@ -14,9 +14,10 @@ module Waivers
         raw_ticket = Ticket.includes(:event, :order, :ticket_type, :waiver_acceptances,
           parent_ticket: [:event, :order, :ticket_type, :waiver_acceptances]).find(link.ticket_id)
         ticket = Waivers::TicketStatus.signing_ticket_for(raw_ticket)
+        admission_number = link.pass_admission_number
         event = ticket.event
         waivers = Waivers::TicketStatus.applicable_waivers_for(ticket)
-        acceptances_by_waiver = current_acceptances_by_waiver(ticket)
+        acceptances_by_waiver = current_acceptances_by_waiver(ticket, pass_admission_number: admission_number)
 
         state = link_state(link, ticket, waivers, acceptances_by_waiver)
 
@@ -31,17 +32,17 @@ module Waivers
           }
         end
 
+        participant_name = link.participant_name.presence ||
+          admission_attendee_name(ticket, admission_number) ||
+          ticket.attendee_name.presence ||
+          ticket.order.buyer_name
+
         {
           status: state,
           all_signed: false,
           expires_at: link.expires_at,
-          participant_name: link.participant_name.presence || ticket.attendee_name.presence || ticket.order.buyer_name,
-          ticket: {
-            id: ticket.id,
-            code: "HP-T#{ticket.id}",
-            ticket_type_name: ticket.ticket_type.name,
-            attendee_name: ticket.attendee_name
-          },
+          participant_name: participant_name,
+          ticket: ticket_payload(ticket, admission_number: admission_number, attendee_name: participant_name),
           event: event_payload(event),
           waivers: waivers.map { |waiver| serialize_waiver(waiver, acceptances_by_waiver[waiver.id]) }
         }
@@ -54,20 +55,18 @@ module Waivers
         entries = normalize_entries(waivers_payload)
         raise SigningError, "Provide waiver signature details to continue" if entries.empty?
 
-        affected_event_ids = []
         result = nil
         target_ticket = Waivers::TicketStatus.signing_ticket_for(link.ticket)
-        target_ticket.with_entry_lock do
+        with_signing_lock(target_ticket) do |ticket, children|
           link.lock!
-          ticket = target_ticket.reload
           event = ticket.event
-          affected_event_ids = Waivers::TicketStatus.event_ids_for_signing_ticket(ticket)
+          admission_number = link.pass_admission_number
 
           ensure_signable!(link, ticket)
 
           waivers = Waivers::TicketStatus.applicable_waivers_for(ticket)
           waivers_by_id = waivers.index_by(&:id)
-          acceptances_by_waiver = current_acceptances_by_waiver(ticket)
+          acceptances_by_waiver = current_acceptances_by_waiver(ticket, pass_admission_number: admission_number)
           now = Time.current
 
           entries_by_waiver = {}
@@ -92,7 +91,7 @@ module Waivers
               waiver: waiver,
               entry: entry,
               event: waiver.event,
-              fallback_participant_name: link.participant_name.presence || ticket.attendee_name,
+              fallback_participant_name: link.participant_name.presence || admission_attendee_name(ticket, admission_number, children: children) || ticket.attendee_name,
               at: now
             )
 
@@ -102,6 +101,7 @@ module Waivers
               waiver_signing_link: link,
               signing_link_recipient_email: link.recipient_email,
               holder_generation: ticket.waiver_generation,
+              pass_admission_number: admission_number,
               version: validated.fetch("version"),
               content_digest: validated.fetch("content_digest"),
               participant_name: validated.fetch("participant_name"),
@@ -124,27 +124,24 @@ module Waivers
           all_required_signed = required_waivers.all? { |waiver| acceptances_by_waiver.key?(waiver.id) }
           link.update!(used_at: now) if all_required_signed && link.used_at.nil?
 
+          # Bump admission_manifest_generation on the already-locked event(s)
+          # so every scanner's background manifest poll rebuilds and reflects
+          # waiver_signed: true across all Puma processes.
+          locked_event_ids = [ticket.event_id, *Array(children).map(&:event_id)].compact.uniq
+          Event.where(id: locked_event_ids).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+
           result = {
             status: all_required_signed ? "signed" : "pending",
             all_signed: all_required_signed,
-            ticket: {
-              id: ticket.id,
-              code: "HP-T#{ticket.id}",
-              ticket_type_name: ticket.ticket_type.name,
-              attendee_name: ticket.attendee_name
-            },
+            ticket: ticket_payload(ticket, admission_number: admission_number, attendee_name: link.participant_name.presence || ticket.attendee_name),
             event: event_payload(event),
             waivers: waivers.map { |waiver| serialize_waiver(waiver, acceptances_by_waiver[waiver.id]) }
           }
         end
 
-        # Invalidate manifest confirmation cache after commit for the ticket's
-        # event and (for passes) every included night event so door scanners
-        # pick up waiver_signed: true on their very next manifest refresh.
-        affected_event_ids.each do |eid|
-          Rails.cache.delete("admissions/manifest_confirmed/#{eid}")
-        end
         result
+      rescue Passes::Locking::LockSetChanged
+        raise SigningError, "This pass was updated while signing. Please try again."
       rescue Waivers::SignatureValidator::ValidationError => e
         raise SigningError, e.message
       rescue ActiveRecord::RecordInvalid => e
@@ -152,6 +149,45 @@ module Waivers
       end
 
       private
+
+      # Match TicketTransfers::Manager's lock prefix so transfer acceptance and
+      # waiver signing serialize cleanly without lock-mode upgrades or cycles.
+      def with_signing_lock(target_ticket)
+        if target_ticket.pass_parent?
+          Passes::Transfer.with_locked_pass(target_ticket) do |parent, children|
+            yield parent, children
+          end
+        else
+          target_ticket.with_entry_lock do
+            yield target_ticket.reload, nil
+          end
+        end
+      end
+
+      def admission_attendee_name(ticket, admission_number, children: nil)
+        return nil unless ticket.pass_parent? && ticket.ticket_type.admissions_for_pass > 1
+
+        if children
+          children.find { |child| child.pass_admission_number == admission_number }&.attendee_name.presence
+        else
+          ticket.child_tickets.where(pass_admission_number: admission_number).pick(:attendee_name).presence
+        end
+      end
+
+      def ticket_payload(ticket, admission_number:, attendee_name:)
+        payload = {
+          id: ticket.id,
+          code: "HP-T#{ticket.id}",
+          ticket_type_name: ticket.ticket_type.name,
+          attendee_name: attendee_name
+        }
+        admissions = ticket.ticket_type.admissions_for_pass
+        if admissions > 1
+          payload[:pass_admission_number] = admission_number
+          payload[:admissions_per_night] = admissions
+        end
+        payload
+      end
 
       def event_payload(event)
         {
@@ -176,8 +212,11 @@ module Waivers
         end
       end
 
-      def current_acceptances_by_waiver(ticket)
-        rows = ticket.waiver_acceptances.where(holder_generation: ticket.waiver_generation).to_a
+      def current_acceptances_by_waiver(ticket, pass_admission_number:)
+        rows = ticket.waiver_acceptances.where(
+          holder_generation: ticket.waiver_generation,
+          pass_admission_number: pass_admission_number
+        ).to_a
         rows.index_by(&:event_waiver_id)
       end
 

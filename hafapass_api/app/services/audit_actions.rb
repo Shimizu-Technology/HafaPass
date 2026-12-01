@@ -228,6 +228,12 @@ class AuditActions
 
     define registry, area: "refunds", audience: %w[org_owner org_finance],
       tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[run_id holder_count total_cents withheld_holder_count withheld_ticket_count], actions: {
+        "event.pass_night_refunds_prepared" => "Prepared pro-rated pass refunds for a cancelled night."
+      }
+
+    define registry, area: "refunds", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
       snapshots: %w[status amount_cents], metadata: %w[order_id amount_cents], actions: {
         "refund.created" => "Requested a refund."
       }
@@ -729,7 +735,7 @@ class AuditActions
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
-        attendee_info_mode door_check_mode scanner_show_buyer visibility], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
+        attendee_info_mode door_check_mode scanner_show_buyer visibility admissions_per_night pass_transfer_cap], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "ticket_type.created" => "Created a ticket type.",
         "ticket_type.updated" => "Updated a ticket type.",
         "ticket_type.deleted" => "Deleted a ticket type."
@@ -739,6 +745,13 @@ class AuditActions
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[ticket_type_id parent_ticket_count issued_ticket_count included_event_count], actions: {
         "ticket_type.pass_holders_synced" => "Synced multi-night pass holder tickets."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[sales_paused_at], metadata: %w[ticket_type_id cancelled_event_id], actions: {
+        "ticket_type.pass_sales_paused" => "Paused pass sales after an included night was cancelled.",
+        "ticket_type.pass_sales_resumed" => "Resumed pass sales."
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
@@ -979,7 +992,8 @@ class AuditActions
 
     define registry, area: "events", audience: %w[org_owner org_manager],
       tenant: true, event_required: false,
-      snapshots: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash],
+      snapshots: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash
+        pass_night_refunds_enabled],
       manager_snapshots: %w[organization_id status],
       metadata: %w[event_series_id], actions: {
         "event_series.created" => "Created an event series.",

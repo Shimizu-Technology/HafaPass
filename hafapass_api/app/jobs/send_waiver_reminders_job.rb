@@ -27,10 +27,11 @@ class SendWaiverRemindersJob < ApplicationJob
       .to_a
     return counts if upcoming_events.empty?
 
-    # Deduplicate by signing ticket (parent pass ticket for multi-night passes)
-    # so a 3-night pass receives ONE reminder series, keyed to its most urgent
-    # upcoming milestone (24h takes precedence over 72h).
-    candidates_by_signing_ticket = {}
+    # Deduplicate by [signing_ticket.id, pass_admission_number] so a regular
+    # multi-night pass receives ONE reminder series across all nights, while a
+    # family pass (admissions_per_night > 1) receives one reminder series per
+    # unsigned admission, keyed to its most urgent upcoming milestone (24h > 72h).
+    candidates_by_key = {}
 
     upcoming_events.each do |event|
       milestone = event.starts_at <= at + REMINDER_24H_WINDOW ? :reminder_24h : :reminder_72h
@@ -54,10 +55,15 @@ class SendWaiverRemindersJob < ApplicationJob
           next unless status.waiver_required? && !status.waiver_signed?
 
           signing_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
-          existing = candidates_by_signing_ticket[signing_ticket.id]
+          admission_number = Waivers::TicketStatus.admission_number_for(ticket)
+          key = [signing_ticket.id, admission_number]
+          existing = candidates_by_key[key]
           if existing.nil? || (existing[:milestone] == :reminder_72h && milestone == :reminder_24h)
-            candidates_by_signing_ticket[signing_ticket.id] = {
+            candidates_by_key[key] = {
               signing_ticket: signing_ticket,
+              pass_admission_number: admission_number,
+              attendee_email: ticket.attendee_email,
+              attendee_name: ticket.attendee_name,
               milestone: milestone,
               preloaded_link: status.active_link
             }
@@ -65,8 +71,9 @@ class SendWaiverRemindersJob < ApplicationJob
         end
     end
 
-    candidates_by_signing_ticket.each_value do |candidate|
+    candidates_by_key.each_value do |candidate|
       signing_ticket = candidate[:signing_ticket]
+      admission_number = candidate[:pass_admission_number]
       milestone = candidate[:milestone]
       timestamp_column = milestone == :reminder_24h ? :reminder_24h_sent_at : :reminder_72h_sent_at
       preloaded_link = candidate[:preloaded_link]
@@ -75,7 +82,15 @@ class SendWaiverRemindersJob < ApplicationJob
       # ticket lock so already-reminded tickets never take locks.
       next if preloaded_link.present? && !preloaded_link.expired?(at: at) && preloaded_link.public_send(timestamp_column).present?
 
-      sent = send_reminder_for_ticket(signing_ticket, milestone: milestone, timestamp_column: timestamp_column, at: at)
+      sent = send_reminder_for_ticket(
+        signing_ticket,
+        pass_admission_number: admission_number,
+        attendee_email: candidate[:attendee_email],
+        attendee_name: candidate[:attendee_name],
+        milestone: milestone,
+        timestamp_column: timestamp_column,
+        at: at
+      )
       counts[milestone] += 1 if sent
     end
 
@@ -84,16 +99,21 @@ class SendWaiverRemindersJob < ApplicationJob
 
   private
 
-  def send_reminder_for_ticket(signing_ticket, milestone:, timestamp_column:, at:)
+  def send_reminder_for_ticket(signing_ticket, pass_admission_number:, attendee_email:, attendee_name:, milestone:, timestamp_column:, at:)
     sent = false
     signing_ticket.with_entry_lock do
       signing_ticket.reload
       next unless signing_ticket.issued?
       next if signing_ticket.order.cancelled? || signing_ticket.order.refunded? || signing_ticket.order.expired?
-      next if Waivers::TicketStatus.for(signing_ticket, include_active_link: false).waiver_signed?
+      next if Waivers::TicketStatus.for(signing_ticket, pass_admission_number: pass_admission_number, include_active_link: false).waiver_signed?
 
       link = signing_ticket.waiver_signing_links
-        .where(holder_generation: signing_ticket.waiver_generation, used_at: nil, revoked_at: nil)
+        .where(
+          holder_generation: signing_ticket.waiver_generation,
+          pass_admission_number: pass_admission_number,
+          used_at: nil,
+          revoked_at: nil
+        )
         .lock.order(:id).last
 
       if link&.expired?(at: at)
@@ -104,8 +124,9 @@ class SendWaiverRemindersJob < ApplicationJob
       if link.nil?
         issued = Waivers::SigningLinks.issue!(
           ticket: signing_ticket,
-          recipient_email: signing_ticket.attendee_email.presence || signing_ticket.order.buyer_email,
-          participant_name: signing_ticket.attendee_name,
+          pass_admission_number: pass_admission_number,
+          recipient_email: attendee_email.presence || signing_ticket.attendee_email.presence || signing_ticket.order.buyer_email,
+          participant_name: attendee_name.presence || signing_ticket.attendee_name,
           locale: signing_ticket.order.locale,
           send_email: false
         )

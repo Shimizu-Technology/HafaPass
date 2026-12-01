@@ -21,10 +21,13 @@ module Passes
     def child_json(child, expose_credential:, transferred_away: false)
       display_cred = expose_credential && !transferred_away ? child.display_credential : nil
       event = child.event
+      admission = child_admission_json(child)
+      admission[:attendee_name] = child.attendee_name if admission.present? && display_cred
 
       {
         id: child.id,
         parent_ticket_id: child.parent_ticket_id,
+        **admission,
         status: transferred_away ? "transferred" : child.status,
         checked_in_at: child.checked_in_at,
         admission_allowed: !transferred_away && child.admission_allowed?,
@@ -45,6 +48,12 @@ module Passes
       }
     end
 
+    def child_admission_json(ticket)
+      return {} unless ticket.pass_child? && ticket.ticket_type.admissions_per_night > 1
+
+      { pass_admission_number: ticket.pass_admission_number, admissions_per_night: ticket.ticket_type.admissions_per_night }
+    end
+
     def parent_pass_summary(ticket)
       parent = ticket.parent_ticket
       return nil unless parent
@@ -53,7 +62,7 @@ module Passes
         ticket_type_name: ticket.ticket_type.name,
         event_title: parent.event.title,
         event_slug: parent.event.slug,
-        nights_count: parent.child_tickets.size
+        nights_count: parent.child_tickets.map(&:event_id).uniq.size
       }
     end
 

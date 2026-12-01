@@ -24,9 +24,10 @@ class Dispute < ApplicationRecord
     if: -> { previously_new_record? || saved_change_to_status? }
   after_commit :resume_event_cancellation_refunds, if: :saved_change_to_status?
 
+  # Every run waiting on this order's dispute, including the cancelled
+  # nights' runs that hold a pass order's share.
   def resume_event_cancellation_refunds
-    run = order.event.event_cancellation_refund_run
-    EventCancellationRefundJob.perform_later(run.id) if run && run.items.where(order_id: order_id).exists?
+    EventCancellationRefundItem.resume_runs_for_order!(order_id)
   end
 
   attr_readonly :order_id, :payment_id, :provider, :provider_dispute_id, :amount_cents, :currency, :opened_at

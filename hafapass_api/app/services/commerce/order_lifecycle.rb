@@ -257,6 +257,9 @@ module Commerce
           # later distinct capture can be told apart without guessing.
           order.update!(status: :completed, completed_at: Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
             fulfilled_by_payment_id: payment&.id)
+          # A night cancelled while this pass checkout was in flight was issued
+          # no ticket; add the order's share to that night's refund run.
+          Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_nights_missed)
           PublicEventCache.bump_after_commit! if completed_late
           AuditLogger.record!(action: "order.completed", auditable: order,
             organization: order.event.organization, event: order.event, outcome: "succeeded",
@@ -492,7 +495,7 @@ module Commerce
           next unless hold.ticket_type.pass?
 
           hold.ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).each do |included_event|
-            pass_demand[included_event] += hold.quantity
+            pass_demand[included_event] += hold.quantity * hold.ticket_type.admissions_per_night
           end
         end
         pass_demand.all? do |included_event, demand|
@@ -702,6 +705,7 @@ module Commerce
           # Attendee details validated at checkout, in ticket order.
           attendees = Array(item.metadata.to_h["attendees"])
           waiver_plans = Array(item.metadata.to_h["waiver_plans"])
+          admissions = item.ticket_type.admissions_for_pass
           assigned_holds = fresh_items ? [] : item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
           if assigned_holds.any?
             if item.ticket_type.pass?
@@ -728,6 +732,11 @@ module Commerce
             next
           end
           allocation_ids = allocation_ids_by_item.fetch(item.id, [])
+          if item.ticket_type.pass?
+            # Loaded once per line, shared by every pass on it.
+            nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
+            pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+          end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
             existing << order.tickets.create!(
@@ -737,17 +746,34 @@ module Commerce
               event: order.event,
               qr_code: SecureRandom.uuid,
               inventory_allocation_id: allocation_ids[existing.length],
-              **attendee_attributes(order, attendees[existing.length])
+              pass_night_event_ids: pass_basis.presence,
+              **attendee_attributes(order, attendees[existing.length * admissions])
             )
           end
+          existing.each { |ticket| ticket.pass_nights_missed = pass_missed } if item.ticket_type.pass?
           existing.each_with_index do |ticket, index|
             ticket.issue_qr_code!
-            record_ticket_responses!(order, item, ticket, attendees[index])
-            record_ticket_waivers!(order, ticket, waiver_plans[index])
-            # Night tickets copy the pass holder's attendee name and email.
+            record_ticket_responses!(order, item, ticket, attendees[index * admissions])
             if ticket.pass_parent?
-              Passes::Issuance.call(order: order, parent_ticket: ticket)
-              ensure_pass_waiver_link!(order, ticket)
+              pass_attendees = attendees.slice(index * admissions, admissions) || []
+              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights,
+                attendees: pass_attendees)
+              1.upto(admissions) do |admission_number|
+                record_ticket_waivers!(
+                  order,
+                  ticket,
+                  waiver_plans[index * admissions + (admission_number - 1)],
+                  pass_admission_number: admission_number
+                )
+                ensure_pass_waiver_link!(
+                  order,
+                  ticket,
+                  pass_admission_number: admission_number,
+                  attendee: pass_attendees[admission_number - 1]
+                )
+              end
+            else
+              record_ticket_waivers!(order, ticket, waiver_plans[index])
             end
           end
           issued.concat(existing)
@@ -755,15 +781,21 @@ module Commerce
         issued
       end
 
-      def ensure_pass_waiver_link!(order, parent_ticket)
-        status = Waivers::TicketStatus.for(parent_ticket, include_active_link: true)
+      def ensure_pass_waiver_link!(order, parent_ticket, pass_admission_number: 1, attendee: nil)
+        status = Waivers::TicketStatus.for(
+          parent_ticket,
+          include_active_link: true,
+          pass_admission_number: pass_admission_number
+        )
         return unless status.waiver_required? && !status.waiver_signed?
         return if status.active_link.present?
 
+        details = attendee.to_h
         Waivers::SigningLinks.issue!(
           ticket: parent_ticket,
-          recipient_email: parent_ticket.attendee_email.presence || order.buyer_email,
-          participant_name: parent_ticket.attendee_name,
+          pass_admission_number: pass_admission_number,
+          recipient_email: details["attendee_email"].presence || parent_ticket.attendee_email.presence || order.buyer_email,
+          participant_name: details["attendee_name"].presence || parent_ticket.attendee_name,
           locale: order.locale,
           send_email: true
         )
@@ -772,18 +804,22 @@ module Commerce
       # The buyer stays the ticket holder; only the name (and email, when
       # collected) printed on the ticket and shown at the door change.
       def attendee_attributes(order, attendee)
-        name = attendee.to_h["attendee_name"].presence
-        return {} unless name
+        details = attendee.to_h
+        name = details["attendee_name"].presence
+        email = details["attendee_email"].presence
+        return {} unless name || email
 
-        { attendee_name: name, attendee_email: attendee["attendee_email"].presence || order.buyer_email,
+        { attendee_name: name || order.buyer_name, attendee_email: email || order.buyer_email,
           holder_email: order.buyer_email }
       end
 
-      def record_ticket_waivers!(order, ticket, plan)
+      def record_ticket_waivers!(order, ticket, plan, pass_admission_number: 1)
         waivers = Array(plan.to_h["waivers"])
         return if waivers.empty?
 
-        existing_ids = ticket.waiver_acceptances.where(holder_generation: ticket.waiver_generation).pluck(:event_waiver_id).to_set
+        existing_ids = ticket.waiver_acceptances
+          .where(holder_generation: ticket.waiver_generation, pass_admission_number: pass_admission_number)
+          .pluck(:event_waiver_id).to_set
         sign_later_entry = nil
         waivers.each do |entry|
           if entry["mode"] == "sign_later"
@@ -803,6 +839,7 @@ module Commerce
             ticket: ticket,
             event_waiver_id: waiver_id,
             holder_generation: ticket.waiver_generation,
+            pass_admission_number: pass_admission_number,
             version: entry["version"],
             content_digest: entry["content_digest"],
             participant_name: entry["participant_name"],
@@ -825,6 +862,7 @@ module Commerce
 
         Waivers::SigningLinks.issue!(
           ticket: ticket,
+          pass_admission_number: pass_admission_number,
           recipient_email: sign_later_entry["participant_email"],
           participant_name: sign_later_entry["participant_name"],
           locale: order.locale,

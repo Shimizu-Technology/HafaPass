@@ -37,7 +37,21 @@
       "action": "anonymize",
       "pii_columns": [
         "payload"
-      ]
+      ],
+      "superseded_rule": {
+        "period": "7_days",
+        "trigger": "event_ended_at",
+        "action": "delete",
+        "keeps": [
+          "latest_per_event",
+          "device_referenced",
+          "active_device_lease_window",
+          "admission_action_referenced",
+          "rehearsal_review_referenced",
+          "recovery_evidence_referenced",
+          "legal_hold_protected"
+        ]
+      }
     },
     "annual_tax_report_settings": {
       "category": "tax/TIN",
@@ -1130,7 +1144,8 @@
         "description",
         "door_alert_label",
         "door_instructions",
-        "name"
+        "name",
+        "sales_pause_reason"
       ]
     },
     "tickets": {
@@ -1694,6 +1709,9 @@
       "amount_cents": "financial",
       "retry_generation": "non-personal",
       "last_error": "pii",
+      "kind": "system",
+      "pass_ticket_shares": "financial",
+      "pass_night_run_id": "financial",
       "created_at": "system",
       "updated_at": "system"
     },
@@ -1829,6 +1847,7 @@
       "revenue_share_bps": "financial",
       "revenue_share_includes_door_cash": "financial",
       "revenue_share_label": "non-personal",
+      "pass_night_refunds_enabled": "financial",
       "slug": "pii",
       "status": "system",
       "updated_at": "system"
@@ -1933,6 +1952,7 @@
       "version": "system"
     },
     "events": {
+      "admission_manifest_generation": "system",
       "checkout_waiting_room_enabled": "non-personal",
       "id": "system",
       "online_door_card_enabled": "system",
@@ -3433,13 +3453,18 @@
       "translations": "pii",
       "translation_status": "system",
       "translation_requested_at": "system",
+      "admissions_per_night": "non-personal",
+      "pass_transfer_cap": "non-personal",
       "attendee_info_mode": "non-personal",
       "scanner_show_buyer": "non-personal",
+      "sales_paused_at": "system",
+      "sales_pause_reason": "pii",
       "visibility": "non-personal"
     },
     "tickets": {
       "id": "system",
       "inventory_allocation_id": "system",
+      "pass_night_event_ids": "system",
       "attendee_email": "pii",
       "attendee_name": "pii",
       "cancellation_reason": "pii",
@@ -3454,6 +3479,7 @@
       "order_id": "system",
       "order_item_id": "system",
       "parent_ticket_id": "system",
+      "pass_admission_number": "system",
       "pricing_tier_id": "system",
       "qr_code": "pii",
       "scan_credential_version": "system",
@@ -3600,6 +3626,7 @@
       "minor_date_of_birth": "pii",
       "order_id": "system",
       "participant_name": "pii",
+      "pass_admission_number": "system",
       "retention_anonymized_at": "system",
       "signed_name": "pii",
       "signing_link_recipient_email": "pii",
@@ -3620,6 +3647,7 @@
       "locale": "system",
       "order_id": "system",
       "participant_name": "pii",
+      "pass_admission_number": "system",
       "recipient_email": "pii",
       "reminder_24h_sent_at": "system",
       "reminder_72h_sent_at": "system",

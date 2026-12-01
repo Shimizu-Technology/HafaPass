@@ -142,6 +142,8 @@ class Api::V1::OrdersController < ApplicationController
     render_checkout_rejection(e.message, status: :conflict, code: "price_changed", **e.details)
   rescue Commerce::OrderCreator::SalesClosed => e
     render_checkout_rejection(e.message, status: :conflict, code: "sales_closed", **e.details)
+  rescue Commerce::OrderCreator::AttendeeGroupingChanged => e
+    render_checkout_rejection(e.message, status: :unprocessable_entity, code: "attendee_grouping_changed")
   rescue Commerce::OrderCreator::CheckoutError, Commerce::PaymentRecovery::RecoveryError => e
     render_checkout_rejection(e.message, status: :unprocessable_entity)
   rescue CheckoutAttempt::Conflict => e

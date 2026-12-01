@@ -87,6 +87,9 @@ class RefundReconciliationActions
     raise ActionError, "Only a failed or cancelled Stripe refund can be retried" unless
       @type == "refund" && (@record.failed? || @record.cancelled?) && @record.provider == "stripe"
     raise ActionError, "Historical provider observations are not refund requests to retry" if @record.historical_observation?
+    if RefundReconciliationQueue.cancellation_item_refund?(@record)
+      raise ActionError, "This refund belongs to an event cancellation refund. Retry it from the cancellation item."
+    end
     raise ActionError, "Resolve the unknown provider result before retrying" if @record.failure_code == "provider_result_unknown"
 
     replacement = order.refunds.find_by(idempotency_key: "refund-reconciliation/#{@record.id}")
@@ -131,8 +134,8 @@ class RefundReconciliationActions
 
       item.update!(status: :pending, retry_generation: item.retry_generation + (original ? 1 : 0), last_error: nil)
     end
-    item.event_cancellation_refund_run.update!(status: :processing, completed_at: nil)
-    EventCancellationRefundJob.perform_later(item.event_cancellation_refund_run_id)
+    item.run.update!(status: :processing, completed_at: nil)
+    EventCancellationRefundJob.perform_later(item.run_id)
     audit!("refund_reconciliation.cancellation_retry", item, { order_id: order.id })
     item
   end
@@ -229,14 +232,18 @@ class RefundReconciliationActions
 
     item = @record
     result = nil
-    event.organization.with_lock do
+    # RefundCreator's prefix: organization (FOR NO KEY UPDATE) -> the order's
+    # event in RefundCreator's mode -> order (docs/LOCKING.md).
+    event.organization.with_lock("FOR NO KEY UPDATE") do
+      order.event.lock!
       order.with_lock do
         item.with_lock do
           raise ActionError, "This return has already been resolved" unless item.needs_manual?
           payments = order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures
           payments = payments.merge(Payment.live_or_legacy_capture) if Rails.env.production?
           payment = payments.order(:id).first
-          amount = EventCancellationRefunds.balance_cents(order)
+          plan = EventCancellationRefunds.refund_plan(item)
+          amount = plan[:amount_cents]
           raise ActionError, "The buyer balance is already resolved" unless amount.positive?
 
           kind = if order.payment_method == "door_cash" && payment&.provider == "door_cash"
@@ -247,9 +254,13 @@ class RefundReconciliationActions
           raise ActionError, "This payment does not support manual return recording" unless kind
           raise Forbidden, "Only an administrator can record non-Stripe card returns" if kind == :manual_card_return && !@actor.admin?
 
+          reason = if item.kind_pass_night?
+            kind == :cash_return ? Passes::NightRefunds::CASH_REASON : Passes::NightRefunds::CARD_REASON
+          else
+            kind == :cash_return ? "event_cancelled_cash_return" : "event_cancelled_manual_card_return"
+          end
           result = Commerce::RefundCreator.call(order: order, payment: payment, amount_cents: amount,
-            reason: kind == :cash_return ? "event_cancelled_cash_return" : "event_cancelled_manual_card_return",
-            requested_by: @actor, idempotency_key: item.refund_key,
+            reason: reason, requested_by: @actor, idempotency_key: item.refund_key, pass_night: plan[:pass_night],
             kind => { reference: reference, returned_at: returned_at })
           item.update!(status: :refunded, amount_cents: amount, last_error: nil) if result.succeeded?
           audit!("refund_reconciliation.manual_return", item,
@@ -258,8 +269,8 @@ class RefundReconciliationActions
         end
       end
     end
-    item.event_cancellation_refund_run.reconcile_status!
-    EventCancellationRefundJob.perform_later(item.event_cancellation_refund_run_id)
+    item.run.reconcile_status!
+    EventCancellationRefundJob.perform_later(item.run_id)
     result
   end
 

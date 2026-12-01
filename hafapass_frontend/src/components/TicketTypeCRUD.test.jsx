@@ -343,4 +343,53 @@ describe('organizer ticket setup', () => {
       expect.any(Object),
     ))
   })
+  it('shows why a pass is paused after a cancelled night and lets the organizer resume its sales', async () => {
+    const onRefresh = vi.fn()
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
+      included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
+      sales_pause_reason: 'An included night (Night 1) was cancelled. Pass sales are paused so new buyers don\'t pay the full price for fewer nights. Review the pass price, then resume sales.',
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    const banner = screen.getByTestId('ticket-type-paused-9')
+    expect(banner).toHaveTextContent('Sales paused')
+    expect(banner).toHaveTextContent('An included night (Night 1) was cancelled.')
+    await user.click(within(banner).getByRole('button', { name: 'Resume sales' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/42/ticket_types/9/resume_sales', {},
+      expect.objectContaining({ signal: expect.any(AbortSignal) })))
+    expect(await screen.findByRole('status')).toHaveTextContent('Sales resumed for Tourney Pass.')
+    expect(onRefresh).toHaveBeenCalled()
+  })
+  it('drops the paused banner after a successful resume even when the list refresh fails', async () => {
+    const onRefresh = vi.fn().mockRejectedValue(new Error('offline'))
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
+      included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
+      sales_pause_reason: 'An included night (Night 1) was cancelled.',
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(within(screen.getByTestId('ticket-type-paused-9')).getByRole('button', { name: 'Resume sales' }))
+    await waitFor(() => expect(screen.queryByTestId('ticket-type-paused-9')).not.toBeInTheDocument())
+    expect(screen.getByRole('alert')).toHaveTextContent('Sales resumed for Tourney Pass, but the ticket list could not be refreshed.')
+  })
+  it('clears the paused banner when another tab already resumed the pass, and keeps it for other failures', async () => {
+    const pausedPass = { id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
+      included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
+      sales_pause_reason: 'An included night was cancelled.' }
+    const onRefresh = vi.fn()
+    const user = userEvent.setup()
+    apiClient.post.mockRejectedValueOnce({ response: { status: 500, data: { error: 'Server error' } } })
+    const { unmount } = render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[pausedPass]} /></MemoryRouter>)
+    await user.click(within(screen.getByTestId('ticket-type-paused-9')).getByRole('button', { name: 'Resume sales' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server error')
+    expect(screen.getByTestId('ticket-type-paused-9')).toBeInTheDocument()
+    unmount()
+
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { error: 'Sales for this ticket type are not paused' } } })
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[pausedPass]} /></MemoryRouter>)
+    await user.click(within(screen.getByTestId('ticket-type-paused-9')).getByRole('button', { name: 'Resume sales' }))
+    await waitFor(() => expect(screen.queryByTestId('ticket-type-paused-9')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
 })

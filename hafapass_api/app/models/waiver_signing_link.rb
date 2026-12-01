@@ -25,6 +25,7 @@ class WaiverSigningLink < ApplicationRecord
   validates :token_salt, presence: true
   validates :token_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :holder_generation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :pass_admission_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :recipient_email, presence: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :participant_name, length: { maximum: 120 }, allow_blank: true
   validates :expires_at, presence: true
@@ -107,7 +108,7 @@ class WaiverSigningLink < ApplicationRecord
   def raw_token
     raise "Cannot derive token without ticket_id and token_salt" if ticket_id.blank? || token_salt.blank?
 
-    message = "waiver-link:v#{token_version}:t#{ticket_id}:g#{holder_generation}:#{token_salt}"
+    message = "waiver-link:v#{token_version}:t#{ticket_id}:a#{pass_admission_number}:g#{holder_generation}:#{token_salt}"
     Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", self.class.signing_key(token_version), message), padding: false)
   end
 

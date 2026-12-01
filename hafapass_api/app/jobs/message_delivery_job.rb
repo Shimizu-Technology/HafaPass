@@ -542,7 +542,7 @@ class MessageDeliveryJob < ApplicationJob
     return true if link.holder_generation != ticket.waiver_generation
     return true if order.cancelled? || order.refunded? || order.expired?
 
-    Waivers::TicketStatus.for(ticket, include_active_link: false).waiver_signed?
+    Waivers::TicketStatus.for(ticket, pass_admission_number: link.pass_admission_number, include_active_link: false).waiver_signed?
   end
 
   def mark_reminder_sent!(delivery)

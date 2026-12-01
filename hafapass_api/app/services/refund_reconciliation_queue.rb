@@ -9,6 +9,10 @@ class RefundReconciliationQueue
     new(**options).call
   end
 
+  def self.cancellation_item_refund?(refund)
+    refund.pass_night.present? || refund.idempotency_key.to_s.start_with?("event-cancellation/")
+  end
+
   def self.outstanding_for_event?(event)
     new(event_id: event.id).entries.any?
   end
@@ -64,6 +68,10 @@ class RefundReconciliationQueue
       .includes(includes, :event_cancellation_refund_run).to_a
     cancellation.select! { |item| item.order.payments.any? { |payment| live_payment_ids.include?(payment.id) } } if live_payment_ids
     cancellation_order_ids = cancellation.map(&:order_id).to_set
+    # A pass order's night item covers only that night's share; the order's
+    # other refunds keep their own rows (and actions). Its pass-night refunds
+    # are represented by the item.
+    order_item_order_ids = cancellation.reject(&:kind_pass_night?).map(&:order_id).to_set
     refunds = Refund.where(order_id: ids, status: [:pending, :failed, :cancelled]).includes(includes, :payment).to_a
     refunds.select! { |refund| live_payment_ids.include?(refund.payment_id) } if live_payment_ids
     refunds.reject!(&:historical_observation?)
@@ -90,12 +98,33 @@ class RefundReconciliationQueue
       remaining = [captured - reserved - lost, 0].max
       next if remaining.zero? && !pending && !open_dispute
 
-      row(item, "cancellation", item.status, pending || open_dispute ? item.amount_cents : remaining,
-        item.last_error.presence || "Event cancelled", manual_type(order, item))
+      amount = if item.kind_pass_night?
+        # A cancelled pass night owes its own attempt still in flight plus
+        # what it would refund now, capped as the job caps it (ticket value,
+        # pass line, order balance net of other pending refunds). Another
+        # pending refund (say a whole-pass or custom refund) keeps its own
+        # row, so together they never count the same money twice.
+        own_pending = applicable_refunds.select { |refund| refund.pending? && refund.idempotency_key.start_with?(item.refund_key_prefix) }
+          .sum(&:amount_cents)
+        # An open dispute keeps its own row; the share counts only within what
+        # the order would still hold if that dispute were lost.
+        disputed = applicable_disputes.select(&:open?).sum(&:amount_cents)
+        share = EventCancellationRefunds.item_amount_cents(item)
+        share = [share, [EventCancellationRefunds.balance_cents(order) - disputed, 0].max].min if disputed.positive?
+        own_pending + share
+      else
+        pending || open_dispute ? item.amount_cents : remaining
+      end
+      row(item, "cancellation", item.status, amount, item.last_error.presence || "Event cancelled", manual_type(order, item))
     end
     remaining_by_order = {}
     refunds.sort_by { |refund| [-refund.created_at.to_i, -refund.id] }.each do |refund|
-      next if cancellation_order_ids.include?(refund.order_id) || retry_parent_ids.include?(refund.id)
+      next if order_item_order_ids.include?(refund.order_id) || retry_parent_ids.include?(refund.id)
+      # A refund a cancellation item made (any attempt, pending, failed or
+      # cancelled) belongs to that item: the item's own row carries what is
+      # still actionable, and its retries move to a new key. A superseded
+      # failed attempt must not stay outstanding or be retried on its own.
+      next if self.class.cancellation_item_refund?(refund)
       remaining = remaining_by_order.fetch(refund.order_id) { refund.order.refundable_cents }
       amount = refund.pending? ? refund.amount_cents : [refund.amount_cents, remaining].min
       next if amount.zero?
@@ -113,7 +142,9 @@ class RefundReconciliationQueue
         "Buyer requested a refund after an event change", nil)
     end
     disputes.each do |dispute|
-      next if cancellation_order_ids.include?(dispute.order_id)
+      # Only a full-order cancellation item stands for the order's dispute; a
+      # pass night's item covers just its share, so the dispute keeps its row.
+      next if order_item_order_ids.include?(dispute.order_id)
 
       rows << row(dispute, "dispute", "dispute_open", dispute.amount_cents,
         dispute.reason.presence || "Payment dispute is open", nil)

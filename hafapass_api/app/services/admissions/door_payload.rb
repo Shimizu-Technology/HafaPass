@@ -24,6 +24,7 @@ module Admissions
         include_active_link: false
       ).waiver_signed?
       payload = {
+        **Passes::TicketPayload.child_admission_json(@ticket),
         attendee_name: attendee,
         ticket_type_name: type.name,
         door_check_mode: type.door_check_mode,

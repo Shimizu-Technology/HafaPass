@@ -1,5 +1,5 @@
-import { CheckCircle2, LogOut } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { CheckCircle2, LogOut } from 'lucide-react'
 
 export default function DoorScanCard({ ticket, verifying = false, preview = false, exitMode = false, badge = null, titleId, onConfirm, onCancel, busy = false }) {
   const { t } = useTranslation()
@@ -54,6 +54,9 @@ export default function DoorScanCard({ ticket, verifying = false, preview = fals
           {verifying && 'For: '}{ticket.attendee_name}
         </p>
       )}
+      {ticket?.pass_admission_number && <p className="text-base font-semibold">
+        {t('familyPass.scannerAdmission', { number: ticket.pass_admission_number, total: ticket.admissions_per_night })}
+      </p>}
       {ticket?.seat && ticket.ticket_type_name && <p className="text-base font-semibold">{ticket.seat}</p>}
       {ticket?.door_fields?.length > 0 && (
         <dl className={`w-full space-y-2 rounded-xl px-4 py-3 ${fieldsSurface}`}>

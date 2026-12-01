@@ -15,8 +15,9 @@ class WaiverAcceptance < ApplicationRecord
   validates :version, :content_digest, :accepted_at, presence: true
   validates :signing_method, inclusion: { in: SIGNING_METHODS }
   validates :holder_generation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :pass_admission_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :event_waiver_id, uniqueness: { scope: :order_id, conditions: -> { where(ticket_id: nil) } }, if: -> { ticket_id.nil? }
-  validates :event_waiver_id, uniqueness: { scope: [:ticket_id, :holder_generation] }, if: -> { ticket_id.present? }
+  validates :event_waiver_id, uniqueness: { scope: [:ticket_id, :holder_generation, :pass_admission_number] }, if: -> { ticket_id.present? }
 
   validates :participant_name, presence: true, length: { maximum: 120 }, if: -> { ticket_id.present? }
   validates :signed_name, presence: true, length: { maximum: 120 }, if: -> { ticket_id.present? }
@@ -76,6 +77,9 @@ class WaiverAcceptance < ApplicationRecord
     end
     if order_id.present? && waiver_signing_link.order_id != order_id
       errors.add(:waiver_signing_link, "must belong to the same order")
+    end
+    if waiver_signing_link.pass_admission_number != pass_admission_number
+      errors.add(:waiver_signing_link, "must match the pass admission number")
     end
   end
 

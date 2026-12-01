@@ -8,9 +8,9 @@ module TicketTransfers
       def create!(ticket:, recipient_email:, recipient_name: nil, initiated_by: nil, locale: AppLocale::DEFAULT)
         transfer = nil
         expected_holder_id = ticket.holder_user_id
-        ticket.with_entry_lock do
+        with_transfer_lock(ticket) do |ticket, children|
           validate_holder!(ticket, initiated_by, expected_holder_id)
-          validate_transferable!(ticket)
+          validate_transferable!(ticket, children)
           normalized = recipient_email.to_s.strip.downcase
           raise TransferError, "Enter a valid recipient email" unless normalized.match?(URI::MailTo::EMAIL_REGEXP)
           if normalized.casecmp?(ticket.holder_email.to_s)
@@ -29,12 +29,13 @@ module TicketTransfers
             next
           end
 
+          closes_at = children ? Passes::Transfer.cutoff(ticket, children) : ticket.event.starts_at
           transfer = ticket.ticket_transfers.create!(
             initiated_by_user: initiated_by,
             recipient_email: normalized,
             recipient_name: recipient_name,
             locale: locale,
-            expires_at: [7.days.from_now, ticket.event.starts_at].compact.min
+            expires_at: [7.days.from_now, closes_at].compact.min
           )
           audit_seat!(ticket, "seat.transfer_started", initiated_by,
             recipient_email: normalized, ticket_transfer_id: transfer.id)
@@ -49,41 +50,45 @@ module TicketTransfers
         transfer = TicketTransferCredential.find(token)
         raise TransferError, "Transfer link is invalid or expired" unless transfer
 
-        transfer.ticket.with_entry_lock do
+        # Verify the invited email before taking any event or inventory locks.
+        recipient_email = transfer.recipient_email
+        authorized_recipient = ClerkIdentity.email_matches?(user: user, email: recipient_email)
+        with_transfer_lock(transfer.ticket) do |ticket, children|
           transfer.lock!
           unless TicketTransferCredential.find(token)&.id == transfer.id
             raise TransferError, "Transfer link is invalid or expired"
           end
-          raise TransferError, "Transfer is no longer available" unless transfer.active?
-          unless ClerkIdentity.email_matches?(user: user, email: transfer.recipient_email)
+          accepted_at = Time.current
+          raise TransferError, "Transfer is no longer available" unless transfer.active?(at: accepted_at)
+          unless authorized_recipient && recipient_email == transfer.recipient_email
             raise TransferError, "Sign in with the verified email address that received this transfer and try again"
           end
-          validate_transferable!(transfer.ticket)
+          validate_transferable!(ticket, children, at: accepted_at)
 
           AuditContext.set(actor: user) do
-            transfer.ticket.update!(
-              holder_user: user,
-              holder_email: transfer.recipient_email,
-              attendee_name: transfer.recipient_name.presence ||
-                [user.first_name, user.last_name].compact.join(" ").presence || transfer.ticket.attendee_name,
-              attendee_email: transfer.recipient_email,
-              display_credential_version: transfer.ticket.display_credential_version + 1,
-              scan_credential_version: transfer.ticket.scan_credential_version + 1,
-              waiver_generation: transfer.ticket.waiver_generation + 1
-            )
+            recipient_name = transfer.recipient_name.presence ||
+              [user.first_name, user.last_name].compact.join(" ").presence || ticket.attendee_name
+            [ticket, *children].each { |member| assign_holder!(member, user, transfer.recipient_email, recipient_name) }
           end
-          transfer.ticket.revoke_active_waiver_signing_links!
-          transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: Time.current,
+          if children
+            Event.where(id: children.map(&:event_id))
+              .update_all("admission_manifest_generation = admission_manifest_generation + 1")
+          end
+          transfer.ticket = ticket
+          transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: accepted_at,
             token_version: transfer.token_version + 1)
           audit_seat!(transfer.ticket, "seat.transfer_accepted", user, ticket_transfer_id: transfer.id)
-          if Waivers::TicketStatus.for(transfer.ticket).waiver_required?
-            Waivers::SigningLinks.issue!(
-              ticket: transfer.ticket,
-              recipient_email: transfer.recipient_email,
-              participant_name: transfer.ticket.attendee_name,
-              locale: transfer.locale,
-              send_email: true
-            )
+          if Waivers::TicketStatus.for(ticket).waiver_required?
+            1.upto(ticket.ticket_type.admissions_for_pass) do |admission_number|
+              Waivers::SigningLinks.issue!(
+                ticket: ticket,
+                pass_admission_number: admission_number,
+                recipient_email: transfer.recipient_email,
+                participant_name: ticket.attendee_name,
+                locale: transfer.locale,
+                send_email: true
+              )
+            end
           end
         end
         transfer
@@ -91,9 +96,9 @@ module TicketTransfers
 
       def cancel!(transfer, initiated_by: nil)
         expected_holder_id = transfer.ticket.holder_user_id
-        transfer.ticket.with_entry_lock do
+        with_transfer_lock(transfer.ticket) do |ticket|
           transfer.lock!
-          validate_holder!(transfer.ticket, initiated_by, expected_holder_id)
+          validate_holder!(ticket, initiated_by, expected_holder_id)
           raise TransferError, "Only pending transfers can be cancelled" unless transfer.pending?
 
           transfer.update!(status: :cancelled, cancelled_at: Time.current, token_version: transfer.token_version + 1)
@@ -103,7 +108,7 @@ module TicketTransfers
       end
 
       def expire!(transfer, at: Time.current)
-        transfer.ticket.with_entry_lock do
+        with_transfer_lock(transfer.ticket) do
           transfer.lock!
           if transfer.pending? && transfer.expires_at <= at
             transfer.update!(status: :expired, token_version: transfer.token_version + 1)
@@ -130,13 +135,40 @@ module TicketTransfers
           ticket: ticket, actor: actor, metadata: metadata)
       end
 
-      def validate_transferable!(ticket)
-        if ticket.pass_child? || ticket.pass_parent?
-          raise TransferError, "Multi-night passes cannot be transferred"
+      def with_transfer_lock(ticket, &block)
+        if ticket.pass_parent?
+          Passes::Transfer.with_locked_pass(ticket, &block)
+        else
+          ticket.with_entry_lock { yield ticket, nil }
+        end
+      rescue Passes::Locking::LockSetChanged
+        raise TransferError, I18n.t("passes.transfer.retry")
+      end
+
+      def assign_holder!(ticket, user, email, name)
+        ticket.update!(
+          holder_user: user,
+          holder_email: email,
+          attendee_name: name,
+          attendee_email: email,
+          display_credential_version: ticket.display_credential_version + 1,
+          scan_credential_version: ticket.scan_credential_version + 1,
+          waiver_generation: ticket.waiver_generation + 1
+        )
+        ticket.revoke_active_waiver_signing_links!
+      end
+
+      def validate_transferable!(ticket, children, at: Time.current)
+        raise TransferError, I18n.t("passes.transfer.child") if ticket.pass_child?
+        if children
+          reason = Passes::Transfer.block_reason(ticket, children: children, at: at)
+          raise TransferError, I18n.t("passes.transfer.#{reason}") if reason
+
+          return
         end
         raise TransferError, "Only unused active tickets can be transferred" unless ticket.issued?
         raise TransferError, "Transfers are disabled for this event" unless ticket.event.transfers_available?
-        raise TransferError, "Transfers close when the event starts" unless ticket.event.starts_at&.future?
+        raise TransferError, "Transfers close when the event starts" unless ticket.event.starts_at && ticket.event.starts_at > at
         raise TransferError, "Ticket access is blocked" unless ticket.admission_allowed?
       end
     end

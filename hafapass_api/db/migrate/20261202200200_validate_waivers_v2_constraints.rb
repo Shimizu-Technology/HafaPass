@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Validates Waivers v2 check constraints and foreign keys added unvalidated in
-# 20261202171000 so existing rows are checked without blocking writes.
+# 20261202200000 so existing rows are checked without blocking writes.
 class ValidateWaiversV2Constraints < ActiveRecord::Migration[8.1]
   CONSTRAINTS = {
     event_waivers: %w[event_waivers_collect_minor_age_mode_valid],
@@ -9,6 +9,7 @@ class ValidateWaiversV2Constraints < ActiveRecord::Migration[8.1]
     waiver_acceptances: %w[
       waiver_acceptances_signing_method_valid
       waiver_acceptances_holder_generation_non_negative
+      waiver_acceptances_pass_admission_number_positive
       waiver_acceptances_minor_age_range
     ]
   }.freeze
@@ -22,6 +23,6 @@ class ValidateWaiversV2Constraints < ActiveRecord::Migration[8.1]
   end
 
   def down
-    # Validation cannot be undone; constraints remain until 20261202171000 rolls back.
+    # Validation cannot be undone; constraints remain until 20261202200000 rolls back.
   end
 end

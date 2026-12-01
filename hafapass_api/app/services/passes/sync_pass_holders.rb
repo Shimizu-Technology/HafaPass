@@ -72,59 +72,59 @@ module Passes
 
           eligible_included_events = included_events.select(&:eligible_pass_night?)
 
-        existing_pairs = if parent_tickets.any? && eligible_included_events.any?
-          Ticket.where(parent_ticket_id: parent_tickets.map(&:id), event_id: eligible_included_events.map(&:id))
-            .pluck(:parent_ticket_id, :event_id)
-            .to_set
-        else
-          Set.new
-        end
-
-        missing_by_event = Hash.new { |hash, key| hash[key] = [] }
-        parent_tickets.each do |parent|
+          existing_counts = Ticket.where(parent_ticket_id: parent_tickets.map(&:id),
+            event_id: eligible_included_events.map(&:id)).group(:parent_ticket_id, :event_id).count
+          now = Time.current
           eligible_included_events.each do |included_event|
-            next if existing_pairs.include?([parent.id, included_event.id])
+            next if included_event.max_capacity.blank?
 
-            missing_by_event[included_event] << parent
+            missing = parent_tickets.sum do |parent|
+              ticket_type.admissions_per_night - existing_counts.fetch([parent.id, included_event.id], 0)
+            end
+            next unless missing.positive?
+
+            remaining = EventCapacity.remaining_for(included_event, at: now)
+            if remaining < missing
+              raise SyncError,
+                "Insufficient capacity on #{included_event.title}: needs #{missing} additional pass tickets, only #{remaining} remaining"
+            end
           end
-        end
 
-        now = Time.current
-        missing_by_event.each do |included_event, missing_parents|
-          next if missing_parents.empty? || included_event.max_capacity.blank?
-
-          remaining = EventCapacity.remaining_for(included_event, at: now)
-          if remaining < missing_parents.length
-            raise SyncError,
-              "Insufficient capacity on #{included_event.title}: needs #{missing_parents.length} additional pass tickets, only #{remaining} remaining"
+          # A pass sold by the previous release during a rolling deploy has no
+          # recorded night basis. Record what it was bought with (its night
+          # tickets so far) before a night added now is issued to it, so the
+          # new night stays a bonus (Passes::NightRefunds). Under the order and
+          # parent ticket locks taken above.
+          parent_tickets.select { |parent| parent.pass_night_event_ids.nil? }.each do |parent|
+            basis = Passes::NightRefunds.basis_event_ids(parent)
+            parent.update_columns(pass_night_event_ids: basis) if basis.any?
           end
-        end
 
-        issued_count = 0
-        parent_tickets.each do |parent|
-          created = Passes::Issuance.call(
-            order: orders_by_id.fetch(parent.order_id),
-            parent_ticket: parent,
-            included_events: eligible_included_events
+          issued_count = 0
+          parent_tickets.each do |parent|
+            created = Passes::Issuance.call(
+              order: orders_by_id.fetch(parent.order_id),
+              parent_ticket: parent,
+              included_events: eligible_included_events
+            )
+            issued_count += created.length
+          end
+
+          AuditLogger.record!(
+            action: "ticket_type.pass_holders_synced",
+            auditable: ticket_type,
+            actor: actor,
+            organization: organization,
+            event: ticket_type.event,
+            outcome: "succeeded",
+            metadata: {
+              ticket_type_id: ticket_type.id,
+              parent_ticket_count: parent_tickets.length,
+              issued_ticket_count: issued_count,
+              included_event_count: eligible_included_events.length
+            },
+            request: request
           )
-          issued_count += created.length
-        end
-
-        AuditLogger.record!(
-          action: "ticket_type.pass_holders_synced",
-          auditable: ticket_type,
-          actor: actor,
-          organization: organization,
-          event: ticket_type.event,
-          outcome: "succeeded",
-          metadata: {
-            ticket_type_id: ticket_type.id,
-            parent_ticket_count: parent_tickets.length,
-            issued_ticket_count: issued_count,
-            included_event_count: eligible_included_events.length
-          },
-          request: request
-        )
 
           result = Result.new(
             ticket_type: ticket_type,

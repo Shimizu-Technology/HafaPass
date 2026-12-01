@@ -66,7 +66,11 @@ function attendeeSlotsFor(event, lineItems) {
     const mode = ticketType.attendee_info_mode || 'none'
     const questions = ticketQuestions.filter(question => questionAppliesTo(question, [ticketTypeId]))
     if (mode === 'none' && questions.length === 0) return []
-    return Array.from({ length: quantity }, (_, index) => ({ key: `${ticketType.id}_${index}`, ticketType, index, mode, questions }))
+    const admissions = ticketType.admissions_per_night || 1
+    return Array.from({ length: quantity * admissions }, (_, index) => ({
+      key: `${ticketType.id}_${index}`, valueKey: `${ticketType.id}_${admissions}_${index}`, ticketType, index, mode, admissions, optional: index % admissions !== 0,
+      questions: index % admissions === 0 ? questions : [],
+    })).filter(slot => mode !== 'none' || slot.questions.length > 0)
   })
 }
 
@@ -80,13 +84,15 @@ function waiverSlotsFor(event, lineItems) {
     const slots = [...quantities].flatMap(([ticketTypeId, quantity]) => {
       const ticketType = selectedTicketType(event, ticketTypeId)
       if (!ticketType || !questionAppliesTo(waiver, [ticketTypeId])) return []
-      return Array.from({ length: quantity }, (_, index) => {
+      const admissions = ticketType.admissions_per_night || 1
+      return Array.from({ length: quantity * admissions }, (_, index) => {
         const orderIndex = slotOrder++
         return {
           key: `${waiver.id}_${ticketType.id}_${index}`,
-          slotKey: `${ticketType.id}_${index}`,
+          slotKey: `${ticketType.id}_${admissions}_${index}`,
           ticketType,
           index,
+          admissions,
           defaultMode: orderIndex === 0 ? 'sign_now' : 'sign_later',
         }
       })
@@ -528,8 +534,15 @@ function CheckoutContent({ buyerId }) {
 
   const orderQuestions = orderQuestionsFor(event, lineItems)
   const attendeeSlots = attendeeSlotsFor(event, lineItems)
+  const attendeeGrouping = attendeeSlots.map(slot => slot.valueKey).join(',')
+  useEffect(() => {
+    setAttendees({})
+    setFormErrors(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith('attendee_'))))
+  }, [attendeeGrouping])
   const waiverGroups = waiverSlotsFor(event, lineItems)
-  const slotTitle = slot => t('buyer.Checkout.ticketNumber', { name: slot.ticketType.name, number: slot.index + 1 })
+  const slotTitle = slot => slot.admissions > 1
+    ? t('familyPass.checkoutAdmission', { name: slot.ticketType.name, pass: Math.floor(slot.index / slot.admissions) + 1, admission: slot.index % slot.admissions + 1 })
+    : t('buyer.Checkout.ticketNumber', { name: slot.ticketType.name, number: slot.index + 1 })
   const resolveWaiverEntry = (waiver, slot) => {
     const stored = waiverEntries[slot.key] || {}
     const attendee = attendees[slot.slotKey] || {}
@@ -599,8 +612,8 @@ function CheckoutContent({ buyerId }) {
   }
   const updateAttendee = (slot, changes, part) => {
     setAttendees(previous => {
-      const current = previous[slot.key] || {}
-      return { ...previous, [slot.key]: { ...current, ...changes, ...(changes.answers ? { answers: { ...current.answers, ...changes.answers } } : {}) } }
+      const current = previous[slot.valueKey] || {}
+      return { ...previous, [slot.valueKey]: { ...current, ...changes, ...(changes.answers ? { answers: { ...current.answers, ...changes.answers } } : {}) } }
     })
     setFormErrors(previous => ({ ...previous, [`attendee_${slot.key}_${part}`]: null }))
   }
@@ -622,12 +635,12 @@ function CheckoutContent({ buyerId }) {
     else if (!BUYER_EMAIL_PATTERN.test(buyerEmail.trim())) errors.email = t('buyer.Checkout.pleaseEnterAValidEmail')
     if (!termsAccepted) errors.terms = t('buyer.Checkout.youMustAcceptTheBuyerTermsToContinue')
     attendeeSlots.forEach(slot => {
-      const details = attendees[slot.key] || {}
+      const details = attendees[slot.valueKey] || {}
       const base = `attendee_${slot.key}`
-      if (slot.mode !== 'none' && !details.name?.trim()) errors[`${base}_name`] = t('buyer.Checkout.enterTheAttendeesFullName')
+      if (!slot.optional && slot.mode !== 'none' && !details.name?.trim()) errors[`${base}_name`] = t('buyer.Checkout.enterTheAttendeesFullName')
       if (slot.mode === 'name_and_email') {
-        if (!details.email?.trim()) errors[`${base}_email`] = t('buyer.Checkout.enterTheAttendeesEmail')
-        else if (!BUYER_EMAIL_PATTERN.test(details.email.trim())) errors[`${base}_email`] = t('buyer.Checkout.pleaseEnterAValidEmail')
+        if (!slot.optional && !details.email?.trim()) errors[`${base}_email`] = t('buyer.Checkout.enterTheAttendeesEmail')
+        else if (details.email?.trim() && !BUYER_EMAIL_PATTERN.test(details.email.trim())) errors[`${base}_email`] = t('buyer.Checkout.pleaseEnterAValidEmail')
       }
       slot.questions.forEach(question => {
         const message = questionAnswerError(question, details.answers?.[question.id], t)
@@ -761,10 +774,11 @@ function CheckoutContent({ buyerId }) {
         })),
         registration_answers: answersPayload(orderQuestions, registrationAnswers),
         ...(attendeeSlots.length > 0 ? { attendee_assignments: attendeeSlots.map(slot => {
-          const details = attendees[slot.key] || {}
+          const details = attendees[slot.valueKey] || {}
           return {
             ticket_type_id: slot.ticketType.id,
             index: slot.index,
+            admissions_per_night: slot.admissions,
             ...(slot.mode !== 'none' ? { attendee_name: (details.name || '').trim() } : {}),
             ...(slot.mode === 'name_and_email' ? { attendee_email: (details.email || '').trim() } : {}),
             registration_answers: answersPayload(slot.questions, details.answers || {}),
@@ -851,6 +865,12 @@ function CheckoutContent({ buyerId }) {
       if (attempt && checkoutDefinitelyRejected(err) && clearCheckoutAttempt(slug, attempt.payload.checkout_key, context.buyerId)) {
         if (waitingRoomRequired(err)) {
           returnToWaitingRoom(lineItems)
+          return
+        }
+        if (err.response?.data?.code === 'attendee_grouping_changed') {
+          setAttendees({})
+          setEvent(null)
+          setSubmitError(err.response.data.error)
           return
         }
         const conflict = checkoutPricingConflict(err)
@@ -1262,7 +1282,7 @@ function CheckoutContent({ buyerId }) {
                     <p className="mb-3 text-base text-neutral-600">{t('buyer.Checkout.tellUsWhoEachTicketIsFor')}</p>
                     <div className="space-y-4">
                       {attendeeSlots.map(slot => {
-                        const details = attendees[slot.key] || {}
+                        const details = attendees[slot.valueKey] || {}
                         const base = `attendee-${slot.key.replace('_', '-')}`
                         const errorKey = part => `attendee_${slot.key}_${part}`
                         return <section key={slot.key} aria-labelledby={`${base}-title`} className="rounded-xl bg-neutral-50 p-4">
@@ -1274,14 +1294,14 @@ function CheckoutContent({ buyerId }) {
                           </div>
                           <div className="space-y-4">
                             {slot.mode !== 'none' && <div>
-                              <label htmlFor={`${base}-name`} className="mb-1 block text-base font-medium text-neutral-800">{t('checkout.fullName')} *</label>
+                              <label htmlFor={`${base}-name`} className="mb-1 block text-base font-medium text-neutral-800">{slot.optional ? t('familyPass.optionalName') : `${t('checkout.fullName')} *`}</label>
                               <input id={`${base}-name`} type="text" autoComplete="off" value={details.name || ''} disabled={submitting}
                                 aria-invalid={Boolean(formErrors[errorKey('name')])} aria-describedby={formErrors[errorKey('name')] ? `${base}-name-error` : undefined}
                                 onChange={e => updateAttendee(slot, { name: e.target.value }, 'name')} className={`input text-base ${formErrors[errorKey('name')] ? 'input-error' : ''}`} />
                               {formErrors[errorKey('name')] && <p id={`${base}-name-error`} className="mt-1 text-base text-danger-700">{formErrors[errorKey('name')]}</p>}
                             </div>}
                             {slot.mode === 'name_and_email' && <div>
-                              <label htmlFor={`${base}-email`} className="mb-1 block text-base font-medium text-neutral-800">{t('checkout.emailAddress')} *</label>
+                              <label htmlFor={`${base}-email`} className="mb-1 block text-base font-medium text-neutral-800">{slot.optional ? t('familyPass.optionalEmail') : `${t('checkout.emailAddress')} *`}</label>
                               <input id={`${base}-email`} type="email" inputMode="email" autoComplete="off" value={details.email || ''} disabled={submitting}
                                 aria-invalid={Boolean(formErrors[errorKey('email')])} aria-describedby={formErrors[errorKey('email')] ? `${base}-email-error` : undefined}
                                 onChange={e => updateAttendee(slot, { email: e.target.value }, 'email')} className={`input text-base ${formErrors[errorKey('email')] ? 'input-error' : ''}`} />

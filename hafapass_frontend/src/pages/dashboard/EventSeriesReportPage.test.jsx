@@ -407,6 +407,10 @@ describe('EventSeriesReportPage', () => {
     await user.type(pctInput, '20')
     await user.selectOptions(screen.getByLabelText(/Calculation base/i), 'admissions_gross')
     await user.click(screen.getByLabelText(/Include door cash sales/i))
+    expect(screen.getByText('Pass refunds on for cancelled nights')).toBeInTheDocument()
+    const passRefunds = screen.getByRole('checkbox', { name: /Refund pass holders when a night is cancelled/i })
+    expect(passRefunds).toBeChecked()
+    await user.click(passRefunds)
     await user.click(screen.getByRole('button', { name: /Save Split Settings/i }))
 
     await waitFor(() => {
@@ -416,6 +420,7 @@ describe('EventSeriesReportPage', () => {
           revenue_share_bps: 2000,
           revenue_share_base: 'admissions_gross',
           revenue_share_includes_door_cash: false,
+          pass_night_refunds_enabled: false,
         }),
         expect.any(Object)
       )
@@ -447,6 +452,31 @@ describe('EventSeriesReportPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Split settings were saved, but the report could not be refreshed/i)
     expect(screen.getByRole('heading', { name: 'FD Alumni Tournament 2026' })).toBeInTheDocument()
     expect(screen.getByTestId('revenue-share-worksheet')).toBeInTheDocument()
+  })
+
+  it('shows the pass refund setting just saved when the report refresh fails', async () => {
+    const user = userEvent.setup()
+    let reportLoads = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/organizer/event_series/10/report') {
+        reportLoads += 1
+        if (reportLoads === 1) return Promise.resolve({ data: sampleReport })
+        return Promise.reject({ response: { status: 500 } })
+      }
+      if (url === '/organizer/organizations') return Promise.resolve({ data: [financeOrg] })
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    apiClient.patch.mockImplementation((url, payload) => Promise.resolve({ data: { id: 10, ...payload } }))
+
+    renderPage()
+    expect(await screen.findByText('Pass refunds on for cancelled nights')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Edit Split Settings/i }))
+    await user.click(screen.getByRole('checkbox', { name: /Refund pass holders when a night is cancelled/i }))
+    await user.click(screen.getByRole('button', { name: /Save Split Settings/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Split settings were saved, but the report could not be refreshed/i)
+    expect(screen.getByText('No pass refunds for cancelled nights')).toBeInTheDocument()
+    expect(screen.queryByText('Pass refunds on for cancelled nights')).not.toBeInTheDocument()
   })
 
   it('retains saved split settings when report refresh fails so reopening and saving a label-only edit does not revert percentage', async () => {

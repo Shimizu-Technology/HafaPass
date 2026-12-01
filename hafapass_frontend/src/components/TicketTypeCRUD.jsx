@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Plus, Pencil, Trash2, ChevronDown, Loader2, RefreshCw, Sparkles, Lock } from 'lucide-react'
 import apiClient from '../api/client'
 import { useLocation } from 'react-router-dom'
@@ -52,7 +53,7 @@ const VISIBILITY_OPTIONS = [
 ]
 const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
 const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
-  door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
+  admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
 
 function TicketTypeForm({
   initial,
@@ -67,6 +68,7 @@ function TicketTypeForm({
   defaultQuantity,
   scannerQuestions,
 }) {
+  const { t } = useTranslation()
   const [form, setForm] = useState(() => initial || { ...EMPTY_FORM, quantity_available: Number.isInteger(defaultQuantity) && defaultQuantity > 0 ? String(defaultQuantity) : '' })
   const wasPass = Boolean(editingTicketType?.is_pass)
   const hasSales = Number(editingTicketType?.quantity_sold || 0) > 0
@@ -220,6 +222,13 @@ function TicketTypeForm({
       invalid('Sales end must be after sales start.', 'ticket-type-sales-end')
       return
     }
+    const admissions = Number(form.admissions_per_night)
+    const transferCap = Number(form.pass_transfer_cap)
+    if (isPass && (!Number.isInteger(admissions) || admissions < 1 || admissions > 10 ||
+      !form.pass_transfer_cap || !Number.isSafeInteger(transferCap) || transferCap < 0 || transferCap > 2147483647)) {
+      setError(t('familyPass.invalidSettings'))
+      return
+    }
     if (isPass && selectedEventIds.length === 0) {
       invalid('Select at least one included event for this multi-night pass.', 'ticket-type-is-pass')
       return
@@ -248,8 +257,12 @@ function TicketTypeForm({
         ...selectedEventIds.filter(id => !eligibleIdSet.has(id)),
       ]
       payload.included_event_ids = orderedIds
+      payload.admissions_per_night = admissions
+      payload.pass_transfer_cap = transferCap
     } else if (wasPass) {
       payload.included_event_ids = []
+      payload.admissions_per_night = 1
+      payload.pass_transfer_cap = 0
     }
     onSave(payload)
   }
@@ -309,6 +322,22 @@ function TicketTypeForm({
 
         {isPass && !assignedSeating && (
           <div className="space-y-3 border-t border-neutral-100 pt-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="pass-admissions-per-night" className="block text-sm font-medium">{t('familyPass.admissionsSetting')}</label>
+                <input id="pass-admissions-per-night" type="number" min="1" max="10" className="input mt-1"
+                  aria-describedby="pass-admissions-help" value={form.admissions_per_night} disabled={saving || hasSales}
+                  onChange={event => setForm(previous => ({ ...previous, admissions_per_night: event.target.value }))} />
+                <p id="pass-admissions-help" className="mt-1 text-xs text-neutral-600">{t('familyPass.admissionsSettingHelp')}</p>
+              </div>
+              <div>
+                <label htmlFor="pass-transfer-cap" className="block text-sm font-medium">{t('familyPass.transferCap')}</label>
+                <input id="pass-transfer-cap" type="number" min="0" className="input mt-1"
+                  aria-describedby="pass-transfer-cap-help" value={form.pass_transfer_cap} disabled={saving}
+                  onChange={event => setForm(previous => ({ ...previous, pass_transfer_cap: event.target.value }))} />
+                <p id="pass-transfer-cap-help" className="mt-1 text-xs text-neutral-600">{t('familyPass.transferCapHelp')}</p>
+              </div>
+            </div>
             {availableSeries.length > 0 && (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="flex-1 min-w-0">
@@ -493,12 +522,18 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
   const [deletingId, setDeletingId] = useState(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [confirmSyncId, setConfirmSyncId] = useState(null)
+  const { t } = useTranslation()
   const [syncingId, setSyncingId] = useState(null)
   const [syncNotice, setSyncNotice] = useState(null)
+  const [resumingId, setResumingId] = useState(null)
+  // Pauses resumed here, by ticket type: { id => the sales_paused_at that was
+  // lifted }, so the banner goes even if the list refresh fails, and a newer
+  // pause still shows.
+  const [resumedPauses, setResumedPauses] = useState({})
   const [expandedPassIds, setExpandedPassIds] = useState({})
   const [error, setError] = useState(null)
 
-  const locked = saving || deletingId !== null || syncingId !== null || Boolean(unconfirmed)
+  const locked = saving || deletingId !== null || syncingId !== null || resumingId !== null || Boolean(unconfirmed)
   const mutate = async (operation, send, onSuccess) => {
     if (!current() || busy.current || unconfirmed) return
     const request = beginRequest()
@@ -589,6 +624,50 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     }
   }
 
+  // Sales a cancelled included night paused (the API pauses the pass so new
+  // buyers don't pay full price for fewer nights).
+  const handleResumeSales = async (tt) => {
+    if (!current() || busy.current || unconfirmed) return
+    const request = beginRequest()
+    if (!request) return
+    busy.current = true
+    setResumingId(tt.id)
+    setError(null)
+    setSyncNotice(null)
+    try {
+      await apiClient.post(`/organizer/events/${eventId}/ticket_types/${tt.id}/resume_sales`, {}, request.config)
+      if (!request.current()) return
+      setResumedPauses(previous => ({ ...previous, [tt.id]: tt.sales_paused_at }))
+      setSyncNotice(t('ticketTypes.salesResumed', { name: tt.name }))
+      try {
+        await onRefresh?.()
+      } catch {
+        if (request.current()) setError(t('ticketTypes.resumedRefreshFailed', { name: tt.name }))
+      }
+    } catch (err) {
+      if (!request.current()) return
+      // Another tab (or teammate) resumed it first: same outcome, so clear the
+      // banner and refresh instead of repeating the error.
+      if (err.response?.status === 422 && /not paused/i.test(err.response?.data?.error || '')) {
+        setResumedPauses(previous => ({ ...previous, [tt.id]: tt.sales_paused_at }))
+        setSyncNotice(t('ticketTypes.salesResumed', { name: tt.name }))
+        try {
+          await onRefresh?.()
+        } catch {
+          if (request.current()) setError(t('ticketTypes.resumedRefreshFailed', { name: tt.name }))
+        }
+        return
+      }
+      setError(err.response?.data?.error || t('ticketTypes.resumeFailed'))
+    } finally {
+      request.release()
+      if (request.current()) {
+        busy.current = false
+        setResumingId(null)
+      }
+    }
+  }
+
   return (
     <div className="card p-5 sm:p-6 mt-6">
       <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
@@ -649,6 +728,8 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     door_allocation: tt.door_allocation == null ? '' : String(tt.door_allocation),
                     max_per_order: tt.max_per_order ? String(tt.max_per_order) : '',
                     max_per_buyer: tt.max_per_buyer ? String(tt.max_per_buyer) : '',
+                    admissions_per_night: String(tt.admissions_per_night ?? 1),
+                    pass_transfer_cap: String(tt.pass_transfer_cap ?? 0),
                     attendee_info_mode: tt.attendee_info_mode || 'none',
                     visibility: tt.visibility || 'public',
                     door_check_mode: tt.door_check_mode || 'instant',
@@ -682,6 +763,15 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                         )}
                       </div>
                       {tt.description && <p className="text-sm text-neutral-500">{tt.description}</p>}
+                      {tt.sales_paused_at && resumedPauses[tt.id] !== tt.sales_paused_at && (
+                        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-950" data-testid={`ticket-type-paused-${tt.id}`}>
+                          <p className="font-semibold">{t('ticketTypes.salesPaused')}</p>
+                          {tt.sales_pause_reason && <p className="mt-0.5 [overflow-wrap:anywhere]">{tt.sales_pause_reason}</p>}
+                          <button type="button" disabled={locked} onClick={() => handleResumeSales(tt)} className="btn-secondary mt-2 min-h-11">
+                            {resumingId === tt.id ? t('ticketTypes.resuming') : t('ticketTypes.resumeSales')}
+                          </button>
+                        </div>
+                      )}
                       {tt.is_pass && includedNights.length > 0 && (
                         <div className="mt-1.5">
                           <button

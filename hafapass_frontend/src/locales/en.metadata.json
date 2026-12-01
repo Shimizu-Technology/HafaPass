@@ -1,4 +1,51 @@
 {
+  "familyPass": {
+    "admissionsPerNight": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "admission": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "scannerAdmission": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "transferPass": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "transferExplanation": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "admissionsSetting": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "admissionsSettingHelp": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "transferCap": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "transferCapHelp": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "invalidSettings": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "checkoutAdmission": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "optionalName": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "optionalEmail": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "schedule": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    },
+    "viewAdmission": {
+      "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."
+    }
+  },
   "inventoryHolds": {
     "assignedGuests_one": {
       "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."

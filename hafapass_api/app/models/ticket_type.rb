@@ -8,7 +8,7 @@ class TicketType < ApplicationRecord
 
   audits_operations :ticket_type,
     fields: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
-      attendee_info_mode door_check_mode scanner_show_buyer visibility],
+      attendee_info_mode door_check_mode scanner_show_buyer visibility admissions_per_night pass_transfer_cap],
     observe: %w[name description door_alert_label door_instructions]
 
   include Translatable
@@ -53,6 +53,10 @@ class TicketType < ApplicationRecord
   validates :max_per_order, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validates :max_per_buyer, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validates :door_allocation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
+  validates :admissions_per_night, numericality: { only_integer: true, in: 1..10 }
+  validates :pass_transfer_cap, numericality: { only_integer: true, in: 0..2_147_483_647 }
+  validate :admissions_per_night_unchanged_with_commitments, on: :update
+
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
   validates :visibility, inclusion: { in: VISIBILITIES }
@@ -85,6 +89,21 @@ class TicketType < ApplicationRecord
   def pass?
     is_pass?
   end
+
+  def admissions_for_pass
+    pass? ? admissions_per_night : 1
+  end
+
+  def admissions_per_night_unchanged_with_commitments
+    return unless will_save_change_to_admissions_per_night?
+    # A released checkout can still receive a late capture and issue tickets
+    # from its original order items.
+    return unless quantity_sold.positive? || tickets.exists? || order_items.exists? ||
+      waitlist_offers.holding_inventory.exists? || inventory_allocations.exists?
+
+    errors.add(:admissions_per_night, :pass_inventory_committed)
+  end
+  private :admissions_per_night_unchanged_with_commitments
 
   def collects_attendee_name?
     attendee_info_mode != "none"
@@ -192,10 +211,17 @@ class TicketType < ApplicationRecord
     visibility == "off"
   end
 
+  # A paused ticket type (Passes::NightRefunds pauses a pass when one of its
+  # nights is cancelled) is off sale until the organizer resumes it, even
+  # when an access code unlocks it.
   def on_sale?(at: Time.current)
-    !switched_off? &&
+    !switched_off? && sales_paused_at.nil? &&
       (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
+  end
+
+  def sales_paused?
+    sales_paused_at.present?
   end
 
   # Evaluates pricing tiers in order and returns the current effective price.

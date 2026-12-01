@@ -9,7 +9,7 @@ class UpdateWaiverAcceptancesIndexes < ActiveRecord::Migration[8.1]
   def up
     add_index :waiver_acceptances, :ticket_id, algorithm: :concurrently, if_not_exists: true
     add_index :waiver_acceptances, :waiver_signing_link_id, algorithm: :concurrently, if_not_exists: true
-    add_index :waiver_acceptances, [:ticket_id, :event_waiver_id, :holder_generation],
+    add_index :waiver_acceptances, [:ticket_id, :event_waiver_id, :holder_generation, :pass_admission_number],
       unique: true, where: "ticket_id IS NOT NULL",
       name: "index_waiver_acceptances_on_ticket_waiver_generation",
       algorithm: :concurrently, if_not_exists: true

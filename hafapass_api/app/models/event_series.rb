@@ -11,7 +11,8 @@ class EventSeries < ApplicationRecord
   ].freeze
 
   audits_operations :event_series,
-    fields: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash],
+    fields: %w[organization_id status revenue_share_bps revenue_share_base revenue_share_includes_door_cash
+      pass_night_refunds_enabled],
     observe: %w[name slug description revenue_share_label primary_share_label]
 
   belongs_to :organization

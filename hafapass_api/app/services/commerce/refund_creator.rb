@@ -5,6 +5,21 @@ require "ostruct"
 module Commerce
   class RefundCreator
     class RefundError < StandardError; end
+    # An event-cancellation refund that must wait: an open dispute
+    # (reason :dispute) or another refund still pending on the order
+    # (:pending_refund). Nothing was sent to the provider.
+    class RefundWaiting < RefundError
+      attr_reader :reason
+
+      def initialize(reason)
+        @reason = reason
+        super(reason == :dispute ? "Waiting for dispute resolution" : "Waiting for an existing refund")
+      end
+    end
+    # A pass-night share no longer matches the pass (refunded, cancelled or
+    # its line used since it was planned). Nothing was reserved or sent.
+    class PassShareChanged < RefundError; end
+    CANCELLATION_REASONS = ["event_cancelled", "event_cancelled_pass_night"].freeze
     # Stripe may prune POST identities after 24 hours. Leave a margin and
     # never create a second operation merely because reconciliation found none.
     PROVIDER_REPLAY_WINDOW = 23.hours
@@ -106,7 +121,7 @@ module Commerce
 
     def initialize(order:, amount_cents: nil, reason: nil, requested_by: nil, idempotency_key: nil,
       provider_refund: nil, tickets: nil, payment: nil, cash_return: nil, manual_card_return: nil,
-      organizer_initiated: false, admin_initiated: false, preserve_tickets: false, repayment_source: nil)
+      organizer_initiated: false, admin_initiated: false, preserve_tickets: false, repayment_source: nil, pass_night: nil)
       @order = order
       @requested_amount_cents = amount_cents&.to_i
       @reason = reason
@@ -122,6 +137,11 @@ module Commerce
       @admin_initiated = admin_initiated
       @preserve_tickets = preserve_tickets
       @repayment_source = repayment_source
+      # A cancelled included night's pro-rated pass refund (Passes::NightRefunds):
+      # { event_id:, shares: { pass ticket id => cents }, final: true/false }.
+      @pass_night = pass_night && { event_id: pass_night.fetch(:event_id).to_i,
+        shares: pass_night.fetch(:shares).to_h { |ticket_id, cents| [ticket_id.to_i, cents.to_i] }.sort.to_h,
+        final: pass_night.fetch(:final, false) == true }
     end
 
     def call
@@ -225,6 +245,7 @@ module Commerce
           # The same caller request again is a replay of what it reserved.
           replayed = BuyerRepayment.request_refund(idempotency_key)
           next validate_replay!(replayed) if replayed && replayed.payment_id == fenced.id
+          raise RefundError, "HåfaPass returns this payment to the buyer separately" if @pass_night
 
           next reserve_repayment!(fenced)
         end
@@ -236,6 +257,10 @@ module Commerce
         # return evidence and is never refused because the outbound balance is
         # exhausted (design §7.3). Its posting separates applied from excess.
         inbound_classified = inbound_classified_return?
+        # The buyer's whole refund got there first: the night's share is covered.
+        if @pass_night && !(order.completed? || order.partially_refunded?)
+          raise PassShareChanged, "The pass order was refunded since"
+        end
         unless isolated || inbound_classified || order.completed? || order.partially_refunded? || refundable_late_capture?
           raise RefundError, "Only completed or partially refunded orders can be refunded"
         end
@@ -247,6 +272,12 @@ module Commerce
 
         ensure_financial_review_resolved! unless provider_refund
         raise RefundError, DISPUTE_MESSAGE if organizer_ticket_selection? && order.ticket_access_blocked?
+        # A dispute opened, or another refund reserved, after the cancellation
+        # job planned this amount: wait instead of sending it.
+        if !provider_refund && CANCELLATION_REASONS.include?(reason)
+          raise RefundWaiting.new(:dispute) if open_sale_dispute?
+          raise RefundWaiting.new(:pending_refund) if @pass_night && sale_scope(order.refunds.pending).exists?
+        end
 
         selected_tickets = lock_selected_tickets!
         captured = order.payments.where(status: [:succeeded, :partially_refunded]).excluding_isolated_captures.order(:id).to_a
@@ -278,7 +309,13 @@ module Commerce
           raise RefundError, "Ticket refunds must match the selected ticket value"
         end
         raise RefundError, "Refund amount must be positive" unless amount.positive?
-        raise RefundError, "Refund amount exceeds refundable balance" if amount > remaining && !inbound_classified
+        if amount > remaining && !inbound_classified
+          # Another refund lowered the balance after the pass share was planned:
+          # the job plans the share again, capped by what is left.
+          raise PassShareChanged, "The order balance changed since the pass share was planned" if @pass_night
+
+          raise RefundError, "Refund amount exceeds refundable balance"
+        end
         if @preserve_tickets
           if requested_amount_cents.nil? || selected_tickets
             raise RefundError, "Enter a custom amount to keep all tickets active"
@@ -288,6 +325,7 @@ module Commerce
           end
         end
         validate_selected_allocations!(selected_tickets) if selected_tickets
+        validate_pass_night!(amount) if @pass_night
 
         refund = order.refunds.create!(
           payment: payment,
@@ -364,6 +402,11 @@ module Commerce
     def reservation_payload
       payload = organizer_ticket_selection? ? { organizer_ticket_selection: true } : {}
       payload[:preserve_tickets] = true if @preserve_tickets
+      if @pass_night
+        payload[:pass_night] = { event_id: @pass_night[:event_id], shares: @pass_night[:shares].transform_keys(&:to_s) }
+        # The pass keeps its other nights unless this was its last one.
+        payload[:preserve_tickets] = true unless @pass_night[:final]
+      end
       if cash_return || manual_card_return
         payload[:manual_record] = true
         payload[manual_card_return ? :manual_card_return : :cash_return] = @cash_return_evidence
@@ -386,6 +429,15 @@ module Commerce
         end
         if mark_unknown && refund.organizer_ticket_selection? && order.ticket_access_blocked?
           raise RefundError, DISPUTE_MESSAGE
+        end
+        # The final gate before Stripe: a cancellation refund reserved before
+        # a dispute opened stays reserved and unsent until it resolves, and is
+        # never sent beyond what the order still holds.
+        if mark_unknown && CANCELLATION_REASONS.include?(refund.reason)
+          raise RefundWaiting.new(:dispute) if open_sale_dispute?
+          if EventCancellationRefunds.overdrawn_cents(order).positive?
+            raise RefundError, "Refunds reserved on this order exceed its payment; finance review is required"
+          end
         end
 
         if BuyerRepayment.fenced_payment?(refund.payment_id)
@@ -491,6 +543,46 @@ module Commerce
       selected
     end
 
+    # Under the organization, event and order locks: each share is for an
+    # active pass ticket on this order and fits what is left on it after any
+    # earlier night's refund, so the shares never exceed the pass price.
+    def validate_pass_night!(amount)
+      raise RefundError, "A pass refund cannot also select tickets" unless tickets.nil?
+
+      shares = @pass_night[:shares]
+      raise RefundError, "Pass refund must match its pass shares" unless shares.any? && shares.values.all?(&:positive?) &&
+        shares.values.sum == amount
+      locked = order.tickets.where(id: shares.keys).includes(:ticket_type, :order_item, :inventory_retention).order(:id).lock.to_a
+      raise PassShareChanged, "Pass was refunded or cancelled since" unless locked.length == shares.length && locked.all?(&:pass_parent?)
+
+      refund_tickets = Passes::NightRefunds.refund_tickets_for(locked)
+      states = locked.map { |ticket| Passes::NightRefunds.parent_state(ticket, refund_tickets) }
+      raise RefundWaiting.new(:pending_refund) if states.include?(:refund_pending)
+      raise PassShareChanged, "Pass was refunded or cancelled since" unless states.all?(:active)
+      if locked.any? { |ticket| shares.fetch(ticket.id) > ticket.refundable_cents }
+        raise PassShareChanged, "Pass refund exceeds what is left on the pass"
+      end
+      # Never reserve more than the pass line can record (Commerce::LineLedger).
+      locked.group_by(&:order_item).each do |line, line_tickets|
+        if line.nil? || line_tickets.sum { |ticket| shares.fetch(ticket.id) } > LineLedger.capacity(line)
+          raise PassShareChanged, "Pass refund exceeds what is left on the pass line"
+        end
+      end
+    end
+
+    # As EventCancellationRefundJob reads them: the sale's own payments, and
+    # in production only live captures.
+    def open_sale_dispute?
+      sale_scope(order.disputes.open).exists?
+    end
+
+    def sale_scope(scope)
+      scope = scope.excluding_isolated_payments.excluding_repayment_fenced
+      return scope unless Rails.env.production?
+
+      scope.where(payment_id: Payment.live_or_legacy_capture.where(order_id: order.id).select(:id))
+    end
+
     def validate_selected_allocations!(selected)
       selected.group_by(&:order_item).each do |item, item_tickets|
         successful = RefundItem.joins(:refund)
@@ -540,7 +632,9 @@ module Commerce
 
     def validate_replay!(refund)
       if (@organizer_initiated && tickets.nil? && refund.refund_tickets.exists?) ||
-          (@preserve_tickets && refund.pending? && !refund.preserves_tickets?)
+          (@preserve_tickets && refund.pending? && !refund.preserves_tickets?) ||
+          (@pass_night && (refund.pass_night_shares != @pass_night[:shares] ||
+            refund.pass_night["event_id"].to_i != @pass_night[:event_id]))
         raise RefundError, "Idempotency-Key was already used for a different refund request"
       end
       unless (requested_amount_cents.nil? || requested_amount_cents == refund.amount_cents) &&
@@ -813,8 +907,11 @@ module Commerce
 
     def allocate_items!(refund)
       return allocate_selected_tickets!(refund) if refund.refund_tickets.any?
+      return allocate_pass_night_shares!(refund) if refund.pass_night
 
       remaining = refund.amount_cents
+      # Leave room on each line for pass-night shares already reserved there.
+      pass_reserved = refund.order.refunds.pending.where("refunds.provider_payload ? 'pass_night'").where.not(id: refund.id).exists?
       refund.order.order_items.order(:id).each do |item|
         successful_allocations = RefundItem.joins(:refund)
           .where(order_item: item, refunds: { status: Refund.statuses[:succeeded] })
@@ -827,11 +924,22 @@ module Commerce
         organizer_fee_remaining = item.organizer_fee_cents - successful_allocations.sum(:organizer_fee_cents)
         tax_remaining = item.tax_cents - successful_allocations.sum(:tax_cents)
         available = organizer_remaining + fee_remaining + organizer_fee_remaining + tax_remaining
-        allocation = [remaining, available].min
-        next if allocation.zero?
+        reserved_here = pass_reserved ? LineLedger.reserved_pass_night_cents(item, except_refund_id: refund.id) : 0
+        if reserved_here.positive?
+          # A pending pass-night share is reserved on this line: take only
+          # what the buyer funded beyond it, from funded components only, so
+          # the share can still be booked when Stripe confirms it.
+          allocation = [remaining, LineLedger.capacity(item, except_refund_id: refund.id)].min
+          next if allocation.zero?
 
-        components = MoneyAllocator.call(allocation,
-          [organizer_remaining, fee_remaining, organizer_fee_remaining, tax_remaining])
+          components = LineLedger.allocate(item, allocation)
+        else
+          allocation = [remaining, available].min
+          next if allocation.zero?
+
+          components = MoneyAllocator.call(allocation,
+            [organizer_remaining, fee_remaining, organizer_fee_remaining, tax_remaining])
+        end
         refund.refund_items.create!(
           order_item: item,
           amount_cents: allocation,
@@ -875,6 +983,35 @@ module Commerce
           organizer_fee_cents: components[2],
           tax_cents: components[3],
           quantity: entries.length
+        )
+      end
+    end
+
+    # Each pass ticket's share comes off its own order item, split across the
+    # item's remaining price, fee and tax in proportion (as a cancellation
+    # refund of the whole ticket would be). Tickets stay issued.
+    def allocate_pass_night_shares!(refund)
+      shares = refund.pass_night_shares
+      tickets = refund.order.tickets.where(id: shares.keys).includes(:order_item).order(:id).to_a
+      raise RefundError, "Pass refund could not be allocated to its tickets" unless tickets.length == shares.length
+
+      tickets.group_by(&:order_item).sort_by { |item, _| item.id }.each do |item, item_tickets|
+        allocation = item_tickets.sum { |ticket| shares.fetch(ticket.id) }
+        # From what the buyer funded on the line, within each component's
+        # remainder, never on a component with nothing left.
+        components = begin
+          LineLedger.allocate(item, allocation)
+        rescue BoundedAllocator::OutOfBounds
+          raise RefundError, "Pass refund could not be allocated to its tickets"
+        end
+        refund.refund_items.create!(
+          order_item: item,
+          amount_cents: allocation,
+          organizer_proceeds_cents: components[0],
+          fee_cents: components[1],
+          organizer_fee_cents: components[2],
+          tax_cents: components[3],
+          quantity: 0
         )
       end
     end

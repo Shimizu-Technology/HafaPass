@@ -286,7 +286,8 @@ module Admissions
     def reconcile_admission(input)
       ticket, manifest_entry, rejection = resolve_ticket(input)
       if rejection
-        return record_action(input, ticket: ticket, result: :rejected, reason_code: rejection)
+        return record_admission_denial(input, ticket, :rejected, rejection,
+          entry: (manifest_entry if rejection == "credential_revoked"))
       end
 
       return reconcile_re_entry_admission(ticket, manifest_entry, input) if device.event.re_entry_enabled?
@@ -294,7 +295,8 @@ module Admissions
       reason = lock_and_check_ticket(ticket, input)
       if reason
         result = reason == "already_admitted" ? :conflict : :rejected
-        return record_action(input, ticket: ticket, result: result, reason_code: reason)
+        return record_admission_denial(input, ticket, result, reason,
+          entry: (manifest_entry if reason == "credential_revoked"))
       end
       door_verify = door_check_verification_required?(ticket, manifest_entry, input[:source])
       missing_waiver = waiver_missing?(ticket, manifest_entry, input[:source])
@@ -308,14 +310,25 @@ module Admissions
         entry: manifest_entry, extra_metadata: waiver_meta)
     end
 
+    def record_admission_denial(input, ticket, result, reason, entry: nil, details: {})
+      if reason == "credential_revoked" && input[:source] == "offline" && ticket&.pass_child? &&
+          TicketTransfer.accepted.where(ticket_id: ticket.parent_ticket_id)
+            .where("accepted_at > ?", input.fetch(:occurred_at)).exists?
+        result = :conflict
+        details = details.merge(offline_conflict: true)
+      end
+
+      record_action(input, ticket: ticket, result: result, reason_code: reason, entry: entry, extra_metadata: details)
+    end
+
     def reconcile_re_entry_admission(ticket, manifest_entry, input)
       decision = lock_and_evaluate_re_entry(ticket, input)
       details = decision[:details]
 
       unless decision[:result] == :accepted
         apply_conflict_side_effects!(ticket, input, decision)
-        return record_action(input, ticket: ticket, result: decision[:result], reason_code: decision[:reason_code],
-          entry: manifest_entry, extra_metadata: details)
+        return record_admission_denial(input, ticket, decision[:result], decision[:reason_code],
+          entry: manifest_entry, details: details)
       end
 
       is_re_entry = details[:re_entry] == true

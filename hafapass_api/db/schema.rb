@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -68,6 +68,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.date "occupancy_day"
     t.index ["action_uuid"], name: "index_admission_actions_on_action_uuid", unique: true
     t.index ["actor_user_id"], name: "index_admission_actions_on_actor_user_id"
+    t.index ["event_id", "manifest_version"], name: "index_admission_actions_on_event_id_and_manifest_version", where: "(manifest_version IS NOT NULL)"
     t.index ["event_id", "occupancy_day", "occurred_at"], name: "index_admission_actions_on_event_day_occurred_at"
     t.index ["event_id", "occurred_at"], name: "index_admission_actions_on_event_id_and_occurred_at"
     t.index ["event_id", "result"], name: "index_admission_actions_on_event_id_and_result"
@@ -107,6 +108,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.index ["event_id", "source_digest"], name: "index_admission_manifests_on_event_id_and_source_digest"
     t.index ["event_id", "version"], name: "index_admission_manifests_on_event_id_and_version", unique: true
     t.index ["event_id"], name: "index_admission_manifests_on_event_id"
+    t.index ["expires_at", "event_id"], name: "index_admission_manifests_on_expires_at_and_event_id"
     t.index ["generated_by_user_id"], name: "index_admission_manifests_on_generated_by_user_id"
     t.index ["organization_id"], name: "index_admission_manifests_on_organization_id"
     t.index ["retention_anonymized_at"], name: "index_admission_manifests_on_retention_anonymized_at"
@@ -589,7 +591,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
   end
 
   create_table "event_cancellation_refund_items", force: :cascade do |t|
-    t.bigint "event_cancellation_refund_run_id", null: false
+    t.bigint "event_cancellation_refund_run_id"
     t.bigint "order_id", null: false
     t.integer "status", default: 0, null: false
     t.integer "amount_cents", default: 0, null: false
@@ -597,8 +599,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.text "last_error"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "kind", default: 0, null: false
+    t.jsonb "pass_ticket_shares", default: {}, null: false
+    t.bigint "pass_night_run_id"
+    t.index ["event_cancellation_refund_run_id", "order_id"], name: "index_cancellation_refund_items_on_run_and_order", unique: true
     t.index ["event_cancellation_refund_run_id"], name: "index_cancellation_refund_items_on_run"
-    t.index ["order_id"], name: "index_event_cancellation_refund_items_on_order_id", unique: true
+    t.index ["order_id"], name: "index_cancellation_refund_items_on_order"
+    t.index ["pass_night_run_id", "order_id"], name: "index_cancellation_refund_items_on_pass_run_and_order", unique: true, where: "(pass_night_run_id IS NOT NULL)"
+    t.check_constraint "kind = 0 AND event_cancellation_refund_run_id IS NOT NULL AND pass_night_run_id IS NULL OR kind = 1 AND pass_night_run_id IS NOT NULL AND event_cancellation_refund_run_id IS NULL", name: "event_cancellation_refund_items_run_matches_kind"
   end
 
   create_table "event_cancellation_refund_runs", force: :cascade do |t|
@@ -836,6 +844,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.string "primary_share_label"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "pass_night_refunds_enabled", default: true, null: false
     t.index ["organization_id", "slug"], name: "index_event_series_on_organization_id_and_slug", unique: true
     t.index ["organization_id"], name: "index_event_series_on_organization_id"
     t.check_constraint "revenue_share_base::text = ANY (ARRAY['admissions_net_proceeds'::character varying::text, 'admissions_gross'::character varying::text, 'admissions_net_after_processing'::character varying::text, 'all_net_proceeds'::character varying::text])", name: "chk_event_series_revenue_share_base"
@@ -929,7 +938,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.string "collect_minor_age_mode", default: "none", null: false
     t.index ["event_id", "version"], name: "index_event_waivers_on_event_id_and_version", unique: true
     t.index ["event_id"], name: "index_event_waivers_on_event_id"
-    t.check_constraint "collect_minor_age_mode::text = ANY (ARRAY['none'::character varying::text, 'age'::character varying::text, 'dob'::character varying::text])", name: "event_waivers_collect_minor_age_mode_valid"
+    t.check_constraint "collect_minor_age_mode::text = ANY (ARRAY['none'::character varying, 'age'::character varying, 'dob'::character varying]::text[])", name: "event_waivers_collect_minor_age_mode_valid"
   end
 
   create_table "events", force: :cascade do |t|
@@ -990,6 +999,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.boolean "checkout_waiting_room_enabled", default: false, null: false
     t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
     t.datetime "suspension_lifted_at"
+    t.bigint "admission_manifest_generation", default: 0, null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -3019,12 +3029,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.text "door_instructions"
     t.boolean "scanner_show_buyer", default: false, null: false
     t.string "visibility", default: "public", null: false
+    t.datetime "sales_paused_at"
+    t.string "sales_pause_reason"
+    t.integer "admissions_per_night", default: 1, null: false
+    t.integer "pass_transfer_cap", default: 0, null: false
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
+    t.check_constraint "admissions_per_night >= 1 AND admissions_per_night <= 10", name: "ticket_types_admissions_per_night_valid"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"
     t.check_constraint "door_check_mode::text = ANY (ARRAY['instant'::character varying::text, 'verify'::character varying::text])", name: "ticket_types_door_check_mode_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "ticket_types_max_per_buyer_positive"
     t.check_constraint "max_per_order IS NULL OR max_per_order > 0", name: "ticket_types_max_per_order_positive"
+    t.check_constraint "pass_transfer_cap >= 0", name: "ticket_types_pass_transfer_cap_nonnegative"
     t.check_constraint "price_cents >= 0", name: "ticket_types_price_nonnegative"
     t.check_constraint "quantity_available > 0", name: "ticket_types_quantity_positive"
     t.check_constraint "quantity_sold <= quantity_available", name: "ticket_types_sold_within_capacity"
@@ -3063,6 +3079,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.integer "re_entry_count", default: 0, null: false
     t.boolean "re_entry_conflict_flagged", default: false, null: false
     t.bigint "inventory_allocation_id"
+    t.bigint "pass_night_event_ids", array: true
+    t.integer "pass_admission_number", default: 1, null: false
     t.integer "waiver_generation", default: 0, null: false
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
@@ -3074,7 +3092,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.index ["last_entry_device_id"], name: "index_tickets_on_last_entry_device_id", where: "(last_entry_device_id IS NOT NULL)"
     t.index ["order_id"], name: "index_tickets_on_order_id"
     t.index ["order_item_id"], name: "index_tickets_on_order_item_id"
-    t.index ["parent_ticket_id", "event_id"], name: "index_tickets_on_parent_ticket_id_and_event_id", unique: true, where: "(parent_ticket_id IS NOT NULL)"
+    t.index ["parent_ticket_id", "event_id", "pass_admission_number"], name: "index_tickets_on_pass_night_and_admission", unique: true, where: "(parent_ticket_id IS NOT NULL)"
     t.index ["parent_ticket_id"], name: "index_tickets_on_parent_ticket_id"
     t.index ["pricing_tier_id"], name: "index_tickets_on_pricing_tier_id"
     t.index ["qr_code"], name: "index_tickets_on_qr_code", unique: true
@@ -3246,6 +3264,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.string "version", null: false
     t.bigint "ticket_id"
     t.integer "holder_generation", default: 0, null: false
+    t.integer "pass_admission_number", default: 1, null: false
     t.string "participant_name"
     t.string "signed_name"
     t.boolean "is_minor", default: false, null: false
@@ -3263,12 +3282,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.index ["event_waiver_id"], name: "index_waiver_acceptances_on_event_waiver_id"
     t.index ["order_id", "event_waiver_id"], name: "index_waiver_acceptances_on_order_and_waiver_legacy", unique: true, where: "(ticket_id IS NULL)"
     t.index ["order_id"], name: "index_waiver_acceptances_on_order_id"
-    t.index ["ticket_id", "event_waiver_id", "holder_generation"], name: "index_waiver_acceptances_on_ticket_waiver_generation", unique: true, where: "(ticket_id IS NOT NULL)"
+    t.index ["ticket_id", "event_waiver_id", "holder_generation", "pass_admission_number"], name: "index_waiver_acceptances_on_ticket_waiver_generation", unique: true, where: "(ticket_id IS NOT NULL)"
     t.index ["ticket_id"], name: "index_waiver_acceptances_on_ticket_id"
     t.index ["waiver_signing_link_id"], name: "index_waiver_acceptances_on_waiver_signing_link_id"
     t.check_constraint "holder_generation >= 0", name: "waiver_acceptances_holder_generation_non_negative"
     t.check_constraint "minor_age IS NULL OR minor_age >= 0 AND minor_age <= 17", name: "waiver_acceptances_minor_age_range"
-    t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying::text, 'sign_later_link'::character varying::text, 'legacy_order'::character varying::text])", name: "waiver_acceptances_signing_method_valid"
+    t.check_constraint "pass_admission_number >= 1", name: "waiver_acceptances_pass_admission_number_positive"
+    t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying, 'sign_later_link'::character varying, 'legacy_order'::character varying]::text[])", name: "waiver_acceptances_signing_method_valid"
   end
 
   create_table "waiver_signing_links", force: :cascade do |t|
@@ -3279,6 +3299,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.integer "token_version", default: 1, null: false
     t.string "token_salt", null: false
     t.integer "holder_generation", default: 0, null: false
+    t.integer "pass_admission_number", default: 1, null: false
     t.string "recipient_email", null: false
     t.string "participant_name"
     t.string "locale", default: "en", null: false
@@ -3295,11 +3316,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.index ["event_id", "used_at", "revoked_at"], name: "index_waiver_signing_links_on_event_active"
     t.index ["event_id"], name: "index_waiver_signing_links_on_event_id"
     t.index ["order_id"], name: "index_waiver_signing_links_on_order_id"
-    t.index ["ticket_id", "holder_generation"], name: "index_waiver_signing_links_active_per_ticket_generation", unique: true, where: "((revoked_at IS NULL) AND (used_at IS NULL))"
+    t.index ["ticket_id", "holder_generation", "pass_admission_number"], name: "index_waiver_signing_links_active_per_ticket_generation", unique: true, where: "((revoked_at IS NULL) AND (used_at IS NULL))"
     t.index ["ticket_id"], name: "index_waiver_signing_links_on_ticket_id"
     t.index ["token_digest"], name: "index_waiver_signing_links_on_token_digest", unique: true
     t.check_constraint "char_length(token_digest::text) = 64", name: "waiver_signing_links_token_digest_length"
     t.check_constraint "holder_generation >= 0", name: "waiver_signing_links_holder_generation_non_negative"
+    t.check_constraint "pass_admission_number >= 1", name: "waiver_signing_links_pass_admission_number_positive"
     t.check_constraint "token_version >= 1", name: "waiver_signing_links_token_version_positive"
   end
 
@@ -3420,6 +3442,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
   add_foreign_key "distribution_links", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "email_consents", "organizations"
   add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs"
+  add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs", column: "pass_night_run_id"
   add_foreign_key "event_cancellation_refund_items", "orders"
   add_foreign_key "event_cancellation_refund_runs", "events"
   add_foreign_key "event_cancellation_refund_runs", "users", column: "started_by_id"

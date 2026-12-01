@@ -4,11 +4,11 @@ module Waivers
   # Single canonical waiver resolver for status, manifest, online reconciler,
   # sign-later links, reminders, and organizer views.
   #
-  # Pass rule: one person holds a pass, so they sign once on the parent pass
-  # ticket and that covers every included night. For a pass night child ticket,
-  # the required waivers are the night event's required waivers plus the pass
-  # event's required waivers (if any), satisfied by acceptances recorded on the
-  # parent ticket matching each waiver's current version.
+  # Pass rule: a single-admission pass holder signs once on the parent pass
+  # ticket and that covers every included night. For a family pass
+  # (admissions_per_night > 1), each admission is a distinct person keyed by
+  # pass_admission_number: one acceptance per (parent pass, pass_admission_number,
+  # waiver version) covers that admission across every included night.
   class TicketStatus
     Result = Data.define(:waiver_required, :waiver_signed, :status, :acceptances, :pending_waivers, :active_link) do
       alias_method :waiver_required?, :waiver_required
@@ -16,17 +16,24 @@ module Waivers
     end
 
     class << self
-      def for(ticket, required_waivers: nil, required_waivers_by_event: nil, include_active_link: false)
+      def for(ticket, required_waivers: nil, required_waivers_by_event: nil, include_active_link: false, pass_admission_number: nil)
         new(
           ticket,
           required_waivers: required_waivers,
           required_waivers_by_event: required_waivers_by_event,
-          include_active_link: include_active_link
+          include_active_link: include_active_link,
+          pass_admission_number: pass_admission_number
         ).call
       end
 
       def signing_ticket_for(ticket)
         ticket.pass_child? && ticket.parent_ticket ? ticket.parent_ticket : ticket
+      end
+
+      def admission_number_for(ticket, pass_admission_number: nil)
+        return pass_admission_number.to_i if pass_admission_number.present?
+
+        (ticket.pass_admission_number || 1).to_i
       end
 
       # One SQL query that loads published required waivers for an event AND any
@@ -75,11 +82,12 @@ module Waivers
       end
     end
 
-    def initialize(ticket, required_waivers: nil, required_waivers_by_event: nil, include_active_link: false)
+    def initialize(ticket, required_waivers: nil, required_waivers_by_event: nil, include_active_link: false, pass_admission_number: nil)
       @ticket = ticket
       @required_waivers = required_waivers
       @required_waivers_by_event = required_waivers_by_event
       @include_active_link = include_active_link
+      @pass_admission_number = pass_admission_number
     end
 
     def call
@@ -95,16 +103,25 @@ module Waivers
         )
       end
 
+      admissions = target_admission_numbers
       matched = []
       pending = []
-      applicable.each do |waiver|
-        acceptance = acceptance_for(waiver)
-        if acceptance
-          matched << acceptance
-        else
-          pending << waiver
+      pending_admission_number = nil
+
+      admissions.each do |admission_num|
+        applicable.each do |waiver|
+          acceptance = acceptance_for(waiver, admission_num)
+          if acceptance
+            matched << acceptance
+          else
+            pending << waiver
+            pending_admission_number ||= admission_num
+          end
         end
       end
+
+      matched.uniq!(&:id)
+      pending.uniq!(&:id)
 
       if pending.empty?
         status = matched.any?(&:guardian_signed?) ? "guardian_signed" : "signed"
@@ -123,7 +140,7 @@ module Waivers
           status: "pending",
           acceptances: matched,
           pending_waivers: pending,
-          active_link: @include_active_link ? current_active_link : nil
+          active_link: @include_active_link ? current_active_link(pending_admission_number) : nil
         )
       end
     end
@@ -134,6 +151,14 @@ module Waivers
 
     def signing_ticket
       @signing_ticket ||= self.class.signing_ticket_for(ticket)
+    end
+
+    def target_admission_numbers
+      return [@pass_admission_number.to_i] if @pass_admission_number.present?
+      return [(ticket.pass_admission_number || 1).to_i] if ticket.pass_child?
+      return (1..ticket.ticket_type.admissions_for_pass).to_a if ticket.pass_parent?
+
+      [1]
     end
 
     def applicable_required_waivers
@@ -212,22 +237,32 @@ module Waivers
       end
     end
 
-    def acceptance_for(waiver)
-      # Prefer an explicit per-ticket acceptance over a legacy order-level acceptance,
-      # matching the waiver's current version.
-      current_acceptances.find { |a| a.event_waiver_id == waiver.id && a.version == waiver.version && a.ticket_id.present? } ||
-        current_acceptances.find { |a| a.event_waiver_id == waiver.id && a.version == waiver.version && a.ticket_id.nil? }
+    def acceptance_for(waiver, admission_num)
+      # Prefer an explicit per-ticket acceptance keyed by (parent/ticket,
+      # pass_admission_number, waiver version) over a legacy order-level row.
+      current_acceptances.find do |a|
+        a.event_waiver_id == waiver.id &&
+          a.version == waiver.version &&
+          a.ticket_id.present? &&
+          a.pass_admission_number == admission_num
+      end || (admission_num == 1 ? current_acceptances.find { |a| a.event_waiver_id == waiver.id && a.version == waiver.version && a.ticket_id.nil? } : nil)
     end
 
-    def current_active_link
+    def current_active_link(admission_num)
       target = signing_ticket
       now = Time.current
       links = if target.association(:waiver_signing_links).loaded?
         target.waiver_signing_links
       else
-        target.waiver_signing_links.where(holder_generation: target.waiver_generation, used_at: nil, revoked_at: nil).to_a
+        target.waiver_signing_links
+          .where(holder_generation: target.waiver_generation, pass_admission_number: admission_num, used_at: nil, revoked_at: nil)
+          .to_a
       end
-      links.select { |l| l.holder_generation == target.waiver_generation && l.active?(at: now) }.max_by(&:id)
+      links.select do |l|
+        l.holder_generation == target.waiver_generation &&
+          l.pass_admission_number == admission_num &&
+          l.active?(at: now)
+      end.max_by(&:id)
     end
   end
 end
