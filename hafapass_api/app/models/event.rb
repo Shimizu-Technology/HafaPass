@@ -297,7 +297,27 @@ class Event < ApplicationRecord
       WHERE offer_links.included_event_id = capacity_event.id AND pass_offers.status = 0 AND pass_offers.expires_at > :at
     ), 0))
   SQL
-  private_constant :DISCOVERABLE_REMAINING_CAPACITY
+  # Built once from the constant above so the scope passes a fixed string to
+  # where. The event itself is checked through the same capacity_event alias.
+  DISCOVERABLE_CAPACITY_CONDITION = <<~SQL.squish.freeze
+    NOT EXISTS (
+      SELECT 1 FROM events capacity_event
+      WHERE capacity_event.id = events.id
+        AND capacity_event.max_capacity IS NOT NULL
+        AND #{DISCOVERABLE_REMAINING_CAPACITY} <= 0
+    )
+    AND (
+      NOT ticket_types.is_pass OR ticket_types.admissions_per_night = 1 OR NOT EXISTS (
+        SELECT 1 FROM ticket_type_included_events family_links
+        JOIN events capacity_event ON capacity_event.id = family_links.included_event_id
+        WHERE family_links.ticket_type_id = ticket_types.id
+          AND capacity_event.status NOT IN (:ineligible_statuses)
+          AND capacity_event.max_capacity IS NOT NULL
+          AND #{DISCOVERABLE_REMAINING_CAPACITY} < ticket_types.admissions_per_night
+      )
+    )
+  SQL
+  private_constant :DISCOVERABLE_REMAINING_CAPACITY, :DISCOVERABLE_CAPACITY_CONDITION
 
   scope :discoverable, ->(at = Time.current) {
     capacity_binds = { at: at, cancelled: Ticket.statuses.fetch("cancelled"),
@@ -332,19 +352,7 @@ class Event < ApplicationRecord
         ), 0) > 0)
       SQL
       .where(ticket_types: { sales_paused_at: nil })
-      .where(<<~SQL.squish, **capacity_binds)
-        (events.max_capacity IS NULL OR #{DISCOVERABLE_REMAINING_CAPACITY.gsub("capacity_event.", "events.")} > 0)
-        AND (
-          NOT ticket_types.is_pass OR ticket_types.admissions_per_night = 1 OR NOT EXISTS (
-            SELECT 1 FROM ticket_type_included_events family_links
-            JOIN events capacity_event ON capacity_event.id = family_links.included_event_id
-            WHERE family_links.ticket_type_id = ticket_types.id
-              AND capacity_event.status NOT IN (:ineligible_statuses)
-              AND capacity_event.max_capacity IS NOT NULL
-              AND #{DISCOVERABLE_REMAINING_CAPACITY} < ticket_types.admissions_per_night
-          )
-        )
-      SQL
+      .where(DISCOVERABLE_CAPACITY_CONDITION, **capacity_binds)
   }
 
   # True once a payout has reserved or sent this event's money to the organizer.
