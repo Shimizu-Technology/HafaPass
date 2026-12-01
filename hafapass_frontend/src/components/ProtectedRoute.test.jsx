@@ -53,7 +53,12 @@ describe('ProtectedRoute', () => {
     expect(await screen.findByText('private page')).toBeInTheDocument()
   })
 
-  it('keeps volunteer scanner invite tokens out of sign-in, sign-up, and captured PostHog events', async () => {
+  it.each([
+    ['fragment /join#token=', '/scanner-invites/join#token='],
+    ['trailing slash /join/#token=', '/scanner-invites/join/#token='],
+    ['legacy query /join?token=', '/scanner-invites/join?token='],
+    ['legacy trailing slash /join/?token=', '/scanner-invites/join/?token='],
+  ])('keeps volunteer scanner invite tokens out of sign-in, sign-up, and captured PostHog events (%s)', async (_label, prefix) => {
     vi.resetModules()
     vi.stubEnv('VITE_HAFAPASS_DEMO_DATA', '')
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_example')
@@ -77,7 +82,7 @@ describe('ProtectedRoute', () => {
 
     const { unmount } = render(
       <HelmetProvider>
-        <MemoryRouter initialEntries={[`/scanner-invites/join?token=${secretToken}`]}>
+        <MemoryRouter initialEntries={[`${prefix}${secretToken}`]}>
           <PageViewSpy />
           <Routes>
             <Route path="/scanner-invites/join" element={<ProtectedRoute><p>join page</p></ProtectedRoute>} />

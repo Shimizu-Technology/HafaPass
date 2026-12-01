@@ -60,7 +60,7 @@ class EventScannerInviteLink < ApplicationRecord
     end
 
     def join_url_for(raw_token)
-      "#{PublicSiteUrl.frontend}/scanner-invites/join?token=#{ERB::Util.url_encode(raw_token)}"
+      "#{PublicSiteUrl.frontend}/scanner-invites/join#token=#{ERB::Util.url_encode(raw_token)}"
     end
   end
 

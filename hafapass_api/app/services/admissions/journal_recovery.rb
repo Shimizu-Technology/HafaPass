@@ -129,5 +129,11 @@ module Admissions
       end
       super
     end
+
+    # JournalRecovery already proves the immutable download/lease window and
+    # HistoricalScanAuthority in validate_evidence! before entering reconcile.
+    def authorized_for_scan_at?(_input, _manifest)
+      true
+    end
   end
 end

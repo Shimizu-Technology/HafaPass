@@ -37,7 +37,10 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
       body = res.parsed_body
       raw_token = body.fetch("token")
       expect(raw_token.length).to be >= 40
-      expect(body.fetch("join_url")).to include("/scanner-invites/join?token=#{ERB::Util.url_encode(raw_token)}")
+      join_uri = URI.parse(body.fetch("join_url"))
+      expect(join_uri.path).to eq("/scanner-invites/join")
+      expect(join_uri.query).to be_nil
+      expect(join_uri.fragment).to eq("token=#{ERB::Util.url_encode(raw_token)}")
       expect(body).to include(
         "label" => "Main Gate",
         "status" => "active",
@@ -758,6 +761,429 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
 
       post "/api/v1/scanner_invites/join.foo_bar", params: { token: "bad-12" }, headers: headers
       expect(response).to have_http_status(:too_many_requests)
+    end
+  end
+
+  describe "round-3 security and authority invariants" do
+    it "returns the lean scanner payload for mixed-membership callers and hides unassigned pass nights" do
+      night_allowed = create(:event, :published, organization: organization, organizer_profile: profile, title: "Night 1 Allowed")
+      night_hidden = create(:event, :published, organization: organization, organizer_profile: profile, title: "Night 2 Secret")
+      pass_event = create(:event, :published,
+        organization: organization,
+        organizer_profile: profile,
+        title: "Festival Pass Event",
+        starts_at: 2.hours.from_now,
+        ends_at: 8.hours.from_now)
+      pass_tt = create(:ticket_type, event: pass_event, name: "All-Access Pass", is_pass: true, quantity_available: 100)
+      pass_tt.ticket_type_included_events.create!(included_event: night_allowed, position: 0)
+      pass_tt.ticket_type_included_events.create!(included_event: night_hidden, position: 1)
+      EventStateChange.create!(
+        event: pass_event,
+        actor_user: owner,
+        action: "postpone",
+        from_status: "published",
+        to_status: "published",
+        reason: "Internal sponsor dispute",
+        occurred_at: 1.hour.ago
+      )
+
+      # Case 1: Existing org scanner member with zero assignments + volunteer link on pass_event
+      mixed_scanner = create(:user)
+      create(:organization_membership, organization: organization, user: mixed_scanner, role: :scanner)
+      post "/api/v1/organizer/events/#{pass_event.id}/scanner_invite_links", headers: owner_headers
+      raw_token = response.parsed_body.fetch("token")
+      post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(mixed_scanner)
+      expect(response).to have_http_status(:ok)
+
+      mixed_headers = auth_headers(mixed_scanner).merge("X-Organization-Id" => organization.id.to_s)
+      [
+        ["/api/v1/organizer/events/#{pass_event.id}", {}],
+        ["/api/v1/organizer/events", { purpose: "scan" }],
+        ["/api/v1/organizer/events", {}]
+      ].each do |path, query|
+        get path, params: query, headers: mixed_headers
+        expect(response).to have_http_status(:ok)
+        payload = query.empty? && path.end_with?(pass_event.id.to_s) ? response.parsed_body : response.parsed_body.fetch("events").sole
+        expect(payload).to include("id" => pass_event.id, "title" => "Festival Pass Event")
+        expect(payload.dig("permissions", "scan")).to eq(true)
+        expect(payload.keys).not_to include("state_history", "ticket_types", "publish_checklist", "sales_status")
+        expect(response.body).not_to include("Internal sponsor dispute", "Night 2 Secret", "Night 1 Allowed")
+      end
+
+      # Case 2: Box office member assigned to pass_event + night_allowed ONLY (no grant on night_hidden),
+      # plus a volunteer link on other_event (only scanner authority on other_event).
+      box_office_user = create(:user)
+      create(:organization_membership, organization: organization, user: box_office_user, role: :box_office)
+      create(:event_staff_assignment, organization: organization, event: pass_event, user: box_office_user, role: :box_office)
+      create(:event_staff_assignment, organization: organization, event: night_allowed, user: box_office_user, role: :box_office)
+
+      post "/api/v1/organizer/events/#{other_event.id}/scanner_invite_links", headers: owner_headers
+      other_token = response.parsed_body.fetch("token")
+      post "/api/v1/scanner_invites/join", params: { token: other_token }, headers: auth_headers(box_office_user)
+      expect(response).to have_http_status(:ok)
+
+      bo_headers = auth_headers(box_office_user).merge("X-Organization-Id" => organization.id.to_s)
+      get "/api/v1/organizer/events/#{pass_event.id}", headers: bo_headers
+      expect(response).to have_http_status(:ok)
+      bo_pass_tt = response.parsed_body.fetch("ticket_types").sole
+      expect(bo_pass_tt.fetch("included_event_ids")).to eq([night_allowed.id])
+      expect(bo_pass_tt.fetch("included_events").map { |ev| ev["id"] }).to eq([night_allowed.id])
+      expect(response.body).not_to include("Night 2 Secret")
+
+      get "/api/v1/organizer/events/#{other_event.id}", headers: bo_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.keys).not_to include("state_history", "ticket_types", "publish_checklist", "sales_status")
+
+      get "/api/v1/organizer/events", params: { purpose: "scan" }, headers: bo_headers
+      expect(response).to have_http_status(:ok)
+      by_id = response.parsed_body.fetch("events").index_by { |ev| ev["id"] }
+      expect(by_id.fetch(pass_event.id)).to have_key("ticket_types")
+      expect(by_id.fetch(pass_event.id).fetch("ticket_types").sole.fetch("included_event_ids")).to eq([night_allowed.id])
+      expect(by_id.fetch(other_event.id).keys).not_to include("state_history", "ticket_types", "publish_checklist", "sales_status")
+
+      # Org owner still sees every included night
+      get "/api/v1/organizer/events/#{pass_event.id}", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("ticket_types").sole.fetch("included_event_ids")).to eq([night_allowed.id, night_hidden.id])
+    end
+
+    it "preserves offline journal recovery when a link-only volunteer later accepts their first organization invitation" do
+      volunteer = create(:user, email: "volunteer-promo@example.test")
+      start_time = Time.current.change(usec: 0) - 3.hours
+
+      travel_to(start_time) do
+        link_event = create(:event, :published,
+          organization: organization,
+          organizer_profile: profile,
+          starts_at: start_time,
+          ends_at: start_time + 8.hours)
+        ticket_valid = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: create(:ticket_type, event: link_event))
+        ticket_gap = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: create(:ticket_type, event: link_event))
+
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_invite_links",
+          params: { expires_at: (start_time + 30.minutes).iso8601 },
+          headers: owner_headers
+        expect(response).to have_http_status(:created)
+        raw_token = response.parsed_body.fetch("token")
+
+        post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(volunteer)
+        expect(response).to have_http_status(:ok)
+
+        vol_headers = auth_headers(volunteer).merge("X-Organization-Id" => organization.id.to_s)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "vol-invite-accept", name: "Gate Phone" },
+          headers: vol_headers
+        expect(response).to have_http_status(:created)
+        device = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+        get "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/manifest", headers: vol_headers
+        expect(response).to have_http_status(:ok)
+        manifest_version = response.parsed_body.dig("payload", "version")
+
+        # Volunteer later accepts their first organization invitation (as manager) AFTER the short link expired
+        travel_to(start_time + 1.hour)
+        _invitation, accept_token = OrganizationTeam.invite!(
+          organization: organization,
+          actor: owner,
+          email: volunteer.email,
+          role: "manager"
+        )
+        OrganizationInvitation.accept!(token: accept_token, user: volunteer)
+
+        travel_to(start_time + 2.hours)
+        # Scan taken during the original link grant interval (start + 15m) is recoverable!
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/recover",
+          params: {
+            reason: "Manager verified paper log for volunteer who later joined org team",
+            window_start: start_time.iso8601(6),
+            window_end: (Time.current - 1.second).iso8601(6),
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 1,
+              ticket_id: ticket_valid.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_valid.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 15.minutes).iso8601(6)
+            }]
+          },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("results", 0, "result")).to eq("accepted")
+        expect(ticket_valid.reload).to be_checked_in
+
+        # Scan in the unauthorized gap (start + 45m, after link expiry and before invitation acceptance) is still rejected
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/recover",
+          params: {
+            reason: "Manager verified paper log for volunteer who later joined org team",
+            window_start: start_time.iso8601(6),
+            window_end: (Time.current - 1.second).iso8601(6),
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 2,
+              ticket_id: ticket_gap.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 45.minutes).iso8601(6)
+            }]
+          },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(ticket_gap.reload).to be_issued
+      end
+    end
+
+    it "refuses gap scans after a short link expires and a later link renews the same device with a spanning manifest" do
+      volunteer = create(:user)
+      start_time = Time.current.change(usec: 0) - 2.hours
+
+      travel_to(start_time) do
+        link_event = create(:event, :published,
+          organization: organization,
+          organizer_profile: profile,
+          starts_at: start_time,
+          ends_at: start_time + 10.hours)
+        ticket_type = create(:ticket_type, event: link_event)
+        ticket_pre_lapse = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+        ticket_gap = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+        ticket_new_grant = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+
+        # Link 1 valid for 30 minutes
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_invite_links",
+          params: { label: "Shift 1", expires_at: (start_time + 30.minutes).iso8601 },
+          headers: owner_headers
+        expect(response).to have_http_status(:created)
+        token_1 = response.parsed_body.fetch("token")
+
+        post "/api/v1/scanner_invites/join", params: { token: token_1 }, headers: auth_headers(volunteer)
+        expect(response).to have_http_status(:ok)
+
+        vol_headers = auth_headers(volunteer).merge("X-Organization-Id" => organization.id.to_s)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "gap-bridge-phone", name: "South Gate" },
+          headers: vol_headers
+        expect(response).to have_http_status(:created)
+        device = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+        # Download manifest M1 (valid far past Shift 1's 30-minute expiry — spans the gap)
+        get "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/manifest", headers: vol_headers
+        expect(response).to have_http_status(:ok)
+        manifest_version = response.parsed_body.dig("payload", "version")
+        manifest_expires_at = Time.iso8601(response.parsed_body.dig("payload", "expires_at"))
+        expect(manifest_expires_at).to be > (start_time + 2.hours)
+
+        # Shift 1 expires at +30m; gap is +30m..+60m; Shift 2 starts at +60m
+        travel_to(start_time + 60.minutes)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_invite_links",
+          params: { label: "Shift 2", expires_at: (start_time + 5.hours).iso8601 },
+          headers: owner_headers
+        expect(response).to have_http_status(:created)
+        token_2 = response.parsed_body.fetch("token")
+
+        post "/api/v1/scanner_invites/join", params: { token: token_2 }, headers: auth_headers(volunteer)
+        expect(response).to have_http_status(:ok)
+
+        # Renew the SAME device identifier under Shift 2
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "gap-bridge-phone", name: "South Gate" },
+          headers: vol_headers
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.fetch("id")).to eq(device.id)
+        expect(device.reload.authorization_started_at).to be_within(2.seconds).of(start_time + 60.minutes)
+
+        travel_to(start_time + 65.minutes)
+
+        # 1. Syncing an offline scan from the unauthorized gap (+45m) is rejected
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/sync",
+          params: {
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 1,
+              ticket_id: ticket_gap.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 45.minutes).iso8601(6)
+            }]
+          },
+          headers: vol_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include(
+          "result" => "rejected",
+          "reason_code" => "device_authorization_expired"
+        )
+        expect(ticket_gap.reload).to be_issued
+
+        # 2. A fresh device registered under Shift 2 also rejects the gap scan (+45m)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "gap-bridge-phone-2", name: "South Gate Backup" },
+          headers: vol_headers
+        expect(response).to have_http_status(:created)
+        device_2 = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device_2.id}/sync",
+          params: {
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 1,
+              ticket_id: ticket_gap.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 45.minutes).iso8601(6)
+            }]
+          },
+          headers: vol_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include(
+          "result" => "rejected",
+          "reason_code" => "device_authorization_expired"
+        )
+        expect(ticket_gap.reload).to be_issued
+
+        # 3. A scan taken during Shift 2 (+62m) succeeds on the renewed device
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/sync",
+          params: {
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 2,
+              ticket_id: ticket_new_grant.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_new_grant.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 62.minutes).iso8601(6)
+            }]
+          },
+          headers: vol_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include("result" => "accepted")
+        expect(ticket_new_grant.reload).to be_checked_in
+
+        # 4. Manager journal recovery rejects the gap scan (+45m) but still recovers a legitimate Shift 1 scan (+15m)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/recover",
+          params: {
+            reason: "Manager checked gate records across both volunteer shifts",
+            window_start: start_time.iso8601(6),
+            window_end: (Time.current - 1.second).iso8601(6),
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 3,
+              ticket_id: ticket_gap.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 45.minutes).iso8601(6)
+            }]
+          },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(ticket_gap.reload).to be_issued
+
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/recover",
+          params: {
+            reason: "Manager checked gate records across both volunteer shifts",
+            window_start: start_time.iso8601(6),
+            window_end: (Time.current - 1.second).iso8601(6),
+            actions: [{
+              action_uuid: SecureRandom.uuid,
+              kind: "admit",
+              source: "offline",
+              sequence: 3,
+              ticket_id: ticket_pre_lapse.id,
+              credential_hash: Digest::SHA256.hexdigest(ticket_pre_lapse.scan_credential),
+              manifest_version: manifest_version,
+              occurred_at: (start_time + 15.minutes).iso8601(6)
+            }]
+          },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(ticket_pre_lapse.reload).to be_checked_in
+      end
+    end
+
+    it "forbids cross-event device renames and keeps revoked devices immutable to owners" do
+      volunteer = create(:user)
+
+      # Volunteer joins Event A and registers device A
+      post "/api/v1/organizer/events/#{event.id}/scanner_invite_links", headers: owner_headers
+      link_a_id = response.parsed_body.fetch("id")
+      token_a = response.parsed_body.fetch("token")
+      post "/api/v1/scanner_invites/join", params: { token: token_a }, headers: auth_headers(volunteer)
+      redemption_a_id = response.parsed_body.fetch("redemption_id")
+
+      vol_headers = auth_headers(volunteer).merge("X-Organization-Id" => organization.id.to_s)
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices",
+        params: { identifier: "event-a-phone", name: "Event A Gate" },
+        headers: vol_headers
+      expect(response).to have_http_status(:created)
+      device_a = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+      # While active on Event A, owner CAN rename their active device
+      patch "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_a.id}",
+        params: { name: "Event A North Gate" },
+        headers: vol_headers
+      expect(response).to have_http_status(:ok)
+      expect(device_a.reload.name).to eq("Event A North Gate")
+
+      # If manager revokes device A while volunteer still holds Event A link, device A is immutable to owner
+      delete "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_a.id}", headers: owner_headers
+      expect(response).to have_http_status(:no_content)
+      patch "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_a.id}",
+        params: { name: "Renamed Revoked Device" },
+        headers: vol_headers
+      expect(response).to have_http_status(:forbidden)
+      expect(device_a.reload.name).to eq("Event A North Gate")
+
+      # Register a second active device on Event A, then revoke volunteer's Event A link and grant them Event B link
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices",
+        params: { identifier: "event-a-phone-2", name: "Event A Second Gate" },
+        headers: vol_headers
+      expect(response).to have_http_status(:created)
+      device_a2 = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+      delete "/api/v1/organizer/events/#{event.id}/scanner_invite_links/#{link_a_id}/volunteers/#{redemption_a_id}",
+        headers: owner_headers
+      expect(response).to have_http_status(:ok)
+
+      # Also simulate an unrevoked old device on Event A (e.g., after Event A link naturally expired)
+      device_a3 = create(:scanner_device, organization: organization, event: event, user: volunteer,
+        identifier: "event-a-phone-3", name: "Event A Expired Link Gate")
+
+      post "/api/v1/organizer/events/#{other_event.id}/scanner_invite_links", headers: owner_headers
+      token_b = response.parsed_body.fetch("token")
+      post "/api/v1/scanner_invites/join", params: { token: token_b }, headers: auth_headers(volunteer)
+      expect(response).to have_http_status(:ok)
+
+      # Having an active grant on Event B must NEVER allow renaming Event A devices (revoked or active)
+      [device_a, device_a2, device_a3].each do |old_device|
+        original_name = old_device.name
+        patch "/api/v1/organizer/events/#{event.id}/scanner_devices/#{old_device.id}",
+          params: { name: "Cross-Event Tamper" },
+          headers: vol_headers
+        expect(response).to have_http_status(:forbidden)
+        expect(old_device.reload.name).to eq(original_name)
+      end
+
+      # Manager with :manage_staff on Event A can still update device name
+      patch "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_a3.id}",
+        params: { name: "Manager Renamed Gate" },
+        headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(device_a3.reload.name).to eq("Manager Renamed Gate")
     end
   end
 end

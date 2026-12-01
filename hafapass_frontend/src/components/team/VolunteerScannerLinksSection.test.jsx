@@ -29,7 +29,7 @@ describe('VolunteerScannerLinksSection', () => {
       max_uses: 10,
       uses_count: 0,
       expires_at: '2027-01-30T10:00:00Z',
-      join_url: 'https://hafapass.app/scanner-invites/join?token=test-secret-token',
+      join_url: 'https://hafapass.app/scanner-invites/join#token=test-secret-token',
       volunteers: [],
     })
 
@@ -51,7 +51,7 @@ describe('VolunteerScannerLinksSection', () => {
 
     expect(onCreateLink).toHaveBeenCalledWith({ label: 'Main gate', max_uses: 10 })
     const linkInput = await screen.findByLabelText('Volunteer scanner invite link')
-    expect(linkInput).toHaveValue('https://hafapass.app/scanner-invites/join?token=test-secret-token')
+    expect(linkInput).toHaveValue('https://hafapass.app/scanner-invites/join#token=test-secret-token')
     expect(linkInput.closest('.ph-no-capture')).not.toBeNull()
 
     const inlineQr = screen.getByRole('img', { name: /Volunteer scanner invite QR code for Copa de Marianas 2027/ })
@@ -61,7 +61,7 @@ describe('VolunteerScannerLinksSection', () => {
     expect(inlineQr.getAttribute('class')).toContain('max-w-[180px]')
 
     await userEvent.click(screen.getByRole('button', { name: 'Copy link' }))
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('https://hafapass.app/scanner-invites/join?token=test-secret-token')
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('https://hafapass.app/scanner-invites/join#token=test-secret-token')
     expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: 'Show large QR' }))

@@ -30,10 +30,16 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   end
 
   def update
-    return unless device_owner_or_manager?
+    return unless authorize_device_update!
 
-    @device.update!(name: params[:name].presence || @device.name, last_seen_at: Time.current)
-    render json: device_json(@device)
+    updated = false
+    @device.with_manifest_lock do
+      next unless authorize_device_update!
+
+      @device.update!(name: params[:name].presence || @device.name, last_seen_at: Time.current)
+      updated = true
+    end
+    render json: device_json(@device) if updated
   rescue ActiveRecord::RecordInvalid => e
     render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
   end
@@ -156,10 +162,24 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     render json: { error: "Scanner device not found" }, status: :not_found
   end
 
-  def device_owner_or_manager?
-    return true if @device.user_id == current_user.id
+  def authorize_device_update!
+    return true if OrganizationAuthorization.allowed?(
+      user: current_user, organization: current_organization, permission: :manage_staff, event: @event
+    )
 
-    authorize_organization!(:manage_staff, event: @event)
+    unless @device.user_id == current_user.id
+      render json: { error: "You do not have permission to perform this action" }, status: :forbidden
+      return false
+    end
+
+    return false unless authorize_organization!(:scan, event: @event)
+
+    if @device.status_revoked? || @device.revoked_at.present?
+      render_device_expired
+      return false
+    end
+
+    true
   end
 
   def require_device_owner!

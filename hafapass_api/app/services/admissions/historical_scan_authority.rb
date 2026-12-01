@@ -6,6 +6,11 @@ module Admissions
   class HistoricalScanAuthority
     FIELDS = %w[role status expires_at].freeze
     TYPES = %w[OrganizationMembership EventStaffAssignment EventScannerInviteRedemption].freeze
+    NEW_GRANT_ACTIONS = {
+      "OrganizationMembership" => %w[organization.invitation_accepted].freeze,
+      "EventStaffAssignment" => %w[event_staff.assigned].freeze,
+      "EventScannerInviteRedemption" => %w[scanner_invite_link.joined].freeze
+    }.freeze
 
     def self.snapshot(device)
       # Download updates acquire organization -> event before writing the
@@ -160,17 +165,23 @@ module Admissions
     def apply!(state, entry)
       grants = state.fetch(entry.auditable_type)
       previous = grants[entry.auditable_id]
+      after_image = entry.after_data.slice(*FIELDS)
+      if entry.action == "organization.invitation_accepted" && !after_image.key?("expires_at")
+        # Accepting an organization invitation never sets an access expiry; legacy
+        # invitation_accepted audits omitted the nil expires_at key.
+        after_image = after_image.merge("expires_at" => nil)
+      end
       if previous
         check_image!(previous, entry.before_data)
-        normalize(entry.after_data.slice(*FIELDS)).each do |key, value|
+        normalize(after_image).each do |key, value|
           if previous[key] != value && !entry.before_data.key?(key)
             raise Reconciler::SyncError, "Historical staff before-image is missing"
           end
         end
-      elsif !%w[event_staff.assigned scanner_invite_link.joined].include?(entry.action) || (FIELDS - entry.after_data.keys).any?
+      elsif !NEW_GRANT_ACTIONS.fetch(entry.auditable_type, []).include?(entry.action) || (FIELDS - after_image.keys).any?
         raise Reconciler::SyncError, "Historical staff grant proof is missing"
       end
-      grants[entry.auditable_id] = (previous || {}).merge(normalize(entry.after_data.slice(*FIELDS)))
+      grants[entry.auditable_id] = (previous || {}).merge(normalize(after_image))
     end
 
     def active?(grant, at)

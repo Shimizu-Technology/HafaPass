@@ -1,10 +1,15 @@
 import { CheckCircle2, Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import apiClient, { getApiAuthContext } from '../../api/client'
 import { useOrganizerIdentity } from '../../hooks/useOrganizerContext'
-import { clearScannerInviteToken, readScannerInviteToken } from '../../utils/authDestination'
+import {
+  clearScannerInviteToken,
+  extractScannerInviteTokenFromLocation,
+  isScannerInviteJoinPath,
+  readScannerInviteToken,
+} from '../../utils/authDestination'
 import { resetOrganizerOrganizations } from '../../utils/organizerOrganizations'
 
 export default function ScannerInviteJoinPage() {
@@ -13,14 +18,14 @@ export default function ScannerInviteJoinPage() {
   const location = useLocation()
   const navigate = useNavigate()
   const identity = useOrganizerIdentity()
-  const queryToken = searchParams.get('token')
+  const { token: urlToken, fromQuery, fromHash } = extractScannerInviteTokenFromLocation(location)
   const intentNonce = searchParams.get('intent')
   const capturedTokenRef = useRef({ key: null, token: null })
-  const sourceKey = `${location.key}:${queryToken || ''}:${intentNonce || ''}`
+  const sourceKey = `${location.key}:${urlToken || ''}:${intentNonce || ''}`
   if (capturedTokenRef.current.key !== sourceKey) {
     capturedTokenRef.current = {
       key: sourceKey,
-      token: queryToken || (intentNonce ? readScannerInviteToken(intentNonce) : null),
+      token: urlToken || (intentNonce ? readScannerInviteToken(intentNonce) : null),
     }
   }
   const token = capturedTokenRef.current.token
@@ -29,18 +34,39 @@ export default function ScannerInviteJoinPage() {
   const [error, setError] = useState(null)
   const submitted = useRef(null)
 
-  useEffect(() => {
-    if (!queryToken || typeof window === 'undefined' || !window.history?.replaceState) return
-    // Strip the raw bearer token from the address bar so later navigations
-    // cannot leak it through document.referrer or browser history.
+  useLayoutEffect(() => {
+    if ((!fromQuery && !fromHash) || typeof window === 'undefined' || !window.history?.replaceState) return
+    // Strip the raw bearer token from both fragment and legacy query string so
+    // later navigations, browser history, or referrers never retain it.
     try {
       const url = new URL(window.location.href)
-      if (url.searchParams.has('token')) {
-        url.searchParams.delete('token')
+      let changed = false
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (key.toLowerCase() === 'token') {
+          url.searchParams.delete(key)
+          changed = true
+        }
+      }
+      if (url.hash) {
+        const hashParams = new URLSearchParams(url.hash.slice(1))
+        let hashChanged = false
+        for (const key of Array.from(hashParams.keys())) {
+          if (key.toLowerCase() === 'token') {
+            hashParams.delete(key)
+            hashChanged = true
+          }
+        }
+        if (hashChanged) {
+          const remaining = hashParams.toString()
+          url.hash = remaining ? `#${remaining}` : ''
+          changed = true
+        }
+      }
+      if (changed) {
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
       }
     } catch { /* Non-fatal in synthetic environments. */ }
-  }, [queryToken])
+  }, [fromQuery, fromHash, location.key])
 
   useEffect(() => {
     let active = true
@@ -50,7 +76,7 @@ export default function ScannerInviteJoinPage() {
       setError(t('scannerInvites.joinMissingToken'))
       return
     }
-    if (!identity.ready || location.pathname !== '/scanner-invites/join') return
+    if (!identity.ready || !isScannerInviteJoinPath(location.pathname)) return
     const authContext = identity.authContext
     if (submitted.current?.visitKey !== visitKey) {
       const organizationId = window.localStorage.getItem('hafapass_organization_id')

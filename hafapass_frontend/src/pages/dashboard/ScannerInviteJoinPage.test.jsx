@@ -37,7 +37,15 @@ describe('ScannerInviteJoinPage', () => {
     window.sessionStorage.clear()
   })
 
-  it('redeems a direct token, selects the event organization, and redirects straight to the event scanner', async () => {
+  it.each([
+    ['fragment /join#token=', '/scanner-invites/join#token=valid-volunteer-token'],
+    ['trailing slash /join/#token=', '/scanner-invites/join/#token=valid-volunteer-token'],
+    ['legacy query /join?token=', '/scanner-invites/join?token=valid-volunteer-token'],
+    ['legacy trailing slash /join/?token=', '/scanner-invites/join/?token=valid-volunteer-token'],
+  ])('redeems a direct token, scrubs window location via replaceState, and redirects straight to the event scanner (%s)', async (_label, url) => {
+    window.history.replaceState({}, '', url)
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+
     apiClient.post.mockResolvedValue({
       data: {
         already_joined: false,
@@ -51,7 +59,7 @@ describe('ScannerInviteJoinPage', () => {
       },
     })
 
-    renderJoin('/scanner-invites/join?token=valid-volunteer-token')
+    renderJoin(url)
 
     expect(await screen.findByRole('heading', { name: 'Scanner landed' })).toBeInTheDocument()
     expect(apiClient.post).toHaveBeenCalledWith(
@@ -59,17 +67,20 @@ describe('ScannerInviteJoinPage', () => {
       { token: 'valid-volunteer-token' },
       expect.any(Object),
     )
+    expect(replaceSpy).toHaveBeenCalled()
+    expect(window.location.href).not.toContain('valid-volunteer-token')
     expect(window.localStorage.getItem('hafapass_organization_id')).toBe('9')
     expect(screen.getByTestId('scanner-search')).toHaveTextContent('?event=77')
     expect(screen.getByTestId('scanner-state')).toHaveTextContent('Copa de Marianas 2027')
+    replaceSpy.mockRestore()
   })
 
   it('redeems a token stashed through the signed-out auth handoff without putting the token in sign-in or sign-up URLs', async () => {
     const secretToken = 'signed-out-handoff-secret-token'
     const authRedirect = signInDestination({
-      pathname: '/scanner-invites/join',
-      search: `?token=${secretToken}`,
-      hash: '',
+      pathname: '/scanner-invites/join/',
+      search: '',
+      hash: `#token=${secretToken}`,
     })
     expect(authRedirect).not.toContain(secretToken)
 

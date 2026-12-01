@@ -35,13 +35,15 @@ describe('telemetry privacy', () => {
   it('scrubs auth redirect destinations and scanner invite tokens from telemetry payloads', () => {
     const secret = 'scanner-secret-token-xyz'
     const scrubbed = scrubTelemetry({
-      returnTo: `/scanner-invites/join?token=${secret}`,
-      redirect_url: `/scanner-invites/join?token=${secret}`,
-      message: `Redirected from /scanner-invites/join?token=${secret}`,
+      returnTo: `/scanner-invites/join#token=${secret}`,
+      redirect_url: `/scanner-invites/join/?token=${secret}`,
+      message: `Redirected from /scanner-invites/join#token=${secret} and /scanner-invites/join?token=${secret}`,
+      url: `https://hafapass.app/scanner-invites/join/#token=${secret}`,
     })
     const serialized = JSON.stringify(scrubbed)
     expect(serialized).not.toContain(secret)
     expect(scrubbed.returnTo).toBe('[redacted]')
     expect(scrubbed.redirect_url).toBe('[redacted]')
+    expect(scrubbed.url).toBe('https://hafapass.app/scanner-invites/join/')
   })
 })

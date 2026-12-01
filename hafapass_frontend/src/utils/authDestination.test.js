@@ -22,24 +22,45 @@ describe('authentication destination', () => {
     expect(safeReturnPath('/ticket-transfers/accept?token=signed-value')).toBe('/ticket-transfers/accept?token=signed-value')
   })
 
-  it('stashes volunteer scanner invite bearer tokens out of sign-in URLs under an opaque intent nonce', () => {
+  it('stashes volunteer scanner invite bearer tokens from fragment and legacy query across trailing-slash and case variants', () => {
     const secretToken = 'volunteer-secret-bearer-token-123456'
-    const redirect = signInDestination({
-      pathname: '/scanner-invites/join',
-      search: `?token=${secretToken}`,
-      hash: '',
-    })
+    const variants = [
+      { pathname: '/scanner-invites/join', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites/join/', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/Scanner-Invites/Join/', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites/join', search: `?token=${secretToken}`, hash: '' },
+      { pathname: '/scanner-invites/join/', search: `?token=${secretToken}`, hash: '' },
+    ]
 
-    expect(redirect).not.toContain(secretToken)
-    const redirectUrl = new URL(redirect, window.location.origin)
-    const returnTo = redirectUrl.searchParams.get('returnTo')
-    expect(returnTo).toMatch(/^\/scanner-invites\/join\?intent=[0-9a-f-]+$/i)
-    expect(returnTo).not.toContain(secretToken)
+    for (const variant of variants) {
+      const redirect = signInDestination(variant)
+      expect(redirect).not.toContain(secretToken)
+      const redirectUrl = new URL(redirect, window.location.origin)
+      const returnTo = redirectUrl.searchParams.get('returnTo')
+      expect(returnTo).toMatch(/^\/scanner-invites\/join\?intent=[0-9a-f-]+$/i)
+      expect(returnTo).not.toContain(secretToken)
 
-    const nonce = new URL(returnTo, window.location.origin).searchParams.get('intent')
-    expect(readScannerInviteToken(nonce)).toBe(secretToken)
-    clearScannerInviteToken(nonce)
-    expect(readScannerInviteToken(nonce)).toBeNull()
+      const nonce = new URL(returnTo, window.location.origin).searchParams.get('intent')
+      expect(readScannerInviteToken(nonce)).toBe(secretToken)
+      clearScannerInviteToken(nonce)
+      expect(readScannerInviteToken(nonce)).toBeNull()
+    }
+  })
+
+  it('never forwards a raw scanner invite token through safeReturnPath', () => {
+    const secretToken = 'direct-safe-return-secret-987654'
+    for (const raw of [
+      `/scanner-invites/join#token=${secretToken}`,
+      `/scanner-invites/join/#token=${secretToken}`,
+      `/scanner-invites/join/?token=${secretToken}`,
+    ]) {
+      const sanitized = safeReturnPath(raw)
+      expect(sanitized).toMatch(/^\/scanner-invites\/join\?intent=[0-9a-f-]+$/i)
+      expect(sanitized).not.toContain(secretToken)
+      const nonce = new URL(sanitized, window.location.origin).searchParams.get('intent')
+      expect(readScannerInviteToken(nonce)).toBe(secretToken)
+      clearScannerInviteToken(nonce)
+    }
   })
 
   it('still keeps scanner invite tokens off auth URLs if sessionStorage fails', () => {

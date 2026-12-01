@@ -2912,6 +2912,7 @@
     "scanner_devices": {
       "id": "system",
       "authorization_expires_at": "system",
+      "authorization_started_at": "system",
       "created_at": "system",
       "event_id": "system",
       "identifier": "pii",

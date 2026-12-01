@@ -1,9 +1,83 @@
+export function isScannerInviteJoinPath(pathname) {
+  if (typeof pathname !== 'string') return false
+  return pathname.replace(/\/+$/, '').toLowerCase() === '/scanner-invites/join'
+}
+
+function getParamCaseInsensitive(params, targetKey) {
+  for (const [key, value] of params.entries()) {
+    if (key.toLowerCase() === targetKey) {
+      const trimmed = typeof value === 'string' ? value.trim() : ''
+      if (trimmed) return trimmed
+    }
+  }
+  return null
+}
+
+function deleteParamCaseInsensitive(params, targetKey) {
+  let deleted = false
+  for (const key of Array.from(params.keys())) {
+    if (key.toLowerCase() === targetKey) {
+      params.delete(key)
+      deleted = true
+    }
+  }
+  return deleted
+}
+
+export function extractScannerInviteTokenFromLocation(location) {
+  if (!location) return { token: null, fromQuery: false, fromHash: false }
+  if (typeof location.hash === 'string' && location.hash) {
+    const rawHash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash
+    const hashParams = new URLSearchParams(rawHash)
+    const hashToken = getParamCaseInsensitive(hashParams, 'token')
+    if (hashToken) return { token: hashToken, fromQuery: false, fromHash: true }
+  }
+  if (typeof location.search === 'string' && location.search) {
+    const searchParams = new URLSearchParams(location.search)
+    const queryToken = getParamCaseInsensitive(searchParams, 'token')
+    if (queryToken) return { token: queryToken, fromQuery: true, fromHash: false }
+  }
+  return { token: null, fromQuery: false, fromHash: false }
+}
+
+function sanitizeScannerInviteDestination(pathname, search = '', hash = '') {
+  if (!isScannerInviteJoinPath(pathname)) {
+    return `${pathname}${search}${hash}`
+  }
+
+  const searchParams = new URLSearchParams(search || '')
+  const rawHash = typeof hash === 'string' && hash.startsWith('#') ? hash.slice(1) : (hash || '')
+  const hashParams = rawHash ? new URLSearchParams(rawHash) : null
+
+  const hashToken = hashParams ? getParamCaseInsensitive(hashParams, 'token') : null
+  const queryToken = getParamCaseInsensitive(searchParams, 'token')
+  const rawToken = hashToken || queryToken
+
+  deleteParamCaseInsensitive(searchParams, 'token')
+  let nextHash = hash || ''
+  if (hashParams && deleteParamCaseInsensitive(hashParams, 'token')) {
+    const remainingHash = hashParams.toString()
+    nextHash = remainingHash ? `#${remainingHash}` : ''
+  }
+
+  if (rawToken) {
+    const intent = stashScannerInviteToken(rawToken)
+    if (intent) searchParams.set('intent', intent)
+  }
+
+  const nextQuery = searchParams.toString()
+  return `/scanner-invites/join${nextQuery ? `?${nextQuery}` : ''}${nextHash}`
+}
+
 export function safeReturnPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\r\n\t]/.test(value)) return '/'
   try {
     const url = new URL(value, window.location.origin)
     if (url.origin !== window.location.origin) return '/'
     if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return '/'
+    if (isScannerInviteJoinPath(url.pathname)) {
+      return sanitizeScannerInviteDestination(url.pathname, url.search, url.hash)
+    }
     return `${url.pathname}${url.search}${url.hash}`
   } catch {
     return '/'
@@ -62,18 +136,9 @@ export function clearScannerInviteToken(nonce) {
 }
 
 export function signInDestination(location) {
-  let destination = `${location.pathname}${location.search}${location.hash}`
-  if (location.pathname === '/scanner-invites/join' && location.search) {
-    const params = new URLSearchParams(location.search)
-    const rawToken = params.get('token')
-    if (rawToken) {
-      const intent = stashScannerInviteToken(rawToken)
-      params.delete('token')
-      if (intent) params.set('intent', intent)
-      const query = params.toString()
-      destination = `${location.pathname}${query ? `?${query}` : ''}${location.hash || ''}`
-    }
-  }
+  const destination = isScannerInviteJoinPath(location?.pathname)
+    ? sanitizeScannerInviteDestination(location.pathname, location.search || '', location.hash || '')
+    : `${location.pathname}${location.search || ''}${location.hash || ''}`
   return `/sign-in?returnTo=${encodeURIComponent(destination)}`
 }
 

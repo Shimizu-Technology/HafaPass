@@ -75,7 +75,7 @@ for (const width of [320, 390, 1280]) {
         return json(route, {
           ...created,
           token,
-          join_url: `${origin}/scanner-invites/join?token=${token}`,
+          join_url: `${origin}/scanner-invites/join#token=${token}`,
         }, 201)
       }
       return json(route, {
@@ -181,8 +181,19 @@ for (const width of [320, 390, 1280]) {
     const urlInput = page.getByLabel('Volunteer scanner invite link')
     await expect(urlInput).toBeVisible()
     const joinUrl = await urlInput.inputValue()
-    expect(joinUrl).toContain(`/scanner-invites/join?token=${token}`)
+    expect(joinUrl).toContain(`/scanner-invites/join#token=${token}`)
+    expect(joinUrl).not.toContain(`?token=`)
     await expect(page.getByRole('img', { name: /Volunteer scanner invite QR code for Copa de Marianas 2027/ })).toBeVisible()
+
+    // Track every outgoing request URL and Referer header during volunteer join to confirm the raw token never leaves the browser in URLs/headers
+    const leakedRequests = []
+    page.on('request', req => {
+      const reqUrl = req.url()
+      const referer = req.headers()['referer'] || ''
+      if (reqUrl.includes(token) || referer.includes(token)) {
+        leakedRequests.push({ url: reqUrl, referer })
+      }
+    })
 
     // Open and close the enlarged briefing QR dialog; verify QR fits container at 320px without overflow
     await page.getByRole('button', { name: 'Show large QR' }).click()
@@ -200,6 +211,7 @@ for (const width of [320, 390, 1280]) {
     await page.goto(joinUrl)
     await expect(page).toHaveURL(/\/dashboard\/scanner\?event=701/)
     expect(joinedToken).toBe(token)
+    expect(leakedRequests).toEqual([])
     await expect(page.getByRole('heading', { name: 'Check-in' })).toBeVisible()
     await expect(page.getByText(/You joined Copa de Marianas 2027 as a door scanner/)).toBeVisible()
     expect(await page.evaluate(() => localStorage.getItem('hafapass_organization_id'))).toBe('12')

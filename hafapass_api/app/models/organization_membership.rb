@@ -48,9 +48,9 @@ class OrganizationMembership < ApplicationRecord
 
     AuditLogger.record!(action: "organization.invitation_accepted", auditable: self,
       actor: AuditContext.actor || user, organization: organization,
-      before_data: saved_changes.slice("role", "status", "user_id", "accepted_at").transform_values(&:first),
+      before_data: saved_changes.slice("role", "status", "user_id", "accepted_at", "expires_at").transform_values(&:first),
       after_data: { target_user_id: user_id, target_name: [user&.first_name, user&.last_name].compact.join(" "),
-        role: role, status: status, accepted_at: accepted_at })
+        role: role, status: status, expires_at: expires_at, accepted_at: accepted_at })
   end
 
   def active_membership_has_acceptance

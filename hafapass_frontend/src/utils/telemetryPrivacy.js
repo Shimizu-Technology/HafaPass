@@ -17,7 +17,7 @@ export function scrubTelemetry(value, key = '') {
     if (/url|href|from|to|path|filename|transaction/i.test(key)) return monitoringPath(value)
     return value
       .replace(/(?:https?:\/\/[^\s]*\/tickets\/|\/tickets\/)[^\s/]+/gi, '/tickets/:id')
-      .replace(/([?&]token=)[^&#\s]+/gi, '$1[redacted]')
+      .replace(/([?&#]token=)[^&#\s]+/gi, '$1[redacted]')
   }
   return value
 }

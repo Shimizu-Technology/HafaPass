@@ -47,14 +47,17 @@ module Admissions
           if device.persisted? && (device.status_revoked? || device.revoked_at.present?)
             raise RegistrationError, "This scanner device was revoked; ask the event manager for access"
           end
+          now = Time.current
+          lapsed = device.persisted? && (device.authorization_expires_at.nil? || device.authorization_expires_at <= now)
           device.assign_attributes(
             organization: event.organization,
             user: user,
             name: name,
             status: :active,
+            authorization_started_at: lapsed ? now : device.authorization_started_at,
             authorization_expires_at: expires_at,
             revoked_at: nil,
-            last_seen_at: Time.current
+            last_seen_at: now
           )
           device.save!
           AuditLogger.record!(
@@ -65,8 +68,9 @@ module Admissions
             after_data: {
               event_id: event.id,
               name: device.name,
+              authorization_started_at: device.authorization_started_at,
               authorization_expires_at: device.authorization_expires_at
-            },
+            }.compact,
             request: request
           )
         end

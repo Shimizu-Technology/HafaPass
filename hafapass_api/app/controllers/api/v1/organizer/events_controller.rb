@@ -5,6 +5,8 @@ module Api
         include CancellationRefundActions
         include Paginatable
 
+        SCANNER_LEVEL_PERMISSIONS = %i[view_events scan override_re_entry manage_scanner_invites].freeze
+
         before_action :set_event, only: [
           :show, :update, :destroy, :publish, :postpone, :resume, :cancel, :complete, :archive,
           :clone, :bulk_clone, :generate_recurrences, :stats, :attendees, :slug_availability, :retranslate,
@@ -40,28 +42,28 @@ module Api
           @event_permission_maps = OrganizationAuthorization.permissions_for_events(
             user: current_user, organization: current_organization, events: paginated_events.to_a
           )
-          unless effective_organization_member?
-            return render json: {
-              events: paginated_events.map { |event| scanner_event_json(event) },
-              meta: pagination_meta(pagy)
-            }
+          full_events = paginated_events.reject { |event| scanner_only_event_view?(event) }
+          if full_events.any?
+            pass_included_ids = full_events.select { |ev| ev.pass_inclusions.any? }.map(&:id)
+            @pass_committed_by_event_id = EventCapacity.pass_committed_by_event_ids(pass_included_ids)
+            archived_pass_night_ids = full_events.flat_map do |ev|
+              ev.preloaded_pass_included_events.to_a.select(&:archived?).map(&:id)
+            end.uniq
+            @sales_context = Event.sales_context.merge(
+              archive_from_statuses: Event.latest_archive_from_statuses_by_event_id(archived_pass_night_ids)
+            )
+            preload_accessible_included_event_ids(full_events)
           end
-          pass_included_ids = paginated_events.select { |ev| ev.pass_inclusions.any? }.map(&:id)
-          @pass_committed_by_event_id = EventCapacity.pass_committed_by_event_ids(pass_included_ids)
-          archived_pass_night_ids = paginated_events.flat_map do |ev|
-            ev.preloaded_pass_included_events.to_a.select(&:archived?).map(&:id)
-          end.uniq
-          @sales_context = Event.sales_context.merge(
-            archive_from_statuses: Event.latest_archive_from_statuses_by_event_id(archived_pass_night_ids)
-          )
           render json: {
-            events: paginated_events.map { |event| event_json(event, include_ticket_types: true) },
+            events: paginated_events.map do |event|
+              scanner_only_event_view?(event) ? scanner_event_json(event) : event_json(event, include_ticket_types: true)
+            end,
             meta: pagination_meta(pagy)
           }
         end
 
         def show
-          return render json: scanner_event_json(@event) unless effective_organization_member?
+          return render json: scanner_event_json(@event) if scanner_only_event_view?(@event)
 
           json = event_json(@event, include_ticket_types: true)
           if json[:permissions][:manage_inventory]
@@ -576,14 +578,56 @@ module Api
           action_name == "show" || (action_name == "index" && params[:purpose] == "scan")
         end
 
+        def event_permissions_for(event)
+          (@event_permission_maps ||= {})[event.id] ||= OrganizationAuthorization.permissions_for(
+            user: current_user, organization: current_organization, event: event
+          )
+        end
+
+        def scanner_only_event_view?(event)
+          event_permissions_for(event).none? do |permission, allowed|
+            allowed && !SCANNER_LEVEL_PERMISSIONS.include?(permission)
+          end
+        end
+
+        def org_wide_event_viewer?
+          return @org_wide_event_viewer if defined?(@org_wide_event_viewer)
+
+          @org_wide_event_viewer = OrganizationAuthorization.org_wide_event_viewer?(
+            user: current_user, organization: current_organization
+          )
+        end
+
+        def preload_accessible_included_event_ids(events)
+          return if org_wide_event_viewer?
+
+          candidate_ids = events.flat_map do |ev|
+            ev.ticket_types.flat_map { |tt| tt.ticket_type_included_events.map(&:included_event_id) }
+          end.uniq
+          @accessible_included_event_ids = candidate_ids.empty? ? Set.new :
+            OrganizationAuthorization.accessible_events(user: current_user, organization: current_organization)
+              .where(id: candidate_ids).pluck(:id).to_set
+        end
+
+        def visible_included_event_links(sorted_links)
+          return sorted_links if sorted_links.empty? || org_wide_event_viewer?
+
+          visible_ids = if defined?(@accessible_included_event_ids)
+            @accessible_included_event_ids
+          else
+            candidate_ids = sorted_links.map(&:included_event_id).uniq
+            OrganizationAuthorization.accessible_events(user: current_user, organization: current_organization)
+              .where(id: candidate_ids).pluck(:id).to_set
+          end
+          sorted_links.select { |link| visible_ids.include?(link.included_event_id) }
+        end
+
         def scanner_event_json(event)
           {
             id: event.id,
             organization_id: event.organization_id,
             organization_name: event.organization&.name,
-            permissions: @event_permission_maps&.fetch(event.id) || OrganizationAuthorization.permissions_for(
-              user: current_user, organization: current_organization, event: event
-            ),
+            permissions: event_permissions_for(event),
             title: event.title,
             slug: event.slug,
             venue_name: event.venue_name,
@@ -805,9 +849,7 @@ module Api
             id: event.id,
             organization_id: event.organization_id,
             organization_name: event.organization&.name,
-            permissions: @event_permission_maps&.fetch(event.id) || OrganizationAuthorization.permissions_for(
-              user: current_user, organization: current_organization, event: event
-            ),
+            permissions: event_permissions_for(event),
             title: event.title,
             slug: event.slug,
             custom_slug: event.custom_slug,
@@ -882,10 +924,16 @@ module Api
           if include_ticket_types
             ticket_types = event.ticket_types.loaded? ? event.ticket_types.sort_by { |type| [type.sort_order || 0, type.id] } :
               event.ticket_types.includes(:pricing_tiers, ticket_type_included_events: :included_event).order(:sort_order, :id)
+            if !org_wide_event_viewer? && !defined?(@accessible_included_event_ids)
+              candidate_ids = ticket_types.flat_map { |tt| tt.ticket_type_included_events.map(&:included_event_id) }.uniq
+              @accessible_included_event_ids = candidate_ids.empty? ? Set.new :
+                OrganizationAuthorization.accessible_events(user: current_user, organization: current_organization)
+                  .where(id: candidate_ids).pluck(:id).to_set
+            end
             json[:ticket_types] = ticket_types.map do |tt|
               price = tt.current_price_cents
               fee = Commerce::ServiceFee.for_event(event, price, terms: listing_fee_terms)
-              sorted_links = tt.ticket_type_included_events.sort_by { |link| [link.position, link.id] }
+              sorted_links = visible_included_event_links(tt.ticket_type_included_events.sort_by { |link| [link.position, link.id] })
               {
                 id: tt.id,
                 name: tt.name,

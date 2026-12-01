@@ -204,6 +204,8 @@ module Admissions
     def reconcile(input)
       AdmissionAction.transaction do
         lock_admission_context!
+        @device_downloads = nil
+        @historical_authorities = nil
         validate_authorization!
         existing = AdmissionAction.find_by(action_uuid: input.fetch(:action_uuid))
         return validate_replay!(existing, input) if existing
@@ -645,6 +647,7 @@ module Admissions
       return [nil, nil, "manifest_not_active"] if occurred_at < manifest.generated_at || occurred_at >= manifest.expires_at
       return [nil, nil, "scan_time_invalid"] if occurred_at > Time.current + FUTURE_TOLERANCE
       return [nil, nil, "device_authorization_expired"] if occurred_at >= device.authorization_expires_at
+      return [nil, nil, "device_authorization_expired"] unless authorized_for_scan_at?(input, manifest)
 
       entry = entries_for(manifest)[input[:ticket_id].to_i]
       entry = nil unless entry && secure_equal?(entry["credential_hash"], input[:credential_hash])
@@ -658,6 +661,41 @@ module Admissions
       return [ticket, entry, "credential_revoked"] unless secure_equal?(current_hash, input[:credential_hash])
 
       [ticket, entry, nil]
+    end
+
+    def authorized_for_scan_at?(input, _manifest)
+      occurred_at = input.fetch(:occurred_at)
+      return false if device.authorization_started_at.present? && occurred_at < device.authorization_started_at
+
+      download = latest_download_at_or_before(occurred_at)
+      if download
+        @historical_authorities ||= {}
+        authority = @historical_authorities[download.id] ||= HistoricalScanAuthority.new(device: device, download: download)
+        return authority.allowed?(at: occurred_at)
+      end
+
+      OrganizationAuthorization.allowed?(
+        user: actor,
+        organization: device.organization,
+        permission: :scan,
+        event: device.event,
+        at: occurred_at
+      )
+    rescue SyncError
+      false
+    end
+
+    def latest_download_at_or_before(occurred_at)
+      @device_downloads ||= AuditLog.where(auditable: device, action: "scanner_device.manifest_downloaded")
+        .order(:id).filter_map do |download|
+          captured = download.after_data.dig("scan_authority", "captured_at") || download.after_data["downloaded_at"]
+          next unless captured
+
+          [Time.iso8601(captured), download]
+        rescue ArgumentError, TypeError
+          nil
+        end
+      @device_downloads.select { |captured_at, _| captured_at <= occurred_at }.max_by(&:first)&.last
     end
 
     def manifest_for(version)

@@ -13,10 +13,10 @@ class EventScannerInviteRedemption < ApplicationRecord
   validates :user_id, uniqueness: { scope: :event_scanner_invite_link_id }
   validate :relationships_match_link
 
-  scope :effective, ->(at = Time.current) { status_active.where("expires_at > ?", at) }
+  scope :effective, ->(at = Time.current) { status_active.where("joined_at <= ? AND expires_at > ?", at, at) }
 
   def effective?(at: Time.current)
-    status_active? && expires_at.present? && expires_at > at && (revoked_at.nil? || revoked_at > at)
+    status_active? && joined_at.present? && joined_at <= at && expires_at.present? && expires_at > at && (revoked_at.nil? || revoked_at > at)
   end
 
   private
