@@ -1,0 +1,219 @@
+# frozen_string_literal: true
+
+require "digest"
+
+module Commerce
+  # "Undo last sale" at the box office. A seller voids their own most recent
+  # door cash sale for this event within WINDOW of selling it, for example
+  # after choosing the wrong ticket type or count. Anything else (an older
+  # sale, someone else's sale, a ticket scanned again, any refund) goes to a
+  # manager through the normal refund flow.
+  #
+  # The void reuses the existing machinery instead of deleting anything:
+  # the sale's immediate admissions are reversed with append-only admission
+  # actions, then the whole order is returned through RefundCreator's cash
+  # return (or FreeTicketCancellation for a $0 sale). Inventory, named-hold
+  # draws, the drawer report, settlements and the audit trail follow the
+  # same rules as any organizer cash refund.
+  #
+  # Lock order (docs/LOCKING.md): actor (rank 0, FOR NO KEY UPDATE) →
+  # organization (rank 1, FOR NO KEY UPDATE) → event (rank 2) → order
+  # (rank 3) → tickets by ID (rank 3a). RefundCreator and
+  # FreeTicketCancellation then re-enter the same rows (harmless) and go on
+  # to ticket types (rank 5) inside this one transaction.
+  class BoxOfficeSaleVoid
+    class Refused < StandardError; end
+
+    WINDOW = 5.minutes
+    REASON = "box_office_sale_voided"
+    REVERSAL_REASON = "box_office_sale_voided"
+    AUDIT_ACTION = "box_office.cash_sale_voided"
+
+    Result = Data.define(:order, :replayed)
+
+    def self.call(**)
+      new(**).call
+    end
+
+    # The seller's latest cash sale for the event and whether it can still be
+    # undone. Read without locks for the box office screen; `call` decides.
+    def self.candidate(event:, user:, at: Time.current)
+      order = latest_cash_sale(event, user)
+      return unless order
+
+      reason = new(event: event, user: user, order_id: order.id).send(:unavailable_reason, order, at: at)
+      { order: order, undo_until: order.completed_at && (order.completed_at + WINDOW), unavailable_reason: reason }
+    end
+
+    def self.latest_cash_sale(event, user)
+      event.orders.where(source: "box_office", payment_method: "door_cash", sold_by_id: user.id)
+        .where.not(completed_at: nil).order(id: :desc).first
+    end
+
+    def initialize(event:, user:, order_id:, request: nil)
+      @event = event
+      @user = user
+      @order_id = order_id.to_i
+      @request = request
+    end
+
+    def call
+      raise Refused, "Staff identity is required to undo a sale" unless user
+
+      result = Order.transaction do
+        CheckoutLock.with_timeout do
+          user.lock!("FOR NO KEY UPDATE")
+          event.organization.lock!("FOR NO KEY UPDATE")
+          event.lock!
+        end
+        order = event.orders.lock.find_by(id: order_id)
+        raise Refused, "This sale was not found for this event." unless order
+        unless order.source == "box_office" && order.payment_method == "door_cash" && order.sold_by_id == user.id
+          raise Refused, "You can only undo your own cash sales."
+        end
+        next Result.new(order: order, replayed: true) if voided?(order)
+
+        reason = unavailable_reason(order, at: Time.current)
+        raise Refused, reason if reason
+
+        tickets = order.tickets.includes(:ticket_type, :inventory_retention, :admission_actions).order(:id).lock.to_a
+        tickets.each { |ticket| ticket.association(:event).target = event if ticket.event_id == event.id }
+        reason = ticket_unavailable_reason(tickets)
+        raise Refused, reason if reason
+
+        reversed = reverse_box_office_admissions!(order, tickets)
+        return_sale!(order, tickets)
+        AuditLogger.record!(
+          action: AUDIT_ACTION,
+          auditable: order,
+          event: event,
+          actor: user,
+          outcome: "succeeded",
+          before_data: { status: "completed", amount_cents: order.total_cents, currency: order.currency },
+          after_data: order.reload.attributes.slice("status", "total_cents", "refund_amount_cents", "payment_method"),
+          metadata: {
+            ticket_count: tickets.count { |ticket| ticket.parent_ticket_id.nil? },
+            sales_location: order.sales_location,
+            reversed_admission_count: reversed
+          }.compact,
+          deduplication_key: audit_key(order),
+          request: request
+        )
+        Result.new(order: order, replayed: false)
+      end
+      Admissions::Counts.expire_headcount_cache!(event) unless result.replayed
+      result
+    rescue RefundCreator::RefundError => e
+      raise Refused, e.message
+    end
+
+    private
+
+    attr_reader :event, :user, :order_id, :request
+
+    def audit_key(order)
+      "box_office_void/#{order.id}"
+    end
+
+    def voided?(order)
+      AuditLog.where(action: AUDIT_ACTION, deduplication_key: audit_key(order)).exists?
+    end
+
+    def unavailable_reason(order, at:)
+      return "This sale was already undone." if voided?(order)
+      unless order.completed? && order.refunds.none?
+        return "This sale has a refund or another change. Ask a manager to use Refunds."
+      end
+      if order.completed_at.nil? || order.completed_at < at - WINDOW
+        return "Undo is available for 5 minutes after a sale. Ask a manager to use Refunds."
+      end
+      if self.class.latest_cash_sale(event, user)&.id != order.id
+        return "Only your most recent cash sale can be undone. Ask a manager to use Refunds."
+      end
+      return "This sale needs a manager's review. Ask a manager to use Refunds." if order.ticket_access_blocked?
+
+      nil
+    end
+
+    # Every admission on the sale's tickets must be the sale's own
+    # sell-and-admit, so a ticket scanned again (or reversed, or exited)
+    # since the sale is never voided here.
+    def ticket_unavailable_reason(tickets)
+      tickets.each do |ticket|
+        return "A ticket from this sale has changed. Ask a manager to use Refunds." if
+          ticket.cancelled? || ticket.transferred? || ticket.holder_user_id.present? || ticket.inventory_retained?
+
+        others = ticket.admission_actions.reject { |action| sale_admission?(action) }
+        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if others.any?
+        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if
+          ticket.checked_in? && ticket.admission_actions.none? { |action| sale_admission?(action) }
+        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if
+          ticket.re_entry_count.to_i.positive? || ticket.last_exit_at.present?
+      end
+      nil
+    end
+
+    def sale_admission?(action)
+      action.kind_admit? && action.result_accepted? && action.source_manual? && action.scanner_device_id.nil? &&
+        action.actor_user_id == user.id && action.metadata.to_h["box_office"] == true
+    end
+
+    def reverse_box_office_admissions!(order, tickets)
+      now = Time.current
+      tickets.select(&:checked_in?).sum do |ticket|
+        admission = ticket.admission_actions.find { |action| sale_admission?(action) }
+        ticket.reverse_check_in!
+        action = AdmissionAction.create!(
+          organization: event.organization,
+          event: ticket.event,
+          ticket: ticket,
+          scanner_device: nil,
+          actor_user: user,
+          reverses_action: admission,
+          action_uuid: SecureRandom.uuid,
+          kind: :reverse,
+          source: :manual,
+          result: :accepted,
+          reason_code: REVERSAL_REASON,
+          credential_hash: admission.credential_hash,
+          occurred_at: now,
+          received_at: now,
+          occupancy_day: admission.occupancy_day,
+          attendee_snapshot: admission.attendee_snapshot,
+          metadata: { box_office: true, order_id: order.id, sales_location: order.sales_location }.compact
+        )
+        AuditLogger.record!(
+          action: "ticket.check_in_reversed",
+          auditable: action,
+          actor: user,
+          organization: event.organization,
+          event: ticket.event,
+          after_data: { result: action.result, reason_code: action.reason_code, ticket_id: ticket.id },
+          metadata: { event_id: ticket.event_id },
+          request: request,
+          deduplication_key: "ticket_check_in_reversed/#{ticket.id}/#{action.id}"
+        )
+        1
+      end
+    end
+
+    def return_sale!(order, tickets)
+      key = "box-office-void:order:#{order.id}"
+      if order.total_cents.zero?
+        FreeTicketCancellation.call(order: order, tickets: tickets.select { |ticket| ticket.parent_ticket_id.nil? },
+          actor: user, reason: REASON, idempotency_key: key, voided_sale: true)
+        return
+      end
+
+      refund = RefundCreator.call(
+        order: order,
+        reason: REASON,
+        requested_by: user,
+        idempotency_key: key,
+        organizer_initiated: true,
+        cash_return: { reference: "Undo of #{order.reference}", returned_at: Time.current.utc.iso8601(6) }
+      )
+      raise Refused, "The sale could not be undone. Ask a manager to use Refunds." unless refund.succeeded?
+    end
+  end
+end

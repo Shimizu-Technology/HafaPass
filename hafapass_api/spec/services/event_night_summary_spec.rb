@@ -1,0 +1,174 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "csv"
+
+# A door-heavy night: online card sales, a door card link sale, door cash with
+# sell-and-admit, a $0 under-5 ticket, a comp, an undone sale, a cash refund
+# and an online refund. The summary must agree to the cent with the drawer
+# report and the payout statement, computed separately.
+RSpec.describe EventNightSummary, type: :request do
+  let(:profile) { create(:organizer_profile, :verified) }
+  let(:organization) { profile.organization }
+  let(:owner) { profile.user }
+  let(:event) do
+    create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.hour.ago, ends_at: 5.hours.from_now, re_entry_mode: "exit_scan",
+      box_office_locations: ["Door", "Gate B"])
+  end
+  let!(:adult) { create(:ticket_type, event: event, name: "Adult", price_cents: 1700, quantity_available: 100) }
+  let!(:child) { create(:ticket_type, event: event, name: "Child", price_cents: 1200, quantity_available: 100) }
+  let!(:under_five) { create(:ticket_type, event: event, name: "Under 5", price_cents: 0, quantity_available: 100) }
+  let!(:guest) { create(:ticket_type, event: event, name: "Guest", price_cents: 0, quantity_available: 20) }
+
+  let(:seller_a) { create(:user, first_name: "Ana", last_name: "Cruz") }
+  let(:seller_b) { create(:user, first_name: "Ben", last_name: "Santos") }
+  let(:scanner_user) { create(:user, first_name: "Sam", last_name: "Reyes") }
+  let(:finance_user) { create(:user, first_name: "Faye", last_name: "Lim") }
+
+  def org_headers(user)
+    auth_headers(user).merge("X-Organization-Id" => organization.id.to_s)
+  end
+
+  def cash_sale(user, items, location:, admit_now: true)
+    Commerce::CashSaleCreator.call(event: event, user: user,
+      parameters: { line_items: items, payment_method: "door_cash", admit_now: admit_now, sales_location: location },
+      idempotency_key: "night-#{SecureRandom.hex(6)}").order
+  end
+
+  def scan(ticket, kind: "admit", sequence:)
+    Admissions::Reconciler.call(device: @device, actor: scanner_user, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: sequence, kind: kind, source: "online", ticket_id: ticket.id,
+      credential_hash: Digest::SHA256.hexdigest(ticket.scan_credential), manifest_version: @manifest.version,
+      occurred_at: Time.current.iso8601
+    }]).sole.action
+  end
+
+  before do
+    allow(EmailService).to receive(:send_order_confirmation_async)
+    allow(EmailService).to receive(:send_refund_notification_async)
+    allow(StripeService).to receive(:refund_payment).and_raise("No provider refunds in this spec")
+    [seller_a, seller_b].each do |user|
+      create(:organization_membership, organization: organization, user: user, role: :box_office)
+      create(:event_staff_assignment, event: event, user: user, role: :box_office)
+    end
+    create(:organization_membership, organization: organization, user: scanner_user, role: :scanner)
+    create(:event_staff_assignment, event: event, user: scanner_user, role: :scanner)
+    create(:organization_membership, organization: organization, user: finance_user, role: :finance)
+
+    # Online card: two adults, one scanned, exits and comes back in.
+    online, online_item, = record_card_sale!(event, ticket_type: adult, quantity: 2, buyer_fee_cents: 100,
+      processing_fee_cents: 120)
+    @online_tickets = Array.new(2) { create(:ticket, order: online, ticket_type: adult, order_item: online_item) }
+    # Online card refunded in full.
+    refunded, refunded_item, refunded_capture = record_card_sale!(event, ticket_type: child, quantity: 1,
+      buyer_fee_cents: 100, processing_fee_cents: 50)
+    create(:ticket, :cancelled, order: refunded, ticket_type: child, order_item: refunded_item)
+    record_card_refund!(refunded, refunded_item, refunded_capture, proceeds_cents: 1200, fee_cents: 100)
+    # Door card through a Stripe payment link.
+    link, link_item, = record_card_sale!(event, ticket_type: adult, quantity: 1, buyer_fee_cents: 0, processing_fee_cents: 80)
+    link.update_columns(source: "box_office", payment_method: "door_card_link", sold_by_id: seller_b.id, sales_location: "Gate B")
+    create(:ticket, order: link, ticket_type: adult, order_item: link_item)
+    # Comp from the guest list.
+    comp = create(:order, event: event, source: "guest_list", subtotal_cents: 0, service_fee_cents: 0, total_cents: 0)
+    comp_item = create(:order_item, order: comp, ticket_type: guest, name: "Guest", unit_price_cents: 0, quantity: 1,
+      subtotal_cents: 0, fee_cents: 0, organizer_proceeds_cents: 0)
+    create(:ticket, order: comp, ticket_type: guest, order_item: comp_item)
+
+    # Door cash: two adults and an under-5 sold and admitted together.
+    @family = cash_sale(seller_a, [{ ticket_type_id: adult.id, quantity: 2 }, { ticket_type_id: under_five.id, quantity: 1 }],
+      location: "Door")
+    # Wrong ticket type: sold, then undone by the seller.
+    mistake = cash_sale(seller_a, [{ ticket_type_id: child.id, quantity: 1 }], location: "Door")
+    Commerce::BoxOfficeSaleVoid.call(event: event, user: seller_a, order_id: mistake.id)
+    # Sold for later entry, then $5 handed back by a manager.
+    later = cash_sale(seller_b, [{ ticket_type_id: adult.id, quantity: 1 }], location: "Gate B", admit_now: false)
+    Commerce::RefundCreator.call(order: later, amount_cents: 500, reason: "Senior discount at the door", requested_by: owner,
+      idempotency_key: "night-partial", organizer_initiated: true,
+      cash_return: { reference: "Gate B drawer", returned_at: Time.current.utc.iso8601(6) })
+
+    @device = Admissions::DeviceRegistrar.call(event: event, user: scanner_user, identifier: "gate-1", name: "Gate")
+    @manifest = Admissions::ManifestBuilder.call(event: event, actor: scanner_user)
+    expect(scan(@online_tickets.first, sequence: 1)).to be_result_accepted
+    expect(scan(@online_tickets.first, kind: "exit", sequence: 2)).to be_result_accepted
+    expect(scan(@online_tickets.first, sequence: 3)).to have_attributes(result: "accepted", reason_code: "re_entered")
+  end
+
+  it "groups the night by channel, type, seller and check-in, and reconciles to the cent" do
+    summary = described_class.call(event: event, amounts: true, counts: true)
+
+    channels = summary[:channels].index_by { |row| row[:key] }
+    expect(channels["online"]).to include(orders_count: 2, tickets_count: 2, gross_cents: 4900, refunded_cents: 1300, net_cents: 3600)
+    expect(channels["door_card"]).to include(orders_count: 1, tickets_count: 1, gross_cents: 1700, refunded_cents: 0, net_cents: 1700)
+    expect(channels["door_cash"]).to include(orders_count: 3, tickets_count: 4, gross_cents: 6300, refunded_cents: 1700, net_cents: 4600)
+    expect(channels["comps"]).to include(orders_count: 1, tickets_count: 1, gross_cents: 0, net_cents: 0)
+    expect(summary[:channel_totals]).to include(orders_count: 7, tickets_count: 8, net_cents: 9900)
+
+    types = summary[:ticket_types].index_by { |row| row[:name] }
+    expect(types["Adult"]).to include(sold_count: 6, active_count: 6, free: false, gross_cents: 10_200)
+    expect(types["Child"]).to include(sold_count: 2, active_count: 0)
+    expect(types["Under 5"]).to include(sold_count: 1, active_count: 1, free: true, gross_cents: 0)
+    expect(types["Guest"]).to include(sold_count: 1, active_count: 1, free: true)
+
+    expect(summary[:check_ins]).to eq(admitted_count: 4, door_sold_admitted_count: 3, online_admitted_count: 1,
+      guest_list_admitted_count: 0, re_entry_count: 1)
+    expect(summary[:refunds]).to eq(refunds_count: 2, voids_count: 1, refunded_cents: 1800, voided_cents: 1200)
+
+    sellers = summary[:drawer][:by_seller].index_by { |row| row[:seller_name] }
+    expect(sellers.transform_values { |row| row[:cash_cents] }).to eq("Ana Cruz" => 3400, "Ben Santos" => 1200)
+    locations = summary[:drawer][:by_location].index_by { |row| row[:location] }
+    expect(locations.transform_values { |row| row[:cash_cents] }).to eq("Door" => 3400, "Gate B" => 1200)
+
+    # Cross-check against the drawer report and payout statement on their own.
+    drawer = Commerce::DrawerReport.call(event: event)
+    statement = PayoutStatement.call(event: event)
+    expect(channels["door_cash"][:net_cents]).to eq(drawer[:totals][:cash_cents])
+    expect(channels["door_card"][:net_cents]).to eq(drawer[:totals][:card_cents])
+    expect(channels["door_cash"][:tickets_count] + channels["door_card"][:tickets_count]).to eq(drawer[:totals][:tickets_count])
+    expect(summary[:drawer][:by_seller]).to eq(drawer[:by_seller])
+    expect(summary[:drawer][:totals]).to eq(drawer[:totals])
+    expect(summary[:payout][:door_cash_cents]).to eq(statement[:totals][:door_cash_cents])
+    expect(summary[:payout][:door_cash_cents]).to eq(drawer[:totals][:cash_proceeds_cents])
+    expect(summary[:payout][:net_proceeds_cents]).to eq(statement[:totals][:net_proceeds_cents])
+    expect(summary[:payout][:still_to_come_cents]).to eq(statement[:totals][:still_to_come_cents])
+    expect(summary[:channel_totals][:net_cents]).to eq(Settlements::Calculator.call(event).attributes[:net_cents])
+    expect(summary[:ticket_types].sum { |row| row[:gross_cents] }).to eq(statement[:sales_by_ticket].sum { |row| row[:gross_cents] })
+    expect(statement[:reconciles]).to be(true)
+    expect(summary[:reconciliation].values).to all(include(matches: true))
+    expect(summary[:reconciles]).to be(true)
+  end
+
+  it "serves counts to box office staff, money to finance, and nothing to door scanners" do
+    get "/api/v1/organizer/events/#{event.id}/night_summary", headers: org_headers(seller_a)
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body
+    expect(body).to include("includes_amounts" => false, "includes_counts" => true)
+    expect(body.keys).not_to include("drawer", "payout", "reconciles")
+    expect(body.fetch("channels").first.keys).not_to include("gross_cents", "net_cents")
+    expect(body.fetch("ticket_types").first.keys).not_to include("gross_cents")
+    expect(body.fetch("refunds").keys).not_to include("refunded_cents")
+    expect(body.dig("check_ins", "door_sold_admitted_count")).to eq(3)
+
+    get "/api/v1/organizer/events/#{event.id}/night_summary", headers: org_headers(finance_user)
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body
+    expect(body).to include("includes_amounts" => true, "includes_counts" => false, "reconciles" => true)
+    expect(body.keys).not_to include("check_ins")
+
+    get "/api/v1/organizer/events/#{event.id}/night_summary", headers: org_headers(scanner_user)
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "exports a CSV and records the export" do
+    get "/api/v1/organizer/events/#{event.id}/night_summary/export", headers: org_headers(owner)
+    expect(response).to have_http_status(:ok)
+    rows = CSV.parse(response.body.delete_prefix("﻿"))
+    expect(rows.first).to eq(EventNightSummary::CSV_HEADER)
+    expect(rows).to include(["Tickets by channel", "Door cash", "4", "46.00", "3 orders · gross 63.00 · refunded 17.00"])
+    expect(rows).to include(["Cash expected by seller", "Ana Cruz", "2", "34.00", ""])
+    expect(rows).to include(["Check-ins", "Door-sold tickets admitted", "3", "", ""])
+    expect(rows).to include(["Payout", "Reconciles with drawer report and payout statement", "", "", "Yes"])
+    audit = AuditLog.find_by!(action: "event.night_summary_exported", event_id: event.id)
+    expect(audit.metadata).to include("scope" => "full", "row_count" => rows.size - 1)
+  end
+end

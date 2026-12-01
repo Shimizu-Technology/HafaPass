@@ -271,6 +271,12 @@ Rails.application.routes.draw do
           resources :box_office_card_sales, only: [:index, :create, :show, :destroy] do
             post :email, on: :member
           end
+          # Door kit: undo last cash sale, walk-up sign data, end-of-night summary.
+          resource :box_office_undo, only: [:show, :create], controller: "box_office_undos"
+          resource :door_kit, only: [:show], controller: "door_kits"
+          resource :night_summary, only: [:show], controller: "night_summaries" do
+            get :export
+          end
           resource :seating, only: [:show, :create], controller: "event_seating" do
             post :suspend
             post :resume

@@ -7,7 +7,9 @@ module Commerce
     end
 
     # Call again under the order and ticket locks when accepting a selection.
-    def self.ticket_unavailable_reason(order, ticket, children:, refund_pending:, amount:)
+    # voided_sale: the seller's own sale void (Commerce::BoxOfficeSaleVoid),
+    # whose reversed box-office admission does not count as use.
+    def self.ticket_unavailable_reason(order, ticket, children:, refund_pending:, amount:, voided_sale: false)
       return "Already cancelled" if ticket.cancelled?
       return "Transferred to someone else" if ticket.transferred? || ticket.transferred_away_from?(order)
       return "A refund is already in progress" if refund_pending
@@ -18,7 +20,7 @@ module Commerce
 
         return "Pass already used on one or more nights. Choose a custom amount to return money."
       end
-      return "Already used" if ticket.previously_admitted?
+      return "Already used" if ticket.previously_admitted? && !(voided_sale && ticket.admission_voided_with_sale?)
       return "Already refunded" if RefundTicket.active.exists?(ticket_id: ticket.id)
       return "No money to refund for this ticket" if order.total_cents.positive? && amount.zero?
 
