@@ -5,8 +5,12 @@ FROM ruby:3.3.14-slim AS base
 
 WORKDIR /app
 
+# MALLOC_ARENA_MAX=2: glibc otherwise gives busy threads their own malloc
+# arenas (up to 8 per CPU) and rarely returns their memory, which inflates a
+# threaded Ruby process. Two arenas is the usual Ruby setting.
 ENV RAILS_ENV=production \
-    BUNDLE_WITHOUT="development:test"
+    BUNDLE_WITHOUT="development:test" \
+    MALLOC_ARENA_MAX=2
 
 # Build stage: compilers and headers for native gems never reach the runtime
 # image.

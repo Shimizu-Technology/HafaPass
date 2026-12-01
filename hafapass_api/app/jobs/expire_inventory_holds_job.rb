@@ -106,12 +106,15 @@ class ExpireInventoryHoldsJob < ApplicationJob
   # provider cancel of the whole batch run in parallel. An order whose check
   # raised is skipped (it stays pending for the next run), exactly as when
   # expire! raises. A check Stripe could not answer (ProviderCheckUnavailable,
-  # already logged per order) is counted, not reported to Sentry.
+  # already logged per order) or the thread pool could not start
+  # (ParallelProviderCalls::Unavailable) is counted, not reported to Sentry.
+  # A cancel the pool could not start is left to the cancel follow-up, which
+  # the release stamped due.
   def expire_batch(orders, now)
     checks = in_parallel(orders) { |order| Commerce::OrderLifecycle.expiry_provider_check(order, at: now) }
     cancellations = []
     orders.zip(checks).each do |order, (check, check_error)|
-      if check_error.is_a?(Commerce::OrderLifecycle::ProviderCheckUnavailable)
+      if [Commerce::OrderLifecycle::ProviderCheckUnavailable, ParallelProviderCalls::Unavailable].any? { |kind| check_error.is_a?(kind) }
         @lookups_deferred += 1
         next
       end
@@ -125,7 +128,7 @@ class ExpireInventoryHoldsJob < ApplicationJob
     in_parallel(cancellations) do |order, payments|
       Commerce::OrderLifecycle.cancel_expired_provider_payments!(order, payments)
     end.each_with_index do |(_, error), index|
-      report_failure(cancellations[index].first, error) if error
+      report_failure(cancellations[index].first, error) if error && !error.is_a?(ParallelProviderCalls::Unavailable)
     end
   end
 

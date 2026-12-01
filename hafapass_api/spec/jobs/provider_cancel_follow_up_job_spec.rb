@@ -99,4 +99,49 @@ RSpec.describe ProviderCancelFollowUpJob do
       expect { described_class.perform_now(Time.current, concurrency: 1) }.not_to raise_error
     end
   end
+
+  describe "calls the thread pool could not start" do
+    let!(:payments) { create_list(:payment, 2, status: :cancelled, provider_cancel_due_at: 5.minutes.ago) }
+    let(:idle_pool) { Concurrent::ThreadPoolExecutor.new(max_threads: 2, max_queue: 0, synchronous: true, fallback_policy: :abort) }
+    let(:release) { Concurrent::Event.new }
+    let(:busy_pool) do
+      Concurrent::ThreadPoolExecutor.new(max_threads: 1, max_queue: 0, synchronous: true, fallback_policy: :abort)
+        .tap { |pool| pool.post { release.wait } }
+    end
+
+    after do
+      release.set
+      [idle_pool, busy_pool].each do |pool|
+        pool.shutdown
+        pool.wait_for_termination(5)
+      end
+    end
+
+    it "leaves an unstarted lookup due and unclaimed, with no finance exception" do
+      allow(ParallelProviderCalls).to receive(:pool).and_return(busy_pool)
+      allow(StripeService).to receive(:retrieve_payment_intent)
+
+      described_class.perform_now(Time.current, concurrency: 2)
+
+      expect(StripeService).not_to have_received(:retrieve_payment_intent)
+      expect(Payment.where(id: payments.map(&:id)).pluck(:provider_cancel_attempts)).to eq([0, 0])
+      expect(ReconciliationException.where(payment_id: payments.map(&:id))).to be_empty
+    end
+
+    it "never records an unstarted cancel as a failed one" do
+      allow(ParallelProviderCalls).to receive(:pool).and_return(idle_pool, busy_pool)
+      allow(StripeService).to receive(:retrieve_payment_intent) do |pay|
+        OpenStruct.new(id: pay.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+      allow(StripeService).to receive(:cancel_payment_intent)
+      allow(Commerce::ProviderCancelFollowUp).to receive(:failed!).and_call_original
+
+      described_class.perform_now(Time.current, concurrency: 2)
+
+      expect(StripeService).not_to have_received(:cancel_payment_intent)
+      expect(Commerce::ProviderCancelFollowUp).not_to have_received(:failed!)
+      expect(ReconciliationException.where(payment_id: payments.map(&:id))).to be_empty
+      expect(Payment.where(id: payments.map(&:id)).pluck(:provider_cancel_due_at)).to all(be > Time.current)
+    end
+  end
 end
