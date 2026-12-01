@@ -109,12 +109,14 @@ Extra guards: `HAFAPASS_RUSH_TARGET=<host>` must equal the `BASE_URL` host when 
 
 ### Distributed traffic from GitHub runners
 
-Render's proxy overwrites client addresses, so one laptop can only rehearse buyers who share an address. The **Distributed rush rehearsal** workflow (`.github/workflows/distributed-rush.yml`, run manually from the Actions tab) runs this script from four GitHub-hosted runners at once. Each runner logs its public address. Run k6 from a laptop at the same moment for a fifth address, for example a shared-address slice at production limits.
+Render's proxy overwrites client addresses, so one laptop can only rehearse buyers who share an address. The **Distributed rush rehearsal** workflow (`.github/workflows/distributed-rush.yml`, run manually from the Actions tab) runs this script from four GitHub-hosted runners at once, so the API should see four more addresses. Each runner logs the address an outside service sees; confirm the count in the API logs. Run k6 from a laptop at the same moment for a fifth address, for example a shared-address slice at production limits.
 
-- `load_per_runner` is per runner: peak buyers per second for `ramp`, VUs for `burst`. Four runners at `2` give a peak of 8 buyers/s.
-- Fixtures are `EVENT_SLUG:TICKET_TYPE_ID`. `ramp` is `RAMP_UP/RAMP_HOLD/RAMP_DOWN`.
-- `start_at` (UTC, at most 15 minutes ahead) lines the runners up, since GitHub starts them a few seconds apart.
-- Each runner uploads `summary-runner-N.json`. Combine the counts and judge latency per runner: they share thresholds, but their latency includes the US → Singapore round trip (roughly 170–250 ms, depending on the runner region), unlike Guam buyers.
+- Before k6 starts, every runner checks the inputs and requires `GET <base_url>/api/v1/config` to answer `environment: staging` without a redirect, and not live payment mode. k6 then runs with redirects off (`K6_MAX_REDIRECTS=0`), so no request can be sent on to another host. `base_url` is the bare origin, without `/api/v1`.
+- `load_per_runner` applies **per runner and per scenario**: peak buyers per second for `ramp`, VUs for `burst`. With `scenario=both`, each runner runs a free ramp and a paid ramp at that rate, the paid one 5 s later. Four runners at `2` therefore peak at 8 free + 8 paid = **16 buyers/s**. Use `1` for 8/s in total.
+- Every runner must complete at least one order of each enabled type, or its thresholds fail. Size each fixture for the whole run (four runners' orders plus the laptop's) unless you are deliberately testing sell-out. A sell-out run fails the runners that arrive after the last ticket, even when every refusal is a clean sold-out response.
+- Fixtures are `EVENT_SLUG:TICKET_TYPE_ID`. `ramp` is `RAMP_UP/RAMP_HOLD/RAMP_DOWN`, such as `60s/60s/10s`. Malformed values fail the run instead of falling back to defaults.
+- `start_at` (UTC, at most 15 minutes ahead) lines the runners up, since GitHub starts them a few seconds apart. A runner that starts more than 30 s after `start_at` fails rather than adding a late burst. Re-run it on its own if you still want its traffic.
+- Each runner uploads `summary-runner-N.json`, and a missing summary fails the job. Add the counts together, but judge latency runner by runner. The runners share the thresholds, yet their latency includes the US → Singapore round trip (roughly 170–250 ms, depending on the runner region), which Guam buyers don't have.
 - Inputs and logs are public in this repository. Use a temporary copy URL that you delete after the run, and never put secrets in the inputs.
 
 ### Pass/Fail Thresholds

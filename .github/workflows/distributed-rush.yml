@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: Isolated staging API base URL (never production)
+        description: Isolated staging API origin, for example https://hafapass-rush-copy.onrender.com (never production)
         required: true
       ack:
         description: Type I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT
@@ -35,7 +35,7 @@ on:
         description: Organizer slug for the listing request
         required: true
       load_per_runner:
-        description: "Per runner: peak buyers/s (ramp) or VUs (burst)"
+        description: "Per runner and per scenario: peak buyers/s (ramp) or VUs (burst)"
         default: "2"
       ramp:
         description: "Ramp up/hold/down, for example 60s/60s/10s"
@@ -63,8 +63,36 @@ jobs:
     env:
       K6_VERSION: 2.4.0
       K6_SHA256: 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87
+      BASE_URL: ${{ inputs.base_url }}
+      SCENARIO: ${{ inputs.scenario }}
+      FREE_EVENT: ${{ inputs.free_event }}
+      PAID_EVENT: ${{ inputs.paid_event }}
+      LOAD: ${{ inputs.load_per_runner }}
+      RAMP: ${{ inputs.ramp }}
+      START_AT: ${{ inputs.start_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Refuse malformed inputs instead of letting k6 fall back to defaults,
+      # and require the target to say it is staging without redirecting.
+      - name: Check inputs and target
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$BASE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || fail "base_url must be a bare https origin, for example https://hafapass-rush-copy.onrender.com"
+          fixture='^[a-z0-9-]+:[0-9]+$'
+          if [ "$SCENARIO" != paid_holds ]; then [[ "$FREE_EVENT" =~ $fixture ]] || fail "free_event must be EVENT_SLUG:TICKET_TYPE_ID"; fi
+          if [ "$SCENARIO" != free_saturation ]; then [[ "$PAID_EVENT" =~ $fixture ]] || fail "paid_event must be EVENT_SLUG:TICKET_TYPE_ID"; fi
+          [[ "$LOAD" =~ ^[1-9][0-9]*$ ]] || fail "load_per_runner must be a positive whole number"
+          [[ "$RAMP" =~ ^[1-9][0-9]*[smh]/[1-9][0-9]*[smh]/[1-9][0-9]*[smh]$ ]] || fail "ramp must look like 60s/60s/10s"
+          if [ -n "$START_AT" ]; then
+            start=$(date -u -d "$START_AT" +%s) || fail "start_at is not a valid UTC time"
+            wait=$(( start - $(date -u +%s) ))
+            [ "$wait" -le 900 ] || fail "start_at is more than 15 minutes away"
+          fi
+          config=$(curl -fsS --max-redirs 0 --max-time 15 "$BASE_URL/api/v1/config") || fail "GET /api/v1/config failed or redirected"
+          [ "$(jq -r '.environment // ""' <<< "$config")" = staging ] || fail "target does not report environment=staging"
+          [ "$(jq -r '.payment_mode // ""' <<< "$config")" != live ] || fail "target is in live payment mode"
       - name: Install k6
         run: |
           curl -fsSLo k6.tgz "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz"
@@ -74,34 +102,29 @@ jobs:
           k6 version
       - name: Record this runner's public address
         run: |
-          echo "Public address: $(curl -fsS --max-time 10 https://checkip.amazonaws.com || echo unknown)"
+          echo "Public address seen by checkip.amazonaws.com: $(curl -fsS --max-time 10 https://checkip.amazonaws.com || echo unknown)"
+      # A runner that GitHub starts after the agreed time would add a
+      # staggered burst, so it fails instead of running late.
       - name: Wait for the shared start time
         if: inputs.start_at != ''
-        env:
-          START_AT: ${{ inputs.start_at }}
         run: |
           wait=$(( $(date -u -d "$START_AT" +%s) - $(date -u +%s) ))
-          if [ "$wait" -gt 900 ]; then echo "start_at is more than 15 minutes away" >&2; exit 1; fi
+          if [ "$wait" -lt -30 ]; then echo "::error::This runner started $(( -wait ))s after start_at"; exit 1; fi
           if [ "$wait" -gt 0 ]; then echo "Waiting ${wait}s"; sleep "$wait"; fi
       - name: Run k6
         env:
           ISOLATED_LOAD_TARGET_ACK: ${{ inputs.ack }}
-          BASE_URL: ${{ inputs.base_url }}
-          SCENARIO: ${{ inputs.scenario }}
           PROFILE: ${{ inputs.profile }}
-          FREE_EVENT: ${{ inputs.free_event }}
-          PAID_EVENT: ${{ inputs.paid_event }}
           ORG_SLUG: ${{ inputs.org_slug }}
-          LOAD: ${{ inputs.load_per_runner }}
-          RAMP: ${{ inputs.ramp }}
           SUMMARY_OUT: summary-runner-${{ matrix.runner }}.json
+          # Every request must stay on the checked staging host.
+          K6_MAX_REDIRECTS: "0"
         run: |
           export EVENT_SLUG="${FREE_EVENT%%:*}" TICKET_TYPE_ID="${FREE_EVENT##*:}"
           export PAID_EVENT_SLUG="${PAID_EVENT%%:*}" PAID_TICKET_TYPE_ID="${PAID_EVENT##*:}"
           IFS=/ read -r RAMP_UP RAMP_HOLD RAMP_DOWN <<< "$RAMP"
           export RAMP_UP RAMP_HOLD RAMP_DOWN RAMP_PEAK_RATE="$LOAD" FREE_VUS="$LOAD" PAID_VUS="$LOAD"
-          host="${BASE_URL#*://}"
-          export SHARED_NAT=true HAFAPASS_RUSH_TARGET="${host%%[/:]*}"
+          export SHARED_NAT=true HAFAPASS_RUSH_TARGET="${BASE_URL#https://}"
           k6 run load_tests/fd_championship_rush.js
       - name: Upload summary
         if: always()
@@ -109,5 +132,5 @@ jobs:
         with:
           name: rush-summary-runner-${{ matrix.runner }}
           path: summary-runner-${{ matrix.runner }}.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
