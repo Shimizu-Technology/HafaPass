@@ -79,14 +79,7 @@ module Commerce
           .update_all(provider_cancel_due_at: lease.due_at, provider_cancel_attempts: lease.attempt)
         return if claimed.zero?
 
-        intent = Timeout.timeout(OrderLifecycle::PROVIDER_CHECK_TIMEOUT) { StripeService.retrieve_payment_intent(payment) }
-        unless intent.id == payment.provider_payment_id && intent.livemode == (payment.provider_environment == "live")
-          raise StripeService::PaymentError, "Provider returned a different payment intent"
-        end
-
-        Check.new(payment: payment, lease: lease, intent: intent, error: nil)
-      rescue *PROVIDER_ERRORS => e
-        Check.new(payment: payment, lease: lease, intent: nil, error: e)
+        lookup(payment, lease)
       end
 
       # Step 2, on the job's own thread: a succeeded intent is completed under
@@ -186,6 +179,21 @@ module Commerce
       end
 
       private
+
+      # Any error once the payment is claimed (a provider error, or anything
+      # else) comes back as the check's error, so settle! sends it through
+      # failed! with this run's lease: backoff and the finance exception,
+      # not a bare retry every LEASE.
+      def lookup(payment, lease)
+        intent = Timeout.timeout(OrderLifecycle::PROVIDER_CHECK_TIMEOUT) { StripeService.retrieve_payment_intent(payment) }
+        unless intent.id == payment.provider_payment_id && intent.livemode == (payment.provider_environment == "live")
+          raise StripeService::PaymentError, "Provider returned a different payment intent"
+        end
+
+        Check.new(payment: payment, lease: lease, intent: intent, error: nil)
+      rescue StandardError => e
+        Check.new(payment: payment, lease: lease, intent: nil, error: e)
+      end
 
       # The row as this caller last left it: its lease, or for the release's
       # own first cancel, not yet claimed by any run.

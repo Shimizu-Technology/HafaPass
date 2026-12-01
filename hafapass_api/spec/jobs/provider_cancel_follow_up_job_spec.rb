@@ -64,6 +64,17 @@ RSpec.describe ProviderCancelFollowUpJob do
       expect(open_failures.count).to eq(1)
     end
 
+    it "gives an unexpected lookup error after the claim the same backoff and exception" do
+      allow(StripeService).to receive(:retrieve_payment_intent).and_raise(NoMethodError, "boom")
+
+      described_class.perform_now(Time.current, concurrency: 1)
+
+      expect(payment.reload.provider_cancel_attempts).to eq(1)
+      expect(payment.provider_cancel_due_at)
+        .to be_within(5.seconds).of(Time.current + Commerce::ProviderCancelFollowUp.backoff(1))
+      expect(open_failures.count).to eq(1)
+    end
+
     it "gives an unexpected cancel error the same backoff and exception" do
       allow(StripeService).to receive(:retrieve_payment_intent) do |pay|
         OpenStruct.new(id: pay.provider_payment_id, status: "requires_payment_method", livemode: false)
