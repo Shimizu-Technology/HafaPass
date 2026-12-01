@@ -885,7 +885,7 @@ class Event < ApplicationRecord
         !paid_event || organization.payout_ready?)
     ]
     if ticket_types.any? { |type| type.is_pass? && type.ticket_type_included_events.empty? }
-      checklist << checklist_item("pass_included_nights", I18n.t("events.publish_checklist.pass_included_nights"), false)
+      checklist << checklist_item("pass_included_nights", "Add at least one included night to each pass ticket type", false)
     end
     checklist
   end
