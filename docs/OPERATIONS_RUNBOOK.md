@@ -142,6 +142,77 @@ Use **Admin → Orders**, expand the order, then **Refund this order**. This is 
 - If a refund comes back unconfirmed, open it again and choose **Check this refund**. That replays the same request and can't refund twice. Don't refund the same order in the Stripe Dashboard while it's unconfirmed.
 - Door-cash and other non-Stripe orders aren't refunded here. The organizer records those returns.
 
+## Payment disputes (chargebacks)
+
+A dispute is a buyer asking their bank to reverse a card payment. Stripe takes the money back straight away and charges a dispute fee. We get it back only if we answer with evidence before Stripe's deadline and the bank agrees.
+
+### Who answers, and how fast
+
+- **Dispute owner:** ___ (Leon names this person, task O6). **Backup:** ___. Until both are named, Leon answers.
+- The owner must get Stripe's dispute emails: in Stripe, check their user's email notification settings for disputes. HåfaPass records each dispute (Admin → Disputes) but doesn't page anyone when one opens.
+- **Acknowledge within 1 business day.** Find the order and tell the organizer, because the disputed amount comes off their payout.
+- **Submit evidence within 5 business days**, and always at least 2 days before the "Respond by" date Stripe shows on the dispute. Deadlines vary by card network, so read the date on each one instead of assuming.
+- Stripe accepts **one submission** per dispute. Gather everything first.
+
+### What HåfaPass does on its own
+
+Stripe's `charge.dispute.*` webhooks drive all of this. Every change is in the audit log (`dispute.opened`, `dispute.updated`, `dispute.won`, `dispute.lost`).
+
+- **While the dispute is open:**
+  - The tickets on the order are suspended. Scanners refuse them ("Payment dispute under review"), the ticket page says so, and wallet passes update.
+  - Event-change emails skip the order, except a cancellation notice.
+  - An organizer can't refund selected tickets on the order ("Contact support about the payment dispute before continuing"). Stripe also refuses refunds on a disputed charge.
+  - An event-cancellation refund for the order waits and resumes when the dispute closes.
+- **Payouts while it's open:**
+  - The disputed amount is taken out of the organizer's available payout balance.
+  - The event's statement can't be finalized ("Resolve pending refunds and open disputes").
+  - The reserve can't be held or released, and the event can't be archived.
+  - A payout that was already sent stays sent. A later loss can leave a negative balance.
+- **Won:** the tickets work again, and the holds lift once nothing else is open.
+- **Lost:**
+  - The order's tickets are cancelled.
+  - The lost amount is posted against the organizer's balance from the dispute ledger. Never add a manual `dispute_loss` adjustment as well ([Settlement and payout operations](SETTLEMENT_AND_PAYOUT_OPERATIONS.md)).
+  - Whether Stripe's dispute fee is passed to the organizer follows the Organizer Agreement. If it is, post it only as a documented balance adjustment.
+- **Late win after a loss:** Stripe sometimes returns the money later. HåfaPass records it as a loss reversal (`dispute.loss_reversed`).
+- **After any outcome:** the payment's Stripe fees go to finance review, and the event's statement must be finalized again before anything is paid.
+
+**Early fraud warnings come first.** Stripe Radar sometimes warns about a stolen card before any dispute. HåfaPass opens an `early_fraud_warning` reconciliation exception, which alerts through the open-reconciliation-exceptions rule.
+1. Open the order in **Admin → Orders**.
+2. If the tickets haven't been used, use the fraud refund: it refunds the remaining balance with reason "fraudulent" and cancels the unadmitted tickets.
+
+Refunding first usually avoids the dispute and its fee. Once a dispute opens, you can no longer refund separately.
+
+### Evidence HåfaPass has
+
+| Evidence | Where to find it |
+|---|---|
+| The order: buyer name and email, what was bought, amounts, time | Admin → Orders (search by order number, email or name) |
+| The terms the buyer accepted: Buyer Terms version, digest and time | The order record (`buyer_terms_version`, `buyer_terms_accepted_at`) and the audit entry `order.agreement_accepted` |
+| Receipt PDF | The order's receipt download |
+| Emails sent (confirmation with tickets, refund notices, event changes) and their delivery status | Support → Message deliveries for the order |
+| Admission: when each ticket was scanned, on which named device, by which staff member or volunteer, and the result | The event's Attendees page (check-in time), the audit log (`ticket.checked_in`), and the append-only admission records (`admission_actions`). Ask the lead for an export of a ticket's history if the screens don't show enough. |
+| Transfers: who received the ticket, and that they accepted with a verified email | The order's tickets and the audit log |
+| What the buyer saw: event page, date, venue, refund policy, and any change notices sent | The event page, the event's change history, and the policy version on the order |
+| Box-office sales: seller, location, time, tender | The box-office receipt and Drawer report |
+
+HåfaPass stores only a keyed hash of the checkout IP address (`checkout_ip_digest`), not the address itself, so it can't be shown as evidence. Stripe's own payment record shows the card checks (CVC, postal code, 3D Secure); mention them in the cover note.
+
+### Answering a dispute in Stripe
+
+1. **Open it.** Stripe Dashboard (live mode) → Payments → Disputes → the dispute. Note the reason, the amount, the **Respond by** date and the payment ID (`pi_…`).
+2. **Find the order.** Admin → Disputes, search by the Stripe dispute ID (`du_…`). Open the order from there or from Admin → Orders.
+3. **Decide whether to fight it.**
+   - **Counter it** when the ticket was scanned at the door, or the event happened as advertised and the buyer held a valid ticket and never asked for a refund.
+   - **Accept it** when the payment looks truly unauthorized and the ticket wasn't used, or when the buyer was owed a refund anyway (for example, a cancelled event). Accepting loses the amount and the fee but ends the work.
+   - Check the organizer's refund policy on the event page before deciding.
+4. **Gather the evidence** from the table above:
+   - screenshots or PDFs of the order, the receipt, the confirmation email's delivery status, the admission record with time and gate, and the event page with its refund policy;
+   - the Buyer Terms version the buyer accepted.
+   Remove other buyers' details from anything you upload.
+5. **Submit it.** In Stripe, choose **Counter dispute** and pick the reason that matches. Fill in the product description: "Event ticket for <event>, <date>, <venue>. Delivered by email as a QR code; one ticket admits one person once." Then upload the evidence. Write a short cover note that walks through the timeline: purchase, email delivered, ticket scanned at <gate> at <time> by <staff>, no refund request. **Submit once.**
+6. **Record it in HåfaPass.** Add a support note on the order: the dispute ID, the decision, the date submitted and the evidence sent. Tell the organizer what you did.
+7. **Wait for the outcome.** The bank's decision usually takes weeks to a few months. The result arrives by webhook and HåfaPass applies it (see above). Finalize the event's statement again before paying the organizer.
+
 ## Deploy order
 
 The API deploys by hand, but Netlify auto-publishes `main` as soon as a merge lands. A frontend change that needs a new API must therefore never reach `main` while the old API is still live. Every merge waits for the gate and CI to pass.
@@ -289,7 +360,7 @@ and [Sentry issue alert rules](https://docs.sentry.io/api/monitors/create-an-ale
 
 The morning brief reads the daily sales and health summary from
 `GET /api/v1/ops/summary` with a dedicated token, using
-`scripts/fetch_ops_summary.py`; see [Monitoring setup](MONITORING_SETUP.md#5-the-daily-summary-for-the-morning-brief).
+`scripts/fetch_ops_summary.py`; see [Monitoring setup](MONITORING_SETUP.md#6-the-daily-summary-for-the-morning-brief).
 A trusted operator with access to the deployed
 application shell can still run `bin/rails hafapass:daily_summary` from
 `hafapass_api` using its normal runtime environment. Read the final JSON line.
