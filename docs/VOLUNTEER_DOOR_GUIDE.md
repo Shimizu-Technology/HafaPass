@@ -3,6 +3,7 @@
 This guide moved to the phone-friendly **Copa de Marianas Door Kit** (with step-by-step screenshots, re-entry rules, cash and pay-by-card box-office flows, saved ticket list refresh, backup attendee list steps, and checklists):
 
 - **Phone guide (with screenshots):** [Volunteer Quick Guide](door-kit/VOLUNTEER_QUICK_GUIDE.md)
+- **One-tap volunteer scanner join:** Organizers and Scanner leads can create a single-event **Volunteer scanner link** (and briefing QR code) under **Dashboard → Event → Event team**. Volunteers scan the QR code or tap the link, sign in or sign up on their own phone (Google or email), receive **Door scanner** access for that event only (no box office, no money, no buyer emails), and land directly on **Check-in**. Access ends automatically when the event (or link expiry) ends, and links or individual volunteers can be revoked at any time.
 - **Printable 1-sheet role cards (one double-sided Letter page per lane):**
   - Door Scanner: [Print-ready HTML](door-kit/PRINT_SCANNER_CARD.html) · [Markdown](door-kit/PRINT_SCANNER_CARD.md)
   - Box Office: [Print-ready HTML](door-kit/PRINT_BOX_OFFICE_CARD.html) · [Markdown](door-kit/PRINT_BOX_OFFICE_CARD.md)

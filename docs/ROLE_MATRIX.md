@@ -39,12 +39,12 @@ This table describes role permissions for active memberships. Event lifecycle, v
 
 Event assignments scope door staff and event-only managers to specific events (`event_staff_assignments.role`).
 
-| Assignment role | Scan tickets | Override re-entry blocks | Undo a check-in | Door sales | Edit & manage event |
-|---|---|---|---|---|---|
-| Event manager (`event_manager`) | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events |
-| Box office (`box_office`) | Assigned events | Assigned events | Assigned events | Assigned events | No |
-| Door scanner (`scanner`) | Assigned events | No | No | No | No |
-| Scanner lead (`scanner_lead`) | Assigned events | Assigned events | No | No | No |
+| Assignment role | Scan tickets | Override re-entry blocks | Undo a check-in | Door sales | Volunteer scanner links | Edit & manage event |
+|---|---|---|---|---|---|---|
+| Event manager (`event_manager`) | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events |
+| Box office (`box_office`) | Assigned events | Assigned events | Assigned events | Assigned events | No | No |
+| Door scanner (`scanner`) | Assigned events | No | No | No | No | No |
+| Scanner lead (`scanner_lead`) | Assigned events | Assigned events | No | No | Assigned events | No |
 
 ## Access notes
 
@@ -59,7 +59,7 @@ Event assignments scope door staff and event-only managers to specific events (`
 - **Override re-entry blocks:** Event-scoped Scanner lead assignments also grant Override re-entry blocks alongside Scan tickets for assigned events. Overrides require a written reason and are audited.
 - **Finance reports & sales exports:** Box office can export attendee sales data for assigned events, without financial amounts.
 - **Promo codes, promoters & buyer emails:** Buyer emails means sending campaigns; it does not grant the attendee contact list.
-- **Assign staff to events:** Event managers can assign door staff on their events. Organization-wide invitations and role changes require the Owner.
+- **Assign staff to events:** Event managers can assign door staff on their events; Scanner leads can create and revoke one-tap volunteer scanner invite links for their assigned events. Organization-wide invitations and role changes require the Owner.
 - **Organization profile & verification:** Owners manage the profile and submit verification; HåfaPass controls verification approval.
 - **View activity log (all / events / money):** Managers see event operations and event staff history, without payment amounts, order references or payment details. Event managers are limited to assigned events; organization team and security history is Owner-only.
 

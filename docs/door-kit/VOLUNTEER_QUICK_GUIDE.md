@@ -42,7 +42,7 @@ Fill in before doors open. Keep attendee details off public chats.
 - [ ] **Charge your phone:** 100% charged with a battery pack or cable ready.
 - [ ] **Turn up screen and sound:** High brightness and volume up so you hear scan beeps.
 - [ ] **Keep the screen awake:** Set iPhone **Auto-Lock** or Android **Screen timeout** to **Never** for your shift.
-- [ ] **Sign in on your own phone:** Open your staff invite link in Safari (iPhone) or Chrome (Android). Never share one login between volunteers.
+- [ ] **Sign in on your own phone:** Scan the **Volunteer scanner QR code** at the door briefing (or tap the volunteer scanner link in Safari on iPhone / Chrome on Android), sign in or create an account with Google or email, and you will land directly on **Check-in** for Copa de Marianas. Never share one login between volunteers. Your scanner access is for this event only and ends automatically after the event.
 - [ ] **Check your scanner:** Open **Scanner** (the screen title says **Check-in**), choose **Copa de Marianas**, and check that you see **Online**, **Waiting to sync: 0**, and **Ticket list ready · N tickets** with a future Guam expiry time.
 - [ ] **Download the latest list:** Tap **Sync now** once while online (15–30 minutes before doors open).
 - [ ] **Run one test scan:** Tap **Start camera**, allow camera permission, scan one test QR, and try typing a code under **Enter a ticket QR code**.
@@ -56,12 +56,11 @@ Fill in before doors open. Keep attendee details off public chats.
 
 ### Step 1: Open Check-in and start the camera
 
-1. Sign into HåfaPass in Safari or Chrome using **your own** staff invite.
-2. Open **Scanner** from the menu. *(The page title says **Check-in**.)*
-3. Under **Event to scan**, pick **Copa de Marianas**.
-4. Confirm you see **Online**, **Waiting to sync: 0**, and **Ticket list ready · N tickets**.
-5. Tap **Start camera** and allow camera access.
-6. Leave **Sound** turned on.
+1. Scan the organizer's **Volunteer scanner QR code** (or tap your volunteer scanner link) in Safari or Chrome and sign in with **your own** Google or email account. You will land straight on **Check-in** with **Copa de Marianas** selected. *(If you were invited by email instead, accept your email invite and open **Scanner** from the menu.)*
+2. Under **Event to scan**, confirm **Copa de Marianas** is selected.
+3. Confirm you see **Online**, **Waiting to sync: 0**, and **Ticket list ready · N tickets**.
+4. Tap **Start camera** and allow camera access.
+5. Leave **Sound** turned on.
 
 ![Check-in screen in single-entry mode showing Online, Waiting to sync 0, Sync now, Ticket list ready, Start camera, and Sound. Demo data, all names fictional.](img/01-scanner-ready-390.png)  
 *Ready to scan on the Check-in screen (single-entry mode). Demo data · all names fictional.*
