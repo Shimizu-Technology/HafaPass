@@ -34,8 +34,8 @@ module Admissions
       end
 
       # Records the rollout continuity cutoff once, idempotently, as
-      # first-boot time + deploy-overlap grace allowance, and never moves it
-      # later. Safe to call on scheduler boot and before each backfill.
+      # initialization time plus the deploy-overlap grace allowance. The
+      # scheduler, backfill or first scanner sync can initialize it.
       def ensure_tracking_started_at!(now: Time.current)
         existing = tracking_started_at
         return existing if existing.present?

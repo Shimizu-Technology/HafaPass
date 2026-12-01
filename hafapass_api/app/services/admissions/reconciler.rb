@@ -30,10 +30,14 @@ module Admissions
       @request = request
     end
 
-    def call
+    def call(initialize_cutoff: true)
       @sync_received_at = Time.current
       validate_batch!
-      results = normalized_actions.sort_by { |action| action.fetch(:sequence) }.map { |action| reconcile(action) }
+      ordered_actions = normalized_actions.sort_by { |action| action.fetch(:sequence) }
+      # Initialize once per batch before taking admission locks. Preview and
+      # historical recovery can run without starting the rollout clock.
+      @tracking_started_at = Admissions::ScanAccessBackfill.ensure_tracking_started_at!(now: @sync_received_at) if initialize_cutoff
+      results = ordered_actions.map { |action| reconcile(action) }
       device.with_lock do
         device.update!(
           last_sequence: [device.last_sequence, results.filter_map { |result| result.action.sequence }.max.to_i].max,
@@ -59,7 +63,6 @@ module Admissions
         return { status: "rejected", reason_code: "credential_not_in_manifest" }
       end
 
-      tracking_started_at
       AdmissionAction.transaction do
         with_locked_admission_context do
           validate_authorization!
@@ -202,7 +205,6 @@ module Admissions
     end
 
     def reconcile(input)
-      tracking_started_at
       AdmissionAction.transaction do
         with_locked_admission_context do
           validate_authorization!
@@ -251,18 +253,12 @@ module Admissions
         memberships: memberships,
         assignments: assignments,
         redemptions: redemptions,
-        tracking_started_at: tracking_started_at
+        tracking_started_at: @tracking_started_at
       )
     end
 
     def current_authority
       @locked_authority || (@batch_authority ||= load_live_authority)
-    end
-
-    def tracking_started_at
-      return @tracking_started_at if defined?(@tracking_started_at)
-
-      @tracking_started_at = Admissions::ScanAccessBackfill.tracking_started_at
     end
 
     def load_live_authority
@@ -273,8 +269,7 @@ module Admissions
           event: device.event,
           memberships: [],
           assignments: [],
-          redemptions: [],
-          tracking_started_at: tracking_started_at
+          redemptions: []
         )
       end
 
@@ -284,8 +279,7 @@ module Admissions
         event: device.event,
         memberships: device.organization.organization_memberships.where(user_id: actor.id).order(:id).to_a,
         assignments: device.event.event_staff_assignments.where(user_id: actor.id).order(:id).to_a,
-        redemptions: device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).to_a,
-        tracking_started_at: tracking_started_at
+        redemptions: device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).to_a
       )
     end
 
@@ -690,10 +684,15 @@ module Admissions
       manifest = manifest_for(version)
       return [nil, nil, "manifest_not_found"] unless manifest
       occurred_at = input.fetch(:occurred_at)
-      return [nil, nil, "manifest_not_active"] if occurred_at < manifest.generated_at || occurred_at >= manifest.expires_at
+      receipt_time = @sync_received_at || observed_at
+      # A nearby online action uses server receipt for the manifest and access
+      # windows. Queued scans must prove authority at their recorded time.
+      live = input[:source] == "online" && (occurred_at - receipt_time).abs <= LIVE_SCAN_TOLERANCE
+      scan_time = live ? receipt_time : occurred_at
+      return [nil, nil, "manifest_not_active"] if scan_time < manifest.generated_at || scan_time >= manifest.expires_at
       return [nil, nil, "scan_time_invalid"] if occurred_at > observed_at + FUTURE_TOLERANCE
-      return [nil, nil, "device_authorization_expired"] if occurred_at >= device.authorization_expires_at
-      return [nil, nil, "device_authorization_expired"] unless authorized_for_scan_at?(input, observed_at: observed_at)
+      return [nil, nil, "device_authorization_expired"] if scan_time >= device.authorization_expires_at
+      return [nil, nil, "device_authorization_expired"] unless authorized_for_scan_at?(scan_time, observed_at: observed_at, live: live)
 
       entry = entries_for(manifest)[input[:ticket_id].to_i]
       entry = nil unless entry && secure_equal?(entry["credential_hash"], input[:credential_hash])
@@ -709,16 +708,8 @@ module Admissions
       [ticket, entry, nil]
     end
 
-    def authorized_for_scan_at?(input, observed_at:)
-      # Preview uses the server clock. For sync, treat an online action within
-      # 60 seconds of server receipt as live, allowing for phone clock skew
-      # and submission delay. Every action still has to clear the actual lease
-      # and grant floors under the locks. The rollout cutoff still applies to
-      # older online actions.
-      occurred_at = input.fetch(:occurred_at)
-      receipt_time = @sync_received_at || observed_at
-      live = input[:source] == "online" && (occurred_at - receipt_time).abs <= LIVE_SCAN_TOLERANCE
-      current_authority.allowed_scan_at?(at: occurred_at, device: device, now: observed_at, live: live)
+    def authorized_for_scan_at?(scan_time, observed_at:, live:)
+      current_authority.allowed_scan_at?(at: scan_time, device: device, now: observed_at, live: live)
     end
 
     def manifest_for(version)

@@ -78,6 +78,28 @@ RSpec.describe "Scanner door verification", type: :request do
     end
   end
 
+  context "with a newly authorized volunteer" do
+    let(:volunteer) { create(:user) }
+    let(:headers) { auth_headers(volunteer).merge("X-Organization-Id" => event.organization_id.to_s) }
+    let(:device) { Admissions::DeviceRegistrar.call(event: event, user: volunteer, identifier: "slow-phone", name: "Gate") }
+
+    it "uses server receipt when the phone clock is behind the join, device registration and manifest" do
+      server_time = Time.current.change(usec: 0) + 1.minute
+      travel_to(server_time)
+      profile.update!(verification_status: :verified)
+      _link, token = ScannerInvites::Manager.create!(event: event, actor: owner)
+      ScannerInvites::Manager.join!(token: token, user: volunteer)
+      prepare
+      expect(scan).to include("status" => "ready")
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to be_nil
+
+      travel 2.seconds
+      phone_time = (Time.current - 30.seconds).iso8601(6)
+      expect(sync(occurred_at: phone_time)).to include("result" => "accepted", "reason_code" => "admitted")
+      expect(ticket.reload).to be_checked_in
+    end
+  end
+
   it "ignores client preview_now and applies server time to queued scans" do
     recorded_at = Time.current.change(usec: 0) + 1.minute
     travel_to(recorded_at - 30.seconds) { prepare }

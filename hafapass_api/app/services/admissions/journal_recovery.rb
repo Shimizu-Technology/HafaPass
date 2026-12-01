@@ -22,7 +22,7 @@ module Admissions
     def call
       AdmissionAction.transaction do
         lock_admission_context!
-        results = super
+        results = super(initialize_cutoff: false)
         # Required privileged audit: failure rolls back check-ins, actions and
         # sequence updates together. Normal door scanning remains fail-open.
         AuditLogger.record!(action: "scanner_device.journal_recovered", auditable: device,
@@ -142,7 +142,7 @@ module Admissions
 
     # JournalRecovery already proves the immutable download/lease window and
     # HistoricalScanAuthority in validate_evidence! before entering reconcile.
-    def authorized_for_scan_at?(_input, **)
+    def authorized_for_scan_at?(_scan_time, **)
       true
     end
   end

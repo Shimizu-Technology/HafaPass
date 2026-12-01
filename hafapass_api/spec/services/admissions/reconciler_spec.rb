@@ -702,10 +702,12 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
     end
   end
 
-  it "rejects offline backlog before initialization and during the rollout overlap while preserving journal recovery",
+  it "initializes the cutoff on Sidekiq sync, accepts offline scans after grace, and preserves journal recovery",
     post_rollout_scan_access: false do
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_RUNTIME" => "sidekiq", "HAFAPASS_SCAN_ACCESS_ROLLOUT_GRACE_SECONDS" => "900"))
+    expect(RuntimeConfiguration.profile).to eq("sidekiq")
     start_time = Time.current.change(usec: 0) - 2.hours
-    boot_time = start_time + 30.minutes
+    boot_time = start_time + 20.minutes
     grace_cutoff = boot_time + Admissions::ScanAccessBackfill::DEFAULT_ROLLOUT_GRACE_SECONDS.seconds
     travel_to(start_time) do
       local_profile = create(:organizer_profile)
@@ -735,9 +737,9 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
       EventStaffAssignment.where(id: null_assignment.id).update_all(scan_access_started_at: nil)
       ScannerDevice.where(id: null_device.id).update_all(authorization_started_at: nil)
 
-      # 1) Before initialization (scan_access_tracking_started_at is nil): live sync clamps fallbacks to `now` (fail closed)
+      # The first valid sync initializes tracking even without a scheduler.
       expect(SiteSetting.pick(:scan_access_tracking_started_at)).to be_nil
-      travel_to(start_time + 20.minutes)
+      travel_to(boot_time)
       nil_cutoff_results = described_class.call(
         device: null_device.reload,
         actor: null_staff,
@@ -749,13 +751,9 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
       )
       expect(nil_cutoff_results.sole.action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
       expect(ticket_nil_cutoff.reload).to be_issued
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(grace_cutoff)
 
-      # 2) Scheduler boots at T0 (boot_time): cutoff is stored as T0 + 900s (grace_cutoff)
-      travel_to(boot_time)
-      stored_cutoff = Admissions::ScanAccessBackfill.ensure_tracking_started_at!(now: boot_time)
-      expect(stored_cutoff).to eq(grace_cutoff)
-
-      # 3) Old-code-style write during [T0, T0 + grace] at T0 + 5m (both stale non-null and NULL fallback)
+      # Old-code-style write during the grace period (stale and NULL timestamps)
       travel_to(boot_time + 5.minutes)
       overlap_staff = create(:user, email: "rolling-overlap-manager@example.com")
       overlap_membership = create(:organization_membership, organization: local_org, user: overlap_staff, role: :manager, status: :active, accepted_at: boot_time + 5.minutes)
@@ -806,6 +804,7 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
       expect(ticket_before_null.reload).to be_issued
       expect(null_results[1].action).to be_result_accepted
       expect(ticket_after_null.reload).to be_checked_in
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(grace_cutoff)
 
       # Legitimate pre-cutoff scan remains recoverable via manager journal recovery (audit replay)
       recovered = Admissions::JournalRecovery.call(
