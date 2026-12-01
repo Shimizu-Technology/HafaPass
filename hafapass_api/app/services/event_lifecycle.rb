@@ -81,6 +81,7 @@ class EventLifecycle
           cancel_pass_child_tickets!
           refund_run = EventCancellationRefunds.prepare!(event: event, actor: actor)
         end
+        # Roll back the transition if its durable notification intent cannot be written.
         buyer_change&.dispatch_notice!
       end
     end

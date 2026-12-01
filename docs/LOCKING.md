@@ -127,8 +127,9 @@ Resend documents [permanent and transient bounce types](https://resend.com/chang
 ## Event notice dispatch
 
 Event schedule edits, postponements and cancellations write one notice outbox
-row with the EventChange. The after-commit callback queues the dispatch and
-RuntimeRecovery requeues a missed enqueue or an exhausted failure of any class.
+row in the same transaction as the EventChange and event write. If the outbox
+insert fails, the entire write rolls back. After commit, the callback queues the
+dispatch. RuntimeRecovery requeues a missed enqueue or an exhausted failure of any class.
 It checks for other pending jobs under the outbox row lock and retries up to
 three times, after 5, 10 and 15 minutes from each failure. Operational
 broadcast confirmation takes organization (`FOR NO KEY UPDATE`) → event
