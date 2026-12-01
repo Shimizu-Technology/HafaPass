@@ -572,7 +572,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       expect(ticket_type.reload.available_quantity).to eq(10)
     end
 
-    it "clears orders holding a seat, a promo use or a waitlist offer as soon as they lapse" do
+    it "clears orders holding a seat or a promo use as soon as they lapse" do
       allow(StripeService).to receive_messages(payment_enabled?: true, card_only_intent?: true)
       allow(StripeService).to receive(:create_payment_intent) { OpenStruct.new(id: "pi_grace_#{SecureRandom.hex(4)}", client_secret: "s") }
       allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
