@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_101000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -632,6 +632,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
     t.datetime "occurred_at", null: false
     t.string "reason"
     t.datetime "updated_at", null: false
+    t.boolean "urgent", default: false, null: false
     t.index ["actor_user_id"], name: "index_event_changes_on_actor_user_id"
     t.index ["event_id", "occurred_at"], name: "index_event_changes_on_event_id_and_occurred_at"
     t.index ["event_id"], name: "index_event_changes_on_event_id"
@@ -681,6 +682,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
     t.index ["event_id"], name: "index_event_favorites_on_event_id"
     t.index ["user_id", "event_id"], name: "index_event_favorites_on_user_id_and_event_id", unique: true
     t.index ["user_id"], name: "index_event_favorites_on_user_id"
+  end
+
+  create_table "event_notice_dispatches", force: :cascade do |t|
+    t.bigint "event_change_id"
+    t.bigint "event_update_id"
+    t.datetime "dispatch_at", null: false
+    t.datetime "dispatched_at"
+    t.integer "recovery_attempts", default: 0, null: false
+    t.integer "recipient_count"
+    t.index ["dispatch_at", "id"], name: "index_pending_event_notice_dispatches", where: "(dispatched_at IS NULL)"
+    t.index ["event_change_id"], name: "index_event_notice_dispatches_on_event_change_id", unique: true
+    t.index ["event_update_id"], name: "index_event_notice_dispatches_on_event_update_id", unique: true
+    t.check_constraint "num_nonnulls(event_change_id, event_update_id) = 1", name: "event_notice_dispatch_subject"
   end
 
   create_table "event_price_zones", force: :cascade do |t|
@@ -828,6 +842,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
     t.index ["actor_user_id"], name: "index_event_state_changes_on_actor_user_id"
     t.index ["event_id", "occurred_at"], name: "index_event_state_changes_on_event_id_and_occurred_at"
     t.index ["event_id"], name: "index_event_state_changes_on_event_id"
+  end
+
+  create_table "event_updates", force: :cascade do |t|
+    t.bigint "event_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.text "body", null: false
+    t.string "organizer_name", null: false
+    t.integer "recipient_count", null: false
+    t.string "confirmation_key", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_user_id"], name: "index_event_updates_on_actor_user_id"
+    t.index ["event_id", "confirmation_key"], name: "index_event_updates_on_event_id_and_confirmation_key", unique: true
+    t.index ["event_id", "created_at", "id"], name: "index_event_updates_on_event_id_and_created_at_and_id"
   end
 
   create_table "event_waivers", force: :cascade do |t|
@@ -3223,6 +3251,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
   add_foreign_key "event_day_rehearsal_reviews", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "event_favorites", "events", on_delete: :cascade
   add_foreign_key "event_favorites", "users", on_delete: :cascade
+  add_foreign_key "event_notice_dispatches", "event_changes"
+  add_foreign_key "event_notice_dispatches", "event_updates"
   add_foreign_key "event_price_zones", "event_seating_configurations", on_delete: :cascade
   add_foreign_key "event_price_zones", "seating_price_zones", on_delete: :restrict
   add_foreign_key "event_price_zones", "ticket_types", on_delete: :restrict
@@ -3245,6 +3275,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
   add_foreign_key "event_staff_assignments", "users", on_delete: :restrict
   add_foreign_key "event_state_changes", "events"
   add_foreign_key "event_state_changes", "users", column: "actor_user_id"
+  add_foreign_key "event_updates", "events"
+  add_foreign_key "event_updates", "users", column: "actor_user_id"
   add_foreign_key "event_waivers", "events", on_delete: :restrict
   add_foreign_key "events", "organizations", on_delete: :restrict
   add_foreign_key "events", "organizer_profiles"

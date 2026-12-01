@@ -183,6 +183,9 @@ Rails.application.routes.draw do
         end
         resource :card_present_account, only: [:show]
         resources :events, only: [:index, :show, :create, :update, :destroy] do
+          resources :event_updates, only: [:index, :create] do
+            post :preview, on: :collection
+          end
           member do
             get :preview_link
             post :rotate_preview_link
@@ -338,6 +341,9 @@ Rails.application.routes.draw do
         resource :settings, only: [:show, :update]
         get "settings/fee_change_preview", to: "settings#fee_change_preview"
         resources :operations, only: [:index]
+        resources :event_updates, only: [] do
+          patch :redact, on: :member
+        end
         get "monitoring", to: "monitoring#show"
         post "monitoring/test_alert", to: "monitoring#test_alert"
         resource :dashboard, only: [:show], controller: "dashboard"

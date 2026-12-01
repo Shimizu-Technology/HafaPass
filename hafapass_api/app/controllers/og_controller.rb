@@ -4,14 +4,19 @@ class OgController < ApplicationController
   # Old links resolve to the event, and every tag points crawlers at the
   # current link so shares consolidate on one URL.
   def event
-    event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_visible)
+    event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
+    if event.postponed? || event.cancelled?
+      raise ActiveRecord::RecordNotFound unless event.published_at?
 
-    fee_terms = Commerce::ServiceFee.terms
-    starting_price = event.ticket_types.select { |ticket_type| ticket_type.on_sale? && ticket_type.available_quantity.positive? }.map do |ticket_type|
-      Commerce::ServiceFee.for_event(event, ticket_type.current_price_cents, terms: fee_terms).all_in_price_cents
-    end.min
-    price_text = starting_price && "From #{UsdMoney.format_cents(starting_price)} (includes fees)"
-    title = [event.title, price_text].compact.join(" · ")
+      title = I18n.t("event_updates.share.#{event.status}", title: event.title)
+    else
+      fee_terms = Commerce::ServiceFee.terms
+      starting_price = event.ticket_types.select { |ticket_type| ticket_type.on_sale? && ticket_type.available_quantity.positive? }.map do |ticket_type|
+        Commerce::ServiceFee.for_event(event, ticket_type.current_price_cents, terms: fee_terms).all_in_price_cents
+      end.min
+      price_text = starting_price && "From #{UsdMoney.format_cents(starting_price)} (includes fees)"
+      title = [event.title, price_text].compact.join(" · ")
+    end
     description = [price_text, event.short_description || event.description || "Get tickets on HåfaPass"]
       .compact.join(" · ").truncate(160)
     image_url = event.cover_image_url || "#{PublicSiteUrl.base}/og-default.jpg"

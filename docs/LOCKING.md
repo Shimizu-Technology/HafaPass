@@ -127,12 +127,36 @@ Provider receipts are always recorded in `message_provider_events`, including co
 | bounced | delivered, bounced, complained, suppressed | Only a transient bounce may move forward; a hard bounce is terminal. |
 | complained, suppressed, cancelled | none | Terminal. |
 
-Nonterminal receipts older than `last_event_at` are audit evidence only. Definitive failures (hard bounce, invalid address, complaint, provider or local suppression) take precedence even if their provider timestamp is older. A hard bounce or invalid address blocks **all** later templates to that recipient; a complaint blocks commercial templates. A transient failure or transient bounce does not create permanent address suppression. Local suppression is not confused with provider evidence when deciding future sends.
+Nonterminal receipts older than `last_event_at` are audit evidence only. Definitive failures (hard bounce, invalid address, complaint, provider or local suppression) take precedence even if their provider timestamp is older. A hard bounce or invalid address blocks **all** later templates to that recipient; a complaint blocks commercial templates. A complaint on a notice or update also blocks operational broadcasts, while required event changes still honor hard bounces, invalid-address and privacy suppression. A transient failure or transient bounce does not create permanent address suppression. Local suppression is not confused with provider evidence when deciding future sends.
 
 `MessageAddressFailure` classifies both synchronous Resend rejection errors and webhook `email.failed`/`email.bounced` payloads. It reads the documented webhook `failed.reason`, bounce subtype, and SMTP `diagnosticCode` values. It recognizes recipient/mailbox-not-found language, invalid-recipient reason codes, and address-specific SMTP 5.1.x codes, but excludes a `Transient` bounce. It does not treat quota or API-key failures as bad addresses. Both paths write `metadata.provider_address_invalid = true`; a webhook invalid-address `email.failed` becomes `suppressed`, matching a synchronous rejection. The metadata is durable evidence for suppression of a later refund notification even when the original delivery status is a bounce. Safe webhook payload storage retains only the bounce, failure reason, and error fields needed for classification and audit.
 
 Resend documents [permanent and transient bounce types](https://resend.com/changelog/email-bounce-details), [the bounce payload shape](https://www.resend.com/changelog/webhook-event-visibility), and [`failed.reason` and `diagnosticCode` in its OpenAPI schema](https://github.com/resend/resend-openapi/blob/main/resend.yaml). Keep the classifier's code list aligned with provider evidence as new codes are observed; do not infer permanence from every `email.failed` event.
 
+
+## Event notice dispatch
+
+Event schedule edits, postponements and cancellations write one notice outbox
+row in the same transaction as the EventChange and event write. If the outbox
+insert fails, the entire write rolls back. After commit, the callback queues the
+dispatch. RuntimeRecovery requeues a missed enqueue or an exhausted failure of any class.
+It checks for other pending jobs under the outbox row lock and retries up to
+three times, after 5, 10 and 15 minutes from each failure. Operational
+broadcast confirmation takes organization (`FOR NO KEY UPDATE`) → event
+(`FOR NO KEY UPDATE`) to recheck permission, event status and the rate limit,
+then writes the update, audit and outbox together. The preview count is
+advisory. Dispatch computes the final count from the eligible audience.
+
+The dispatcher takes only its outbox row (`FOR NO KEY UPDATE`), reads eligible
+orders and tickets, then commits the recipient rows, final broadcast count and
+completion marker in one transaction. It takes no event-write or checkout locks. Delivery inserts
+still take normal foreign-key references. The worker queues individual mail
+jobs after the recipient transaction commits. Provider calls use existing
+delivery leases and keys outside database transactions.
+
+Admin redaction takes notice outbox → event update and redacts the recorded
+body and its audit copy in one transaction. Redacted messages are skipped at
+fanout and checked again by the delivery worker before transport.
 
 ## Campaign authorization
 

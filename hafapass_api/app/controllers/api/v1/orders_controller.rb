@@ -165,6 +165,7 @@ class Api::V1::OrdersController < ApplicationController
     response.headers["Cache-Control"] = "private, no-store"
     render json: OrderPresenter.call(
       @order,
+      include_event_update: true,
       include_tickets: @order.completed? || @order.partially_refunded? || @order.refunded? || @order.cancelled?
     )
   end
