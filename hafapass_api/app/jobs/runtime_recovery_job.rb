@@ -9,6 +9,8 @@ class RuntimeRecoveryJob < ApplicationJob
   INTERRUPTED_ERRORS = %w[SolidQueue::Processes::ProcessPrunedError SolidQueue::Processes::ThreadTerminatedError
     SolidQueue::Processes::ProcessMissingError].freeze
   BATCH_SIZE = 50
+  MAX_NOTICE_RECOVERIES = 3
+  NOTICE_RECOVERY_BACKOFF = 5.minutes
 
   class << self
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
@@ -34,11 +36,11 @@ class RuntimeRecoveryJob < ApplicationJob
   def perform
     return unless RuntimeConfiguration.solid_queue?
 
-    SolidQueue::FailedExecution.joins(:job).where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
+    failures = SolidQueue::FailedExecution.joins(:job)
+    interrupted = failures.where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)
-      .limit(BATCH_SIZE).each do |failure|
-      failure.retry
-    end
+    interrupted.limit(BATCH_SIZE).each(&:retry)
+    recover_event_notice_dispatches
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
       next if delivery.provider_replay_expired?
@@ -78,6 +80,34 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   private
+
+  def recover_event_notice_dispatches
+    now = Time.current
+    jobs = SolidQueue::Job.where(class_name: "DispatchEventNoticeJob")
+    matching_jobs = jobs.where("arguments::jsonb -> 'arguments' = jsonb_build_array(event_notice_dispatches.id)")
+    failures = SolidQueue::FailedExecution.where(job_id: matching_jobs.select(:id))
+    pending = matching_jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))
+    cooldown = failures.where("created_at + (event_notice_dispatches.recovery_attempts + 1) * (? * interval '1 second') > ?::timestamp",
+      NOTICE_RECOVERY_BACKOFF.to_i, now)
+
+    recoverable = EventNoticeDispatch.where(dispatched_at: nil, dispatch_at: ..now, recovery_attempts: ...MAX_NOTICE_RECOVERIES)
+      .where("NOT EXISTS (?) AND NOT EXISTS (?)", pending.select(:id), cooldown.select(:id))
+    recoverable.order(:dispatch_at, :id).limit(BATCH_SIZE).each do |dispatch|
+      dispatch.with_lock("FOR NO KEY UPDATE") do
+        next unless recoverable.exists?(dispatch.id)
+
+        dispatch_jobs = jobs.where("arguments::jsonb -> 'arguments' = ?::jsonb", [dispatch.id].to_json)
+        failure = SolidQueue::FailedExecution.where(job_id: dispatch_jobs.select(:id)).order(created_at: :desc, id: :desc).first
+        if failure
+          # Solid Queue resets Active Job's counters when requeueing a failure.
+          failure.retry
+          dispatch.increment!(:recovery_attempts)
+        else
+          dispatch.enqueue_dispatch
+        end
+      end
+    end
+  end
 
   def enqueue_unless_pending(job_class, *arguments)
     self.class.enqueue_unless_pending(job_class, *arguments)

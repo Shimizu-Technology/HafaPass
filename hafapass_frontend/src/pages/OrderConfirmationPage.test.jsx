@@ -16,6 +16,19 @@ afterEach(() => vi.unstubAllEnvs())
 describe('guest order recovery actions', () => {
   beforeEach(() => { vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear() })
 
+  it('shows the latest operational update and organizer on the order', async () => {
+    const order = { id: 922, reference: 'HP-922', status: 'completed', buyer_email: 'guest@example.invalid',
+      order_items: [], tickets: [],
+      latest_event_update: { id: 5, event_title: 'Tournament night', organizer_name: 'FD Alumni', body: 'Enter through the east gate.' },
+      event: { slug: 'night', title: 'Tournament night', status: 'published', timezone: 'Pacific/Guam' } }
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : order }))
+    render(<MemoryRouter initialEntries={['/orders/922/confirmation']}><Routes><Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} /></Routes></MemoryRouter>)
+
+    const update = await screen.findByRole('region', { name: 'Event update for Tournament night' })
+    expect(within(update).getByText('From FD Alumni')).toBeVisible()
+    expect(within(update).getByText('Enter through the east gate.')).toBeVisible()
+  })
+
   it('uses the current cancelled event status when an older reschedule is the latest change', async () => {
     const order = { id: 922, reference: 'HP-922', status: 'completed', buyer_email: 'guest@example.invalid',
       order_items: [], tickets: [], latest_event_change: { id: 8, change_type: 'rescheduled', reason: 'Earlier date change' },

@@ -144,7 +144,7 @@ RSpec.describe OrderRecoveryRequestJob, "stranded delivery replay recovery", :no
     end
 
     ActiveRecord::Base.connection.execute(<<~SQL)
-      TRUNCATE TABLE audit_logs, audit_write_failures, solid_queue_jobs, message_deliveries, orders, events, organizer_profiles, organizations, users, site_settings
+      TRUNCATE TABLE audit_logs, audit_write_failures, solid_queue_jobs, runtime_executions, message_deliveries, orders, events, organizer_profiles, organizations, users, site_settings
       RESTART IDENTITY CASCADE
     SQL
   end

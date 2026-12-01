@@ -43,6 +43,19 @@ RSpec.describe OperationalAlertJob do
     expect(Sentry).to have_received(:capture_message).once
   end
 
+  it "alerts on undispatched notices past the recovery window or out of recoveries, not while they self-heal" do
+    event = create(:event, :published)
+    [[46.minutes.ago, nil, 0], [16.minutes.ago, nil, 1], [10.minutes.ago, nil, 3], [1.hour.ago, 45.minutes.ago, 0], [1.minute.from_now, nil, 0]].each do |scheduled, dispatched, attempts|
+      change = event.event_changes.create!(change_type: "cancelled", occurred_at: Time.current)
+      EventNoticeDispatch.insert_all!([{ event_change_id: change.id, dispatch_at: scheduled, dispatched_at: dispatched, recovery_attempts: attempts }])
+    end
+
+    described_class.perform_now
+
+    expect_alert("undispatched_event_notices", 2)
+    expect(Sentry).to have_received(:capture_message).once
+  end
+
   it "alerts on failed payment webhooks" do
     WebhookEvent.create!(provider: "stripe", provider_event_id: "evt_alert_failed", event_type: "payment_intent.succeeded", status: :failed)
     WebhookEvent.create!(provider: "stripe", provider_event_id: "evt_alert_done", event_type: "payment_intent.succeeded", status: :processed)

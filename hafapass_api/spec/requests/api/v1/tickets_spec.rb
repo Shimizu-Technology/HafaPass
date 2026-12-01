@@ -9,6 +9,17 @@ RSpec.describe "Api::V1::Tickets", type: :request do
   let(:ticket) { create(:ticket, order: order, ticket_type: ticket_type, event: event, attendee_name: "Jane Doe") }
 
   describe "GET /api/v1/tickets/:credential" do
+    it "includes the latest operational update for this ticket's event" do
+      event.event_updates.create!(actor_user: organizer_profile.user, body: "Use the east gate.",
+        organizer_name: event.organization.name, recipient_count: 1, confirmation_key: "fixture")
+
+      get "/api/v1/tickets/#{ticket.display_credential}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("latest_event_update")).to include(
+        "body" => "Use the east gate.", "event_title" => event.title, "organizer_name" => event.organization.name
+      )
+    end
+
     it "directs a paid transferred holder to support after postponement" do
       recipient = create(:user)
       ticket.update!(holder_user: recipient)

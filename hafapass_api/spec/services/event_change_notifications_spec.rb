@@ -111,6 +111,62 @@ RSpec.describe "Event change notices" do
     expect(late.outbound_payload.fetch("subject")).to eq("New date for Sunset Fiesta")
   end
 
+  it "sends an urgent edit immediately and stops the next burst at that edit" do
+    first = change!(reason: "Venue switch", before: snapshot, after: snapshot(venue_name: "East Hall"), at: 5.minutes.ago)
+    urgent = event.event_changes.create!(change_type: "rescheduled", urgent: true, occurred_at: 4.minutes.ago,
+      before_data: snapshot(venue_name: "East Hall"),
+      after_data: snapshot(venue_name: "East Hall", starts_at: (event.starts_at + 1.hour).iso8601))
+    last = change!(reason: "Later correction", at: 2.minutes.ago, after: snapshot(venue_name: "West Hall"))
+
+    EmailService.send_event_change_notifications_async(urgent)
+    expect(MessageDeliveryJob).to have_been_enqueued.with(deliveries_for(urgent).sole.id).at(:no_wait)
+    expect(first).to be_superseded_notice
+    expect(urgent).not_to be_superseded_notice
+    expect(urgent.notice_burst).to eq([first, urgent])
+    expect(last.notice_burst).to eq([last])
+  end
+
+  it "addresses each buyer order and deduplicates attendees while excluding former holders" do
+    ticket_type.update!(attendee_info_mode: "name_and_email")
+    other_order = create(:order, event: event, buyer_email: "BUYER@example.test")
+    create(:ticket, order: other_order, event: event, ticket_type: ticket_type, attendee_email: "buyer@example.test")
+    create(:ticket, order: order, event: event, ticket_type: ticket_type, attendee_email: "friend@example.test")
+    holder = create(:user, email: "holder@example.test")
+    create(:ticket, order: order, event: event, ticket_type: ticket_type,
+      attendee_email: "former@example.test", holder_user: holder, holder_email: holder.email)
+    change = change!(after: snapshot(venue_name: "East Hall"))
+
+    2.times { EmailService.send_event_change_notifications_async(change) }
+
+    deliveries = deliveries_for(change)
+    buyer_deliveries = deliveries.select { |delivery| delivery.recipient == "buyer@example.test" }
+    expect(buyer_deliveries.map(&:order_id)).to contain_exactly(order.id, other_order.id)
+    buyer_deliveries.each do |delivery|
+      expect(delivery.idempotency_key).to eq("event-change/#{change.id}/order/#{delivery.order_id}")
+      expect(delivery.metadata).to include("audience" => "buyer")
+      expect(payload_for(delivery).fetch("html")).to include("/orders/#{delivery.order_id}/confirmation")
+    end
+    expect(deliveries.map(&:recipient)).to contain_exactly(
+      "buyer@example.test", "buyer@example.test", "friend@example.test", "holder@example.test"
+    )
+    html = payload_for(deliveries_for(change).find { |delivery| delivery.recipient == "friend@example.test" }).fetch("html")
+    expect(html).to include("/my-tickets")
+    expect(html).not_to include("guest_token")
+  end
+
+  it "fans out cancellations despite complaints and excludes hard bounces and privacy suppressions" do
+    create(:message_delivery, template: "event_update", recipient: order.buyer_email, status: :complained)
+    bounced = create(:order, event: event, buyer_email: "bounced@example.test")
+    create(:message_delivery, recipient: bounced.buyer_email, status: :bounced)
+    private_order = create(:order, event: event, buyer_email: "private@example.test")
+    PrivacyEmailSuppression.create!(email_digest: PrivacyEmailSuppression.digest(private_order.buyer_email))
+    change = change!(type: "cancelled", after: snapshot(status: "cancelled"))
+
+    EmailService.send_event_change_notifications_async(change)
+
+    expect(deliveries_for(change).sole.order_id).to eq(order.id)
+  end
+
   it "sends separate notices for edits more than ten minutes apart" do
     first = change!(at: 30.minutes.ago, after: snapshot(starts_at: Time.utc(2030, 11, 20, 10, 0).iso8601))
     second = change!(at: 5.minutes.ago, after: snapshot(starts_at: Time.utc(2030, 11, 20, 11, 0).iso8601))

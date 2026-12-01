@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Transactional confirmation outbox" do
+  include ActiveJob::TestHelper
   it "cannot commit fulfillment without the confirmation journal" do
     event = create(:event, :published)
     type = create(:ticket_type, event: event)
@@ -21,13 +22,17 @@ RSpec.describe "Transactional confirmation outbox" do
     expect(order.message_deliveries.first.idempotency_key).to eq("order-confirmation/#{order.id}")
   end
 
-  it "rolls back an event transition if any buyer notification intent cannot be journaled" do
+  it "rolls back an event transition if its notice intent cannot be journaled" do
     event = create(:event, :published)
     create(:order, :completed, event: event)
-    allow(MessageDelivery).to receive(:find_or_create_by!).and_raise(StandardError, "journal unavailable")
+    allow_any_instance_of(EventNoticeDispatch).to receive(:save)
+      .and_raise(ActiveRecord::StatementInvalid, "journal unavailable")
+
     expect { EventLifecycle.call(event: event, action: :postpone, actor: event.organizer_profile.user, reason: "Fixture") }
-      .to raise_error(StandardError, "journal unavailable")
+      .to raise_error(ActiveRecord::StatementInvalid, "journal unavailable")
     expect(event.reload).to be_published
     expect(event.event_changes).to be_empty
+    expect(event.event_state_changes).to be_empty
+    expect(DispatchEventNoticeJob).not_to have_been_enqueued
   end
 end

@@ -42,6 +42,49 @@ RSpec.describe RuntimeRecoveryJob do
     expect(jobs.count).to eq(1)
   end
 
+  it "recovers a committed event notice whose after-commit enqueue was lost" do
+    change = order.event.event_changes.create!(change_type: "cancelled", occurred_at: 1.minute.ago)
+    # Insert the committed row without running its normal enqueue callback.
+    id = EventNoticeDispatch.insert_all!([{ event_change_id: change.id, dispatch_at: 1.minute.ago }]).rows.sole.sole
+
+    2.times { described_class.perform_now }
+    jobs = SolidQueue::Job.where(class_name: "DispatchEventNoticeJob")
+    expect(jobs.sole.arguments["arguments"]).to eq([id])
+  end
+
+  ["ActiveJob::UnknownJobClassError", "StandardError"].each do |error|
+    it "backs off recovering #{error} dispatch failures and caps recoveries" do
+      change = order.event.event_changes.create!(change_type: "cancelled", occurred_at: Time.current)
+      change.dispatch_notice!
+      dispatch = change.notice_dispatch
+      job = SolidQueue::Job.find_by!(class_name: "DispatchEventNoticeJob")
+      fail_job = lambda do |at|
+        job.reload.ready_execution.destroy!
+        SolidQueue::FailedExecution.create!(job: job, created_at: at, error: {
+          exception_class: error, message: "Fixture failure"
+        })
+      end
+      [5, 10, 15].each_with_index do |delay, prior_attempts|
+        # The same outbox row keeps its cap across multiple exhausted runs.
+        fail_job.call((delay.minutes - 1.minute).ago)
+        described_class.perform_now
+        expect(dispatch.reload.recovery_attempts).to eq(prior_attempts)
+        expect(job.reload.failed_execution).to be_present
+
+        job.failed_execution.update!(created_at: delay.minutes.ago)
+        2.times { described_class.perform_now }
+        expect(dispatch.reload.recovery_attempts).to eq(prior_attempts + 1)
+        expect(job.reload.ready_execution).to be_present
+        expect(job.failed_execution).to be_nil
+      end
+
+      fail_job.call(1.day.ago)
+      described_class.perform_now
+      expect(job.reload.failed_execution).to be_present
+      expect(SolidQueue::Job.where(class_name: "DispatchEventNoticeJob").count).to eq(1)
+    end
+  end
+
   it "keeps the original unknown acceptance payload/key but does not replay after the provider fence expires" do
     delivery = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
       recipient: order.buyer_email, provider: "resend", idempotency_key: "immutable-key", attempts: 1,

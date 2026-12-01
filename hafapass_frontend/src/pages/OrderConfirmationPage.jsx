@@ -1,3 +1,4 @@
+import LatestEventUpdate from '../components/LatestEventUpdate'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import { formatMoneyCents } from '../utils/money'
@@ -500,6 +501,8 @@ function OrderConfirmationContent() {
           </div> : isProcessing && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
         </div>
+
+        <LatestEventUpdate update={order.latest_event_update} />
 
         {(change || showCancelledRefundStatus) && (
           <section id="order-event-change" className="mb-6 scroll-mt-24 rounded-2xl border border-amber-200 bg-amber-50 p-5">

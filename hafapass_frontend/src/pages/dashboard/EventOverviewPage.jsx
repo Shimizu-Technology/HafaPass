@@ -1,3 +1,4 @@
+import EventUpdatesPanel from '../../components/EventUpdatesPanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { CalendarDays, CheckCircle2, Circle, CircleAlert, Copy, ExternalLink, Loader2, MapPin } from 'lucide-react'
@@ -260,6 +261,8 @@ function EventOverviewSession({ id, identity }) {
           <div className="flex items-start gap-2"><MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-neutral-500" /><div className="min-w-0"><span className="sr-only">Venue: </span><span className="break-words text-neutral-900">{event.venue_name || 'Venue not set yet'}{event.venue_city ? `, ${event.venue_city}` : ''}</span></div></div>
         </div>
       </section>
+
+      {event.can_manage_event_updates && <EventUpdatesPanel event={event} beginRequest={beginRequest} />}
 
       {(canViewActivity || has('view_activity_events')) && <Link to={`/dashboard/settings/activity?event_id=${encodeURIComponent(event.id)}`} className="inline-flex min-h-11 items-center font-semibold text-brand-700 underline">View activity</Link>}
 

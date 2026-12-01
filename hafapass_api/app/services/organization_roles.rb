@@ -36,6 +36,7 @@ module OrganizationRoles
     "manager" => "Managers can't cancel events or move money.",
     "finance" => "Finance sees buyer contact details in refunds and finance exports, but does not get the attendee contact list.",
     "assignments" => EVENT_ASSIGNMENT_DESCRIPTION,
+    "event_updates" => "Only organization owners and managers can send operational event updates or view their history.",
     "offline" => "Scanner phones that are offline keep working until they reconnect or for up to 24 hours. Removing access stops them as soon as they reconnect."
   }.freeze
 

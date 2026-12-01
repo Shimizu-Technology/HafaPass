@@ -23,6 +23,7 @@ import useLaunchCapabilities from '../../hooks/useLaunchCapabilities'
 import { compareLocalDateTimes, formatEventDate, toEventLocalInput } from '../../utils/eventTime'
 import { eventLinkFormatError, eventLinkUrl, normalizeEventLinkInput } from '../../utils/eventLink'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
+import { useTranslation } from 'react-i18next'
 
 const AGE_RESTRICTIONS = [
   { value: 'all_ages', label: 'All ages' },
@@ -57,7 +58,7 @@ const eventForm = e => ({
   box_office_locations: normalizeLocationEntries(e.box_office_locations),
 })
 
-function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, onCancel, loading, reason, onReasonChange, requireReason = false }) {
+function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, onCancel, loading, reason, onReasonChange, requireReason = false, children }) {
   return (
     <Dialog labelledBy="event-confirm-title" onClose={onCancel} busy={loading} className="max-w-md">
         <h3 id="event-confirm-title" className="text-lg font-semibold text-neutral-900 mb-2">{title}</h3>
@@ -68,6 +69,7 @@ function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, o
             <textarea id="lifecycle-reason" value={reason} onChange={event => onReasonChange(event.target.value)} className="input" rows={3} placeholder="Explain this change for attendees and the audit record" />
           </div>
         )}
+        {children}
         <div className="flex gap-3 justify-end">
           <button onClick={onCancel} disabled={loading} className="px-4 py-2 text-sm font-medium text-neutral-700 hover:text-neutral-900 disabled:opacity-50">Cancel</button>
           <button onClick={onConfirm} disabled={loading || (requireReason && !reason?.trim())} className={`px-4 py-2 text-sm font-medium rounded-xl text-white ${confirmClass || 'bg-action-danger hover:bg-action-danger-hover'} disabled:opacity-50`}>
@@ -76,6 +78,14 @@ function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, o
         </div>
     </Dialog>
   )
+}
+
+function UrgentNoticeCheckbox({ checked, onChange, disabled }) {
+  const { t } = useTranslation()
+  return <label className="my-3 flex min-h-11 items-center gap-2 text-sm font-medium text-neutral-900">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} disabled={disabled} />
+    {t('eventUpdates.urgent')}
+  </label>
 }
 
 function EditEventSession({ id, identity }) {
@@ -117,6 +127,8 @@ function EditEventSession({ id, identity }) {
   const [generatingRecurrences, setGeneratingRecurrences] = useState(false)
   const [recurrenceChildren, setRecurrenceChildren] = useState([])
   const [changeReason, setChangeReason] = useState('')
+  const [urgentEdit, setUrgentEdit] = useState(false)
+  const [urgentPostpone, setUrgentPostpone] = useState(false)
   const [organizerProfile, setOrganizerProfile] = useState(null)
 
   const [form, setForm] = useState({
@@ -363,6 +375,7 @@ function EditEventSession({ id, identity }) {
         Object.keys(payload).forEach(key => { if (!presentationFields.includes(key)) delete payload[key] })
       }
       if (canManage && (scheduleChanged || venueChanged)) payload.change_reason = changeReason.trim() || undefined
+      if (canManage && buyerVisibleChange && urgentEdit) payload.urgent_notice = true
       const res = await apiClient.put(`/organizer/events/${id}`, payload, request.config)
       if (!request.current()) return
       eventSaveGeneration.current += 1
@@ -375,6 +388,7 @@ function EditEventSession({ id, identity }) {
         Object.hasOwn(res.data, field) && value === submittedForm[field] ? canonicalForm[field] : value,
       ])))
       setChangeReason('')
+      setUrgentEdit(false)
       setSuccessMessage('Event updated successfully.')
     } catch (err) {
       if (!request.current()) return
@@ -427,7 +441,9 @@ function EditEventSession({ id, identity }) {
     setDangerLoading(true)
     setSubmitError(null)
     try {
-      const res = await apiClient.post(`/organizer/events/${id}/${action}`, { reason: lifecycleReason.trim() || undefined }, request.config)
+      const payload = { reason: lifecycleReason.trim() || undefined }
+      if (action === 'postpone' && urgentPostpone) payload.urgent_notice = true
+      const res = await apiClient.post(`/organizer/events/${id}/${action}`, payload, request.config)
       if (!request.current()) return
       setEvent(current => ({ ...current, ...res.data }))
       setShowCompleteConfirm(false)
@@ -634,7 +650,9 @@ function EditEventSession({ id, identity }) {
           reason={lifecycleReason}
           onReasonChange={setLifecycleReason}
           requireReason
-        />
+        >
+          <UrgentNoticeCheckbox checked={urgentPostpone} onChange={setUrgentPostpone} disabled={dangerLoading} />
+        </ConfirmModal>
       )}
 
       {showArchiveConfirm && (
@@ -797,6 +815,7 @@ function EditEventSession({ id, identity }) {
                   : 'Ticket holders will see this explanation in an email about the change.'}</p>
                 <textarea id="change_reason" aria-invalid={Boolean(formErrors.change_reason)} aria-describedby={formErrors.change_reason ? 'change_reason-error' : undefined} rows="3" value={changeReason} onChange={(e) => { setChangeReason(e.target.value); setFormErrors(prev => ({ ...prev, change_reason: null })) }} className={`input ${formErrors.change_reason ? 'input-error' : ''}`} placeholder="Explain what changed and why" disabled={submitting} />
                 {formErrors.change_reason && <p id="change_reason-error" className="mt-1 text-sm text-red-600">{formErrors.change_reason}</p>}
+                <UrgentNoticeCheckbox checked={urgentEdit} onChange={setUrgentEdit} disabled={submitting} />
               </div>
             )}
           </div>
@@ -1007,7 +1026,7 @@ function EditEventSession({ id, identity }) {
                   <p className="text-sm font-medium text-neutral-900">Postpone event</p>
                   <p className="text-xs text-neutral-600">Pause sales while a new date is arranged.</p>
                 </div>
-                <button onClick={() => setShowPostponeConfirm(true)} className="min-h-11 px-3 py-1.5 text-sm font-medium text-orange-700 border border-orange-300 rounded-lg hover:bg-orange-100 transition-colors flex items-center gap-1.5">
+                <button onClick={() => { setUrgentPostpone(false); setShowPostponeConfirm(true) }} className="min-h-11 px-3 py-1.5 text-sm font-medium text-orange-700 border border-orange-300 rounded-lg hover:bg-orange-100 transition-colors flex items-center gap-1.5">
                   <PauseCircle className="w-4 h-4" /> Postpone
                 </button>
               </div>
