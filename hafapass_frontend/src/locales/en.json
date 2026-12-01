@@ -654,7 +654,13 @@
       "enterANumberAtLeast": "Enter a number of at least {{min}}",
       "enterANumberAtMost": "Enter a number no more than {{max}}",
       "enterAValidPhoneNumber": "Enter a valid phone number",
-      "enterAWholeNumber": "Enter a whole number"
+      "enterAWholeNumber": "Enter a whole number",
+      "accessCodeApplied": "Access code",
+      "codeUnlocks": "Needed for {{names}}",
+      "checkingCarriedCode": "Checking code {{code}}…",
+      "carriedCodeCheckFailed": "We couldn't check code {{code}}. Try again, or continue without it.",
+      "retryCarriedCode": "Try the code again",
+      "continueWithoutCode": "Continue without the code"
     },
     "TicketTypesSection": {
       "salesUnavailable": "Sales unavailable",
@@ -2122,6 +2128,7 @@
     "questionTargetsMissing": "A registration question was skipped because its ticket types no longer exist.",
     "onlineDoorCardApprovalRequired": "Online card payments at the door require separate HåfaPass approval for the new event.",
     "catalogUnavailable": "Catalog items were skipped because advanced sales tools are unavailable.",
+    "generatedCodesNotCopied": "Generated single-use codes were not copied. Generate a new batch for this event if you need one.",
     "occurrenceTemplate": "Template for this event",
     "occurrenceRole": "Series role for this event",
     "useDefault": "Use default"
@@ -2213,5 +2220,21 @@
     "help": "Each pass holder gets that night's share of the pass back, including service fees. Turn this off only if your pass terms say cancelled nights are not refunded.",
     "on": "Pass refunds on for cancelled nights",
     "off": "No pass refunds for cancelled nights"
+  },
+  "eventCodes": {
+    "haveCode": "Have a code?",
+    "label": "Ticket code",
+    "applied": "Code {{code}} applied",
+    "unlocked": "Unlocked: {{names}}",
+    "discountAtCheckout": "{{discount}} at checkout",
+    "remove": "Remove code",
+    "notFound": "Code {{code}} isn't valid for this event. Check the spelling or ask the organizer.",
+    "inactive": "Code {{code}} is no longer active.",
+    "notStarted": "Code {{code}} is not active yet. Try again when the presale opens.",
+    "expired": "Code {{code}} has expired.",
+    "usedUp": "Code {{code}} has reached its limit. No more tickets are available with it.",
+    "tooManyAttempts": "Too many code attempts from your network. Wait a minute, then try the code again.",
+    "lookupFailed": "We couldn't check code {{code}} just now. The tickets shown are still available.",
+    "retry": "Check code again"
   }
 }

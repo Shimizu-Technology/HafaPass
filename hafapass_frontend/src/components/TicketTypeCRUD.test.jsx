@@ -45,7 +45,7 @@ describe('organizer ticket setup', () => {
     await user.click(screen.getByRole('button', { name: 'Add ticket type' }))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/42/ticket_types', {
       name: 'General Admission', description: null, price_cents: 0, quantity_available: 18,
-      door_allocation: null, max_per_order: null, max_per_buyer: null, attendee_info_mode: 'none', sales_start_at: null, sales_end_at: null,
+      door_allocation: null, max_per_order: null, max_per_buyer: null, attendee_info_mode: 'none', visibility: 'public', sales_start_at: null, sales_end_at: null,
       door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
     }, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   })
@@ -67,10 +67,14 @@ describe('organizer ticket setup', () => {
     expect(attendeeInfo).toHaveValue('name_only')
     expect(screen.getByRole('option', { name: 'None — buyer name only' })).toBeInTheDocument()
     await user.selectOptions(attendeeInfo, "Ask for each attendee's name and email")
+    const visibility = screen.getByLabelText('Who can buy online')
+    expect(visibility).toHaveValue('public')
+    await user.selectOptions(visibility, 'Hidden — only with an access code')
+    expect(visibility).toHaveAccessibleDescription(/never see this ticket until they open your code link/)
     await user.click(screen.getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/organizer/events/42/ticket_types/7', {
       name: 'Early admission', description: 'Existing terms', price_cents: 3995, quantity_available: 25,
-      door_allocation: 0, max_per_order: 3, max_per_buyer: 6, attendee_info_mode: 'name_and_email',
+      door_allocation: 0, max_per_order: 3, max_per_buyer: 6, attendee_info_mode: 'name_and_email', visibility: 'hidden',
       sales_start_at: '2026-10-20T08:00:00Z', sales_end_at: '2026-10-21T08:00:00Z',
       door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
     }, expect.objectContaining({ signal: expect.any(AbortSignal) })))

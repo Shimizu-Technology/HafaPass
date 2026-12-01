@@ -16,7 +16,7 @@ vi.mock('../components/SEO', () => ({ default: () => null }))
 vi.mock('../components/StripeProvider', () => ({ default: ({ children }) => children }))
 vi.mock('../components/PaymentForm', () => ({ default: () => <p>Payment form</p> }))
 vi.mock('../utils/workspace', async importOriginal => ({ ...(await importOriginal()), useAccountRole: () => null }))
-vi.mock('../utils/marketplaceAttribution', () => ({ anonymousId: () => 'test-anonymous', currentAttribution: () => ({}), trackFunnel: vi.fn() }))
+vi.mock('../utils/marketplaceAttribution', async importOriginal => ({ ...(await importOriginal()), anonymousId: () => 'test-anonymous', currentAttribution: () => ({}), trackFunnel: vi.fn() }))
 
 function RetainedRoute() {
   const location = useLocation()

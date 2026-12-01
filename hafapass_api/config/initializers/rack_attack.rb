@@ -320,8 +320,25 @@ class Rack::Attack
 
   # Throttle promo code validation (30 per minute per IP)
   throttle("promo/ip", limit: 30, period: 1.minute) do |req|
-    req.ip if req.path.start_with?("/api/v1/promo_codes/validate") && req.post?
+    req.ip if req.post? &&
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+promo_codes/+validate(?:\.[a-z0-9]+)?/*\z})
   end
+
+  # An event page or seat map opened with ?code= reveals hidden ticket types
+  # for a valid access code. A shared presale link is opened by many buyers
+  # behind one Guam carrier address at once, so the default is CGNAT-safe
+  # (300/min, RACK_ATTACK_EVENT_CODE_PER_IP_1M); generated codes are too long
+  # to guess at that rate. Matches repeated slashes before Rails normalizes
+  # the path.
+  EVENT_CODE_PATH = %r{\A/+api/+v1/+events/+[^/]+(?:/+seating)?(?:\.[a-z0-9]+)?/*\z}
+  throttle("event-code/ip", limit: proc { |_req| env_limit("RACK_ATTACK_EVENT_CODE_PER_IP_1M", 300) }, period: 1.minute) do |req|
+    req.ip if (req.get? || req.head?) && req.GET.key?("code") &&
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(EVENT_CODE_PATH)
+  rescue Rack::QueryParser::ParameterTypeError, Rack::QueryParser::InvalidParameterError
+    nil
+  end
+  CODE_THROTTLES = %w[promo/ip event-code/ip].freeze
+  CODE_RATE_LIMITED = "code_rate_limited"
 
   # ─── Upload Presign Throttles ─────────────────────────────────────────────
 
@@ -373,6 +390,10 @@ class Rack::Attack
         "Too many full-TIN requests. Please try again later." : "Rate limit exceeded",
       retry_after: headers["Retry-After"].to_i
     }
+    if CODE_THROTTLES.include?(matched)
+      body[:code] = CODE_RATE_LIMITED
+      body[:error] = "Too many code attempts. Wait a minute and try again."
+    end
     if matched.start_with?("checkout-waiting-room/")
       code = CheckoutWaitingRooms::Queue::NETWORK_LIMIT_CODE
       Rails.logger.warn({ event: code, limit: matched }.to_json)
