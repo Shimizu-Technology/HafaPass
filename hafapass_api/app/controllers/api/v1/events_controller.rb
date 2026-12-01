@@ -71,9 +71,9 @@ module Api
 
       def index
         payload = if index_cacheable_request?
-          fetch_with_deadline(index_cache_key) do
+          fetch_with_deadline(index_cache_key) do |caching|
             at = Time.current
-            [build_index_payload(at: at), index_cache_deadline(at)]
+            [build_index_payload(at: at), caching ? index_cache_deadline(at) : nil]
           end
         else
           build_index_payload
@@ -109,10 +109,10 @@ module Api
         end
 
         payload = if show_cacheable_request?
-          fetch_with_deadline(show_cache_key) do
+          fetch_with_deadline(show_cache_key) do |caching|
             event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
             at = Time.current
-            [prepare_show_json(event, at: at), show_cache_deadline(event, at)]
+            [prepare_show_json(event, at: at), caching ? show_cache_deadline(event, at) : nil]
           end
         else
           event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
@@ -257,6 +257,10 @@ module Api
       # Store the cache version inside the value instead of the key so version
       # bumps overwrite the existing MemoryStore slot in place rather than
       # leaving dead-generation entries in memory until LRU eviction.
+      # Use non-blocking try_lock on the stripe mutex so a slow cache fill never
+      # queues other Puma threads (including newer-generation requests or
+      # unrelated keys on the same stripe): concurrent misses compute their own
+      # payload immediately and only the lock holder writes to the cache.
       # Recompute remaining TTL after building the payload so crossing a
       # schedule boundary during construction skips caching instead of writing
       # a non-positive TTL (which raises ArgumentError in Rails 8).
@@ -264,13 +268,21 @@ module Api
         cached = read_versioned_cache(cache_key, version)
         return cached unless cached.nil?
 
-        CACHE_FILL_STRIPES[cache_key.hash & (CACHE_FILL_STRIPES.length - 1)].synchronize do
-          cached = read_versioned_cache(cache_key, version)
-          return cached unless cached.nil?
+        stripe = CACHE_FILL_STRIPES[cache_key.hash & (CACHE_FILL_STRIPES.length - 1)]
+        if stripe.try_lock
+          begin
+            cached = read_versioned_cache(cache_key, version)
+            return cached unless cached.nil?
 
-          payload, deadline = yield
-          remaining_ttl = deadline ? (deadline - Time.current) : PUBLIC_CACHE_TTL
-          write_versioned_cache(cache_key, version, payload, remaining_ttl)
+            payload, deadline = yield(true)
+            remaining_ttl = deadline ? (deadline - Time.current) : PUBLIC_CACHE_TTL
+            write_versioned_cache(cache_key, version, payload, remaining_ttl)
+            payload
+          ensure
+            stripe.unlock
+          end
+        else
+          payload, _deadline = yield(false)
           payload
         end
       end
@@ -303,6 +315,20 @@ module Api
 
       # Discovery can change when a boundary is reached, including for
       # events excluded from the current page or price filter.
+      #
+      # Hold-expiry deadline capping (exhausted_hold_expiries_for) only inspects
+      # events included in the serialized payload (@indexed_events for index;
+      # the requested event for show). When ExpireInventoryHoldsJob is
+      # backlogged, the following cases remain intentionally bounded by
+      # PUBLIC_CACHE_TTL (15 s), matching pre-PR behavior:
+      # - default discovery listings (without include_sold_out), off-page
+      #   pagination slices, and price-filtered listings where a currently
+      #   sold-out event is excluded from @indexed_events and its last hold
+      #   lapses silently;
+      # - a pass event sold out by a direct hold on an included night (the hold
+      #   lives on the included night rather than the pass event's hold query).
+      # When ExpireInventoryHoldsJob runs promptly, InventoryHold's post-commit
+      # reopen check bumps the generation immediately without waiting for TTL.
       def index_cache_deadline(at)
         limit = at + PUBLIC_CACHE_TTL
         upcoming = at..limit

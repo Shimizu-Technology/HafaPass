@@ -362,5 +362,127 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
 
       expect(memory_cache.instance_variable_get(:@data).size).to eq(initial_size)
     end
+
+    it "does not block a second request while another thread holds the cache-fill stripe mutex" do
+      locked = Queue.new
+      release = Queue.new
+      holder = Thread.new do
+        acquired = []
+        Api::V1::EventsController::CACHE_FILL_STRIPES.each do |mutex|
+          mutex.lock
+          acquired << mutex
+        end
+        locked.push(true)
+        release.pop
+      ensure
+        acquired&.reverse_each(&:unlock)
+      end
+
+      locked.pop
+
+      Timeout.timeout(5) do
+        get "/api/v1/events"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("events").map { |row| row["id"] }).to include(event.id)
+
+        get "/api/v1/events/#{event.slug}"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("slug")).to eq(event.slug)
+      end
+
+      # Only the lock holder writes to the cache.
+      expect(memory_cache.instance_variable_get(:@data)).to be_empty
+    ensure
+      release.push(true)
+      holder&.join(5)
+    end
+
+    it "defers hold reopen checks until after commit so locking transactions run zero extra reads" do
+      paid = create(:ticket_type, event: event, name: "Deferred Check GA", price_cents: 2500, quantity_available: 10, max_per_order: 2)
+      held = hold_paid!(paid, index: 9)
+      hold = held.order.inventory_holds.first
+
+      queries_inside_tx = []
+      queries_after_tx = []
+      in_tx = false
+      callback = lambda do |*, payload|
+        next if payload[:name] == "SCHEMA" || payload[:cached]
+
+        sql = payload[:sql].to_s
+        next if sql.match?(/\A\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT)/i)
+
+        (in_tx ? queries_inside_tx : queries_after_tx) << sql
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        expect do
+          ApplicationRecord.transaction do
+            in_tx = true
+            hold.release!(reason: "spec_cancel")
+            in_tx = false
+          end
+        end.not_to(change { PublicEventCache.generation })
+      end
+
+      expect(queries_inside_tx.grep(/\ASELECT\b.*FROM "(?:ticket_types|inventory_holds|waitlist_offers|pricing_tiers|event_seating_configurations)"/i)).to be_empty
+      expect(queries_after_tx.grep(/FROM "ticket_types"/i)).not_to be_empty
+    end
+
+    it "skips deferred hold checks on rollback and coalesces with unconditional bumps in the same transaction" do
+      paid = create(:ticket_type, event: event, name: "Coalesced GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 10)
+      hold = held.order.inventory_holds.first
+
+      expect(InventoryHold).not_to receive(:reopened_exhausted_inventory?)
+      expect do
+        ApplicationRecord.transaction do
+          hold.release!(reason: "rolled_back")
+          raise ActiveRecord::Rollback
+        end
+      end.not_to(change { PublicEventCache.generation })
+
+      # Hold release followed by an unconditional bump in the same transaction
+      # skips the hold's reopen check and emits a single generation bump.
+      writes = bump_statements do
+        expect do
+          ApplicationRecord.transaction do
+            hold.reload.release!(reason: "cancelled_with_other_change")
+            ticket_type.update!(quantity_available: 5)
+          end
+        end.to change { PublicEventCache.generation }.by(1)
+      end
+      expect(writes).to eq(1)
+    end
+
+    it "bounds default discovery listing recovery at PUBLIC_CACHE_TTL when an excluded sold-out event's hold lapses without expiry job" do
+      sole_event = create(:event, :published, organizer_profile: organizer_profile, organization: organizer_profile.organization,
+        title: "Single Ticket Event", starts_at: 7.days.from_now, max_capacity: nil)
+      paid = create(:ticket_type, event: sole_event, name: "Last Seat", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 11, target_event: sole_event)
+      soon = 3.seconds.from_now
+      InventoryHold.where(order: held.order).update_all(expires_at: soon)
+      held.order.update_columns(expires_at: soon)
+
+      # Default discovery listing (without include_sold_out) excludes sole_event and caches the result.
+      get "/api/v1/events"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("events").map { |row| row["id"] }).not_to include(sole_event.id)
+
+      # After the hold lapses without ExpireInventoryHoldsJob running, the cached
+      # default listing may remain excluding sole_event until PUBLIC_CACHE_TTL.
+      travel 4.seconds do
+        get "/api/v1/events"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("events").map { |row| row["id"] }).not_to include(sole_event.id)
+      end
+
+      # Once PUBLIC_CACHE_TTL elapses, the default listing refreshes and surfaces sole_event.
+      travel Api::V1::EventsController::PUBLIC_CACHE_TTL + 1.second do
+        get "/api/v1/events"
+        expect(response).to have_http_status(:ok)
+        reopened = response.parsed_body.fetch("events").find { |row| row["id"] == sole_event.id }
+        expect(reopened).to include("sold_out" => false, "purchasable" => true)
+      end
+    end
   end
 end
