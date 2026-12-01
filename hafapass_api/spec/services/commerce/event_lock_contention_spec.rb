@@ -462,6 +462,48 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       webhook&.kill if webhook&.alive?
     end
 
+    it "never lets a newer run slip between a failure's lease update and its exception insert" do
+      order = paid_checkout(1)
+      payment = order.payments.order(:id).last
+      payment.update_columns(provider_cancel_due_at: 5.minutes.ago, provider_cancel_attempts: 0)
+      intent_statuses[payment.provider_payment_id] = "requires_payment_method"
+      check = Commerce::ProviderCancelFollowUp.check(Payment.find(payment.id), at: Time.current)
+      paused = Queue.new
+      resume = Queue.new
+      allow(ReconciliationException).to receive(:create!).and_wrap_original do |original, *args, **kwargs|
+        paused << true
+        Timeout.timeout(10) { resume.pop }
+        original.call(*args, **kwargs)
+      end
+
+      failing = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Commerce::ProviderCancelFollowUp.failed!(Payment.find(payment.id), Stripe::RateLimitError.new("slow"),
+            attempt: check.attempt, lease: check.lease)
+        end
+      end
+      Timeout.timeout(10) { paused.pop }
+      # A newer run, as if the failing one had stalled past its retry time,
+      # reads the row and tries to claim it while the failure is mid-way.
+      seen = Payment.find(payment.id)
+      taker = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Commerce::ProviderCancelFollowUp.check(seen, at: 1.hour.from_now)
+        end
+      end
+      sleep 0.3
+      expect(taker).to be_alive # waits for the failure's transaction
+      resume << true
+      failing.join(10)
+
+      expect(taker.value).to be_nil
+      expect(ReconciliationException.open.where(payment_id: payment.id, code: "provider_payment_cancel_failed").count).to eq(1)
+      expect(payment.reload.provider_cancel_attempts).to eq(check.attempt)
+    ensure
+      resume&.push(true)
+      [failing, taker].compact.each { |thread| thread.kill if thread.alive? }
+    end
+
     it "fulfils, and never cancels, a payment whose webhook lands after the lookup and before the release" do
       order = lapse!(paid_checkout(1, quantity: 2))
       intent_id = payment_id(order)
@@ -744,6 +786,14 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
     unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
       raise "Isolated test database required"
     end
+    # TRUNCATE would delete another run's fixtures if two runs share this
+    # database (CI gives each worker its own; local runs may not).
+    own = ActiveRecord::Base.connection_pool.connections.map { |connection| connection.raw_connection.backend_pid }
+    others = ActiveRecord::Base.connection.select_value(<<~SQL.squish)
+      SELECT count(*) FROM pg_stat_activity
+      WHERE datname = current_database() AND backend_type = 'client backend' AND pid NOT IN (#{own.join(",")})
+    SQL
+    raise "Another session is using #{ActiveRecord::Base.connection_db_config.database}; use a dedicated DATABASE_URL" if others.positive?
 
     connection = ActiveRecord::Base.connection
     connection.execute("SET lock_timeout = '5s'")

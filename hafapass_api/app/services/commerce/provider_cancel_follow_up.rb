@@ -156,24 +156,26 @@ module Commerce
       # Writes nothing when the caller no longer owns the payment.
       def failed!(payment, error, attempt:, lease: nil)
         next_at = (Time.current + backoff(attempt)).floor(6) if eligible?(payment)
-        if next_at && owned(payment, lease).update_all(provider_cancel_due_at: next_at, provider_cancel_attempts: attempt).zero?
-          return stale(payment, attempt, "failed")
-        end
-
-        # A run that stalled past its next attempt may have been taken over and
-        # settled meanwhile: only the current owner opens the exception. (Not
-        # under a payment row lock: the exception's foreign key share-locks the
-        # order, which ranks above the payment.)
-        if next_at && !Lease.new(due_at: next_at.floor(6), attempt: attempt).scope(payment.id).exists?
-          return stale(payment, attempt, "failed")
-        end
-
         opened = false
-        unless ReconciliationException.open.exists?(payment_id: payment.id, code: CANCEL_FAILED_CODE)
-          ReconciliationException.create!(order_id: payment.order_id, payment: payment, code: CANCEL_FAILED_CODE,
-            details: { error_class: error.class.name })
-          opened = true
+        owner = true
+        # One short transaction, locking the order before the payment as
+        # everywhere else (event -> order -> payment): the conditional update
+        # and the exception insert commit together, so a run that lost its
+        # lease (even one that stalled mid-way) can never open an exception
+        # for a payment a newer owner settled. An open exception blocks the
+        # organizer's payout, so a false one isn't harmless.
+        Payment.transaction do
+          Order.lock("FOR NO KEY UPDATE").find(payment.order_id)
+          if next_at && owned(payment, lease).update_all(provider_cancel_due_at: next_at, provider_cancel_attempts: attempt).zero?
+            owner = false
+          elsif !ReconciliationException.open.exists?(payment_id: payment.id, code: CANCEL_FAILED_CODE)
+            ReconciliationException.create!(order_id: payment.order_id, payment: payment, code: CANCEL_FAILED_CODE,
+              details: { error_class: error.class.name })
+            opened = true
+          end
         end
+        return stale(payment, attempt, "failed") unless owner
+
         Sentry.capture_exception(error) if opened
         Rails.logger.warn({ event: "provider_cancel_follow_up_failed", payment_id: payment.id, attempt: attempt,
           error_class: error.class.name, next_attempt_at: next_at&.iso8601 }.to_json)

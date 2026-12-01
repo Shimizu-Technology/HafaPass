@@ -40,4 +40,52 @@ RSpec.describe ProviderCancelFollowUpJob do
         .with({ event: "provider_cancel_follow_up_budget_exhausted", deferred_payments: 3, budget_seconds: 0.0 }.to_json)
     end
   end
+
+  describe "unexpected errors" do
+    let!(:payment) { create(:payment, status: :cancelled, provider_cancel_due_at: 5.minutes.ago) }
+
+    def open_failures
+      ReconciliationException.open.where(payment_id: payment.id, code: "provider_payment_cancel_failed")
+    end
+
+    it "gives an unexpected settle error the lease-guarded backoff and the finance exception" do
+      allow(StripeService).to receive(:retrieve_payment_intent) do |pay|
+        OpenStruct.new(id: pay.provider_payment_id, status: "succeeded", amount_received: pay.amount_cents,
+          currency: "usd", livemode: false)
+      end
+      allow(Commerce::OrderLifecycle).to receive(:complete!).and_raise(RuntimeError, "boom")
+
+      described_class.perform_now(Time.current, concurrency: 1)
+
+      payment.reload
+      expect(payment.provider_cancel_attempts).to eq(1)
+      expect(payment.provider_cancel_due_at)
+        .to be_within(5.seconds).of(Time.current + Commerce::ProviderCancelFollowUp.backoff(1))
+      expect(open_failures.count).to eq(1)
+    end
+
+    it "gives an unexpected cancel error the same backoff and exception" do
+      allow(StripeService).to receive(:retrieve_payment_intent) do |pay|
+        OpenStruct.new(id: pay.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+      allow(StripeService).to receive(:cancel_payment_intent).and_raise(RuntimeError, "boom")
+
+      described_class.perform_now(Time.current, concurrency: 1)
+
+      expect(payment.reload.provider_cancel_attempts).to eq(1)
+      expect(payment.provider_cancel_due_at).to be > Time.current
+      expect(open_failures.count).to eq(1)
+    end
+
+    it "never raises when recording the failure fails too" do
+      allow(StripeService).to receive(:retrieve_payment_intent) do |pay|
+        OpenStruct.new(id: pay.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+      allow(StripeService).to receive(:cancel_payment_intent).and_raise(RuntimeError, "boom")
+      allow(Commerce::ProviderCancelFollowUp).to receive(:failed!).and_raise(ActiveRecord::StatementInvalid, "down")
+      payment
+
+      expect { described_class.perform_now(Time.current, concurrency: 1) }.not_to raise_error
+    end
+  end
 end
