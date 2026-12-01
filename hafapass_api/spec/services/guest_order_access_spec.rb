@@ -41,6 +41,29 @@ RSpec.describe GuestOrderAccess do
     expect(described_class.find(restored)).to eq(order)
   end
 
+  it "builds a read-only credential without locking or updating orders and fails closed on revocation" do
+    described_class.issue!(order)
+    order.reload
+
+    sql = []
+    token = ActiveSupport::Notifications.subscribed(->(*, payload) { sql << payload[:sql] }, "sql.active_record") do
+      described_class.credential_for(order)
+    end
+
+    expect(sql).to be_empty
+    expect(described_class.find(token)).to eq(order)
+
+    described_class.revoke!(order)
+    expect(described_class.find(token)).to be_nil
+    expect(described_class.credential_for(order.reload)).to be_nil
+
+    unissued = create(:order, user: nil, guest_access_expires_at: nil)
+    expect(described_class.credential_for(unissued)).to be_nil
+
+    owned = create(:order, user: create(:user), guest_access_expires_at: 30.days.from_now)
+    expect(described_class.credential_for(owned)).to be_nil
+  end
+
   describe "link lifetime" do
     include ActiveSupport::Testing::TimeHelpers
 

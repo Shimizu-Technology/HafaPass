@@ -70,7 +70,7 @@ Rails.application.routes.draw do
           post "tickets/:ticket_id/exchange_seat", to: "orders#exchange_seat", as: :exchange_ticket_seat
         end
       end
-      post "order_lookup", to: "order_recovery#create"
+      post "order_lookup", to: "order_recovery#create", format: false
       get "waitlist_offers/:token", to: "waitlist_offers#show"
 
       # Promo code validation (public, for checkout)

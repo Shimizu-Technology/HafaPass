@@ -4,7 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { signedManifest } from '../test/manifestFixture'
 import {
   applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, canonicalJson, clearEventAdmissionData, clearAllAdmissionData, loadAuthorizedScanner, loadDevice, loadPendingDeviceIdentity, loadUsableManifest, localScanState, queueAdmission, queueReversal,
-  queuedActions, purgeExpiredAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
+  queuedActions, purgeExpiredAdmissionAccess, purgeRefusedAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
+  verifyManifestCandidate,
 } from './admissionStore'
 
 const toBase64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -739,6 +740,63 @@ describe('admissionStore', () => {
     const expected = await loadAuthorizedScanner(eventId)
     await expect(clearAllAdmissionData({ isCurrent: () => false })).rejects.toMatchObject({ manifestContextChanged: true })
     expect(await loadAuthorizedScanner(eventId)).toEqual(expected)
+  })
+
+  it('lets a refusal remove access even after a newer list was saved under the same grant', async () => {
+    const eventId = 95801
+    window.localStorage.setItem('hafapass_scanner_user_id', 'refusal-owner')
+    const device = { id: 581, identifier: 'refusal-door', effective: true, authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString() }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, []))
+    const refusedContext = await captureAdmissionAccessContext(eventId)
+    // A background refresh saves version 2 while the refused request is in flight.
+    await saveVerifiedManifest(await signedManifest(eventId, [], { version: 2 }))
+    // Expiry stays strict: a changed cache may belong to a newer grant.
+    expect(await purgeExpiredAdmissionAccess(eventId, { context: refusedContext })).toBe(false)
+    expect(await loadAuthorizedScanner(eventId)).not.toBeNull()
+    expect(await purgeRefusedAdmissionAccess(eventId, { context: refusedContext })).toBe(true)
+    expect(await loadAuthorizedScanner(eventId)).toBeNull()
+    expect(await loadDevice(eventId)).toBeNull()
+    await clearEventAdmissionData(eventId)
+  })
+
+  it('never lets an old refusal remove a renewed grant', async () => {
+    const eventId = 95802
+    window.localStorage.setItem('hafapass_scanner_user_id', 'refusal-owner')
+    const device = { id: 582, identifier: 'renewed-door', effective: true, authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString() }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, []))
+    const refusedContext = await captureAdmissionAccessContext(eventId)
+    await saveDevice(eventId, { ...device, authorization_expires_at: new Date(Date.now() + 7_200_000).toISOString() })
+    await saveVerifiedManifest(await signedManifest(eventId, [], { version: 2 }))
+    expect(await purgeRefusedAdmissionAccess(eventId, { context: refusedContext })).toBe(false)
+    expect((await loadAuthorizedScanner(eventId)).manifest.payload.version).toBe(2)
+    await clearEventAdmissionData(eventId)
+  })
+
+  it('verifies a background list in memory without saving it', async () => {
+    const eventId = 95803
+    window.localStorage.setItem('hafapass_scanner_user_id', 'refusal-owner')
+    await saveDevice(eventId, { id: 583, identifier: 'memory-door', effective: true, authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString() })
+    await saveVerifiedManifest(await signedManifest(eventId, []))
+    const candidate = await signedManifest(eventId, [], { version: 2 })
+    await expect(verifyManifestCandidate(candidate)).resolves.toBe(candidate)
+    expect((await loadUsableManifest(eventId)).payload.version).toBe(1)
+    await expect(verifyManifestCandidate({ ...candidate, digest: '0'.repeat(64) })).rejects.toThrow('Scanner manifest digest is invalid')
+    await clearEventAdmissionData(eventId)
+  })
+
+  it('never commits a list save whose caller was superseded', async () => {
+    const eventId = 95804
+    window.localStorage.setItem('hafapass_scanner_user_id', 'refusal-owner')
+    await saveDevice(eventId, { id: 584, identifier: 'superseded-door', effective: true, authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString() })
+    await saveVerifiedManifest(await signedManifest(eventId, []))
+    const newer = await signedManifest(eventId, [], { version: 2 })
+    const error = await saveVerifiedManifest(newer, { isCurrent: () => false }).catch(failure => failure)
+    expect(error.manifestContextChanged).toBe(true)
+    expect((await loadUsableManifest(eventId)).payload.version).toBe(1)
+    await expect(saveVerifiedManifest(newer, { isCurrent: () => true })).resolves.toMatchObject({ digest: newer.digest })
+    await clearEventAdmissionData(eventId)
   })
 
   it('removes expired authorization and attendee data without losing unacknowledged scans', async () => {

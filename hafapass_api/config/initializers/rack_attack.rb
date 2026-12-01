@@ -235,20 +235,29 @@ class Rack::Attack
   end
 
   # Recovery is intentionally enumeration-safe, but still expensive because it may queue email.
-  throttle("order-recovery/ip", limit: 5, period: 10.minutes) do |req|
-    req.ip if req.path == "/api/v1/order_lookup" && req.post?
+  # Key on IP + normalized email under a generous NAT/venue-Wi-Fi IP ceiling so a queue of
+  # buyers behind shared Wi-Fi or Guam carrier NAT isn't blocked, while keeping a tight
+  # per-email ceiling so one inbox cannot be spammed across IPs.
+  order_recovery_request = lambda do |req|
+    OrderRecoveryBodyLimit.match?(req)
+  end
+  order_recovery_email = lambda do |req|
+    next unless order_recovery_request.call(req)
+
+    OrderRecoveryParams.email(req)
+  end
+
+  throttle("order-recovery/ip", limit: proc { |_req| env_limit("RACK_ATTACK_ORDER_RECOVERY_PER_IP_10M", 120) }, period: 10.minutes) do |req|
+    req.ip if order_recovery_request.call(req)
+  end
+
+  throttle("order-recovery/ip-email", limit: 5, period: 10.minutes) do |req|
+    email = order_recovery_email.call(req)
+    "#{req.ip}:#{email}" if email
   end
 
   throttle("order-recovery/email", limit: 3, period: 10.minutes) do |req|
-    if req.path == "/api/v1/order_lookup" && req.post?
-      begin
-        raw = req.body.read
-        req.body.rewind
-        JSON.parse(raw)["buyer_email"]&.strip&.downcase
-      rescue JSON::ParserError, IOError
-        nil
-      end
-    end
+    order_recovery_email.call(req)
   end
 
   guest_privacy_create = lambda do |req|

@@ -1,8 +1,9 @@
+import CloneWarnings from '../../components/CloneWarnings'
 import { validEventCapacity } from '../../utils/eventCapacity'
 import EventWorkspace from '../../components/EventWorkspace'
 import { Loader2 } from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom'
 import { AlertTriangle, Clock3, Trash2, XCircle, CheckCircle2, Eye, Copy, RefreshCw, PauseCircle, Archive, Link2 } from 'lucide-react'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import apiClient from '../../api/client'
@@ -45,7 +46,7 @@ const eventForm = e => ({
   page_customization: e.page_customization || {},
   recurrence_rule: e.recurrence_rule || '',
   recurrence_end_date: e.recurrence_end_date || '',
-  show_attendees: e.show_attendees !== false,
+  show_attendees: e.show_attendees === true,
   transfers_enabled: e.transfers_enabled === true,
   re_entry_mode: e.re_entry_mode || 'off',
   re_entry_max_count: e.re_entry_max_count != null ? String(e.re_entry_max_count) : '',
@@ -75,6 +76,8 @@ function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, o
 }
 
 function EditEventSession({ id, identity }) {
+  const { state } = useLocation()
+  const [recurrenceWarnings, setRecurrenceWarnings] = useState([])
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${id}/edit`)
   const loadGeneration = useRef(0)
   const pendingLoad = useRef(null)
@@ -131,7 +134,7 @@ function EditEventSession({ id, identity }) {
     page_customization: {},
     recurrence_rule: '',
     recurrence_end_date: '',
-    show_attendees: true,
+    show_attendees: false,
     transfers_enabled: false,
     re_entry_mode: 'off',
     re_entry_max_count: '',
@@ -524,8 +527,9 @@ function EditEventSession({ id, identity }) {
               try {
                 const res = await apiClient.post(`/organizer/events/${id}/clone`, {}, request.config)
                 if (!request.current()) return
-                setSuccessMessage('Event cloned! Update the details and publish when ready.')
-                navigate(`/dashboard/events/${res.data.id}/edit`)
+                navigate(`/dashboard/events/${res.data.id}/edit`, {
+                  state: { cloneWarnings: res.data.warnings, cloneOrganizationId: identity.organizationId },
+                })
               } catch (err) {
                 if (!request.current()) return
                 setSubmitError(err.response?.data?.errors?.join(', ') || 'Failed to clone event')
@@ -545,6 +549,9 @@ function EditEventSession({ id, identity }) {
       <h2 className="mb-6 text-xl font-semibold text-neutral-950">Event details</h2>
 
       {hasUnsavedChanges && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">You have unsaved changes. Save changes before publishing. Preview shows the last saved event in a new tab; the live preview below shows your draft.</p>}
+
+      <CloneWarnings warnings={state?.cloneOrganizationId === identity.organizationId ? state?.cloneWarnings?.filter(code => code !== 'pass_nights_unlinked') : undefined} />
+      <CloneWarnings warnings={recurrenceWarnings} />
 
       {/* Publish Button for Draft Events */}
       {canManage && event?.status === 'draft' && (
@@ -798,18 +805,24 @@ function EditEventSession({ id, identity }) {
               <p id="max_capacity-help" className="mt-1 text-sm text-neutral-600">Required before publishing.</p>
               {formErrors.max_capacity && <p id="max_capacity-error" className="mt-1 text-sm text-red-600">{formErrors.max_capacity}</p>}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-start gap-3">
               <input
                 id="show_attendees"
                 type="checkbox"
                 checked={form.show_attendees}
                 onChange={(e) => updateField('show_attendees', e.target.checked)}
-                className="w-4 h-4 rounded border-neutral-300 text-brand-500 focus:ring-brand-500"
+                className="mt-0.5 w-4 h-4 rounded border-neutral-300 text-brand-500 focus:ring-brand-500"
+                aria-describedby="show_attendees-help"
                 disabled={submitting}
               />
-              <label htmlFor="show_attendees" className="text-sm font-medium text-neutral-700">
-                Show attendees on event page
-              </label>
+              <div>
+                <label htmlFor="show_attendees" className="text-sm font-medium text-neutral-700">
+                  Show attendees on event page
+                </label>
+                <p id="show_attendees-help" className="text-sm text-neutral-500">
+                  Displays a public preview of attendee names on the event page. Leave off for youth, school, or private events.
+                </p>
+              </div>
             </div>
             {capabilities.ticket_transfers === true && (
               <div className="flex items-start gap-3">
@@ -879,6 +892,7 @@ function EditEventSession({ id, identity }) {
                       if (!request.current()) return
                       setSuccessMessage(`Generated ${res.data.generated_count} recurring event(s).`)
                       setRecurrenceChildren(res.data.events || [])
+                      setRecurrenceWarnings(res.data.warnings || [])
                     } catch (err) {
                       if (!request.current()) return
                       setSubmitError(err.response?.data?.error || 'Failed to generate recurring events')

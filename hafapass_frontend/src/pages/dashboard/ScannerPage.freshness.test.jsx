@@ -154,20 +154,28 @@ describe('online unknown credential recovery', () => {
     expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/sync'))).toHaveLength(0)
   })
 
-  it.each([429, 503, 403, 'signature'])('preserves an empty journal and refuses entry when refresh fails: %s', async status => {
+  it.each([429, 503, 'network', 403, 'signature'])('preserves an empty journal and refuses entry when refresh fails: %s', async status => {
     const { device, envelope } = await emptyScanner()
     apiClient.get.mockClear()
     apiClient.get.mockImplementation(url => {
       if (!url.endsWith('/manifest')) throw new Error('Unexpected request amplification')
       if (status === 'signature') return Promise.resolve({ data: { ...envelope, signature: 'broken' } })
+      if (status === 'network') return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
       return Promise.reject({ response: { status, headers: { 'retry-after': '60' }, data: { error: 'Synthetic refresh refusal' } } })
     })
     await enterQr('current-unfamiliar-credential')
-    await screen.findByText('Scanner unavailable')
+    const unreachable = [429, 503, 'network'].includes(status)
+    // Weak signal or a busy server cannot rule the ticket out: hold it in amber.
+    // A refused grant or a bad signature remains a red scanner failure.
+    if (unreachable) {
+      await screen.findAllByText('Don’t admit yet. Send the guest to the help table, or reconnect and scan again.')
+      expect(screen.getByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'warning')
+      expect(screen.getByTestId('scan-result-overlay')).toHaveTextContent('Can’t verify on this phone')
+    } else await screen.findByText('Scanner unavailable')
     expect(apiClient.get).toHaveBeenCalledTimes(1)
     expect(await queuedActions(94601, device.id)).toHaveLength(0)
     expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/sync'))).toHaveLength(0)
-    if ([429, 503].includes(status)) {
+    if (unreachable) {
       await enterQr('another-unfamiliar-credential')
       await screen.findByText('Ticket not verified yet')
       expect(apiClient.get).toHaveBeenCalledTimes(1)

@@ -19,7 +19,7 @@
       "context": "Create a HåfaPass account. Buying tickets as a guest does not require an account."
     },
     "findMyTickets": {
-      "context": "Recover guest ticket orders using the order reference and email. No account required."
+      "context": "Recover guest ticket orders using the purchase email (most recent orders, or enter an order reference for a specific or older order). No account required."
     }
   },
   "home": {
@@ -2042,7 +2042,7 @@
       "context": "Heading shown when a volunteer opens an invalid, expired, or revoked scanner invite link."
     },
     "joinMissingToken": {
-      "context": "Error shown when the scanner invite URL is missing its token query parameter."
+      "context": "Error shown when the scanner invite URL is missing its secure token."
     },
     "joinFallbackError": {
       "context": "Fallback error shown when redeeming a volunteer scanner invite link fails."
@@ -2067,6 +2067,29 @@
     },
     "goToDashboard": {
       "context": "Secondary link to open the organizer dashboard."
+    }
+  },
+  "eventClone": {
+    "passNightsUnlinked": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "questionTargetsMissing": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "onlineDoorCardApprovalRequired": {
+      "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
+    },
+    "catalogUnavailable": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceTemplate": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceRole": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "useDefault": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
     }
   },
   "boxOfficeCard": {

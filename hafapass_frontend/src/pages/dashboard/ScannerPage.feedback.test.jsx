@@ -13,7 +13,7 @@ const render = element => testingRender(<MemoryRouter>{element}</MemoryRouter>)
 const camera = vi.hoisted(() => ({ callbacks: [] }))
 vi.mock('../../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() }, getApiAuthContext: () => null, subscribeApiAuthContext: () => () => {} }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {
-  decodeFromVideoDevice(_device, _video, callback) { camera.callbacks.push(callback); return Promise.resolve({ stop: vi.fn() }) }
+  decodeFromConstraints(_constraints, _video, callback) { camera.callbacks.push(callback); return Promise.resolve({ stop: vi.fn() }) }
 } }))
 
 const eventId = 92101
@@ -46,9 +46,16 @@ function installAudio() {
   return { tones, contexts, resumes }
 }
 
+// Codes these tests use for a definite refusal: cancelled tickets on the saved
+// list. A code missing from the list is held in amber instead (see below).
+const REFUSED_CODES = ['unknown-qr', 'stale-tap-qr', 'not-a-ticket', 'view-manual-qr', 'unknown-tone-qr', 'prime-unknown-qr', 'silent-unknown-qr']
+const refusedTickets = () => Promise.all(REFUSED_CODES.map(async (code, index) => ({
+  ticket_id: 900 + index, state: 'cancelled', attendee_name: 'Cancelled guest', ticket_type: 'General', credential_hash: await sha256Hex(code),
+})))
+
 async function prepareOffline(tickets, schemaVersion = 1) {
   await saveDevice(eventId, device)
-  await saveVerifiedManifest(await signedManifest(eventId, tickets, { schema_version: schemaVersion }))
+  await saveVerifiedManifest(await signedManifest(eventId, [...tickets, ...await refusedTickets()], { schema_version: schemaVersion }))
   window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
   render(<ScannerPage offlineOnly />)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
@@ -287,10 +294,10 @@ describe('door scan feedback', () => {
     const dialog = screen.getByRole('alertdialog', { name: 'Do not admit' })
     expect(dialog).toBe(overlay())
     expect(dialog).toHaveAttribute('aria-modal', 'true')
-    expect(dialog).toHaveAccessibleDescription('Invalid ticket')
+    expect(dialog).toHaveAccessibleDescription('Cancelled ticket')
     expect(screen.getByRole('button', { name: 'Do not admit. Dismiss scan result' })).toHaveFocus()
     expect(vibrate).toHaveBeenCalledWith([100, 60, 100])
-    expect(screen.getByText('Invalid ticket')).toBeInTheDocument()
+    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
     // Focus stays inside the dialog while it is open.
     await user.tab()
     expect(dismissButton()).toHaveFocus()
@@ -301,7 +308,7 @@ describe('door scan feedback', () => {
     await user.click(dismissButton())
     expect(overlay()).not.toBeInTheDocument()
     expect(screen.getByLabelText('Ticket QR code')).toHaveFocus()
-    expect(screen.getByText('Invalid ticket')).toBeInTheDocument()
+    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
     await enterCode(user, 'next-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'success'))
     expect(screen.getByText('Admitted offline')).toBeInTheDocument()
