@@ -7,6 +7,16 @@ module Api
         before_action :set_event
         before_action :set_entry, only: [:update, :destroy, :redeem]
 
+        rescue_from InventoryAllocationManager::Invalid, Commerce::OrderCreator::CheckoutError do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+        rescue_from ActiveRecord::RecordInvalid do |error|
+          render json: { errors: error.record.errors.full_messages }, status: :unprocessable_entity
+        end
+        rescue_from ActiveRecord::RecordNotFound do
+          render json: { error: "Entry, hold, or ticket type not found" }, status: :not_found
+        end
+
         # GET /api/v1/organizer/events/:event_id/guest_list
         def index
           entries = @event.guest_list_entries
@@ -26,81 +36,95 @@ module Api
           entry = @event.guest_list_entries.build(entry_params)
           entry.added_by = current_user.email
 
-          saved = GuestListEntry.transaction do
-            if entry.save
-              EmailService.send_guest_list_notification_async(entry)
-              true
-            end
-          end
-          if saved
-            # Send notification email asynchronously if guest has email
+          if params[:inventory_allocation_id].present?
+            return unless authorize_organization!(:manage_inventory, event: @event)
 
-            render json: entry_json(entry), status: :created
-          else
-            render json: { errors: entry.errors.full_messages }, status: :unprocessable_entity
+            entry.inventory_allocation = @event.inventory_allocations.find(params[:inventory_allocation_id])
           end
+          if entry.inventory_allocation
+            with_entry_inventory(entry) { create_entry!(entry) }
+          else
+            GuestListEntry.transaction { create_entry!(entry) }
+          end
+          render json: entry_json(entry), status: :created
         end
 
-        # PATCH /api/v1/organizer/events/:event_id/guest_list/:id
         def update
-          if @entry.redeemed?
-            render json: { error: "Cannot modify a redeemed entry" }, status: :unprocessable_entity
+          if @entry.inventory_allocation && !authorize_organization!(:manage_inventory, event: @event)
             return
           end
 
-          if @entry.update(entry_params)
-            render json: entry_json(@entry)
-          else
-            render json: { errors: @entry.errors.full_messages }, status: :unprocessable_entity
+          with_entry_inventory(@entry) do
+            reject_redeemed!(@entry)
+            @entry.assign_attributes(entry_params)
+            save_entry!(@entry)
           end
+          render json: entry_json(@entry)
         end
 
-        # DELETE /api/v1/organizer/events/:event_id/guest_list/:id
         def destroy
-          if @entry.redeemed?
-            render json: { error: "Cannot delete a redeemed guest list entry" }, status: :unprocessable_entity
+          if @entry.inventory_allocation && !authorize_organization!(:manage_inventory, event: @event)
             return
           end
-          @entry.destroy
+
+          with_entry_inventory(@entry) do
+            reject_redeemed!(@entry)
+            @entry.destroy!
+          end
           head :no_content
         end
 
-        # POST /api/v1/organizer/events/:event_id/guest_list/:id/redeem
-        # Converts guest list entry into actual tickets
         def redeem
-          ActiveRecord::Base.transaction do
-            # Lock the entry to prevent concurrent redemption
-            @entry.lock!
-
-            # Check redemption status after acquiring lock
-            if @entry.redeemed?
-              render json: { error: "Already redeemed" }, status: :unprocessable_entity
-              return
-            end
-
-            result = Commerce::OrderCreator.call(
-              event: @event,
-              line_items: [{ ticket_type_id: @entry.ticket_type_id, quantity: @entry.quantity }],
-              buyer_email: @entry.guest_email.presence || GuestListEntry::PLACEHOLDER_EMAIL,
-              buyer_name: @entry.guest_name,
-              buyer_phone: @entry.guest_phone,
-              payment_required: false,
-              service_fee: false,
-              complimentary: true,
-              source: "guest_list",
-              # Optional for staff; any answers given are validated and kept.
-              registration_answers: params[:registration_answers]
-            )
-
-            @entry.redeem!(result.order)
-          end
-
+          Commerce::OrderCreator.call(
+            event: @event,
+            line_items: [{ ticket_type_id: @entry.ticket_type_id, quantity: @entry.quantity }],
+            buyer_email: @entry.guest_email.presence || GuestListEntry::PLACEHOLDER_EMAIL,
+            buyer_name: @entry.guest_name,
+            buyer_phone: @entry.guest_phone,
+            payment_required: false,
+            service_fee: false,
+            complimentary: true,
+            source: "guest_list",
+            guest_list_entry: @entry,
+            registration_answers: params[:registration_answers]
+          )
           render json: entry_json(@entry.reload)
-        rescue Commerce::OrderCreator::CheckoutError => e
-          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         private
+
+        def with_entry_inventory(entry)
+          InventoryAllocationManager.with_event_lock(@event, [entry.ticket_type_id]) do
+            entry.lock! if entry.persisted?
+            if (allocation = entry.inventory_allocation)
+              allocation.ticket_type.lock!
+              allocation.lock!("FOR NO KEY UPDATE")
+            end
+            yield
+          end
+        end
+
+        def reject_redeemed!(entry)
+          return unless entry.redeemed?
+
+          raise InventoryAllocationManager::Invalid, "Cannot modify a redeemed entry"
+        end
+
+        def create_entry!(entry)
+          save_entry!(entry)
+          EmailService.send_guest_list_notification_async(entry)
+        end
+
+        def save_entry!(entry)
+          entry.validate!
+          if (allocation = entry.inventory_allocation)
+            increase = entry.quantity - (entry.quantity_in_database || 0)
+            if increase > allocation.remaining_quantity
+              raise InventoryAllocationManager::Invalid, "There are not enough tickets remaining in this hold."
+            end
+          end
+          entry.save!
+        end
 
         def set_event
           return if performed?
@@ -136,6 +160,7 @@ module Api
               name: entry.ticket_type.name
             },
             order_id: entry.order_id,
+            inventory_allocation_id: entry.inventory_allocation_id,
             added_by: entry.added_by,
             created_at: entry.created_at
           }

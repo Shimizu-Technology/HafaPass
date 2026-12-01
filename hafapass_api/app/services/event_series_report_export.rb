@@ -87,7 +87,7 @@ class EventSeriesReportExport
       "Checked In", "Gross", "Discounts", "Refunds", "Platform Fees", "Processing Fees (Organizer)",
       "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Reserves Held",
       "Other Adjustments", "Balance", "Platform Payable", "Paid Out", "In Flight", "Held",
-      "Remaining Owed", "Negative Balance", "Unresolved Buyer Liability", "Currency"
+      "Remaining Owed", "Negative Balance", "Unresolved Buyer Liability", "Currency", "Tickets Held"
     ]
 
     data = GROUP_LABELS.map do |key, label|
@@ -118,7 +118,8 @@ class EventSeriesReportExport
         money(row[:owed_cents]),
         money(row[:negative_balance_cents]),
         money(row[:unresolved_buyer_liability_cents]),
-        currency
+        currency,
+        row[:held_tickets_count]
       ]
     end
 
@@ -159,7 +160,7 @@ class EventSeriesReportExport
       "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained",
       "Reserves Held", "Other Adjustments", "Balance", "Platform Payable",
       "Paid Out", "In Flight", "Held", "Remaining Owed", "Negative Balance",
-      "Unresolved Buyer Liability", "Settlement State", "Payout State", "Closeout Note", "Currency"
+      "Unresolved Buyer Liability", "Settlement State", "Payout State", "Closeout Note", "Currency", "Tickets Held"
     ]
 
     data = report.fetch(:events).map do |row|
@@ -196,7 +197,8 @@ class EventSeriesReportExport
         row[:settlement_state],
         row[:payout_state],
         row[:closeout_note],
-        currency
+        currency,
+        row[:held_tickets_count]
       ]
     end
 

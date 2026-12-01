@@ -44,6 +44,9 @@ RSpec.describe "Deletion path inventory" do
     "services/s3_service.rb" => [
       [/\.delete_object\b/, 3, "storage primitive: callers own guard; pending upload has lifecycle TTL"]
     ],
+    "services/inventory_allocation_manager.rb" => [
+      [/@allocation\.destroy\b/, 1, "exempt: unused organizer hold after locked checks for issues, draws, and guest assignments, with deletion audit"]
+    ],
     "services/seating/configuration_activator.rb" => [
       [/event_seats\.destroy_all/, 1, "exempt: unsold draft seats after history check"],
       [/existing\.destroy!/, 1, "exempt: unsold draft configuration after history check"]

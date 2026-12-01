@@ -62,7 +62,7 @@ class TicketTypeIncludedEvent < ApplicationRecord
     return if ticket_type.is_pass?
     return unless ticket_type.quantity_sold.positive? ||
       ticket_type.tickets.exists? ||
-      ticket_type.inventory_holds.active.exists?
+      active_inventory_reservation?
 
     errors.add(:ticket_type, "cannot be converted into a multi-night pass after tickets have been sold or held")
   end
@@ -70,16 +70,22 @@ class TicketTypeIncludedEvent < ApplicationRecord
   def no_active_holds_when_adding_included_event
     return unless ticket_type
     return unless ticket_type.is_pass?
-    return unless ticket_type.inventory_holds.active.exists?
+    return unless active_inventory_reservation?
 
     errors.add(:base, "Included events cannot be added while pass checkouts are in progress")
   end
 
   def ensure_removable
-    return unless ticket_type.quantity_sold.positive? || ticket_type.inventory_holds.active.exists?
+    return unless ticket_type.quantity_sold.positive? || active_inventory_reservation?
 
     errors.add(:base, "Included events cannot be removed once passes have been sold or held")
     throw(:abort)
+  end
+
+  def active_inventory_reservation?
+    ticket_type.inventory_holds.active.exists? ||
+      ticket_type.waitlist_offers.holding_inventory.exists? ||
+      ticket_type.inventory_allocations.where("quantity > issued_quantity + released_quantity").exists?
   end
 
   def sync_ticket_type_pass_flag

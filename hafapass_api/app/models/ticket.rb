@@ -18,6 +18,7 @@ class Ticket < ApplicationRecord
   belongs_to :parent_ticket, class_name: "Ticket", optional: true
   belongs_to :holder_user, class_name: "User", optional: true
   belongs_to :event_seat, optional: true
+  belongs_to :inventory_allocation, optional: true
   belongs_to :last_entry_device, class_name: "ScannerDevice", optional: true
   has_many :child_tickets, class_name: "Ticket", foreign_key: :parent_ticket_id, dependent: :restrict_with_error
   has_many :refund_tickets, dependent: :restrict_with_error

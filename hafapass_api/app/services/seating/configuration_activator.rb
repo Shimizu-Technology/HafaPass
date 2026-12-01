@@ -70,6 +70,10 @@ module Seating
         raise ConfigurationError, "Assigned seating cannot be activated on an event included in a multi-night pass"
       end
 
+      if event.inventory_allocations.where("quantity > issued_quantity + released_quantity").exists?
+        raise ConfigurationError, "Release remaining general admission holds before activating assigned seating"
+      end
+
       validate_companion_pairs!
     end
 

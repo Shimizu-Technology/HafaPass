@@ -19,6 +19,8 @@ class TicketType < ApplicationRecord
   belongs_to :event
   has_many :tickets, dependent: :restrict_with_error
   has_many :order_items, dependent: :restrict_with_error
+  before_destroy :lock_settled_inventory_allocations, prepend: true
+  has_many :inventory_allocations, dependent: :destroy
   has_many :inventory_holds, dependent: :restrict_with_error
   has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   has_many :waitlist_offers, dependent: :restrict_with_error
@@ -83,31 +85,42 @@ class TicketType < ApplicationRecord
     available_quantity.zero?
   end
 
-  def available_quantity
-    [quantity_available - quantity_sold - active_holds_quantity - active_waitlist_offer_quantity -
-      active_seat_holds_quantity, 0].max
+  def available_quantity(at: Time.current, allocated_quantity: nil)
+    return checkout_available_quantity(at: at) if allocated_quantity.nil?
+
+    reserved = allocated_quantity + active_holds_quantity(at: at) + active_waitlist_offer_quantity(at: at) +
+      active_seat_holds_quantity(at: at)
+    [quantity_available - quantity_sold - reserved, 0].max
   end
 
-  # Checkout holds the event and ticket type locks, so all three reservation
-  # sources can be counted in one snapshot without materializing their rows.
+  # Checkout holds the event and ticket type locks when deciding what to sell.
   def checkout_available_quantity(at:)
+    [quantity_available - quantity_sold - reserved_quantity(at: at), 0].max
+  end
+
+  # Count all reservations at the same instant. An expired checkout can
+  # return its draw to a named hold without changing the total commitment.
+  def reserved_quantity(at:)
     inventory = inventory_holds.active.where("inventory_holds.expires_at > ?", at)
     offers = waitlist_offers.holding_inventory(at)
     seats = active_seat_holds(at: at)
-    reserved = self.class.connection.select_value(<<~SQL, "Ticket type reservations")
+    allocations = inventory_allocations.select("COALESCE(SUM(#{InventoryAllocation.committed_sql(at)}), 0)")
+    self.class.connection.select_value(<<~SQL, "Ticket type reservations").to_i
       SELECT COALESCE((#{inventory.select("SUM(inventory_holds.quantity)").to_sql}), 0)
            + COALESCE((#{offers.select("SUM(waitlist_offers.quantity)").to_sql}), 0)
            + (#{seats.select("COUNT(*)").to_sql})
+           + (#{allocations.to_sql})
     SQL
-    [quantity_available - quantity_sold - reserved, 0].max
   end
+
+  private :reserved_quantity
 
   def active_holds_quantity(at: Time.current)
     if inventory_holds.loaded?
       return inventory_holds.sum { |hold| hold.active? && hold.expires_at > at ? hold.quantity : 0 }
     end
 
-    inventory_holds.current.sum(:quantity)
+    inventory_holds.active.where("inventory_holds.expires_at > ?", at).sum(:quantity)
   end
 
   def active_waitlist_offer_quantity(at: Time.current)
@@ -115,7 +128,7 @@ class TicketType < ApplicationRecord
       return waitlist_offers.sum { |offer| offer.offered? && offer.expires_at > at ? offer.quantity : 0 }
     end
 
-    waitlist_offers.holding_inventory.sum(:quantity)
+    waitlist_offers.holding_inventory(at).sum(:quantity)
   end
 
   def active_seat_holds_quantity(at: Time.current)
@@ -145,11 +158,13 @@ class TicketType < ApplicationRecord
     inventory_holds.current.joins(:order).where(orders: { source: "box_office" }).sum(:quantity)
   end
 
-  def door_available_quantity(reserved_seat_quantity: 0)
-    available = available_quantity + reserved_seat_quantity
-    return available if door_allocation.nil?
+  def door_available_quantity(reserved_seat_quantity: 0, public_quantity: available_quantity)
+    available = public_quantity + reserved_seat_quantity
+    door_allocation.nil? ? available : [available, door_cap_remaining].min
+  end
 
-    [available, [door_allocation - door_sold_quantity - door_held_quantity, 0].max].min
+  def door_cap_remaining
+    [door_allocation - door_sold_quantity - door_held_quantity, 0].max
   end
 
   # A paused ticket type (Passes::NightRefunds pauses a pass when one of its
@@ -187,6 +202,15 @@ class TicketType < ApplicationRecord
 
   private
 
+  def lock_settled_inventory_allocations
+    if inventory_allocations.unsettled.exists?
+      errors.add(:base, "Release active holds before deleting this ticket type.")
+      throw :abort
+    end
+
+    inventory_allocations.order(:id).lock.load
+  end
+
   def active_seat_holds(at:)
     seat_holds.status_active.joins(:seat_hold_session)
       .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
@@ -223,9 +247,7 @@ class TicketType < ApplicationRecord
     return if quantity_sold.blank? || quantity_available.blank?
 
     committed = quantity_sold
-    if persisted?
-      committed += active_holds_quantity + active_waitlist_offer_quantity + active_seat_holds_quantity
-    end
+    committed += reserved_quantity(at: Time.current) if persisted?
     return if committed <= quantity_available
 
     errors.add(:quantity_available, "cannot be less than sold and actively held inventory")

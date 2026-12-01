@@ -72,7 +72,8 @@ module Commerce
       waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
-      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil)
+      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil,
+      inventory_allocation_id: nil, guest_list_entry: nil)
       @event = event
       @line_items = line_items
       @buyer_email = buyer_email
@@ -125,6 +126,11 @@ module Commerce
       @cash_sale_request_digest = cash_sale_request_digest
       @cash_sale_context_locked = cash_sale_context_locked
       @sales_location = sales_location
+      @inventory_allocation_id = inventory_allocation_id
+      @guest_list_entry = guest_list_entry
+      if (@inventory_allocation_id || @guest_list_entry) && !(source == "guest_list" && complimentary && !enforce_buyer_limits)
+        raise ArgumentError, "Only staff complimentary orders may specify an inventory hold or guest entry"
+      end
       # The buyer's language for receipts and ticket emails; staff-created orders stay English.
       @locale = AppLocale.normalize(locale) || AppLocale::DEFAULT
     end
@@ -179,15 +185,15 @@ module Commerce
 
           raise SalesClosed.new("This event is not currently on sale", at: at)
         end
+        lock_guest_list_entry!
         offer = claimable_waitlist_offer!
-        offer&.update!(status: :claimed, claimed_at: Time.current)
         selections, at = locked_selections!(offer: offer)
         LivePilot.enforce_inventory_cap!(
           event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
         )
         validate_seating_selection!(selections)
         catalog_selections = locked_catalog_selections!
-        enforce_event_capacity!(selections, offer: offer)
+        enforce_event_capacity!(selections, offer: offer, at: at)
         validate_registration!(selections)
         promoter = locked_promoter
         settings = SiteSetting.instance
@@ -221,6 +227,9 @@ module Commerce
           requires_payment && totals[:total_cents].positive? ? HOLD_DURATION.from_now : 1.minute.from_now
         end
 
+        # Availability adds the buyer's offer back, so leave it in the
+        # reservation totals until all availability checks have passed.
+        offer&.update!(status: :claimed, claimed_at: at)
         order = Order.create!(
           user: user,
           sold_by: @sold_by,
@@ -321,6 +330,7 @@ module Commerce
         else
           OrderLifecycle.complete!(order, event_context_locked: true, fresh_ticket_holds: fresh_holds)
         end
+        @guest_list_entry&.redeem!(order)
         @checkout_attempt&.reserve!(order)
         end
       end
@@ -371,7 +381,7 @@ module Commerce
 
         lock_checkout_organization!
         CheckoutLock.with_timeout { lock_checkout_events! }
-      elsif @enforce_buyer_limits
+      elsif @enforce_buyer_limits || source == "box_office"
         CheckoutLock.with_timeout { acquire_checkout_locks! }
       else
         acquire_checkout_locks!
@@ -617,6 +627,56 @@ module Commerce
       end
     end
 
+    def lock_guest_list_entry!
+      return unless @guest_list_entry
+
+      expected = @guest_list_entry.attributes.slice("ticket_type_id", "quantity", "guest_name", "guest_email", "guest_phone")
+      @guest_list_entry.lock!
+      if @guest_list_entry.redeemed?
+        raise CheckoutError, "Already redeemed"
+      end
+      unless @guest_list_entry.event_id == event.id && expected == @guest_list_entry.attributes.slice(*expected.keys)
+        raise CheckoutError, "The guest list entry changed. Refresh and try again."
+      end
+
+      @inventory_allocation_id = @guest_list_entry.inventory_allocation_id
+    end
+
+    def locked_allocations(ticket_type_ids, at:)
+      scope = InventoryAllocation.where(ticket_type_id: ticket_type_ids)
+      if source == "box_office" && seat_hold_token.blank?
+        scope = scope.box_office.for_location(@sales_location || event.resolve_box_office_location(nil))
+      elsif @inventory_allocation_id
+        scope = scope.where(id: @inventory_allocation_id)
+      else
+        return {}
+      end
+      scope.select("inventory_allocations.*", Arel.sql(InventoryAllocation::UNASSIGNED_SELECT_SQL, at: at))
+        .order(:id).lock("FOR NO KEY UPDATE").group_by(&:ticket_type_id)
+    end
+
+    def allocation_draws_for(allocations, quantity)
+      if @inventory_allocation_id
+        allocation = allocations.find { |row| row.id == @inventory_allocation_id.to_i }
+        unless allocation && (@guest_list_entry || allocation.unassigned_quantity >= quantity)
+          raise CheckoutError, "There are not enough tickets remaining in this hold."
+        end
+
+        return { allocation => quantity }
+      end
+
+      remaining = quantity
+      allocations.sort_by { |allocation| [allocation.sales_location.nil? ? 1 : 0, allocation.id] }.each_with_object({}) do |allocation, draws|
+        break draws if remaining.zero?
+
+        draw = [remaining, allocation.unassigned_quantity].min
+        next unless draw.positive?
+
+        draws[allocation] = draw
+        remaining -= draw
+      end
+    end
+
     def locked_selections!(offer: nil)
       if offer && seat_hold_token.present?
         raise CheckoutError, "Waitlist offers cannot be combined with an assigned-seat hold"
@@ -637,10 +697,16 @@ module Commerce
       unless sales_open_under_lock?(at)
         raise SalesClosed.new("This event is not currently on sale", at: at)
       end
+      if offer && !offer.active?(at: at)
+        raise CheckoutError, "This waitlist offer is invalid or expired"
+      end
+      allocations = locked_allocations(ticket_types.keys, at: at)
       tiers = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
         seat_hold = provisional_holds.find { |hold| hold.event_seat.ticket_type_id == ticket_type_id }
-        tier = if complimentary
+        tier = if offer
+          offer.pricing_tier
+        elsif complimentary
           nil
         elsif seat_hold
           seat_hold.pricing_tier
@@ -667,7 +733,8 @@ module Commerce
           raise CheckoutError, "Your seat hold changed; retry checkout"
         end
         reserved_seat_quantity = seat_holds.length
-        available = ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity +
+        allocation_draws = allocation_draws_for(allocations.fetch(ticket_type.id, []), quantity)
+        available = ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity + allocation_draws.values.sum +
           (offer&.ticket_type_id == ticket_type.id ? offer.quantity : 0)
         if quantity > available
           raise CheckoutError, "Only #{available} tickets available for #{ticket_type.name}"
@@ -677,7 +744,7 @@ module Commerce
         if max_per_order && quantity > max_per_order
           raise CheckoutError, "Maximum #{max_per_order} tickets per order for #{ticket_type.name}"
         end
-        enforce_door_allocation!(ticket_type, quantity, reserved_seat_quantity: reserved_seat_quantity) if source == "box_office"
+        enforce_door_allocation!(ticket_type, quantity) if source == "box_office" && ticket_type.door_allocation
         enforce_buyer_limit!(ticket_type, quantity)
 
         tier = tiers[ticket_type_id]
@@ -687,6 +754,7 @@ module Commerce
         selection = {
           ticket_type: ticket_type,
           pricing_tier: tier,
+          allocation_draws: allocation_draws,
           unit_price_cents: complimentary ? 0 : (seat_holds.first&.unit_price_cents || tier&.price_cents || ticket_type.price_cents),
           quantity: quantity
         }
@@ -795,8 +863,8 @@ module Commerce
       end
     end
 
-    def enforce_door_allocation!(ticket_type, requested_quantity, reserved_seat_quantity: 0)
-      remaining = ticket_type.door_available_quantity(reserved_seat_quantity: reserved_seat_quantity)
+    def enforce_door_allocation!(ticket_type, requested_quantity)
+      remaining = ticket_type.door_cap_remaining
       return if requested_quantity <= remaining
 
       raise CheckoutError, "Only #{remaining} door tickets remain for #{ticket_type.name}"
@@ -895,20 +963,21 @@ module Commerce
     # Runs under the locks of this event and every included night. One batch
     # of aggregate queries covers all of them (EventCapacity.committed_for_events
     # sums the same rows as committed_for/remaining_for, per event).
-    def enforce_event_capacity!(selections, offer: nil)
-      now = Time.current
-      requested_quantity = selections.sum { |selection| selection[:quantity] }
+    def enforce_event_capacity!(selections, offer: nil, at:)
+      requested_quantity = selections.sum { |selection| additional_capacity_demand(selection) }
 
       pass_demand_by_event = Hash.new(0)
+      pass_offer_credit = Hash.new(0)
       selections.each do |selection|
         ticket_type = selection[:ticket_type]
         next unless ticket_type.pass?
 
         ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).each do |included_event|
-          pass_demand_by_event[included_event] += selection[:quantity]
+          pass_demand_by_event[included_event] += additional_capacity_demand(selection)
+          pass_offer_credit[included_event] = offer.quantity if offer&.ticket_type_id == ticket_type.id
         end
       end
-      committed = EventCapacity.committed_for_events([event, *pass_demand_by_event.keys], at: now)
+      committed = EventCapacity.committed_for_events([event, *pass_demand_by_event.keys], at: at)
 
       if event.max_capacity.present?
         reserved_seats = seat_hold_token.present? ? seat_hold_session_for_checkout.seat_holds.status_active.count : 0
@@ -921,12 +990,16 @@ module Commerce
       pass_demand_by_event.each do |included_event, demand|
         next if included_event.max_capacity.blank?
 
-        remaining = [included_event.max_capacity - committed.fetch(included_event.id), 0].max
+        remaining = [included_event.max_capacity - committed.fetch(included_event.id) + pass_offer_credit[included_event], 0].max
         if demand > remaining
           raise CheckoutError, "Only #{remaining} spots remain for #{included_event.title}"
         end
         @inventory_exhausted = true if demand == remaining
       end
+    end
+
+    def additional_capacity_demand(selection)
+      selection[:quantity] - selection[:allocation_draws].values.sum
     end
 
     def calculate_totals(selections, catalog_selections, settings:)
@@ -1019,7 +1092,9 @@ module Commerce
           currency: order.currency,
           metadata: attendee_metadata_for(selection[:ticket_type])
         )
-        order.inventory_holds.create!(
+        draws = selection[:allocation_draws]
+        hold = order.inventory_holds.create!(
+          allocation_drawn: draws.any?,
           order_item: item,
           event: event,
           ticket_type: selection[:ticket_type],
@@ -1027,6 +1102,10 @@ module Commerce
           quantity: selection[:quantity],
           expires_at: expires_at
         )
+        draws.each do |allocation, allocation_quantity|
+          hold.inventory_allocation_draws.create!(inventory_allocation: allocation, quantity: allocation_quantity)
+        end
+        hold
       end
 
       catalog_selections.each do |selection|

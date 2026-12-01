@@ -20,12 +20,15 @@ class OrganizerSalesExportJob < ApplicationJob
       permission: :view_finance, event: export_request.event)
     attendees = OrganizationAuthorization.allowed?(user: export_request.actor_user,
       organization: org, permission: :view_attendees, event: export_request.event)
+    inventory_access = OrganizationAuthorization.allowed?(user: export_request.actor_user, organization: org,
+      permission: :manage_inventory, event: export_request.event)
     raise "Export access revoked" unless finance || attendees
 
     query = OrganizerSalesQuery.new(event: export_request.event, params: export_request.filters,
       attendee_access: attendees)
     builder = OrganizerSalesExport.new(query: query, columns: export_request.columns,
-      finance: finance, attendees: attendees, expand_questions: export_request.expand_questions?)
+      finance: finance, attendees: attendees, expand_questions: export_request.expand_questions?,
+      inventory_access: inventory_access)
     key = "#{OrganizerSalesExportRequest::PRIVATE_STORAGE_PREFIX}/#{org.id}/#{export_request.id}-#{SecureRandom.hex(12)}.csv"
     count = 0
     Tempfile.create(["sales-export", ".csv"]) do |file|

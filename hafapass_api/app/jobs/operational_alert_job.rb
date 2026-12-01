@@ -37,6 +37,7 @@ class OperationalAlertJob < ApplicationJob
   # retries, then three recoveries 5, 10 and 15 minutes apart). Alert once a
   # notice is past that window or recovery has given up, not while it self-heals.
   STALE_EVENT_NOTICE_AFTER = 45.minutes
+  STALE_ALLOCATION_RELEASE_AFTER = 10.minutes
   REPEAT_INTERVAL = 6.hours
   INCIDENT_SIGNALS = Operations::StripeWebhookHealth::SIGNALS
   INCIDENT_REPEAT_INTERVAL = 1.hour
@@ -83,6 +84,9 @@ class OperationalAlertJob < ApplicationJob
         undispatched = EventNoticeDispatch.where(dispatched_at: nil, dispatch_at: ..now)
         undispatched.where(dispatch_at: ..(now - STALE_EVENT_NOTICE_AFTER))
           .or(undispatched.where(recovery_attempts: RuntimeRecoveryJob::MAX_NOTICE_RECOVERIES..)).count
+      },
+      "overdue_inventory_allocation_releases" => -> {
+        InventoryAllocation.due_for_release(at: now, cutoff: now - STALE_ALLOCATION_RELEASE_AFTER).count
       },
       "failed_payment_webhooks" => -> { WebhookEvent.failed.count },
       "open_reconciliation_exceptions" => -> { ReconciliationException.open.count },

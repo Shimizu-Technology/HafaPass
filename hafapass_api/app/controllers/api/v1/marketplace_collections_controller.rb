@@ -24,7 +24,7 @@ class Api::V1::MarketplaceCollectionsController < ApplicationController
 
     pagy, records = paginate(events)
     render json: collection_json(collection).merge(
-      events: records.map { |event| Marketplace::EventSerializer.call(event, purchasable: event.organizer_sales_verified?, fee_terms: listing_fee_terms, locale: request_locale) },
+      events: Marketplace::EventSerializer.for_events(records, fee_terms: listing_fee_terms, locale: request_locale).values,
       meta: pagination_meta(pagy)
     )
   end
@@ -52,8 +52,10 @@ class Api::V1::MarketplaceCollectionsController < ApplicationController
           { event_seats: :active_precheckout_seat_holds },
           { pricing_tiers: [:inventory_holds, :waitlist_offers, :active_precheckout_seat_holds] }] }])
       .order(:marketplace_collection_id, :position, :id)
+    events = Marketplace::EventSerializer.for_events(memberships.map(&:event).uniq(&:id),
+      fee_terms: listing_fee_terms, locale: request_locale)
     memberships.group_by(&:marketplace_collection_id).transform_values do |items|
-      items.map { |membership| Marketplace::EventSerializer.call(membership.event, purchasable: membership.event.organizer_sales_verified?, fee_terms: listing_fee_terms, locale: request_locale) }
+      items.map { |membership| events.fetch(membership.event_id) }
     end
   end
 end
