@@ -86,6 +86,29 @@ RSpec.describe "Api::V1::Organizer::EventSeries", type: :request do
   describe "authorization and cross-organization isolation" do
     let!(:series) { create(:event_series, organization: organization) }
 
+    it "needs the finance permission to create a series with pass-night refunds turned off" do
+      manager = create(:user)
+      create(:organization_membership, organization: organization, user: manager, role: :manager)
+      manager_headers = auth_headers(manager).merge("X-Organization-Id" => organization.id.to_s)
+
+      post "/api/v1/organizer/event_series", params: { name: "No refunds", pass_night_refunds_enabled: false },
+        headers: manager_headers, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(EventSeries.where(name: "No refunds")).to be_empty
+
+      post "/api/v1/organizer/event_series", params: { name: "Default refunds", pass_night_refunds_enabled: true },
+        headers: manager_headers, as: :json
+      expect(response).to have_http_status(:created)
+      post "/api/v1/organizer/event_series", params: { name: "Plain" }, headers: manager_headers, as: :json
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body["pass_night_refunds_enabled"]).to be(true)
+
+      post "/api/v1/organizer/event_series", params: { name: "Owner off", pass_night_refunds_enabled: false },
+        headers: headers, as: :json
+      expect(response).to have_http_status(:created)
+      expect(EventSeries.find_by!(name: "Owner off").pass_night_refunds_enabled).to be(false)
+    end
+
     it "allows finance members to read but forbids mutations" do
       finance_user = create(:user)
       create(:organization_membership, organization: organization, user: finance_user, role: :finance)

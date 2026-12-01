@@ -3,7 +3,7 @@ module Api
     module Organizer
       class TicketTypesController < BaseController
         before_action :set_event
-        before_action :set_ticket_type, only: [:show, :update, :destroy, :sync_pass_holders]
+        before_action :set_ticket_type, only: [:show, :update, :destroy, :sync_pass_holders, :resume_sales]
 
         def index
           ticket_types = @event.ticket_types.includes(:pricing_tiers, ticket_type_included_events: :included_event).order(:sort_order, :id)
@@ -132,6 +132,16 @@ module Api
           render json: { error: e.message }, status: :forbidden
         rescue Passes::SyncPassHolders::SyncError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # Lifts the automatic pause a cancelled included night places on a pass
+        # (Passes::NightRefunds), after the organizer has reviewed its price.
+        def resume_sales
+          unless Passes::NightRefunds.resume_sales!(ticket_type: @ticket_type, actor: current_user, request: request)
+            return render json: { error: "Sales for this ticket type are not paused" }, status: :unprocessable_entity
+          end
+
+          render json: ticket_type_json(@ticket_type.reload)
         end
 
         private
@@ -285,6 +295,8 @@ module Api
             scanner_show_buyer: tt.scanner_show_buyer,
             sales_start_at: tt.sales_start_at,
             sales_end_at: tt.sales_end_at,
+            sales_paused_at: tt.sales_paused_at,
+            sales_pause_reason: tt.sales_pause_reason,
             sort_order: tt.sort_order,
             is_pass: tt.is_pass?,
             included_event_ids: tt.ticket_type_included_events.map(&:included_event_id),

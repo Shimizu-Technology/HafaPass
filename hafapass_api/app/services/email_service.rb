@@ -792,8 +792,11 @@ class EmailService
       end
 
       refund = order.refunds.succeeded.find(delivery.metadata.fetch("refund_id"))
+      night = pass_night_event(refund)
       html, subject = in_locale(order.locale) do
-        key = if refund.reason == Commerce::LateCaptureRefund::REASON
+        key = if night
+          "refund.pass_night_subject"
+        elsif refund.reason == Commerce::LateCaptureRefund::REASON
           "refund.late_capture_subject"
         elsif event.cancelled? && refund.provider == "stripe"
           "refund.cancelled_subject"
@@ -801,7 +804,7 @@ class EmailService
           "refund.subject"
         end
         [build_refund_notification_html(order, event, refund: refund),
-          safe_subject(t(key, event: event_title(event), amount: money(refund.amount_cents)))]
+          safe_subject(t(key, event: event_title(night || event), amount: money(refund.amount_cents)))]
       end
 
       deliver(to: order.buyer_email, subject: subject, html: html, tag: "refund_notification", delivery: delivery,
@@ -1507,7 +1510,16 @@ class EmailService
       end
     end
 
+    # The cancelled included night a pro-rated pass refund is for.
+    def pass_night_event(refund)
+      event_id = refund.pass_night&.fetch("event_id", nil)
+      event_id && Event.find_by(id: event_id)
+    end
+
     def build_refund_notification_html(order, event, refund:)
+      night = pass_night_event(refund)
+      return build_pass_night_refund_html(order, event, night, refund: refund) if night
+
       amount_cents = refund.amount_cents
       amount_str = if amount_cents >= order.total_cents
         t("refund.full")
@@ -1550,6 +1562,35 @@ class EmailService
           </div>
 
           #{reason}
+
+          <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('refund.questions')}</p>
+        HTML
+      end
+    end
+
+    # A pass holder's share for one cancelled night. The other nights stay
+    # valid unless this refund returned the rest of the pass.
+    def build_pass_night_refund_html(order, pass_event, night, refund:)
+      amount = money(refund.amount_cents)
+      heading = t("refund.pass_night_heading", event: event_title(night))
+      remaining = refund.preserves_tickets? ? ht("refund.pass_night_remaining", pass_event: event_title(pass_event)) :
+        ht("refund.pass_night_final", pass_event: event_title(pass_event))
+      returned_key = case refund.provider
+      when "stripe" then "refund.returned"
+      when "door_cash" then "refund.returned_cash"
+      else "refund.returned_door_card"
+      end
+      email_wrapper(heading) do
+        <<~HTML
+          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
+          <p style="color: #6b7280; margin: 0 0 12px;">#{ht("refund.pass_night_body", event: event_title(night),
+            pass_event: event_title(pass_event), amount: amount)}</p>
+          <p style="color: #6b7280; margin: 0 0 28px;">#{remaining}</p>
+
+          <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 20px; margin-bottom: 28px;">
+            <p style="color: #166534; font-weight: 600; margin: 0 0 8px;">#{h(t("refund.partial", amount: amount))}</p>
+            <p style="color: #166534; margin: 0;">#{ht(returned_key, amount: amount)}</p>
+          </div>
 
           <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('refund.questions')}</p>
         HTML

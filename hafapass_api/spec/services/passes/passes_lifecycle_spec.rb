@@ -574,9 +574,11 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       EventLifecycle.call(event: night_1, action: :cancel, actor: owner, reason: "Gym roof leak")
       perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
-      # Direct Night 1 order is in EventCancellationRefundRun; pass order is NOT
+      # Direct Night 1 order is refunded in full; the active pass order gets its
+      # pro-rated Night 1 share (Passes::NightRefunds); the refunded pass gets nothing.
       run = night_1.reload.event_cancellation_refund_run
-      expect(run.items.pluck(:order_id)).to eq([direct_checkout.order.id])
+      expect(run.items.kind_order.pluck(:order_id)).to eq([direct_checkout.order.id])
+      expect(run.pass_items.pluck(:order_id)).to eq([pass_order.id])
 
       # Active Night 1 child cancelled with reason + bumped scan version; parent & Night 2 untouched
       expect(night_1_child.reload).to be_cancelled
@@ -943,6 +945,9 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
 
     it "rejects new pass checkouts with 422 when all included nights are cancelled while allowing checkouts with surviving nights" do
       EventLifecycle.call(event: night_1, action: :cancel, actor: owner, reason: "Night 1 rained out")
+      # Cancelling a night pauses the pass; the organizer reviews the price and resumes it.
+      expect(pass_tt.reload).to be_sales_paused
+      pass_tt.update!(sales_paused_at: nil, sales_pause_reason: nil)
 
       # Night 2 still survives -> checkout succeeds and issues 1 child for Night 2
       partial_order, = create_paid_pass_order(email: "surviving-night@example.com")

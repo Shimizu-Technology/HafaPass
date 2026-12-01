@@ -192,10 +192,17 @@ class TicketType < ApplicationRecord
     visibility == "off"
   end
 
+  # A paused ticket type (Passes::NightRefunds pauses a pass when one of its
+  # nights is cancelled) is off sale until the organizer resumes it, even
+  # when an access code unlocks it.
   def on_sale?(at: Time.current)
-    !switched_off? &&
+    !switched_off? && sales_paused_at.nil? &&
       (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
+  end
+
+  def sales_paused?
+    sales_paused_at.present?
   end
 
   # Evaluates pricing tiers in order and returns the current effective price.

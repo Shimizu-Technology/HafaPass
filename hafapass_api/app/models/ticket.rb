@@ -90,6 +90,10 @@ class Ticket < ApplicationRecord
     end
   end
 
+  # Set at issuance when the pass's checkout outlived one of its nights
+  # (Passes::Issuance.basis); completion then adds that night's share.
+  attr_accessor :pass_nights_missed
+
   def pass_child?
     parent_ticket_id.present?
   end
@@ -182,12 +186,28 @@ class Ticket < ApplicationRecord
     end
   end
 
+  # What is still returnable for this ticket: its share of the order item,
+  # less any pro-rated refund for a pass's cancelled nights.
   def refundable_cents
+    return 0 unless order_item
+
+    [price_share_cents - pass_night_returned_cents, 0].max
+  end
+
+  # This ticket's share of its order item total (price, fees and tax).
+  def price_share_cents
     return 0 unless order_item
 
     tickets = order_item.tickets.order(:id).pluck(:id)
     allocation = Commerce::MoneyAllocator.call(order_item_total_cents, Array.new(tickets.length, 1))
     allocation[tickets.index(id)] || 0
+  end
+
+  # Reserved or returned for this pass's cancelled nights (Passes::NightRefunds).
+  def pass_night_returned_cents
+    return 0 unless pass_parent?
+
+    Passes::NightRefunds.returned_cents(order, id)
   end
 
   def check_in!(credential: nil, actor: nil, occurred_at: nil, device: nil, context_locked: false, skip_wallet_sync: false)

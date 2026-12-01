@@ -219,6 +219,7 @@ Rails.application.routes.draw do
 
           resources :ticket_types, only: [:index, :show, :create, :update, :destroy] do
             post :sync_pass_holders, on: :member
+            post :resume_sales, on: :member
             resources :pricing_tiers, only: [:index, :create, :update, :destroy] do
               patch :move, on: :member
             end

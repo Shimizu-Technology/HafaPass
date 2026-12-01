@@ -100,6 +100,16 @@ module Passes
           end
         end
 
+        # A pass sold by the previous release during a rolling deploy has no
+        # recorded night basis. Record what it was bought with (its night
+        # tickets so far) before a night added now is issued to it, so the
+        # new night stays a bonus (Passes::NightRefunds). Under the order and
+        # parent ticket locks taken above.
+        parent_tickets.select { |parent| parent.pass_night_event_ids.nil? }.each do |parent|
+          basis = Passes::NightRefunds.basis_event_ids(parent)
+          parent.update_columns(pass_night_event_ids: basis) if basis.any?
+        end
+
         issued_count = 0
         parent_tickets.each do |parent|
           created = Passes::Issuance.call(

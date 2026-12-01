@@ -6,6 +6,23 @@ module Passes
       new(order: order, parent_ticket: parent_ticket, included_events: included_events).call
     end
 
+    # The nights a pass is bought with, stored on its ticket at insert: the
+    # nights it is issued, and any night cancelled while its checkout was in
+    # flight (after the order was created). A night cancelled before the buyer
+    # started checkout, or added later, is not part of what they paid for
+    # (Passes::NightRefunds). Returns [event ids, whether a night was missed].
+    def self.basis(order, included_events)
+      eligible = included_events.select(&:eligible_pass_night?).map(&:id)
+      cancelled = included_events.reject(&:eligible_pass_night?).map(&:id)
+      missed = if cancelled.any?
+        EventStateChange.where(event_id: cancelled, action: "cancel")
+          .where("occurred_at > ?", order.created_at).distinct.pluck(:event_id)
+      else
+        []
+      end
+      [(eligible + missed).uniq.sort, missed.any?]
+    end
+
     def initialize(order:, parent_ticket:, included_events: nil)
       @order = order
       @parent_ticket = parent_ticket
@@ -47,6 +64,7 @@ module Passes
     private
 
     attr_reader :order, :parent_ticket, :included_events
+
 
     def resolve_included_events
       return Array(included_events) unless included_events.nil?

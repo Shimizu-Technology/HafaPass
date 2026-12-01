@@ -755,11 +755,12 @@ module Commerce
 
       selections = quantities.map do |ticket_type_id, quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
-        unless ticket_type.on_sale?(at: at)
-          raise SalesClosed.new("#{ticket_type.name} is not currently on sale", at: at)
-        end
+        # Checked first: cancelling a night also pauses the pass's sales.
         if ticket_type.pass? && !ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).exists?
           raise CheckoutError, "All included nights for this pass have been cancelled"
+        end
+        unless ticket_type.on_sale?(at: at)
+          raise SalesClosed.new("#{ticket_type.name} is not currently on sale", at: at)
         end
         seat_holds = seat_hold_selection(ticket_type.id)
         if seat_holds.map(&:id).sort != provisional_holds.select { |hold| hold.event_seat.ticket_type_id == ticket_type_id }.map(&:id).sort ||

@@ -159,7 +159,19 @@
   },
   "cancellationRefundProgress": {
     "confirmRefundOrders_one": "Refund {{count}} order, {{amount}} including service fees.",
-    "confirmRefundOrders_other": "Refund {{count}} orders, {{amount}} including service fees."
+    "confirmRefundOrders_other": "Refund {{count}} orders, {{amount}} including service fees.",
+    "passHeading": "Multi-night pass holders",
+    "passRefunds_one": "{{count}} pass holder gets {{amount}} back: this night's share of the pass, including service fees. Their other nights stay valid.",
+    "passRefunds_other": "{{count}} pass holders get {{amount}} back in total: each pass's share for this night, including service fees. Their other nights stay valid.",
+    "passCash_one": "{{count}} of them paid cash and will need their share returned and recorded.",
+    "passCash_other": "{{count}} of them paid cash and will need their share returned and recorded.",
+    "passRefundsOff_one": "{{count}} pass holder gets no refund: this series has pro-rated pass refunds turned off. Their ticket for this night will be voided.",
+    "passRefundsOff_other": "{{count}} pass holders get no refund: this series has pro-rated pass refunds turned off. Their tickets for this night will be voided.",
+    "passFree_one": "{{count}} free or comp pass holder has no payment to refund. Their ticket for this night will be voided.",
+    "passFree_other": "{{count}} free or comp pass holders have no payment to refund. Their tickets for this night will be voided.",
+    "passNone": "No pass holder has a ticket for this night.",
+    "passSalesPause": "Sales of {{passes}} will pause so new buyers don't pay the full price for fewer nights. Review the price, then resume sales on the pass event.",
+    "passItem": "Pass refund"
   },
   "unsubscribe": {
     "heading": "Email preferences",
@@ -2302,6 +2314,20 @@
     "addLocationPlaceholder": "e.g., Deal Depot",
     "addLocation": "Add location",
     "removeLocation": "Remove {{location}}"
+  },
+  "ticketTypes": {
+    "salesPaused": "Sales paused",
+    "resumeSales": "Resume sales",
+    "resuming": "Resuming…",
+    "salesResumed": "Sales resumed for {{name}}.",
+    "resumeFailed": "Sales could not be resumed. Refresh the ticket list and try again.",
+    "resumedRefreshFailed": "Sales resumed for {{name}}, but the ticket list could not be refreshed. Reload the page to see the latest list."
+  },
+  "seriesPassRefunds": {
+    "label": "Refund pass holders when a night is cancelled",
+    "help": "Each pass holder gets that night's share of the pass back, including service fees. Turn this off only if your pass terms say cancelled nights are not refunded.",
+    "on": "Pass refunds on for cancelled nights",
+    "off": "No pass refunds for cancelled nights"
   },
   "eventCodes": {
     "haveCode": "Have a code?",

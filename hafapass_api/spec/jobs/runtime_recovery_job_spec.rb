@@ -33,6 +33,102 @@ RSpec.describe RuntimeRecoveryJob do
 
   let(:order) { create(:order, :completed) }
 
+  def stale_cancellation_run(items: 1)
+    event = create(:event, :cancelled)
+    run = event.create_event_cancellation_refund_run!(started_by: create(:user))
+    items.times do
+      run.items.create!(order: create(:order, :completed, event: event), amount_cents: 500, status: :pending)
+        .update_columns(updated_at: 11.minutes.ago)
+    end
+    run
+  end
+
+  def cancellation_jobs(run)
+    SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+      .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run.id].to_json)
+  end
+
+  it "limits cancellation recovery by run, so a large stuck run with a live job cannot starve a lost one" do
+    stub_const("RuntimeRecoveryJob::BATCH_SIZE", 1)
+    starving = stale_cancellation_run(items: 4)
+    EventCancellationRefundJob.perform_later(starving.id)
+    lost = stale_cancellation_run
+
+    described_class.perform_now
+    expect(cancellation_jobs(starving).count).to eq(1)
+    expect(cancellation_jobs(lost).count).to eq(1)
+  end
+
+  it "re-enqueues a run still waiting on a dispute only once that dispute has closed" do
+    # The dispute's own wake-up was lost; only the sweep can find the run.
+    allow(EventCancellationRefundItem).to receive(:resume_runs_for_order!)
+    closed_run = stale_cancellation_run
+    closed_run.items.sole.update_columns(status: EventCancellationRefundItem.statuses[:waiting_on_dispute])
+    order = closed_run.items.sole.order
+    Dispute.create!(order: order, provider: "stripe", provider_dispute_id: "dp_closed", status: :won, amount_cents: 100,
+      currency: "usd", opened_at: 2.days.ago, closed_at: 1.day.ago)
+    open_run = stale_cancellation_run
+    open_run.items.sole.update_columns(status: EventCancellationRefundItem.statuses[:waiting_on_dispute])
+    Dispute.create!(order: open_run.items.sole.order, provider: "stripe", provider_dispute_id: "dp_open", status: :open,
+      amount_cents: 100, currency: "usd", opened_at: 1.day.ago)
+
+    described_class.perform_now
+    expect(cancellation_jobs(closed_run).count).to eq(1)
+    expect(cancellation_jobs(open_run)).to be_empty
+  end
+
+  it "does not let runs whose failure is still cooling down crowd a later stale run out of the batch" do
+    stub_const("RuntimeRecoveryJob::BATCH_SIZE", 1)
+    cooling = stale_cancellation_run
+    EventCancellationRefundJob.perform_later(cooling.id)
+    job = cancellation_jobs(cooling).sole
+    job.ready_execution.destroy!
+    SolidQueue::FailedExecution.create!(job: job, created_at: 1.minute.ago,
+      error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "Worker died", backtrace: [] }.to_json)
+    later = stale_cancellation_run
+
+    described_class.perform_now
+    expect(cancellation_jobs(later).count).to eq(1)
+    expect(job.reload.failed_execution).to be_present
+  end
+
+  it "retries a cancellation run whose only job failed, once the failure is ten minutes old" do
+    run = stale_cancellation_run
+    EventCancellationRefundJob.perform_later(run.id)
+    job = cancellation_jobs(run).sole
+    job.ready_execution.destroy!
+    SolidQueue::FailedExecution.create!(job: job, created_at: 1.minute.ago,
+      error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "Worker died", backtrace: [] }.to_json)
+
+    described_class.perform_now
+    expect(job.reload.failed_execution).to be_present
+
+    job.failed_execution.update!(created_at: 11.minutes.ago)
+    described_class.perform_now
+    expect(job.reload.failed_execution).to be_nil
+    # Ready, or blocked behind the job's own per-run concurrency limit.
+    expect(job.ready_execution || job.blocked_execution).to be_present
+    expect(cancellation_jobs(run).count).to eq(1)
+  end
+
+  it "re-enqueues a cancellation run whose pending items were never picked up, once" do
+    event = create(:event, :cancelled)
+    run = event.create_event_cancellation_refund_run!(started_by: create(:user))
+    stale = run.items.create!(order: create(:order, :completed, event: event), amount_cents: 500, status: :pending)
+    stale.update_columns(updated_at: 11.minutes.ago)
+    fresh_run = create(:event, :cancelled).then { |other| other.create_event_cancellation_refund_run!(started_by: create(:user)) }
+    fresh_run.items.create!(order: create(:order, :completed, event: fresh_run.event), amount_cents: 500, status: :pending)
+
+    waiting_run = create(:event, :cancelled).then { |other| other.create_event_cancellation_refund_run!(started_by: create(:user)) }
+    resolved = waiting_run.items.create!(order: create(:order, :completed, event: waiting_run.event), amount_cents: 500,
+      status: :waiting_on_pending_refund)
+    resolved.update_columns(updated_at: 11.minutes.ago)
+
+    2.times { described_class.perform_now }
+    jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+    expect(jobs.map { |job| job.arguments["arguments"] }).to contain_exactly([run.id], [waiting_run.id])
+  end
+
   it "recovers a committed outbox row without a queue entry and avoids another entry while one is pending" do
     delivery = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
       recipient: order.buyer_email, provider: "simulated", idempotency_key: "outbox-crash")

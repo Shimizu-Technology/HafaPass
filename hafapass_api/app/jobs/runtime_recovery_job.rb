@@ -11,6 +11,9 @@ class RuntimeRecoveryJob < ApplicationJob
   BATCH_SIZE = 50
   MAX_NOTICE_RECOVERIES = 3
   NOTICE_RECOVERY_BACKOFF = 5.minutes
+  # A cancellation run whose job never ran (a crash between the commit and
+  # the enqueue, or a lost queue row) still has items waiting to start.
+  CANCELLATION_ITEM_STALE_AFTER = 10.minutes
 
   class << self
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
@@ -43,6 +46,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
+    recover_cancellation_refund_runs
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
       next if delivery.provider_replay_expired?
@@ -82,6 +86,39 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   private
+
+  # Re-enqueues runs with pending items untouched for ten minutes, or items
+  # still waiting on a refund that has since resolved. The limit applies to
+  # runs, not items, so one large stuck run cannot starve the others. A run
+  # whose job is ready or claimed is left alone. A run whose only job failed
+  # (a worker died mid-run) has that execution retried after the same ten
+  # minutes: the job is idempotent under its own locks and per-item refund
+  # keys, and an unknown provider result stays on its original key.
+  def recover_cancellation_refund_runs
+    cutoff = CANCELLATION_ITEM_STALE_AFTER.ago
+    waiting = EventCancellationRefundItem.waiting_on_pending_refund.where.not(order_id: Refund.pending.select(:order_id))
+    # ...and an item still waiting on a dispute that has since closed.
+    disputed = EventCancellationRefundItem.waiting_on_dispute.where.not(order_id: Dispute.open.select(:order_id))
+    stale = EventCancellationRefundItem.pending.or(waiting).or(disputed).where(updated_at: ..cutoff)
+    jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+      .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(event_cancellation_refund_runs.id)")
+    active = jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))
+    # A failure still inside the ten-minute delay is skipped before the limit,
+    # so runs waiting it out never crowd later stale runs out of the batch.
+    cooling = SolidQueue::FailedExecution.where(job_id: jobs.select(:id)).where("solid_queue_failed_executions.created_at > ?", cutoff)
+    run_ids = EventCancellationRefundRun
+      .where(id: stale.select("COALESCE(event_cancellation_refund_items.event_cancellation_refund_run_id, " \
+        "event_cancellation_refund_items.pass_night_run_id)"))
+      .where("NOT EXISTS (?)", active.select(1))
+      .where("NOT EXISTS (?)", cooling.select(1))
+      .order(:id).limit(BATCH_SIZE).pluck(:id)
+    run_ids.each do |run_id|
+      run_jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run_id].to_json)
+      failure = SolidQueue::FailedExecution.where(job_id: run_jobs.select(:id)).order(created_at: :desc, id: :desc).first
+      failure ? failure.retry : EventCancellationRefundJob.perform_later(run_id)
+    end
+  end
 
   def recover_event_notice_dispatches
     now = Time.current
