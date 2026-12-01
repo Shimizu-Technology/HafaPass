@@ -237,3 +237,43 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   expect(request.waiting_room_token).toBe('qa-signed-admission')
   expect(request.line_items).toEqual([{ ticket_type_id: 10, quantity: 1 }])
 })
+
+test('waiting room shows deep-queue band and resets position after automatic rejoin on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await prepare(page)
+  let step = 0
+  await page.route('**/api/v1/events/guam-community-night/waiting_room', route => {
+    const method = route.request().method()
+    if (method === 'GET' && step === 0) {
+      step = 1
+      return json(route, { status: 'waiting', slug: event.slug, title: event.title, generation: 1, entry_id: 10, position: 5, admissions_per_second: 3, poll_after: 60 })
+    }
+    if (method === 'GET' && step === 1) {
+      step = 2
+      return json(route, { status: 'rejoin', place_lost: false })
+    }
+    if (method === 'POST') {
+      return json(route, {
+        status: 'waiting', slug: event.slug, title: event.title, generation: 2, entry_id: 4000,
+        position: null, position_band: { min: 2500, max: 5000 }, admissions_per_second: 3, poll_after: 60,
+      })
+    }
+    return json(route, {
+      status: 'waiting', slug: event.slug, title: event.title, generation: 2, entry_id: 4000,
+      position: null, position_band: { min: 5000, max: 10000 }, admissions_per_second: 3, poll_after: 60,
+    })
+  })
+
+  await page.goto('/events/guam-community-night/waiting-room')
+  await expect(page.getByRole('status').filter({ hasText: 'You’re number 5 in line.' })).toBeVisible()
+
+  // Room toggled off/on -> automatic rejoin clears #5 and displays the new deep band + wait estimate.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.getByRole('status').filter({ hasText: 'About 2,500–5,000 people are ahead of you.' })).toBeVisible()
+  await expect(page.getByText('Estimated wait: about 14–28 minutes.')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+
+  // Band stays monotonic when a later poll reports a worse band.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.getByRole('status').filter({ hasText: 'About 2,500–5,000 people are ahead of you.' })).toBeVisible()
+})

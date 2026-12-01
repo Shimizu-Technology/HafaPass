@@ -5,6 +5,9 @@ default: &default
   seat_expiry:
     class: ExpireSeatHoldsJob
     schedule: every minute
+  waiting_room_stale_retirement:
+    class: RetireStaleWaitingRoomEntriesJob
+    schedule: every minute
   runtime_recovery:
     class: RuntimeRecoveryJob
     schedule: every minute
