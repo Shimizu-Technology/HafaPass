@@ -181,6 +181,20 @@ describe('event editor context ownership with the real router', () => {
     expect(apiClient.put.mock.calls[0][1].venue_city).toBe('')
   })
 
+  it('shows the saved pass blocker when opening a draft directly and clears it after fixing inventory', async () => {
+    const label = 'Add at least one included night to each pass ticket type.'
+    rows[22].publish_checklist = [{ code: 'pass_included_nights', label, complete: false }]
+    mount()
+    await beta()
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', '#ticket-types')
+    expect(screen.getByRole('button', { name: 'Publish event' })).toBeDisabled()
+
+    rows[22].publish_checklist = [{ code: 'tickets', complete: true }]
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh saved inventory' }))
+    await waitFor(() => expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Publish event' })).toBeEnabled()
+  })
+
   it('does not navigate Beta away when an old Alpha clone completes', async () => {
     const old = deferred()
     apiClient.post.mockReturnValueOnce(old.promise)

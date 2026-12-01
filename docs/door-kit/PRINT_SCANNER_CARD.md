@@ -27,8 +27,9 @@
 | **Green — Admitted** *(clears in ~1 s)* | Welcome **1 person** in. Stamp wrist/hand now *(Option B only)*. |
 | **Blue — Exited** *(Option A only)* | Guest checked out; they can scan back in later. |
 | **Amber — Check ticket / Already inside / Wait to re-enter** *(stays until tapped)* | **Hold guest.** Tap to dismiss, read the reason below the camera, send to **Door lead**. |
+| **Amber — Can’t verify on this phone** *(stays until tapped)* | Ticket not on this phone’s list; it may be newer. **Do not admit yet.** Try **Find an attendee**, else send to the **help table** (Manager Desk) or reconnect and rescan. |
 | **Red — Do not admit / Invalid ticket / Re-entry limit reached** *(stays until tapped)* | **Do not admit.** Tap to dismiss, try **Find an attendee**, or send to **Door lead**. |
-| **No working QR** | Scroll to **Find an attendee**, search name or `HP-T...`, confirm match, tap **Admit**. |
+| **No working QR** | Scroll to **Find an attendee**, search name or `HP-T...`, confirm match, tap **Admit**. Works offline from the saved list. |
 
 ### Re-entry or Hand-Stamp Rule — CHOOSE ONE BEFORE EVENT DAY (do not mix)
 
@@ -48,7 +49,8 @@
 
 ### Refreshing the Saved Ticket List
 
-- **When:** 15–30 min before doors · at division breaks · after a burst of walk-up sales/refunds · right after reconnecting.
+- **Automatic:** while **Online** with Check-in open, the phone refreshes about every 4 min. **List updated N min ago** shows under Online.
+- **Also tap Sync now:** 15–30 min before doors · at division breaks · after a burst of walk-up sales/refunds · when the list age turns bold amber.
 - **How:** Confirm **Online** → tap **Sync now**.
 - **Is it current?** Check **Ticket list ready · N tickets**, future Guam expiry time, and **Waiting to sync: 0** *(exact version is inside **Device details**)*.
 
@@ -56,7 +58,7 @@
 
 1. **Keep scanning** while the saved ticket list is valid. Scans stay saved on your phone (**Waiting to sync** rises).
 2. **NEVER** sign out, switch accounts, clear browser data, or tap **Reset trusted device** while **Waiting to sync > 0**.
-3. Send confusing duplicates to the **Door lead** (other offline phones cannot see your queued scans yet).
+3. Send confusing duplicates to the **Door lead** (other offline phones cannot see your queued scans yet). Amber **Can’t verify on this phone** = not on your saved list: do not admit; send to the **help table**.
 4. When **Online** returns, tap **Sync now** and wait for **Waiting to sync: 0**.
 5. If your saved ticket list expires offline, pause the lane, leave the browser tab open, and switch to the Manager Desk backup list.
 
