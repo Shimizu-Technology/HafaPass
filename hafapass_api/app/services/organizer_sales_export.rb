@@ -109,8 +109,10 @@ class OrganizerSalesExport
     when "ticket_type"
       if ticket
         ticket.pass_child? ? "#{ticket.ticket_type.name} (Pass)" : ticket.ticket_type.name
-      else
+      elsif order.tickets.any?
         order.tickets.map { |row| row.ticket_type.name }.uniq.join("; ")
+      else
+        order.order_items.map(&:name).uniq.join("; ")
       end
     when "pricing_tier"
       if ticket
