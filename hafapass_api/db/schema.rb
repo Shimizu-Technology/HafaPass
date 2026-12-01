@@ -2174,12 +2174,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150100) do
     t.index ["event_id", "code"], name: "index_promo_codes_on_event_id_and_code", unique: true
     t.index ["event_id"], name: "index_promo_codes_on_event_id"
     t.check_constraint "current_uses >= 0", name: "promo_codes_uses_nonnegative"
-    t.check_constraint "discount_scope::text = ANY (ARRAY['order'::character varying, 'ticket'::character varying]::text[])", name: "promo_codes_discount_scope_valid"
+    t.check_constraint "discount_scope::text = ANY (ARRAY['order'::character varying::text, 'ticket'::character varying::text])", name: "promo_codes_discount_scope_valid"
     t.check_constraint "discount_value >= 0", name: "promo_codes_discount_nonnegative"
-    t.check_constraint "kind::text = ANY (ARRAY['promo'::character varying, 'access'::character varying]::text[])", name: "promo_codes_kind_valid"
+    t.check_constraint "kind::text = ANY (ARRAY['promo'::character varying::text, 'access'::character varying::text])", name: "promo_codes_kind_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "promo_codes_max_per_buyer_positive"
     t.check_constraint "max_uses IS NULL OR max_uses > 0", name: "promo_codes_max_uses_positive"
-    t.check_constraint "usage_unit::text = ANY (ARRAY['orders'::character varying, 'tickets'::character varying]::text[])", name: "promo_codes_usage_unit_valid"
+    t.check_constraint "usage_unit::text = ANY (ARRAY['orders'::character varying::text, 'tickets'::character varying::text])", name: "promo_codes_usage_unit_valid"
   end
 
   create_table "promo_redemptions", force: :cascade do |t|
@@ -2934,7 +2934,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150100) do
     t.check_constraint "quantity_available > 0", name: "ticket_types_quantity_positive"
     t.check_constraint "quantity_sold <= quantity_available", name: "ticket_types_sold_within_capacity"
     t.check_constraint "quantity_sold >= 0", name: "ticket_types_sold_nonnegative"
-    t.check_constraint "visibility::text = ANY (ARRAY['public'::character varying, 'hidden'::character varying, 'off'::character varying]::text[])", name: "ticket_types_visibility_valid"
+    t.check_constraint "visibility::text = ANY (ARRAY['public'::character varying::text, 'hidden'::character varying::text, 'off'::character varying::text])", name: "ticket_types_visibility_valid"
   end
 
   create_table "tickets", force: :cascade do |t|
