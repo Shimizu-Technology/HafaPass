@@ -41,7 +41,7 @@ on:
         description: "Ramp up/hold/down, for example 60s/60s/10s"
         default: 60s/60s/10s
       start_at:
-        description: Optional UTC start time (2026-12-02T10:00:00Z) so all runners begin together
+        description: Optional absolute UTC start, like 2026-12-02T10:00:00Z, so all runners begin together
         required: false
 
 permissions:
@@ -80,19 +80,23 @@ jobs:
         run: |
           fail() { echo "::error::$1"; exit 1; }
           [[ "$BASE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || fail "base_url must be a bare https origin, for example https://hafapass-rush-copy.onrender.com"
-          fixture='^[a-z0-9-]+:[0-9]+$'
+          fixture='^[a-z0-9-]+:[1-9][0-9]*$'
           if [ "$SCENARIO" != paid_holds ]; then [[ "$FREE_EVENT" =~ $fixture ]] || fail "free_event must be EVENT_SLUG:TICKET_TYPE_ID"; fi
           if [ "$SCENARIO" != free_saturation ]; then [[ "$PAID_EVENT" =~ $fixture ]] || fail "paid_event must be EVENT_SLUG:TICKET_TYPE_ID"; fi
           [[ "$LOAD" =~ ^[1-9][0-9]*$ ]] || fail "load_per_runner must be a positive whole number"
           [[ "$RAMP" =~ ^[1-9][0-9]*[smh]/[1-9][0-9]*[smh]/[1-9][0-9]*[smh]$ ]] || fail "ramp must look like 60s/60s/10s"
           if [ -n "$START_AT" ]; then
+            # Absolute UTC only: GNU date would read "10 minutes" relative to
+            # each runner's own clock. Parse once and share the epoch.
+            [[ "$START_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "start_at must be an absolute UTC time like 2026-12-02T10:00:00Z"
             start=$(date -u -d "$START_AT" +%s) || fail "start_at is not a valid UTC time"
-            wait=$(( start - $(date -u +%s) ))
-            [ "$wait" -le 900 ] || fail "start_at is more than 15 minutes away"
+            [ $(( start - $(date -u +%s) )) -le 900 ] || fail "start_at is more than 15 minutes away"
+            echo "START_EPOCH=$start" >> "$GITHUB_ENV"
           fi
-          config=$(curl -fsS --max-redirs 0 --max-time 15 "$BASE_URL/api/v1/config") || fail "GET /api/v1/config failed or redirected"
-          [ "$(jq -r '.environment // ""' <<< "$config")" = staging ] || fail "target does not report environment=staging"
-          [ "$(jq -r '.payment_mode // ""' <<< "$config")" != live ] || fail "target is in live payment mode"
+          status=$(curl -sS --max-redirs 0 --max-time 15 -o config.json -w '%{http_code}' "$BASE_URL/api/v1/config") || fail "GET /api/v1/config failed"
+          [ "$status" = 200 ] || fail "GET /api/v1/config returned HTTP $status (redirects are refused)"
+          [ "$(jq -r '.environment // ""' config.json)" = staging ] || fail "target does not report environment=staging"
+          [[ "$(jq -r '.payment_mode // ""' config.json)" =~ ^(simulate|test)$ ]] || fail "target payment_mode must be simulate or test"
       - name: Install k6
         run: |
           curl -fsSLo k6.tgz "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz"
@@ -108,7 +112,7 @@ jobs:
       - name: Wait for the shared start time
         if: inputs.start_at != ''
         run: |
-          wait=$(( $(date -u -d "$START_AT" +%s) - $(date -u +%s) ))
+          wait=$(( START_EPOCH - $(date -u +%s) ))
           if [ "$wait" -lt -30 ]; then echo "::error::This runner started $(( -wait ))s after start_at"; exit 1; fi
           if [ "$wait" -gt 0 ]; then echo "Waiting ${wait}s"; sleep "$wait"; fi
       - name: Run k6
@@ -117,8 +121,10 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           ORG_SLUG: ${{ inputs.org_slug }}
           SUMMARY_OUT: summary-runner-${{ matrix.runner }}.json
-          # Every request must stay on the checked staging host.
+          # Every request must stay on the checked staging host, and k6
+          # repeats the strict staging check when it starts.
           K6_MAX_REDIRECTS: "0"
+          REQUIRE_STAGING_TARGET: "true"
         run: |
           export EVENT_SLUG="${FREE_EVENT%%:*}" TICKET_TYPE_ID="${FREE_EVENT##*:}"
           export PAID_EVENT_SLUG="${PAID_EVENT%%:*}" PAID_TICKET_TYPE_ID="${PAID_EVENT##*:}"

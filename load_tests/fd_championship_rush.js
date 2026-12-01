@@ -16,6 +16,9 @@ const EXTRA_PRODUCTION_HOSTS = String(__ENV.HAFAPASS_PRODUCTION_HOSTS || '')
 // Optional second confirmation: when set, it must equal the exact BASE_URL host.
 // scripts/rush_test/run_k6.sh always sets it.
 const rushTarget = (__ENV.HAFAPASS_RUSH_TARGET || '').trim().toLowerCase()
+// Strict target check: /api/v1/config must report environment "staging" and a
+// simulate or test payment mode. The distributed GitHub workflow always sets it.
+const requireStaging = String(__ENV.REQUIRE_STAGING_TARGET || '').trim().toLowerCase() === 'true'
 
 const scenarioMode = (__ENV.SCENARIO || 'free_saturation').trim().toLowerCase()
 const baseUrl = (__ENV.BASE_URL || '').replace(/\/$/, '')
@@ -266,6 +269,16 @@ export function setup() {
   }
   if (String(config.environment || '').toLowerCase() === 'production') {
     fail('Refusing to run load test against production environment.')
+  }
+  if (requireStaging) {
+    const reportedEnv = String(config.environment || '').trim().toLowerCase()
+    const reportedMode = String(config.payment_mode || '').trim().toLowerCase()
+    if (reportedEnv !== 'staging') {
+      fail(`REQUIRE_STAGING_TARGET: /api/v1/config must report environment "staging" (got "${reportedEnv || 'missing'}").`)
+    }
+    if (!['simulate', 'test'].includes(reportedMode)) {
+      fail(`REQUIRE_STAGING_TARGET: /api/v1/config must report payment_mode "simulate" or "test" (got "${reportedMode || 'missing'}").`)
+    }
   }
 
   let freeEvent = null
