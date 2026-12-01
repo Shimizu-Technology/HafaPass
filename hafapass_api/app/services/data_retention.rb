@@ -139,6 +139,15 @@ class DataRetention
     if privacy_emails || !anonymize_responses
       anonymize_ticket_responses!(order, response_ticket_ids || ticket_ids, emails: privacy_emails)
     end
+    waiver_scope = WaiverAcceptance.where(order_id: order.id, ticket_id: [nil, *ticket_ids])
+    waiver_scope = waiver_scope.where(ticket_id: ticket_ids) if privacy_emails
+    update_unheld(waiver_scope, participant_name: nil, signed_name: nil, minor_age: nil, minor_date_of_birth: nil,
+      guardian_name: nil, guardian_signed_name: nil, guardian_relationship: nil, ip_address: nil, user_agent: nil,
+      retention_anonymized_at: Time.current, updated_at: Time.current)
+    waiver_links = WaiverSigningLink.where(order_id: order.id, ticket_id: ticket_ids)
+    waiver_links = waiver_links.where("lower(recipient_email) IN (?)", privacy_emails) if privacy_emails
+    update_unheld(waiver_links, recipient_email: replacement, participant_name: nil,
+      retention_anonymized_at: Time.current, updated_at: Time.current)
     scrub_attendee_details!(order, force: true)
     transfers = TicketTransfer.where(ticket_id: ticket_ids)
     transfers = transfers.where("lower(recipient_email) IN (?)", privacy_emails) if privacy_emails
@@ -285,7 +294,7 @@ class DataRetention
   def self.scrub_attendee_details!(order, force:)
     return unless force || order.tickets.exists? || UNISSUED_TERMINAL_STATUSES.include?(order.status)
 
-    update_unheld(OrderItem.where(order_id: order.id).where("metadata ? 'attendees'"), metadata: {},
+    update_unheld(OrderItem.where(order_id: order.id).where("metadata ? 'attendees' OR metadata ? 'waiver_plans'"), metadata: {},
       updated_at: Time.current)
   end
 
@@ -430,6 +439,13 @@ class DataRetention
         wire_body_digest: nil, payload_digest: nil, send_lease_token: nil, transport_context_digest: nil,
         metadata: {}, last_error: nil, retention_anonymized_at: Time.current,
         updated_at: Time.current)
+    when WaiverSigningLink
+      WaiverSigningLink.where(id: record.id).update_all(
+        recipient_email: "deleted+waiver-link-#{record.id}@privacy.invalid",
+        participant_name: nil,
+        retention_anonymized_at: Time.current,
+        updated_at: Time.current
+      )
     else
       fields = schedule.fetch(record.class.table_name).fetch("pii_columns")
       attrs = fields.to_h do |field|

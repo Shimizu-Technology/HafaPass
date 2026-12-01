@@ -481,7 +481,10 @@ entries are described above and defined in the registry's audience variants.
 | `waitlist_offer.expired` | yes | attendees | O/M | yes | yes | `waitlist_entry_id`, `event_id`, `ticket_type_id`, `pricing_tier_id`, `quantity`, `unit_price_cents`, `status`, `expires_at`, `claimed_at`, `converted_at`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Expired waitlist offer. |
 | `waitlist_offer.offered` | yes | attendees | O/M | yes | yes | `waitlist_entry_id`, `event_id`, `ticket_type_id`, `pricing_tier_id`, `quantity`, `unit_price_cents`, `status`, `expires_at`, `claimed_at`, `converted_at`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Offered waitlist offer. |
 | `waitlist_offer.updated` | yes | attendees | O/M | yes | yes | `waitlist_entry_id`, `event_id`, `ticket_type_id`, `pricing_tier_id`, `quantity`, `unit_price_cents`, `status`, `expires_at`, `claimed_at`, `converted_at`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Updated a waitlist offer. |
-| `waiver.accepted` | yes | attendees | O/M | yes | yes | `event_waiver_id`, `version`, `accepted_at` | `event_title` | Accepted an event waiver. |
+| `waiver.acceptance_pdf_downloaded` | yes | exports | O/M | yes | yes | — | `waiver_acceptance_id`, `ticket_id`, `event_title` | Downloaded a signed waiver PDF. |
+| `waiver.acceptances_exported` | yes | exports | O/M | yes | yes | — | `row_count`, `format`, `event_title` | Exported signed waivers. |
+| `waiver.accepted` | yes | attendees | O/M | yes | yes | `event_waiver_id`, `ticket_id`, `version`, `accepted_at`, `signing_method`, `is_minor` | `event_title` | Accepted an event waiver. |
+| `waiver.link_resent` | yes | attendees | O/M | yes | yes | — | `ticket_id`, `message_delivery_id`, `event_title` | Resent a waiver signing link. |
 
 ## Verification
 

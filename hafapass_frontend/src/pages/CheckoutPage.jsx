@@ -70,6 +70,31 @@ function attendeeSlotsFor(event, lineItems) {
   })
 }
 
+function waiverSlotsFor(event, lineItems) {
+  const waivers = event?.waivers || []
+  if (waivers.length === 0) return []
+  const quantities = new Map()
+  ;(lineItems || []).forEach(item => quantities.set(String(item.ticket_type_id), (quantities.get(String(item.ticket_type_id)) || 0) + item.quantity))
+  return waivers.map(waiver => {
+    let slotOrder = 0
+    const slots = [...quantities].flatMap(([ticketTypeId, quantity]) => {
+      const ticketType = selectedTicketType(event, ticketTypeId)
+      if (!ticketType || !questionAppliesTo(waiver, [ticketTypeId])) return []
+      return Array.from({ length: quantity }, (_, index) => {
+        const orderIndex = slotOrder++
+        return {
+          key: `${waiver.id}_${ticketType.id}_${index}`,
+          slotKey: `${ticketType.id}_${index}`,
+          ticketType,
+          index,
+          defaultMode: orderIndex === 0 ? 'sign_now' : 'sign_later',
+        }
+      })
+    })
+    return { waiver, slots }
+  }).filter(group => group.slots.length > 0)
+}
+
 const BUYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function selectionMatchesEvent(event, lineItems, slug) {
@@ -173,7 +198,7 @@ function CheckoutContent({ buyerId }) {
   const [catalogSelections, setCatalogSelections] = useState({})
   const [registrationAnswers, setRegistrationAnswers] = useState({})
   const [attendees, setAttendees] = useState({})
-  const [acceptedWaivers, setAcceptedWaivers] = useState({})
+  const [waiverEntries, setWaiverEntries] = useState({})
   const [formErrors, setFormErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
   const [retryingBusy, setRetryingBusy] = useState(false)
@@ -487,9 +512,52 @@ function CheckoutContent({ buyerId }) {
 
   const orderQuestions = orderQuestionsFor(event, lineItems)
   const attendeeSlots = attendeeSlotsFor(event, lineItems)
+  const waiverGroups = waiverSlotsFor(event, lineItems)
   const slotTitle = slot => t('buyer.Checkout.ticketNumber', { name: slot.ticketType.name, number: slot.index + 1 })
+  const resolveWaiverEntry = (waiver, slot) => {
+    const stored = waiverEntries[slot.key] || {}
+    const attendee = attendees[slot.slotKey] || {}
+    const mode = stored.mode || slot.defaultMode
+    const participantName = stored.participant_name !== undefined
+      ? stored.participant_name
+      : (attendee.name || (slot.defaultMode === 'sign_now' ? buyerName : ''))
+    const participantEmail = stored.participant_email !== undefined
+      ? stored.participant_email
+      : (attendee.email || '')
+    return {
+      mode,
+      participant_name: participantName,
+      participant_email: participantEmail,
+      signed_name: stored.signed_name || '',
+      is_minor: Boolean(stored.is_minor),
+      minor_age: stored.minor_age ?? '',
+      minor_date_of_birth: stored.minor_date_of_birth || '',
+      guardian_name: stored.guardian_name || '',
+      guardian_relationship: stored.guardian_relationship || '',
+      guardian_signed_name: stored.guardian_signed_name || '',
+      waiver,
+    }
+  }
+  const updateWaiverEntry = (slotKey, patch) => {
+    setWaiverEntries(previous => ({
+      ...previous,
+      [slotKey]: { ...(previous[slotKey] || {}), ...patch },
+    }))
+    setFormErrors(previous => {
+      const next = { ...previous }
+      Object.keys(patch).forEach(part => { delete next[`waiver_${slotKey}_${part}`] })
+      if (patch.mode || patch.is_minor !== undefined) {
+        Object.keys(next).forEach(key => {
+          if (key.startsWith(`waiver_${slotKey}_`)) delete next[key]
+        })
+      }
+      return next
+    })
+  }
   const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', terms: 'termsAccepted' })[field]
-    || (field.startsWith('attendee_') ? field.replaceAll('_', '-') : field.replace('question_', 'question-').replace('waiver_', 'waiver-'))
+    || (field.startsWith('attendee_') ? field.replaceAll('_', '-')
+      : field.startsWith('waiver_') ? field.replaceAll('_', '-')
+        : field.replace('question_', 'question-'))
   const errorLabel = field => {
     const attendeeField = field.match(/^attendee_([^_]+_\d+)_(.+)$/)
     if (attendeeField) {
@@ -498,6 +566,14 @@ function CheckoutContent({ buyerId }) {
       const partLabel = part === 'name' ? t('checkout.fullName') : part === 'email' ? t('checkout.emailAddress')
         : slot?.questions.find(question => `question_${question.id}` === part)?.prompt
       return slot ? `${slotTitle(slot)} · ${partLabel}` : partLabel
+    }
+    const waiverField = field.match(/^waiver_(\d+)_(\d+)_(\d+)_(.+)$/)
+    if (waiverField) {
+      const waiver = event.waivers?.find(item => String(item.id) === waiverField[1])
+      const ticketType = selectedTicketType(event, waiverField[2])
+      const index = Number(waiverField[3])
+      const ticketLabel = ticketType ? t('buyer.Checkout.ticketNumber', { name: ticketType.name, number: index + 1 }) : ''
+      return [waiver?.title, ticketLabel].filter(Boolean).join(' · ')
     }
     if (field.startsWith('question_')) return event.registration_questions?.find(question => String(question.id) === field.slice(9))?.prompt
     if (field.startsWith('waiver_')) return event.waivers?.find(waiver => String(waiver.id) === field.slice(7))?.title
@@ -544,8 +620,45 @@ function CheckoutContent({ buyerId }) {
       const message = questionAnswerError(question, registrationAnswers[question.id], t)
       if (message) errors[`question_${question.id}`] = message
     })
-    event?.waivers?.forEach(waiver => {
-      if (waiver.required && !acceptedWaivers[waiver.id]) errors[`waiver_${waiver.id}`] = t('buyer.Checkout.waiverRequired')
+    waiverGroups.forEach(({ waiver, slots }) => {
+      if (!waiver.required) return
+      slots.forEach(slot => {
+        const entry = resolveWaiverEntry(waiver, slot)
+        const errPrefix = `waiver_${slot.key}`
+        if (entry.mode === 'sign_later') {
+          if (entry.participant_email?.trim() && !BUYER_EMAIL_PATTERN.test(entry.participant_email.trim())) {
+            errors[`${errPrefix}_participant_email`] = t('waivers.errors.participantEmailInvalid')
+          }
+          return
+        }
+        if (!entry.participant_name?.trim()) {
+          errors[`${errPrefix}_participant_name`] = t('waivers.errors.participantNameRequired')
+        }
+        if (entry.is_minor) {
+          if (!entry.guardian_name?.trim()) {
+            errors[`${errPrefix}_guardian_name`] = t('waivers.errors.guardianNameRequired')
+          }
+          if (!entry.guardian_relationship?.trim()) {
+            errors[`${errPrefix}_guardian_relationship`] = t('waivers.errors.guardianRelationshipRequired')
+          }
+          if (!entry.guardian_signed_name?.trim()) {
+            errors[`${errPrefix}_guardian_signed_name`] = t('waivers.errors.guardianSignatureRequired')
+          }
+          if (waiver.collect_minor_age_mode === 'age') {
+            const parsedAge = Number(entry.minor_age)
+            if (entry.minor_age === '' || !Number.isInteger(parsedAge) || parsedAge < 0 || parsedAge > 17) {
+              errors[`${errPrefix}_minor_age`] = t('waivers.errors.minorAgeInvalid')
+            }
+          }
+          if (waiver.collect_minor_age_mode === 'dob') {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.minor_date_of_birth || '')) {
+              errors[`${errPrefix}_minor_date_of_birth`] = t('waivers.errors.minorDobInvalid')
+            }
+          }
+        } else if (!entry.signed_name?.trim()) {
+          errors[`${errPrefix}_signed_name`] = t('waivers.errors.signatureRequired')
+        }
+      })
     })
     return errors
   }
@@ -612,7 +725,41 @@ function CheckoutContent({ buyerId }) {
             registration_answers: answersPayload(slot.questions, details.answers || {}),
           }
         }) } : {}),
-        waiver_acceptances: (event.waivers || []).filter(waiver => acceptedWaivers[waiver.id]).map(waiver => ({ event_waiver_id: waiver.id, version: waiver.version })),
+        waiver_acceptances: waiverGroups.flatMap(({ waiver, slots }) =>
+          slots.flatMap(slot => {
+            const entry = resolveWaiverEntry(waiver, slot)
+            if (entry.mode === 'sign_later') {
+              return [{
+                event_waiver_id: waiver.id,
+                version: waiver.version,
+                ticket_type_id: slot.ticketType.id,
+                index: slot.index,
+                mode: 'sign_later',
+                ...(entry.participant_name?.trim() ? { participant_name: entry.participant_name.trim() } : {}),
+                ...(entry.participant_email?.trim() ? { participant_email: entry.participant_email.trim() } : {}),
+              }]
+            }
+            const signedName = entry.is_minor ? entry.guardian_signed_name.trim() : entry.signed_name.trim()
+            if (!waiver.required && !signedName) return []
+            return [{
+              event_waiver_id: waiver.id,
+              version: waiver.version,
+              ticket_type_id: slot.ticketType.id,
+              index: slot.index,
+              mode: 'sign_now',
+              participant_name: entry.participant_name.trim(),
+              signed_name: signedName,
+              is_minor: Boolean(entry.is_minor),
+              ...(entry.is_minor ? {
+                guardian_name: entry.guardian_name.trim(),
+                guardian_relationship: entry.guardian_relationship.trim(),
+                guardian_signed_name: entry.guardian_signed_name.trim(),
+                ...(waiver.collect_minor_age_mode === 'age' && entry.minor_age !== '' ? { minor_age: Number(entry.minor_age) } : {}),
+                ...(waiver.collect_minor_age_mode === 'dob' && entry.minor_date_of_birth ? { minor_date_of_birth: entry.minor_date_of_birth } : {}),
+              } : {}),
+            }]
+          })
+        ),
         referral_code: carriedRef,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
@@ -1094,14 +1241,280 @@ function CheckoutContent({ buyerId }) {
                     </div>
                   </fieldset>
                 )}
-                {event.waivers?.map(waiver => (
-                  <div key={waiver.id} className="rounded-xl border border-neutral-200 p-4">
-                    <p className="text-sm font-semibold text-neutral-900">{waiver.title}</p>
-                    <div className="my-2 max-h-32 overflow-y-auto whitespace-pre-wrap text-sm text-neutral-600">{waiver.body}</div>
-                    <label className="flex items-start gap-2 text-sm text-neutral-700"><input id={`waiver-${waiver.id}`} type="checkbox" required={waiver.required} aria-invalid={Boolean(formErrors[`waiver_${waiver.id}`])} aria-describedby={formErrors[`waiver_${waiver.id}`] ? `waiver-${waiver.id}-error` : undefined} disabled={submitting} checked={Boolean(acceptedWaivers[waiver.id])} onChange={e => { setAcceptedWaivers(previous => ({ ...previous, [waiver.id]: e.target.checked })); setFormErrors(previous => ({ ...previous, [`waiver_${waiver.id}`]: null })) }} className="mt-0.5" />{t('buyer.Checkout.acceptVersion', { version: waiver.version })}{waiver.required && ' *'}</label>
-                    {formErrors[`waiver_${waiver.id}`] && <p id={`waiver-${waiver.id}-error`} className="mt-1 text-sm text-danger-700">{formErrors[`waiver_${waiver.id}`]}</p>}
-                  </div>
-                ))}
+                {waiverGroups.length > 0 && (
+                  <fieldset className="rounded-xl border border-neutral-200 p-4">
+                    <legend className="px-1 text-sm font-semibold text-neutral-900">{t('waivers.sectionTitle')}</legend>
+                    <p className="mb-3 text-sm text-neutral-600">{t('waivers.sectionSubtitle')}</p>
+                    <div className="space-y-5">
+                      {waiverGroups.map(({ waiver, slots }) => (
+                        <div key={waiver.id} className="space-y-3 rounded-xl border border-neutral-200 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-sm font-semibold text-neutral-900">{waiver.title}{waiver.required && ' *'}</p>
+                            <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-700">
+                              {t('waivers.versionBadge', { version: waiver.version })}
+                            </span>
+                          </div>
+                          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
+                            {waiver.body}
+                          </div>
+                          <div className="space-y-3">
+                            {slots.map(slot => {
+                              const entry = resolveWaiverEntry(waiver, slot)
+                              const base = `waiver-${slot.key.replaceAll('_', '-')}`
+                              const err = part => formErrors[`waiver_${slot.key}_${part}`]
+                              return (
+                                <section key={slot.key} aria-labelledby={`${base}-title`} className="space-y-3 rounded-xl bg-neutral-50 p-3.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 id={`${base}-title`} className="text-sm font-semibold text-neutral-900">{slotTitle(slot)}</h3>
+                                    <div role="radiogroup" aria-label={t('waivers.modeLabel')} className="inline-flex rounded-lg border border-neutral-300 bg-white p-0.5 text-xs font-medium">
+                                      <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={entry.mode === 'sign_now'}
+                                        disabled={submitting}
+                                        onClick={() => updateWaiverEntry(slot.key, { mode: 'sign_now' })}
+                                        className={`min-h-9 rounded-md px-3 py-1.5 transition-colors ${entry.mode === 'sign_now' ? 'bg-brand-600 text-white' : 'text-neutral-700 hover:bg-neutral-100'}`}
+                                      >
+                                        {t('waivers.signNow')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={entry.mode === 'sign_later'}
+                                        disabled={submitting}
+                                        onClick={() => updateWaiverEntry(slot.key, { mode: 'sign_later' })}
+                                        className={`min-h-9 rounded-md px-3 py-1.5 transition-colors ${entry.mode === 'sign_later' ? 'bg-brand-600 text-white' : 'text-neutral-700 hover:bg-neutral-100'}`}
+                                      >
+                                        {t('waivers.signLater')}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {entry.mode === 'sign_later' ? (
+                                    <div className="space-y-3">
+                                      <div>
+                                        <label htmlFor={`${base}-participant-name`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                          {t('waivers.participantName')} <span className="font-normal text-neutral-500">({t('waivers.participantEmailOptional')})</span>
+                                        </label>
+                                        <input
+                                          id={`${base}-participant-name`}
+                                          type="text"
+                                          autoComplete="off"
+                                          value={entry.participant_name}
+                                          disabled={submitting}
+                                          onChange={e => updateWaiverEntry(slot.key, { participant_name: e.target.value })}
+                                          placeholder={t('waivers.participantNamePlaceholder')}
+                                          className="input text-base"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label htmlFor={`${base}-participant-email`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                          {t('waivers.participantEmail')} <span className="font-normal text-neutral-500">({t('waivers.participantEmailOptional')})</span>
+                                        </label>
+                                        <input
+                                          id={`${base}-participant-email`}
+                                          type="email"
+                                          inputMode="email"
+                                          autoComplete="off"
+                                          value={entry.participant_email}
+                                          disabled={submitting}
+                                          aria-invalid={Boolean(err('participant_email'))}
+                                          aria-describedby={err('participant_email') ? `${base}-participant-email-error` : undefined}
+                                          onChange={e => updateWaiverEntry(slot.key, { participant_email: e.target.value })}
+                                          placeholder={t('waivers.participantEmailPlaceholder')}
+                                          className={`input text-base ${err('participant_email') ? 'input-error' : ''}`}
+                                        />
+                                        <p className="mt-1 text-xs text-neutral-600">
+                                          {buyerEmail.trim()
+                                            ? t('waivers.participantEmailHelp', { email: buyerEmail.trim() })
+                                            : t('waivers.participantEmailHelpFallback')}
+                                        </p>
+                                        {err('participant_email') && (
+                                          <p id={`${base}-participant-email-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('participant_email')}</p>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-3">
+                                      <div>
+                                        <label htmlFor={`${base}-participant-name`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                          {t('waivers.participantName')}{waiver.required && ' *'}
+                                        </label>
+                                        <input
+                                          id={`${base}-participant-name`}
+                                          type="text"
+                                          autoComplete="off"
+                                          value={entry.participant_name}
+                                          disabled={submitting}
+                                          aria-invalid={Boolean(err('participant_name'))}
+                                          aria-describedby={err('participant_name') ? `${base}-participant-name-error` : undefined}
+                                          onChange={e => updateWaiverEntry(slot.key, { participant_name: e.target.value })}
+                                          placeholder={t('waivers.participantNamePlaceholder')}
+                                          className={`input text-base ${err('participant_name') ? 'input-error' : ''}`}
+                                        />
+                                        {err('participant_name') && (
+                                          <p id={`${base}-participant-name-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('participant_name')}</p>
+                                        )}
+                                      </div>
+
+                                      <label className="flex min-h-11 items-start gap-2.5 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-800">
+                                        <input
+                                          id={`${base}-is-minor`}
+                                          type="checkbox"
+                                          checked={entry.is_minor}
+                                          disabled={submitting}
+                                          onChange={e => updateWaiverEntry(slot.key, { is_minor: e.target.checked })}
+                                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-neutral-300 text-brand-600"
+                                        />
+                                        <span>{t('waivers.isMinor')}</span>
+                                      </label>
+
+                                      {entry.is_minor ? (
+                                        <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                                          {waiver.collect_minor_age_mode === 'age' && (
+                                            <div>
+                                              <label htmlFor={`${base}-minor-age`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                                {t('waivers.minorAge')} *
+                                              </label>
+                                              <input
+                                                id={`${base}-minor-age`}
+                                                type="number"
+                                                inputMode="numeric"
+                                                min="0"
+                                                max="17"
+                                                value={entry.minor_age}
+                                                disabled={submitting}
+                                                aria-invalid={Boolean(err('minor_age'))}
+                                                aria-describedby={err('minor_age') ? `${base}-minor-age-error` : undefined}
+                                                onChange={e => updateWaiverEntry(slot.key, { minor_age: e.target.value })}
+                                                placeholder={t('waivers.minorAgePlaceholder')}
+                                                className={`input text-base ${err('minor_age') ? 'input-error' : ''}`}
+                                              />
+                                              {err('minor_age') && (
+                                                <p id={`${base}-minor-age-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('minor_age')}</p>
+                                              )}
+                                            </div>
+                                          )}
+
+                                          {waiver.collect_minor_age_mode === 'dob' && (
+                                            <div>
+                                              <label htmlFor={`${base}-minor-date-of-birth`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                                {t('waivers.minorDob')} *
+                                              </label>
+                                              <input
+                                                id={`${base}-minor-date-of-birth`}
+                                                type="date"
+                                                value={entry.minor_date_of_birth}
+                                                disabled={submitting}
+                                                aria-invalid={Boolean(err('minor_date_of_birth'))}
+                                                aria-describedby={err('minor_date_of_birth') ? `${base}-minor-date-of-birth-error` : undefined}
+                                                onChange={e => updateWaiverEntry(slot.key, { minor_date_of_birth: e.target.value })}
+                                                className={`input text-base ${err('minor_date_of_birth') ? 'input-error' : ''}`}
+                                              />
+                                              {err('minor_date_of_birth') && (
+                                                <p id={`${base}-minor-date-of-birth-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('minor_date_of_birth')}</p>
+                                              )}
+                                            </div>
+                                          )}
+
+                                          <div>
+                                            <label htmlFor={`${base}-guardian-name`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                              {t('waivers.guardianName')} *
+                                            </label>
+                                            <input
+                                              id={`${base}-guardian-name`}
+                                              type="text"
+                                              autoComplete="off"
+                                              value={entry.guardian_name}
+                                              disabled={submitting}
+                                              aria-invalid={Boolean(err('guardian_name'))}
+                                              aria-describedby={err('guardian_name') ? `${base}-guardian-name-error` : undefined}
+                                              onChange={e => updateWaiverEntry(slot.key, { guardian_name: e.target.value })}
+                                              placeholder={t('waivers.guardianNamePlaceholder')}
+                                              className={`input text-base ${err('guardian_name') ? 'input-error' : ''}`}
+                                            />
+                                            {err('guardian_name') && (
+                                              <p id={`${base}-guardian-name-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('guardian_name')}</p>
+                                            )}
+                                          </div>
+
+                                          <div>
+                                            <label htmlFor={`${base}-guardian-relationship`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                              {t('waivers.guardianRelationship')} *
+                                            </label>
+                                            <input
+                                              id={`${base}-guardian-relationship`}
+                                              type="text"
+                                              autoComplete="off"
+                                              value={entry.guardian_relationship}
+                                              disabled={submitting}
+                                              aria-invalid={Boolean(err('guardian_relationship'))}
+                                              aria-describedby={err('guardian_relationship') ? `${base}-guardian-relationship-error` : undefined}
+                                              onChange={e => updateWaiverEntry(slot.key, { guardian_relationship: e.target.value })}
+                                              placeholder={t('waivers.guardianRelationshipPlaceholder')}
+                                              className={`input text-base ${err('guardian_relationship') ? 'input-error' : ''}`}
+                                            />
+                                            {err('guardian_relationship') && (
+                                              <p id={`${base}-guardian-relationship-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('guardian_relationship')}</p>
+                                            )}
+                                          </div>
+
+                                          <div>
+                                            <label htmlFor={`${base}-guardian-signed-name`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                              {t('waivers.guardianSignature')} *
+                                            </label>
+                                            <input
+                                              id={`${base}-guardian-signed-name`}
+                                              type="text"
+                                              autoComplete="off"
+                                              value={entry.guardian_signed_name}
+                                              disabled={submitting}
+                                              aria-invalid={Boolean(err('guardian_signed_name'))}
+                                              aria-describedby={err('guardian_signed_name') ? `${base}-guardian-signed-name-error` : undefined}
+                                              onChange={e => updateWaiverEntry(slot.key, { guardian_signed_name: e.target.value })}
+                                              placeholder={t('waivers.guardianSignaturePlaceholder')}
+                                              className={`input text-base italic ${err('guardian_signed_name') ? 'input-error' : ''}`}
+                                            />
+                                            <p className="mt-1 text-xs text-neutral-600">{t('waivers.esignGuardianConsent', { version: waiver.version })}</p>
+                                            {err('guardian_signed_name') && (
+                                              <p id={`${base}-guardian-signed-name-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('guardian_signed_name')}</p>
+                                            )}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div>
+                                          <label htmlFor={`${base}-signed-name`} className="mb-1 block text-sm font-medium text-neutral-800">
+                                            {t('waivers.typedSignature')}{waiver.required && ' *'}
+                                          </label>
+                                          <input
+                                            id={`${base}-signed-name`}
+                                            type="text"
+                                            autoComplete="off"
+                                            value={entry.signed_name}
+                                            disabled={submitting}
+                                            aria-invalid={Boolean(err('signed_name'))}
+                                            aria-describedby={err('signed_name') ? `${base}-signed-name-error` : undefined}
+                                            onChange={e => updateWaiverEntry(slot.key, { signed_name: e.target.value })}
+                                            placeholder={t('waivers.typedSignaturePlaceholder')}
+                                            className={`input text-base italic ${err('signed_name') ? 'input-error' : ''}`}
+                                          />
+                                          <p className="mt-1 text-xs text-neutral-600">{t('waivers.esignConsent', { version: waiver.version })}</p>
+                                          {err('signed_name') && (
+                                            <p id={`${base}-signed-name-error`} role="alert" className="mt-1 text-sm text-danger-700">{err('signed_name')}</p>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </section>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
                 <label htmlFor="platformOptIn" className="my-3 flex items-start gap-3 rounded-xl border border-neutral-200 p-4 text-sm text-neutral-700"><input id="platformOptIn" type="checkbox" checked={platformOptIn} disabled={submitting} onChange={e => setPlatformOptIn(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded border-neutral-300 text-brand-600" />{t('emailBase.checkout')}</label>
                 <label className="flex items-start gap-3 rounded-xl border border-neutral-200 p-4 text-sm text-neutral-700" htmlFor="marketingOptIn">
                   <input id="marketingOptIn" type="checkbox" checked={marketingOptIn} onChange={event => setMarketingOptIn(event.target.checked)} disabled={submitting} className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-600" />

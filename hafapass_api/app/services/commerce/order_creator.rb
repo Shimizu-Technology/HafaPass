@@ -73,7 +73,7 @@ module Commerce
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil,
-      inventory_allocation_id: nil, guest_list_entry: nil)
+      inventory_allocation_id: nil, guest_list_entry: nil, request_ip: nil, request_user_agent: nil)
       @event = event
       @line_items = line_items
       @buyer_email = buyer_email
@@ -106,6 +106,8 @@ module Commerce
       # them; any answer staff do supply is still validated.
       @require_registration_answers = require_registration_answers
       @waiver_acceptances = waiver_acceptances || []
+      @request_ip = request_ip
+      @request_user_agent = request_user_agent
       @referral_code = referral_code
       @attribution = attribution || {}
       @waitlist_offer_token = waitlist_offer_token
@@ -1277,7 +1279,27 @@ module Commerce
       raise CheckoutError, "waiver_acceptances must be an array" unless waiver_acceptances.is_a?(Array)
       raise CheckoutError, "Each waiver acceptance must be an object" unless waiver_acceptances.all? { |value| value.respond_to?(:key?) }
 
-      @accepted_waivers = waiver_acceptances.index_by { |value| (value[:event_waiver_id] || value["event_waiver_id"]).to_i }
+      @ticket_waiver_entries = {}
+      @order_waiver_entries = {}
+      waiver_acceptances.each do |value|
+        waiver_id = Integer(param_value(value, :event_waiver_id).to_s, exception: false)
+        raise CheckoutError, "Each waiver acceptance needs an event_waiver_id" unless waiver_id&.positive?
+
+        raw_type_id = param_value(value, :ticket_type_id)
+        raw_index = param_value(value, :index)
+        if !raw_type_id.nil? || !raw_index.nil?
+          ticket_type_id = Integer(raw_type_id.to_s, exception: false)
+          index = Integer(raw_index.to_s, exception: false)
+          raise CheckoutError, "Each per-ticket waiver entry needs a ticket type and ticket number" unless ticket_type_id&.positive? && index && index >= 0
+
+          slot_key = [ticket_type_id, index, waiver_id]
+          raise CheckoutError, "Waiver details were sent twice for the same ticket" if @ticket_waiver_entries.key?(slot_key)
+
+          @ticket_waiver_entries[slot_key] = value
+        else
+          @order_waiver_entries[waiver_id] = value
+        end
+      end
     rescue CheckoutError => error
       @registration_input_error = error
     end
@@ -1300,15 +1322,7 @@ module Commerce
       @attendee_payloads = validated_attendee_payloads(selections, questions.select(&:scope_ticket?))
 
       @published_waivers = event.event_waivers.published.to_a
-      @published_waivers.each do |waiver|
-        supplied = @accepted_waivers[waiver.id]
-        next if !waiver.required? && supplied.blank?
-
-        version = supplied && (supplied[:version] || supplied["version"])
-        unless supplied && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version.to_s)
-          raise CheckoutError, "You must accept the current version of #{waiver.title}"
-        end
-      end
+      @waiver_plans = validated_waiver_plans(selections)
     end
 
     def record_registration!(order)
@@ -1326,17 +1340,133 @@ module Commerce
           answered_at: Time.current
         )
       end
+    end
 
-      @published_waivers.each do |waiver|
-        next unless @accepted_waivers[waiver.id]
+    def validated_waiver_plans(selections)
+      return {} if @published_waivers.empty?
 
-        order.waiver_acceptances.create!(
-          event_waiver: waiver,
-          version: waiver.version,
-          content_digest: waiver.content_digest,
-          accepted_at: Time.current
+      now = Time.current
+      plans = {}
+      expected_keys = []
+      selections.each do |selection|
+        ticket_type = selection[:ticket_type]
+        applicable = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
+        next if applicable.empty?
+
+        plans[ticket_type.id] = Array.new(selection[:quantity]) do |index|
+          slot_attendee = @attendee_payloads&.dig(ticket_type.id, index) || {}
+          slot_name = slot_attendee["attendee_name"].presence || (index == 0 ? buyer_name.to_s.squish.presence : nil)
+          slot_email = slot_attendee["attendee_email"].presence
+
+          slot_waivers = applicable.filter_map do |waiver|
+            expected_keys << [ticket_type.id, index, waiver.id]
+            entry = @ticket_waiver_entries[[ticket_type.id, index, waiver.id]]
+            legacy = entry.nil? ? @order_waiver_entries[waiver.id] : nil
+
+            if entry.nil? && legacy.nil?
+              next unless waiver.required?
+              if !@require_registration_answers && %w[box_office guest_list].include?(source.to_s)
+                next {
+                  "event_waiver_id" => waiver.id,
+                  "mode" => "sign_later",
+                  "participant_name" => slot_name,
+                  "participant_email" => slot_email || buyer_email.to_s.strip.downcase
+                }
+              end
+
+              raise CheckoutError, "You must accept the current version of #{waiver.title}"
+            end
+
+            if entry
+              validate_per_ticket_waiver_entry!(waiver, entry, slot_name: slot_name, slot_email: slot_email, now: now)
+            else
+              validate_legacy_waiver_entry!(waiver, legacy, slot_name: slot_name, now: now)
+            end
+          end
+
+          { "waivers" => slot_waivers }
+        end
+      end
+
+      if (@ticket_waiver_entries.keys - expected_keys).any?
+        raise CheckoutError, "Waiver details do not match the tickets in this order"
+      end
+
+      plans
+    end
+
+    def validate_per_ticket_waiver_entry!(waiver, entry, slot_name:, slot_email:, now:)
+      mode = (param_value(entry, :mode).presence || "sign_now").to_s
+      raise CheckoutError, "Invalid waiver signing mode for #{waiver.title}" unless %w[sign_now sign_later].include?(mode)
+
+      if mode == "sign_later"
+        supplied_version = param_value(entry, :version)
+        if supplied_version.present? && !ActiveSupport::SecurityUtils.secure_compare(waiver.version, supplied_version.to_s)
+          raise CheckoutError, "You must accept the current version of #{waiver.title}"
+        end
+
+        raw_name = param_value(entry, :participant_name)
+        raise CheckoutError, "Waiver participant name must be text" if !raw_name.nil? && !raw_name.is_a?(String)
+
+        raw_email = param_value(entry, :participant_email)
+        raise CheckoutError, "Waiver participant email must be text" if !raw_email.nil? && !raw_email.is_a?(String)
+
+        participant_name = raw_name&.squish.presence || slot_name
+        participant_email = raw_email&.strip&.downcase.presence || slot_email || buyer_email.to_s.strip.downcase
+        if participant_email.present? && (participant_email.length > 254 || !participant_email.match?(RegistrationQuestion::EMAIL_FORMAT))
+          raise CheckoutError, "Enter a valid participant email for #{waiver.title}"
+        end
+
+        {
+          "event_waiver_id" => waiver.id,
+          "mode" => "sign_later",
+          "participant_name" => participant_name,
+          "participant_email" => participant_email
+        }
+      else
+        validated = Waivers::SignatureValidator.validate!(
+          waiver: waiver,
+          entry: entry,
+          event: event,
+          fallback_participant_name: slot_name,
+          at: now
+        )
+        validated.merge(
+          "mode" => "sign_now",
+          "accepted_at" => now.iso8601(6),
+          "ip_address" => @request_ip,
+          "user_agent" => @request_user_agent
         )
       end
+    rescue Waivers::SignatureValidator::ValidationError => e
+      raise CheckoutError, e.message
+    end
+
+    def validate_legacy_waiver_entry!(waiver, entry, slot_name:, now:)
+      version = param_value(entry, :version)
+      unless version && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version.to_s)
+        raise CheckoutError, "You must accept the current version of #{waiver.title}"
+      end
+
+      participant = slot_name.presence || buyer_name.to_s.squish
+      signer = param_value(entry, :signed_name).to_s.squish.presence || buyer_name.to_s.squish
+      {
+        "mode" => "sign_now",
+        "event_waiver_id" => waiver.id,
+        "version" => waiver.version,
+        "content_digest" => waiver.content_digest,
+        "participant_name" => participant,
+        "signed_name" => signer,
+        "is_minor" => false,
+        "minor_age" => nil,
+        "minor_date_of_birth" => nil,
+        "guardian_name" => nil,
+        "guardian_signed_name" => nil,
+        "guardian_relationship" => nil,
+        "accepted_at" => now.iso8601(6),
+        "ip_address" => @request_ip,
+        "user_agent" => @request_user_agent
+      }
     end
 
     def answer_for(question_id)
@@ -1421,8 +1551,12 @@ module Commerce
     end
 
     def attendee_metadata_for(ticket_type)
+      metadata = {}
       attendees = @attendee_payloads&.fetch(ticket_type.id, nil)
-      attendees ? { "attendees" => attendees } : {}
+      metadata["attendees"] = attendees if attendees
+      waiver_plans = @waiver_plans&.fetch(ticket_type.id, nil)
+      metadata["waiver_plans"] = waiver_plans if waiver_plans
+      metadata
     end
 
     # Reads a string- or symbol-keyed hash (or request parameters) without

@@ -1,0 +1,129 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import apiClient from '../api/client'
+import WaiverSignPage from './WaiverSignPage'
+
+vi.mock('../api/client', () => ({
+  default: {
+    post: vi.fn(),
+  },
+}))
+
+const pendingResponse = {
+  status: 'pending',
+  all_signed: false,
+  participant_name: 'Junior Cruz',
+  ticket: { id: 42, code: 'HP-T42', ticket_type_name: 'Player Entry', attendee_name: 'Junior Cruz' },
+  event: {
+    id: 11,
+    title: 'FD Alumni Basketball Tourney',
+    starts_at: '2026-12-10T08:00:00Z',
+    timezone: 'Pacific/Guam',
+    venue_name: 'FD Jungle Gym',
+  },
+  waivers: [
+    {
+      id: 7,
+      title: 'Player Liability Waiver',
+      body: 'I understand the risks of basketball competition.',
+      version: '2.0',
+      required: true,
+      collect_minor_age_mode: 'age',
+      signed: false,
+      acceptance: null,
+    },
+  ],
+}
+
+describe('WaiverSignPage', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+    window.history.replaceState({}, '', '/waivers/sign#token=secret-token-123')
+  })
+
+  it('scrubs the fragment token from the URL and records a guardian signature for a minor', async () => {
+    apiClient.post
+      .mockResolvedValueOnce({ data: pendingResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...pendingResponse,
+          status: 'signed',
+          all_signed: true,
+          waivers: [
+            {
+              ...pendingResponse.waivers[0],
+              signed: true,
+              acceptance: {
+                id: 99,
+                participant_name: 'Junior Cruz',
+                signed_name: 'Elena Cruz',
+                is_minor: true,
+                guardian_name: 'Elena Cruz',
+                guardian_relationship: 'Mother',
+                version: '2.0',
+                accepted_at: '2026-12-02T05:00:00Z',
+              },
+            },
+          ],
+        },
+      })
+
+    render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=secret-token-123']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('FD Alumni Basketball Tourney')).toBeInTheDocument()
+    expect(window.location.hash).toBe('')
+    expect(window.location.search).toMatch(/^\?intent=/)
+    expect(apiClient.post).toHaveBeenCalledWith('/waiver_signing_links/lookup', { token: 'secret-token-123' })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: /under 18/i }))
+    await user.type(screen.getByLabelText(/Minor's age/i), '15')
+    await user.type(screen.getByLabelText(/Parent or guardian full name/i), 'Elena Cruz')
+    await user.type(screen.getByLabelText(/Relationship to participant/i), 'Mother')
+    await user.type(screen.getByLabelText(/Parent or guardian typed signature/i), 'Elena Cruz')
+    await user.click(screen.getByRole('button', { name: 'Sign waiver' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/waiver_signing_links/sign', {
+      token: 'secret-token-123',
+      waivers: [
+        {
+          event_waiver_id: 7,
+          version: '2.0',
+          participant_name: 'Junior Cruz',
+          signed_name: 'Elena Cruz',
+          is_minor: true,
+          minor_age: 15,
+          guardian_name: 'Elena Cruz',
+          guardian_relationship: 'Mother',
+          guardian_signed_name: 'Elena Cruz',
+        },
+      ],
+    }))
+
+    expect(await screen.findByText('Waiver signed')).toBeInTheDocument()
+    expect(screen.getByText(/Guardian signature: Elena Cruz \(Mother\) for Junior Cruz/)).toBeInTheDocument()
+  })
+
+  it('shows unavailable notice when the waiver link is revoked or cancelled', async () => {
+    apiClient.post.mockResolvedValueOnce({ data: { ...pendingResponse, status: 'revoked' } })
+    render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=revoked-token']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Waiver link unavailable')).toBeInTheDocument()
+    expect(screen.getByText(/no longer valid/i)).toBeInTheDocument()
+  })
+})

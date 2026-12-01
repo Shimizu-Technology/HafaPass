@@ -1,6 +1,9 @@
 import { CheckCircle2, LogOut } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 export default function DoorScanCard({ ticket, verifying = false, preview = false, exitMode = false, badge = null, titleId, onConfirm, onCancel, busy = false }) {
+  const { t } = useTranslation()
+  const waiverMissing = ticket?.waiver_signed === false
   const base = 'flex w-full flex-col items-center gap-4 text-center [overflow-wrap:anywhere]'
   const action = 'flex min-h-14 w-full items-center justify-center rounded-xl px-4 py-3 text-base font-bold'
   const focus = 'focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-4 focus-visible:outline-white'
@@ -12,13 +15,26 @@ export default function DoorScanCard({ ticket, verifying = false, preview = fals
   const surface = verifying ? 'bg-neutral-950 text-white' : exitMode ? 'bg-sky-800 text-white' : 'bg-emerald-800 text-white'
   const pillSurface = verifying ? 'bg-white text-neutral-950' : exitMode ? 'bg-sky-950 text-white' : 'bg-emerald-950 text-white'
   const fieldsSurface = verifying ? 'bg-white/10' : exitMode ? 'bg-sky-950/80' : 'bg-emerald-950/80'
+  const primaryAlertText = waiverMissing && !ticket?.door_alert_label
+    ? t('waivers.scanner.waiverMissingVerify')
+    : (ticket?.door_alert_label || 'VERIFY AT DOOR')
 
   return (
     <div className={`${base} ${preview ? 'px-4 py-5' : 'mx-auto max-w-xl px-5 py-6 sm:px-8'} ${surface}`}>
       {verifying ? (
-        <AlertBanner id={titleId} className={`w-full rounded-xl bg-amber-300 px-4 py-3 font-black text-neutral-950 ${preview ? 'text-lg' : 'text-2xl sm:text-4xl'}`}>
-          {ticket?.door_alert_label || 'VERIFY AT DOOR'}
-        </AlertBanner>
+        <>
+          <AlertBanner id={titleId} className={`w-full rounded-xl bg-amber-300 px-4 py-3 font-black text-neutral-950 ${preview ? 'text-lg' : 'text-2xl sm:text-4xl'}`}>
+            {primaryAlertText}
+          </AlertBanner>
+          {waiverMissing && ticket?.door_alert_label && (
+            <p className="w-full rounded-xl border-2 border-amber-300 bg-amber-400/20 px-4 py-2 text-lg font-extrabold text-amber-200">
+              {t('waivers.scanner.waiverMissingVerify')}
+            </p>
+          )}
+          {waiverMissing && (
+            <p className="text-sm font-medium text-amber-200">{t('waivers.scanner.waiverMissingDetail')}</p>
+          )}
+        </>
       ) : exitMode ? (
         <p className={`flex items-center gap-2 font-display font-bold ${preview ? 'text-xl' : 'text-3xl sm:text-5xl'}`}>
           <LogOut aria-hidden="true" className={preview ? 'h-6 w-6' : 'h-9 w-9'} /> Exited

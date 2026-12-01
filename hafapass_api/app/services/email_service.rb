@@ -92,6 +92,12 @@ class EmailService
       when "ticket_transfer"
         transfer = TicketTransfer.find(delivery.metadata.fetch("ticket_transfer_id"))
         send_ticket_transfer(transfer, delivery: delivery)
+      when "waiver_sign_link"
+        link = WaiverSigningLink.find(delivery.metadata.fetch("waiver_signing_link_id"))
+        send_waiver_sign_link(link, delivery: delivery)
+      when "waiver_reminder"
+        link = WaiverSigningLink.find(delivery.metadata.fetch("waiver_signing_link_id"))
+        send_waiver_reminder(link, milestone: delivery.metadata["milestone"], delivery: delivery)
       when "waitlist_offer"
         offer = WaitlistOffer.find(delivery.metadata.fetch("waitlist_offer_id"))
         send_waitlist_offer(offer, delivery: delivery)
@@ -426,6 +432,44 @@ class EmailService
         template: "ticket_transfer", recipient: transfer.recipient_email,
         metadata: { ticket_transfer_id: transfer.id }, idempotency_key: "ticket-transfer/#{transfer.id}")
       MessageDeliveryJob.perform_later(delivery.id)
+      delivery
+    end
+
+    def send_waiver_sign_link_async(link, requested_by: nil, resend: false)
+      key = resend ? "waiver-sign-link/#{link.id}/resend/#{SecureRandom.uuid}" : "waiver-sign-link/#{link.id}"
+      delivery = create_delivery(
+        ticket: link.ticket,
+        order: link.order,
+        event: link.event,
+        requested_by: requested_by,
+        template: "waiver_sign_link",
+        recipient: link.recipient_email,
+        metadata: { waiver_signing_link_id: link.id, resend: resend },
+        idempotency_key: key
+      )
+      MessageDeliveryJob.perform_later(delivery.id)
+      delivery
+    rescue StandardError => e
+      record_enqueue_failure(delivery, e)
+      Rails.logger.error("[EmailService] Failed to enqueue waiver sign link: #{e.message}")
+      delivery
+    end
+
+    def send_waiver_reminder_async(link, milestone:)
+      delivery = create_delivery(
+        ticket: link.ticket,
+        order: link.order,
+        event: link.event,
+        template: "waiver_reminder",
+        recipient: link.recipient_email,
+        metadata: { waiver_signing_link_id: link.id, milestone: milestone.to_s },
+        idempotency_key: "waiver-reminder/#{link.id}/#{milestone}"
+      )
+      MessageDeliveryJob.perform_later(delivery.id)
+      delivery
+    rescue StandardError => e
+      record_enqueue_failure(delivery, e)
+      Rails.logger.error("[EmailService] Failed to enqueue waiver reminder: #{e.message}")
       delivery
     end
 
@@ -840,6 +884,59 @@ class EmailService
       end
       deliver(to: transfer.recipient_email, subject: subject,
         html: html, tag: "ticket_transfer", delivery: delivery, ticket_id: transfer.ticket_id)
+    end
+
+    def send_waiver_sign_link(link, delivery: nil)
+      url = link.signing_url
+      event = link.event
+      ticket = link.ticket
+      code = "HP-T#{ticket.id}"
+      participant = link.participant_name.presence || ticket.attendee_name.presence
+      html, subject = in_locale(link.locale) do
+        intro = if participant.present?
+          ht("waiver_sign_link.participant_intro", participant: participant,
+            ticket_type: ticket_type_name(ticket.ticket_type), code: code, event: event_title(event))
+        else
+          ht("waiver_sign_link.intro",
+            ticket_type: ticket_type_name(ticket.ticket_type), code: code, event: event_title(event))
+        end
+        body = email_wrapper(t("waiver_sign_link.title")) do
+          <<~HTML
+            <h2 style="color:#1f2937">#{ht('waiver_sign_link.heading')}</h2>
+            <p style="color:#4b5563">#{intro}</p>
+            <p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{ht('waiver_sign_link.cta')}</a></p>
+            <p style="color:#6b7280;font-size:14px">#{ht('waiver_sign_link.no_account')}</p>
+            <p style="color:#6b7280;font-size:14px">#{ht('waiver_sign_link.expires', expires_at: format_local_datetime(link.expires_at, event.timezone))}</p>
+          HTML
+        end
+        [body, safe_subject(t("waiver_sign_link.subject", event: event_title(event)))]
+      end
+      deliver(to: link.recipient_email, subject: subject,
+        html: html, tag: "waiver_sign_link", delivery: delivery, ticket_id: link.ticket_id)
+    end
+
+    def send_waiver_reminder(link, milestone: "reminder_72h", delivery: nil)
+      url = link.signing_url
+      event = link.event
+      ticket = link.ticket
+      code = "HP-T#{ticket.id}"
+      is_24h = milestone.to_s == "reminder_24h"
+      html, subject = in_locale(link.locale) do
+        subject_key = is_24h ? "waiver_reminder.subject_24h" : "waiver_reminder.subject_72h"
+        body_key = is_24h ? "waiver_reminder.body_24h" : "waiver_reminder.body_72h"
+        body = email_wrapper(t("waiver_reminder.title")) do
+          <<~HTML
+            <h2 style="color:#1f2937">#{ht('waiver_reminder.heading')}</h2>
+            <p style="color:#4b5563">#{ht(body_key, event: event_title(event),
+              starts_at: format_event_date(event) || '', ticket_type: ticket_type_name(ticket.ticket_type), code: code)}</p>
+            <p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{ht('waiver_reminder.cta')}</a></p>
+            <p style="color:#6b7280;font-size:14px">#{ht('waiver_reminder.no_account')}</p>
+          HTML
+        end
+        [body, safe_subject(t(subject_key, event: event_title(event)))]
+      end
+      deliver(to: link.recipient_email, subject: subject,
+        html: html, tag: "waiver_reminder", delivery: delivery, ticket_id: link.ticket_id)
     end
 
     def send_waitlist_offer(offer, delivery: nil)

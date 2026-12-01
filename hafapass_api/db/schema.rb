@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -925,8 +925,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.string "title", null: false
     t.datetime "updated_at", null: false
     t.string "version", null: false
+    t.jsonb "ticket_type_ids", default: [], null: false
+    t.string "collect_minor_age_mode", default: "none", null: false
     t.index ["event_id", "version"], name: "index_event_waivers_on_event_id_and_version", unique: true
     t.index ["event_id"], name: "index_event_waivers_on_event_id"
+    t.check_constraint "collect_minor_age_mode::text = ANY (ARRAY['none'::character varying::text, 'age'::character varying::text, 'dob'::character varying::text])", name: "event_waivers_collect_minor_age_mode_valid"
   end
 
   create_table "events", force: :cascade do |t|
@@ -3060,6 +3063,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.integer "re_entry_count", default: 0, null: false
     t.boolean "re_entry_conflict_flagged", default: false, null: false
     t.bigint "inventory_allocation_id"
+    t.integer "waiver_generation", default: 0, null: false
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
@@ -3081,6 +3085,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.check_constraint "parent_ticket_id IS NULL OR order_item_id IS NULL", name: "chk_tickets_pass_child_no_order_item"
     t.check_constraint "re_entry_count >= 0", name: "tickets_re_entry_count_non_negative"
     t.check_constraint "scan_credential_version > 0", name: "tickets_scan_version_positive"
+    t.check_constraint "waiver_generation >= 0", name: "tickets_waiver_generation_non_negative"
   end
 
   create_table "tin_match_requests", force: :cascade do |t|
@@ -3239,9 +3244,60 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.bigint "order_id", null: false
     t.datetime "updated_at", null: false
     t.string "version", null: false
+    t.bigint "ticket_id"
+    t.integer "holder_generation", default: 0, null: false
+    t.string "participant_name"
+    t.string "signed_name"
+    t.boolean "is_minor", default: false, null: false
+    t.integer "minor_age"
+    t.date "minor_date_of_birth"
+    t.string "guardian_name"
+    t.string "guardian_signed_name"
+    t.string "guardian_relationship"
+    t.string "ip_address"
+    t.string "user_agent"
+    t.string "signing_method", default: "checkout", null: false
+    t.datetime "retention_anonymized_at"
     t.index ["event_waiver_id"], name: "index_waiver_acceptances_on_event_waiver_id"
-    t.index ["order_id", "event_waiver_id"], name: "index_waiver_acceptances_on_order_id_and_event_waiver_id", unique: true
+    t.index ["order_id", "event_waiver_id"], name: "index_waiver_acceptances_on_order_and_waiver_legacy", unique: true, where: "(ticket_id IS NULL)"
     t.index ["order_id"], name: "index_waiver_acceptances_on_order_id"
+    t.index ["ticket_id", "event_waiver_id", "holder_generation"], name: "index_waiver_acceptances_on_ticket_waiver_generation", unique: true, where: "(ticket_id IS NOT NULL)"
+    t.index ["ticket_id"], name: "index_waiver_acceptances_on_ticket_id"
+    t.check_constraint "holder_generation >= 0", name: "waiver_acceptances_holder_generation_non_negative"
+    t.check_constraint "minor_age IS NULL OR minor_age >= 0 AND minor_age <= 17", name: "waiver_acceptances_minor_age_range"
+    t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying::text, 'sign_later_link'::character varying::text, 'legacy_order'::character varying::text])", name: "waiver_acceptances_signing_method_valid"
+  end
+
+  create_table "waiver_signing_links", force: :cascade do |t|
+    t.bigint "ticket_id", null: false
+    t.bigint "order_id", null: false
+    t.bigint "event_id", null: false
+    t.string "token_digest", null: false
+    t.integer "token_version", default: 1, null: false
+    t.string "token_salt", null: false
+    t.integer "holder_generation", default: 0, null: false
+    t.string "recipient_email", null: false
+    t.string "participant_name"
+    t.string "locale", default: "en", null: false
+    t.datetime "sent_at"
+    t.datetime "last_resent_at"
+    t.datetime "reminder_72h_sent_at"
+    t.datetime "reminder_24h_sent_at"
+    t.datetime "used_at"
+    t.datetime "revoked_at"
+    t.datetime "expires_at", null: false
+    t.datetime "retention_anonymized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id", "used_at", "revoked_at"], name: "index_waiver_signing_links_on_event_active"
+    t.index ["event_id"], name: "index_waiver_signing_links_on_event_id"
+    t.index ["order_id"], name: "index_waiver_signing_links_on_order_id"
+    t.index ["ticket_id", "holder_generation"], name: "index_waiver_signing_links_active_per_ticket_generation", unique: true, where: "((revoked_at IS NULL) AND (used_at IS NULL))"
+    t.index ["ticket_id"], name: "index_waiver_signing_links_on_ticket_id"
+    t.index ["token_digest"], name: "index_waiver_signing_links_on_token_digest", unique: true
+    t.check_constraint "char_length(token_digest::text) = 64", name: "waiver_signing_links_token_digest_length"
+    t.check_constraint "holder_generation >= 0", name: "waiver_signing_links_holder_generation_non_negative"
+    t.check_constraint "token_version >= 1", name: "waiver_signing_links_token_version_positive"
   end
 
   create_table "wallet_passes", force: :cascade do |t|
@@ -3657,6 +3713,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
   add_foreign_key "waitlist_offers", "waitlist_entries", on_delete: :restrict
   add_foreign_key "waiver_acceptances", "event_waivers", on_delete: :restrict
   add_foreign_key "waiver_acceptances", "orders", on_delete: :restrict
+  add_foreign_key "waiver_acceptances", "tickets"
+  add_foreign_key "waiver_signing_links", "events"
+  add_foreign_key "waiver_signing_links", "orders"
+  add_foreign_key "waiver_signing_links", "tickets"
   add_foreign_key "wallet_passes", "tickets"
   execute <<~SQL
     CREATE OR REPLACE FUNCTION hafapass_protect_audit_log() RETURNS trigger

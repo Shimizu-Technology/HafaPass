@@ -1,0 +1,417 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Waivers v2 end-to-end", type: :request do
+  let(:profile) { create(:organizer_profile) }
+  let(:organization) { profile.organization }
+  let(:owner) { profile.user }
+  let(:event) { create(:event, :published, organizer_profile: profile, organization: organization, starts_at: 48.hours.from_now, ends_at: 54.hours.from_now) }
+  let(:player_type) { create(:ticket_type, event: event, name: "Player Entry", price_cents: 0, quantity_available: 50, attendee_info_mode: "name_and_email") }
+  let(:spectator_type) { create(:ticket_type, event: event, name: "Spectator", price_cents: 0, quantity_available: 50, attendee_info_mode: "none") }
+  let(:waiver) do
+    create(:event_waiver,
+      event: event,
+      title: "FD Alumni Basketball Liability Waiver",
+      version: "2.0",
+      body: "I assume all risks associated with playing in the tournament.",
+      required: true,
+      active: true,
+      ticket_type_ids: [player_type.id],
+      collect_minor_age_mode: "none")
+  end
+  let(:owner_headers) { auth_headers(owner).merge("X-Organization-Id" => organization.id.to_s) }
+  let(:buyer_terms_version) { PolicyRegistry.buyer_terms[:version] }
+
+  before do
+    SiteSetting.instance.update!(payment_mode: "simulate")
+    waiver
+  end
+
+  describe "checkout with per-ticket waivers" do
+    it "records per-ticket acceptance with signature/IP/UA/digest for ticket 1 and emails a sign-later link for ticket 2" do
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Juan Cruz",
+        buyer_email: "juan@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 2 }],
+        attendee_assignments: [
+          { ticket_type_id: player_type.id, index: 0, attendee_name: "Juan Cruz", attendee_email: "juan@example.test" },
+          { ticket_type_id: player_type.id, index: 1, attendee_name: "Maria Santos", attendee_email: "maria@example.test" }
+        ],
+        waiver_acceptances: [
+          {
+            event_waiver_id: waiver.id,
+            version: "2.0",
+            ticket_type_id: player_type.id,
+            index: 0,
+            mode: "sign_now",
+            participant_name: "Juan Cruz",
+            signed_name: "Juan Cruz",
+            is_minor: false
+          },
+          {
+            event_waiver_id: waiver.id,
+            version: "2.0",
+            ticket_type_id: player_type.id,
+            index: 1,
+            mode: "sign_later",
+            participant_name: "Maria Santos",
+            participant_email: "maria@example.test"
+          }
+        ]
+      }, headers: { "User-Agent" => "WaiversV2SpecBrowser/1.0" }, as: :json
+
+      expect(response).to have_http_status(:created)
+      order = Order.find(response.parsed_body.fetch("id"))
+      tickets = order.tickets.order(:id).to_a
+      expect(tickets.size).to eq(2)
+
+      # Ticket 1 signed at checkout
+      acceptance = tickets[0].waiver_acceptances.sole
+      expect(acceptance).to have_attributes(
+        order_id: order.id,
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        content_digest: waiver.content_digest,
+        participant_name: "Juan Cruz",
+        signed_name: "Juan Cruz",
+        is_minor: false,
+        signing_method: "checkout",
+        user_agent: "WaiversV2SpecBrowser/1.0"
+      )
+      expect(acceptance.ip_address).to be_present
+      expect(acceptance.accepted_at).to be_present
+      expect(Waivers::TicketStatus.for(tickets[0]).status).to eq("signed")
+
+      # Ticket 2 received a sign-later link (digest-only in DB) and queued email
+      expect(tickets[1].waiver_acceptances).to be_empty
+      expect(Waivers::TicketStatus.for(tickets[1]).status).to eq("pending")
+      link = tickets[1].waiver_signing_links.sole
+      expect(link.recipient_email).to eq("maria@example.test")
+      expect(link.token_digest).to eq(WaiverSigningLink.digest_token(link.raw_token))
+      expect(link.attributes.keys).not_to include("token", "raw_token")
+      expect(link.signing_url).to include("/waivers/sign#token=")
+
+      delivery = MessageDelivery.find_by!(ticket: tickets[1], template: "waiver_sign_link")
+      expect(delivery.recipient).to eq("maria@example.test")
+      expect(delivery.metadata.to_json).not_to include(link.raw_token)
+      payload = EmailService.prepare_delivery_payload(delivery)
+      expect(payload["html"]).to include("/waivers/sign#token=#{link.raw_token}")
+    end
+
+    it "falls back to the buyer email when sign-later participant email is omitted" do
+      player_type.update!(attendee_info_mode: "name_only")
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Coach Ben",
+        buyer_email: "coach@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }],
+        attendee_assignments: [{ ticket_type_id: player_type.id, index: 0, attendee_name: "Player One" }],
+        waiver_acceptances: [
+          { event_waiver_id: waiver.id, version: "2.0", ticket_type_id: player_type.id, index: 0, mode: "sign_later", participant_name: "Player One" }
+        ]
+      }, as: :json
+
+      expect(response).to have_http_status(:created)
+      order = Order.find(response.parsed_body.fetch("id"))
+      link = order.tickets.sole.waiver_signing_links.sole
+      expect(link.recipient_email).to eq("coach@example.test")
+    end
+
+    it "does not require a player-scoped waiver when purchasing a spectator ticket" do
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Spectator Fan",
+        buyer_email: "fan@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: spectator_type.id, quantity: 1 }],
+        waiver_acceptances: []
+      }, as: :json
+
+      expect(response).to have_http_status(:created)
+      ticket = Order.find(response.parsed_body.fetch("id")).tickets.sole
+      status = Waivers::TicketStatus.for(ticket)
+      expect(status.waiver_required?).to be(false)
+      expect(status.waiver_signed?).to be(true)
+    end
+  end
+
+  describe "guardian step and minimal minor data" do
+    it "records guardian details without storing age or DOB when collect_minor_age_mode is none" do
+      player_type.update!(attendee_info_mode: "none")
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }],
+        waiver_acceptances: [
+          {
+            event_waiver_id: waiver.id,
+            version: "2.0",
+            ticket_type_id: player_type.id,
+            index: 0,
+            mode: "sign_now",
+            participant_name: "Junior Cruz",
+            is_minor: true,
+            minor_age: 15,
+            minor_date_of_birth: "2011-05-10",
+            guardian_name: "Elena Cruz",
+            guardian_relationship: "Mother",
+            guardian_signed_name: "Elena Cruz"
+          }
+        ]
+      }, as: :json
+
+      expect(response).to have_http_status(:created)
+      acceptance = Order.find(response.parsed_body.fetch("id")).waiver_acceptances.sole
+      expect(acceptance).to have_attributes(
+        is_minor: true,
+        guardian_name: "Elena Cruz",
+        guardian_signed_name: "Elena Cruz",
+        guardian_relationship: "Mother",
+        minor_age: nil,
+        minor_date_of_birth: nil
+      )
+      expect(Waivers::TicketStatus.for(acceptance.ticket).status).to eq("guardian_signed")
+    end
+
+    it "enforces minor DOB when collect_minor_age_mode is dob and rejects adults" do
+      waiver.update!(collect_minor_age_mode: "dob")
+      player_type.update!(attendee_info_mode: "none")
+
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }],
+        waiver_acceptances: [
+          {
+            event_waiver_id: waiver.id,
+            version: "2.0",
+            ticket_type_id: player_type.id,
+            index: 0,
+            mode: "sign_now",
+            participant_name: "Adult Person",
+            is_minor: true,
+            minor_date_of_birth: "2000-01-01",
+            guardian_name: "Elena Cruz",
+            guardian_relationship: "Parent",
+            guardian_signed_name: "Elena Cruz"
+          }
+        ]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/under 18/i)
+
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }],
+        waiver_acceptances: [
+          {
+            event_waiver_id: waiver.id,
+            version: "2.0",
+            ticket_type_id: player_type.id,
+            index: 0,
+            mode: "sign_now",
+            participant_name: "Junior Cruz",
+            is_minor: true,
+            minor_date_of_birth: 15.years.ago.to_date.iso8601,
+            guardian_name: "Elena Cruz",
+            guardian_relationship: "Parent",
+            guardian_signed_name: "Elena Cruz"
+          }
+        ]
+      }, as: :json
+      expect(response).to have_http_status(:created)
+      acceptance = Order.find(response.parsed_body.fetch("id")).waiver_acceptances.sole
+      expect(acceptance.minor_date_of_birth).to eq(15.years.ago.to_date)
+    end
+  end
+
+  describe "public sign-later link lookup, signing and rate limiting" do
+    let(:order) { create(:order, event: event, buyer_name: "Buyer", buyer_email: "buyer@example.test") }
+    let(:ticket) { create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Alex Borja", attendee_email: "alex@example.test") }
+    let(:link) { Waivers::SigningLinks.issue!(ticket: ticket, send_email: false)[:link] }
+
+    it "allows lookup and signing without an account, marks link used, and stores IP and UA" do
+      post "/api/v1/waiver_signing_links/lookup", params: { token: link.raw_token }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status" => "pending", "all_signed" => false)
+      expect(response.parsed_body.dig("waivers", 0, "body")).to eq(waiver.body)
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [{
+          event_waiver_id: waiver.id,
+          version: "2.0",
+          participant_name: "Alex Borja",
+          signed_name: "Alex Borja",
+          is_minor: false
+        }]
+      }, headers: { "User-Agent" => "MobileSafari/390" }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status" => "signed", "all_signed" => true)
+      expect(link.reload.used_at).to be_present
+      acceptance = ticket.waiver_acceptances.sole
+      expect(acceptance).to have_attributes(
+        signing_method: "sign_later_link",
+        participant_name: "Alex Borja",
+        signed_name: "Alex Borja",
+        user_agent: "MobileSafari/390",
+        content_digest: waiver.content_digest
+      )
+      expect(acceptance.ip_address).to be_present
+    end
+
+    it "rate limits repeated sign-later lookups via Rack::Attack" do
+      Rack::Attack.enabled = true
+      Rack::Attack.reset!
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("RACK_ATTACK_WAIVER_SIGN_PER_IP_10M").and_return("2")
+
+      2.times do
+        post "/api/v1/waiver_signing_links/lookup", params: { token: "nonexistent" }, as: :json
+        expect(response).to have_http_status(:not_found)
+      end
+
+      post "/api/v1/waiver_signing_links/lookup", params: { token: "nonexistent" }, as: :json
+      expect(response).to have_http_status(:too_many_requests)
+    ensure
+      Rack::Attack.reset!
+    end
+  end
+
+  describe "reminder job (72h and 24h, idempotent)" do
+    it "sends 72h and 24h reminders once per unsigned ticket and skips signed tickets" do
+      order = create(:order, event: event, buyer_email: "buyer@example.test")
+      unsigned_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Unsigned Player", attendee_email: "unsigned@example.test")
+      signed_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Signed Player", attendee_email: "signed@example.test")
+      order.waiver_acceptances.create!(
+        ticket: signed_ticket, event_waiver: waiver, version: waiver.version, content_digest: waiver.content_digest,
+        participant_name: "Signed Player", signed_name: "Signed Player", signing_method: "checkout", accepted_at: Time.current
+      )
+
+      at_72h = event.starts_at - 50.hours
+      first_72 = SendWaiverRemindersJob.perform_now(at: at_72h)
+      expect(first_72).to eq({ reminder_72h: 1, reminder_24h: 0 })
+      expect(MessageDelivery.where(ticket: unsigned_ticket, template: "waiver_reminder").count).to eq(1)
+      expect(MessageDelivery.where(ticket: signed_ticket, template: "waiver_reminder").count).to eq(0)
+
+      # Idempotent re-run in the same 72h window
+      second_72 = SendWaiverRemindersJob.perform_now(at: at_72h + 1.hour)
+      expect(second_72).to eq({ reminder_72h: 0, reminder_24h: 0 })
+
+      # 24h window sends the 24h reminder once
+      at_24h = event.starts_at - 12.hours
+      first_24 = SendWaiverRemindersJob.perform_now(at: at_24h)
+      expect(first_24).to eq({ reminder_72h: 0, reminder_24h: 1 })
+      expect(MessageDelivery.where(ticket: unsigned_ticket, template: "waiver_reminder").count).to eq(2)
+
+      second_24 = SendWaiverRemindersJob.perform_now(at: at_24h + 1.hour)
+      expect(second_24).to eq({ reminder_72h: 0, reminder_24h: 0 })
+    end
+  end
+
+  describe "organizer view, resend, CSV export, per-participant PDF, and legacy compatibility" do
+    let!(:order) { create(:order, event: event, buyer_name: "Buyer", buyer_email: "buyer@example.test") }
+    let!(:legacy_order) { create(:order, event: event, buyer_name: "Legacy Buyer", buyer_email: "legacy@example.test") }
+    let!(:signed_ticket) { create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Signed Adult", attendee_email: "adult@example.test") }
+    let!(:minor_ticket) { create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Minor Player", attendee_email: "parent@example.test") }
+    let!(:pending_ticket) { create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Pending Player", attendee_email: "pending@example.test") }
+    let!(:legacy_ticket) { create(:ticket, event: event, order: legacy_order, ticket_type: player_type, attendee_name: "Legacy Player", attendee_email: "legacy@example.test") }
+
+    let!(:adult_acceptance) do
+      order.waiver_acceptances.create!(
+        ticket: signed_ticket, event_waiver: waiver, version: waiver.version, content_digest: waiver.content_digest,
+        participant_name: "Signed Adult", signed_name: "Signed Adult", signing_method: "checkout",
+        ip_address: "203.0.113.10", user_agent: "TestUA/1", accepted_at: Time.current
+      )
+    end
+    let!(:guardian_acceptance) do
+      order.waiver_acceptances.create!(
+        ticket: minor_ticket, event_waiver: waiver, version: waiver.version, content_digest: waiver.content_digest,
+        participant_name: "Minor Player", signed_name: "Parent Guardian", is_minor: true,
+        guardian_name: "Parent Guardian", guardian_signed_name: "Parent Guardian", guardian_relationship: "Father",
+        signing_method: "sign_later_link", ip_address: "203.0.113.11", user_agent: "TestUA/2", accepted_at: Time.current
+      )
+    end
+    let!(:legacy_acceptance) do
+      legacy_order.waiver_acceptances.create!(
+        event_waiver: waiver, version: waiver.version, content_digest: waiver.content_digest,
+        signing_method: "legacy_order", accepted_at: 1.day.ago
+      )
+    end
+
+    it "shows waiver statuses in the attendee list including legacy order acceptances" do
+      get "/api/v1/organizer/events/#{event.id}/attendees", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["has_waivers"]).to be(true)
+
+      rows = response.parsed_body.fetch("attendees").index_by { |r| r["id"] }
+      expect(rows[signed_ticket.id]["waiver_status"]).to eq("signed")
+      expect(rows[signed_ticket.id]["waiver_acceptance_ids"]).to eq([adult_acceptance.id])
+      expect(rows[minor_ticket.id]["waiver_status"]).to eq("guardian_signed")
+      expect(rows[pending_ticket.id]["waiver_status"]).to eq("pending")
+      expect(rows[legacy_ticket.id]["waiver_status"]).to eq("signed")
+    end
+
+    it "resends a sign-later link from the attendee view and enforces cooldown" do
+      post "/api/v1/organizer/events/#{event.id}/attendees/#{pending_ticket.id}/resend_waiver", headers: owner_headers
+      expect(response).to have_http_status(:accepted)
+      expect(response.parsed_body["recipient"]).to eq("pending@example.test")
+      expect(AuditLog.where(action: "waiver.link_resent")).to exist
+
+      post "/api/v1/organizer/events/#{event.id}/attendees/#{pending_ticket.id}/resend_waiver", headers: owner_headers
+      expect(response).to have_http_status(:too_many_requests)
+    end
+
+    it "exports all acceptances as CSV and generates a signed PDF per participant" do
+      get "/api/v1/organizer/events/#{event.id}/waiver_acceptances/export", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.content_type).to include("text/csv")
+      expect(response.body).to include("Signed Adult")
+      expect(response.body).to include("Parent Guardian")
+      expect(response.body).to include("Legacy order")
+      expect(AuditLog.where(action: "waiver.acceptances_exported")).to exist
+
+      get "/api/v1/organizer/events/#{event.id}/waiver_acceptances/#{guardian_acceptance.id}/pdf", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.content_type).to include("application/pdf")
+      expect(response.body).to start_with("%PDF-")
+      expect(AuditLog.where(action: "waiver.acceptance_pdf_downloaded")).to exist
+    end
+
+    it "blocks finance-only members from exporting waivers or viewing waiver PDFs" do
+      finance_user = create(:user)
+      create(:organization_membership, organization: organization, user: finance_user, role: :finance)
+      finance_headers = auth_headers(finance_user).merge("X-Organization-Id" => organization.id.to_s)
+
+      get "/api/v1/organizer/events/#{event.id}/waiver_acceptances/export", headers: finance_headers
+      expect(response).to have_http_status(:forbidden)
+
+      get "/api/v1/organizer/events/#{event.id}/waiver_acceptances/#{adult_acceptance.id}/pdf", headers: finance_headers
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+end

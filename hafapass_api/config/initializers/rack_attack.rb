@@ -101,6 +101,26 @@ class Rack::Attack
     req.ip if scanner_invite_join_request.call(req) && !scanner_invite_join_user.call(req)
   end
 
+  # Public sign-later waiver link lookup and signature submission (no account
+  # required). Keep a CGNAT-safe IP ceiling while preventing token probing.
+  waiver_signing_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+waiver_signing_links/+(?:lookup|sign)(?:\.[^/]+)?/*\z}
+    )
+  end
+  throttle("waiver-signing-link/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAIVER_SIGN_PER_IP_10M", 60) },
+    period: 10.minutes) do |req|
+    req.ip if waiver_signing_request.call(req)
+  end
+  throttle("waiver-signing-link/sign-ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAIVER_SIGN_SUBMIT_PER_IP_10M", 30) },
+    period: 10.minutes) do |req|
+    req.ip if req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+waiver_signing_links/+sign(?:\.[^/]+)?/*\z}
+    )
+  end
+
   # ─── General Throttles ────────────────────────────────────────────────────
 
   throttle("box-office-card-status/user-order", limit: 6, period: 1.minute) do |req|

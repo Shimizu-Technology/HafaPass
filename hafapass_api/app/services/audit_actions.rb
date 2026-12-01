@@ -896,8 +896,26 @@ class AuditActions
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_waiver_id version accepted_at], actions: {
+      snapshots: %w[event_waiver_id ticket_id version accepted_at signing_method is_minor], actions: {
         "waiver.accepted" => "Accepted an event waiver."
+      }
+
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[ticket_id message_delivery_id], actions: {
+        "waiver.link_resent" => "Resent a waiver signing link."
+      }
+
+    define registry, area: "exports", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[row_count format], actions: {
+        "waiver.acceptances_exported" => "Exported signed waivers."
+      }
+
+    define registry, area: "exports", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[waiver_acceptance_id ticket_id], actions: {
+        "waiver.acceptance_pdf_downloaded" => "Downloaded a signed waiver PDF."
       }
 
     define registry, area: "orders", audience: %w[org_owner org_finance],

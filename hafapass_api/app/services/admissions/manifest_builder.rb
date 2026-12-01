@@ -88,10 +88,11 @@ module Admissions
 
     def manifest_tickets
       re_entry_enabled = event.re_entry_enabled?
+      required_waivers = event.event_waivers.published.where(required: true).to_a
       preloads = [
-        :ticket_type, :inventory_retention, :pending_refund_tickets,
-        { parent_ticket: [:pending_refund_tickets, :inventory_retention] },
-        { order: [:disputes, :refunds, :payments, { registration_responses: :registration_question }] },
+        :ticket_type, :inventory_retention, :pending_refund_tickets, :waiver_acceptances,
+        { parent_ticket: [:pending_refund_tickets, :inventory_retention, :waiver_acceptances] },
+        { order: [:disputes, :refunds, :payments, :waiver_acceptances, { registration_responses: :registration_question }] },
         { event_seat: { venue_seat: { seating_row: :seating_section } } }
       ]
       preloads << :last_entry_device if re_entry_enabled
@@ -119,7 +120,7 @@ module Admissions
             re_entry_conflict_flagged: ticket.re_entry_conflict_flagged
           )
         end
-        entry.merge(DoorPayload.call(ticket))
+        entry.merge(DoorPayload.call(ticket, required_waivers: required_waivers))
       end
     end
 

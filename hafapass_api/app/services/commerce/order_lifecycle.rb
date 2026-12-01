@@ -701,6 +701,7 @@ module Commerce
           existing = fresh_items ? [] : order.tickets.where(order_item_id: item.id).order(:id).to_a
           # Attendee details validated at checkout, in ticket order.
           attendees = Array(item.metadata.to_h["attendees"])
+          waiver_plans = Array(item.metadata.to_h["waiver_plans"])
           assigned_holds = fresh_items ? [] : item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
           if assigned_holds.any?
             if item.ticket_type.pass?
@@ -721,6 +722,7 @@ module Commerce
               )
               ticket.issue_qr_code!
               record_ticket_responses!(order, item, ticket, attendees[index])
+              record_ticket_waivers!(order, ticket, waiver_plans[index])
               issued << ticket
             end
             next
@@ -741,6 +743,7 @@ module Commerce
           existing.each_with_index do |ticket, index|
             ticket.issue_qr_code!
             record_ticket_responses!(order, item, ticket, attendees[index])
+            record_ticket_waivers!(order, ticket, waiver_plans[index])
             # Night tickets copy the pass holder's attendee name and email.
             Passes::Issuance.call(order: order, parent_ticket: ticket) if ticket.pass_parent?
           end
@@ -757,6 +760,59 @@ module Commerce
 
         { attendee_name: name, attendee_email: attendee["attendee_email"].presence || order.buyer_email,
           holder_email: order.buyer_email }
+      end
+
+      def record_ticket_waivers!(order, ticket, plan)
+        waivers = Array(plan.to_h["waivers"])
+        return if waivers.empty?
+
+        existing_ids = ticket.waiver_acceptances.where(holder_generation: ticket.waiver_generation).pluck(:event_waiver_id).to_set
+        sign_later_entry = nil
+        waivers.each do |entry|
+          if entry["mode"] == "sign_later"
+            sign_later_entry ||= entry
+            next
+          end
+          waiver_id = entry["event_waiver_id"].to_i
+          next if waiver_id <= 0 || existing_ids.include?(waiver_id)
+
+          accepted_at = begin
+            Time.zone.parse(entry["accepted_at"].to_s)
+          rescue ArgumentError, TypeError
+            nil
+          end || Time.current
+
+          order.waiver_acceptances.create!(
+            ticket: ticket,
+            event_waiver_id: waiver_id,
+            holder_generation: ticket.waiver_generation,
+            version: entry["version"],
+            content_digest: entry["content_digest"],
+            participant_name: entry["participant_name"],
+            signed_name: entry["signed_name"],
+            is_minor: entry["is_minor"] == true,
+            minor_age: entry["minor_age"],
+            minor_date_of_birth: entry["minor_date_of_birth"],
+            guardian_name: entry["guardian_name"],
+            guardian_signed_name: entry["guardian_signed_name"],
+            guardian_relationship: entry["guardian_relationship"],
+            ip_address: entry["ip_address"],
+            user_agent: entry["user_agent"],
+            signing_method: "checkout",
+            accepted_at: accepted_at
+          )
+          existing_ids << waiver_id
+        end
+
+        return unless sign_later_entry
+
+        Waivers::SigningLinks.issue!(
+          ticket: ticket,
+          recipient_email: sign_later_entry["participant_email"],
+          participant_name: sign_later_entry["participant_name"],
+          locale: order.locale,
+          send_email: true
+        )
       end
 
       # Idempotent: a retried issuance never duplicates a ticket's answers.

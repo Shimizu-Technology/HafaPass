@@ -22,10 +22,10 @@ class Api::V1::Organizer::EventWaiversController < Api::V1::Organizer::EventReso
   private
 
   def record_params
-    params.permit(:title, :body, :version, :required, :active)
+    params.permit(:title, :body, :version, :required, :active, :collect_minor_age_mode, ticket_type_ids: [])
   end
 
   def serialize(item)
-    item.as_json(only: [:id, :title, :body, :version, :content_digest, :required, :active])
+    item.as_json(only: [:id, :title, :body, :version, :content_digest, :required, :active, :ticket_type_ids, :collect_minor_age_mode])
   end
 end

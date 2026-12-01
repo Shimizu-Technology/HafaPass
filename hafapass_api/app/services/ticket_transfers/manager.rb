@@ -68,12 +68,23 @@ module TicketTransfers
                 [user.first_name, user.last_name].compact.join(" ").presence || transfer.ticket.attendee_name,
               attendee_email: transfer.recipient_email,
               display_credential_version: transfer.ticket.display_credential_version + 1,
-              scan_credential_version: transfer.ticket.scan_credential_version + 1
+              scan_credential_version: transfer.ticket.scan_credential_version + 1,
+              waiver_generation: transfer.ticket.waiver_generation + 1
             )
           end
+          transfer.ticket.revoke_active_waiver_signing_links!
           transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: Time.current,
             token_version: transfer.token_version + 1)
           audit_seat!(transfer.ticket, "seat.transfer_accepted", user, ticket_transfer_id: transfer.id)
+          if Waivers::TicketStatus.for(transfer.ticket).waiver_required?
+            Waivers::SigningLinks.issue!(
+              ticket: transfer.ticket,
+              recipient_email: transfer.recipient_email,
+              participant_name: transfer.ticket.attendee_name,
+              locale: transfer.locale,
+              send_email: true
+            )
+          end
         end
         transfer
       end

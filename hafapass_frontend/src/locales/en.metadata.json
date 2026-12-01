@@ -1974,6 +1974,9 @@
     },
     "scannerInvite": {
       "context": "Browser tab title for a volunteer joining an event as a door ticket scanner via a one-tap invite link."
+    },
+    "waiverSign": {
+      "context": "Browser tab title for the public page where an event participant or parent/guardian signs a ticket waiver."
     }
   },
   "common": {
@@ -2626,6 +2629,93 @@
     },
     "retry": {
       "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    }
+  },
+  "waivers": {
+    "sectionTitle": { "context": "Checkout section title for per-participant event waivers." },
+    "sectionSubtitle": { "context": "Checkout subtitle explaining that each participant signs or receives a sign-later link." },
+    "versionBadge": { "context": "Short version label on a waiver card. Keep {{version}} as written." },
+    "modeLabel": { "context": "Label for choosing whether to sign a participant's waiver at checkout or email a sign-later link." },
+    "signNow": { "context": "Option to sign the participant's waiver immediately at checkout." },
+    "signLater": { "context": "Option to email a sign-later waiver link to the participant or buyer." },
+    "participantName": { "context": "Form field label for the event participant's full legal name." },
+    "participantNamePlaceholder": { "context": "Input placeholder for the event participant's full name." },
+    "participantEmail": { "context": "Form field label for the email address receiving a sign-later waiver link." },
+    "participantEmailOptional": { "context": "Parenthetical indicating participant email is optional for sign-later links." },
+    "participantEmailPlaceholder": { "context": "Example email placeholder for the sign-later participant email field." },
+    "participantEmailHelp": { "context": "Helper text stating the link falls back to the buyer email {{email}}. Keep {{email}} as written." },
+    "participantEmailHelpFallback": { "context": "Helper text when buyer email is not entered yet." },
+    "isMinor": { "context": "Checkbox label indicating the participant is under 18 and requires a parent or guardian signature." },
+    "minorAge": { "context": "Form field label for a minor participant's age when requested by waiver settings." },
+    "minorAgePlaceholder": { "context": "Input placeholder for age 0 to 17." },
+    "minorDob": { "context": "Form field label for a minor participant's date of birth when requested by waiver settings." },
+    "guardianName": { "context": "Form field label for the signing parent or legal guardian's full name." },
+    "guardianNamePlaceholder": { "context": "Input placeholder for parent or guardian full name." },
+    "guardianRelationship": { "context": "Form field label for guardian relationship to the minor participant." },
+    "guardianRelationshipPlaceholder": { "context": "Input placeholder with example relationships." },
+    "guardianSignature": { "context": "Form field label for the parent or guardian's typed electronic signature." },
+    "guardianSignaturePlaceholder": { "context": "Input placeholder for parent or guardian typed signature." },
+    "typedSignature": { "context": "Form field label for typing a participant's full name as an electronic signature." },
+    "typedSignaturePlaceholder": { "context": "Input placeholder for participant typed signature." },
+    "esignConsent": { "context": "Legal disclosure near the typed signature input. Keep {{version}} as written." },
+    "esignGuardianConsent": { "context": "Legal disclosure near the guardian typed signature input. Keep {{version}} as written." },
+    "errors": {
+      "participantNameRequired": { "context": "Validation error when participant full name is blank." },
+      "signatureRequired": { "context": "Validation error when typed signature is blank." },
+      "guardianNameRequired": { "context": "Validation error when guardian name is blank for a minor." },
+      "guardianRelationshipRequired": { "context": "Validation error when guardian relationship is blank for a minor." },
+      "guardianSignatureRequired": { "context": "Validation error when guardian typed signature is blank for a minor." },
+      "minorAgeInvalid": { "context": "Validation error when minor age is outside 0-17." },
+      "minorDobInvalid": { "context": "Validation error when minor date of birth is missing or not under 18." },
+      "participantEmailInvalid": { "context": "Validation error when optional sign-later participant email is malformed." }
+    },
+    "signPage": {
+      "loading": { "context": "Loading status while fetching waiver details for a sign-later link." },
+      "missingToken": { "context": "Error message when the waiver signing link URL lacks a token." },
+      "unavailableTitle": { "context": "Heading when a waiver signing link cannot be used." },
+      "expired": { "context": "Message explaining the waiver signing link expired." },
+      "revoked": { "context": "Message explaining the waiver signing link was revoked." },
+      "cancelled": { "context": "Message explaining the ticket was cancelled." },
+      "contactOrganizer": { "context": "Support note directing the participant to contact the event organizer." },
+      "noAccountNote": { "context": "Reassurance that signing a waiver requires no HåfaPass account." },
+      "submitSingle": { "context": "Primary submit button to sign one waiver." },
+      "submitMultiple": { "context": "Primary submit button to sign multiple waivers." },
+      "submitting": { "context": "Submit button busy label while saving waiver signature." },
+      "signedTitle": { "context": "Confirmation heading after signing a waiver." },
+      "signedSubtitle": { "context": "Confirmation body text after signing a waiver." },
+      "signedAt": { "context": "Timestamp display of when the waiver was signed. Keep {{date}} as written." },
+      "signedBy": { "context": "Signer attribution line. Keep {{name}} as written." },
+      "guardianSignedBy": { "context": "Guardian signer attribution line. Keep {{guardian}}, {{relationship}}, and {{participant}} as written." },
+      "ticketLabel": { "context": "Compact ticket type and code line. Keep {{type}} and {{code}} as written." },
+      "alreadySignedBadge": { "context": "Badge shown next to a waiver that has already been signed." },
+      "submitFallbackError": { "context": "Fallback error message when waiver signature submission fails." }
+    },
+    "scanner": {
+      "waiverMissingVerify": { "context": "Amber door scanner warning banner shown when a scanned ticket is missing a required waiver." },
+      "waiverMissingDetail": { "context": "Secondary detail under the amber door scanner warning for a missing waiver." }
+    },
+    "organizer": {
+      "columnHeader": { "context": "Table column header for waiver status on the organizer Attendees page." },
+      "statusSigned": { "context": "Badge for a participant whose waiver is signed." },
+      "statusGuardianSigned": { "context": "Badge for a minor participant whose waiver was signed by a parent or guardian." },
+      "statusPending": { "context": "Badge for a participant who still needs to sign a required waiver." },
+      "resendAction": { "context": "Button label to resend a sign-later waiver link from the attendee list." },
+      "resendConfirmTitle": { "context": "Confirmation dialog heading before resending a waiver link." },
+      "resendConfirmBody": { "context": "Confirmation dialog body naming attendee {{name}} and email {{email}}." },
+      "resendSubmit": { "context": "Confirm button in the resend waiver dialog." },
+      "resendSending": { "context": "Busy state label while resending a waiver link." },
+      "resendQueued": { "context": "Success status banner after queuing a waiver link email. Keep {{email}} as written." },
+      "resendFailed": { "context": "Error message when resending a waiver link fails." },
+      "downloadPdf": { "context": "Button label to download a participant's signed waiver PDF." },
+      "downloadPdfFailed": { "context": "Error message when downloading a signed waiver PDF fails." },
+      "exportCsv": { "context": "Button label to export all signed event waivers as CSV." },
+      "exportCsvFailed": { "context": "Error message when exporting the waivers CSV fails." },
+      "ticketTypesLabel": { "context": "Organizer form label for selecting which ticket types require a waiver." },
+      "allTicketTypes": { "context": "Summary label when a waiver applies to every ticket type." },
+      "minorAgeModeLabel": { "context": "Organizer form label for minor age/DOB collection policy on a waiver." },
+      "minorAgeModeNone": { "context": "Option to collect only guardian details without storing minor age or DOB." },
+      "minorAgeModeAge": { "context": "Option to collect minor age (0-17) in addition to guardian details." },
+      "minorAgeModeDob": { "context": "Option to collect minor date of birth in addition to guardian details." }
     }
   }
 }

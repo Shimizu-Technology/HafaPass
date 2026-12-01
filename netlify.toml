@@ -93,6 +93,12 @@
     Referrer-Policy = "no-referrer"
 
 [[headers]]
+  for = "/waivers/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
   for = "/platform-invitations/*"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"

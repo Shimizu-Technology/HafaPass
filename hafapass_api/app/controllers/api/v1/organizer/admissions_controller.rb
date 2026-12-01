@@ -13,12 +13,13 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
     return render json: [] if query.length < 2
 
     escaped = ActiveRecord::Base.sanitize_sql_like(query)
-    tickets = @event.tickets.scannable.preload(:ticket_type, :order, :inventory_retention, :pending_refund_tickets, :last_entry_device,
-      parent_ticket: :pending_refund_tickets)
+    tickets = @event.tickets.scannable.preload(:ticket_type, :inventory_retention, :pending_refund_tickets, :last_entry_device,
+      :waiver_acceptances, order: :waiver_acceptances, parent_ticket: [:pending_refund_tickets, :waiver_acceptances])
       .where("tickets.attendee_name ILIKE :query OR CAST(tickets.id AS TEXT) = :exact",
         query: "%#{escaped}%", exact: query.delete_prefix("HP-T"))
       .order(:attendee_name, :id).limit(20)
-    render json: tickets.map { |ticket| ticket_json(ticket) }
+    required_waivers = @event.event_waivers.published.where(required: true).to_a
+    render json: tickets.map { |ticket| ticket_json(ticket, required_waivers: required_waivers) }
   end
 
   def override
@@ -122,7 +123,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
     }
   end
 
-  def ticket_json(ticket)
+  def ticket_json(ticket, required_waivers: nil)
     {
       id: ticket.id,
       code: "HP-T#{ticket.id}",
@@ -132,6 +133,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       status: ticket.status,
       checked_in_at: ticket.checked_in_at,
       admission_allowed: ticket.admission_allowed?,
+      waiver_signed: Waivers::TicketStatus.for(ticket, required_waivers: required_waivers).waiver_signed?,
       occupancy_state: ticket.occupancy_state,
       occupancy_day: ticket.occupancy_day&.iso8601,
       last_entry_at: ticket.last_entry_at,

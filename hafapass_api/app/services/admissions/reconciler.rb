@@ -640,9 +640,20 @@ module Admissions
     end
 
     # Offline decisions use the signed list available at the door (including
-    # v1 lists). Online decisions also enforce any stricter current settings.
+    # v1 lists). Online decisions also enforce any stricter current settings,
+    # including unsigned required waivers.
     def verification_required?(ticket, entry, source)
-      entry["door_check_mode"] == "verify" || (source == "online" && ticket.ticket_type.door_check_mode == "verify")
+      entry["door_check_mode"] == "verify" ||
+        (source == "online" && ticket.ticket_type.door_check_mode == "verify") ||
+        waiver_missing?(ticket, entry, source)
+    end
+
+    def waiver_missing?(ticket, entry, source)
+      if source == "online"
+        !Waivers::TicketStatus.for(ticket).waiver_signed?
+      else
+        entry["waiver_signed"] == false
+      end
     end
 
     def reconcile_reversal(input)

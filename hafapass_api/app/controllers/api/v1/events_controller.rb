@@ -1017,7 +1017,16 @@ module Api
       end
 
       def waiver_json(waiver)
-        { id: waiver.id, title: waiver.title, body: waiver.body, version: waiver.version, required: waiver.required }
+        {
+          id: waiver.id,
+          title: waiver.title,
+          body: waiver.body,
+          version: waiver.version,
+          content_digest: waiver.content_digest,
+          required: waiver.required,
+          ticket_type_ids: waiver.ticket_type_ids,
+          collect_minor_age_mode: waiver.collect_minor_age_mode
+        }
       end
 
       def serialized_series(event)

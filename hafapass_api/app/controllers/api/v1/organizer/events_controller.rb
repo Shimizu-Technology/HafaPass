@@ -572,14 +572,16 @@ module Api
             permission: :view_finance, event: @event)
           records = records.includes(*attendee_preloads(query.view)).to_a
           answers = EventReportRegistrations::Inline.new(records) if @can_view_attendees
+          required_waivers = @can_view_attendees ? @event.event_waivers.published.where(required: true).to_a : []
+          has_any_waivers = @can_view_attendees && (@event.event_waivers.exists? || WaiverAcceptance.joins(:order).where(orders: { event_id: @event.id }).exists?)
           rows = records.map do |record|
             if record.is_a?(Order)
               attendee_order_row(record, can_view_finance, answers)
             else
-              attendee_ticket_row(record, answers)
+              attendee_ticket_row(record, answers, required_waivers: required_waivers)
             end
           end
-          payload = { attendees: rows, meta: pagination_meta(pagy) }
+          payload = { attendees: rows, meta: pagination_meta(pagy), has_waivers: has_any_waivers }
           if active_only
             questions = EventReportRegistrations.new(event: @event, tickets: query.relation).questions
             payload[:registration_questions] = questions.map { |question| { question_id: question.id, prompt: question.prompt, kind: question.kind } }
@@ -666,7 +668,8 @@ module Api
           if view == "orders"
             [{ tickets: :ticket_type }]
           else
-            [:ticket_type, { order: :payments }, *(@can_view_attendees ? [:pricing_tier, :order_item] : [])]
+            [:ticket_type, { order: [:payments, *(@can_view_attendees ? [:waiver_acceptances] : [])] },
+              *(@can_view_attendees ? [:pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links] : [])]
           end
         end
 
@@ -685,18 +688,23 @@ module Api
           row
         end
 
-        def attendee_ticket_row(ticket, answers)
+        def attendee_ticket_row(ticket, answers, required_waivers: [])
           order = ticket.order
           sales_status = OrganizerTicketSalesStatus.for(ticket, event_cancelled: @event.cancelled?)
           row = { id: ticket.id, ticket_type: ticket.ticket_type.name, status: ticket.status, sales_status: sales_status,
             sales_status_label: OrganizerTicketSalesStatus.label(sales_status), order_id: order.id, order_number: order.reference,
             purchase_date: order.completed_at || order.created_at, channel: FinanceExports.channel(order), test_payment: order.test_payment? }
           if @can_view_attendees
+            waiver_info = Waivers::TicketStatus.for(ticket, required_waivers: required_waivers)
             row.merge!(attendee_name: ticket.attendee_name, attendee_email: ticket.holder_email.presence || ticket.attendee_email,
               buyer_name: order.buyer_name, checked_in_at: ticket.checked_in_at,
               pricing_tier: ticket.order_item&.tier_name.presence || ticket.pricing_tier&.name,
               order_status_label: OrganizerTicketSalesStatus.label(order.status),
-              registration_answers: answers.for_ticket(ticket))
+              registration_answers: answers.for_ticket(ticket),
+              waiver_status: waiver_info.status,
+              waiver_acceptance_ids: waiver_info.acceptances.map(&:id),
+              waiver_signed_at: waiver_info.acceptances.filter_map(&:accepted_at).max,
+              waiver_link_recipient: waiver_info.active_link&.recipient_email || ticket.attendee_email.presence || order.buyer_email)
           end
           row
         end
