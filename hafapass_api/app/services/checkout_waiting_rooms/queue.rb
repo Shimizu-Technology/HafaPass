@@ -4,58 +4,44 @@ module CheckoutWaitingRooms
   class Queue
     VISITOR_ID = /\A[0-9a-f]{64}\z/
     ADMISSION_TTL = Commerce::OrderCreator::HOLD_DURATION + 5.minutes
-    class AdmissionRequired < StandardError; end
+    PRESENCE_TTL = 60.seconds
+    HEARTBEAT_INTERVAL = 15.seconds
+    DEFAULT_NETWORK_LIMIT = 250
+    ACTIVE_VISITOR_INDEX = :checkout_waiting_room_current_visitor
 
-    def self.lock_admission!(event:, token:)
-      raise AdmissionRequired if token.blank? || !token.is_a?(String) || token.bytesize > 512
+    class NetworkLimit < StandardError; end
 
-      entry_id, room_id, generation = verifier.verified(token)
-      raise AdmissionRequired unless entry_id
-
-      # Admin settings and checkout share the event lock. The queue issuer
-      # locks only its own room row. A consumed token cannot enter twice.
-      room = CheckoutWaitingRoom.find_by(event_id: event.id, id: room_id, generation: generation)
-      entry = room&.current_entries&.lock("FOR NO KEY UPDATE")&.find_by(id: entry_id)
-      raise AdmissionRequired unless entry&.available_admission?
-
-      entry
-    end
-
-    def self.verifier
-      Rails.application.message_verifier("checkout-waiting-room")
-    end
-
-    def initialize(event:, visitor_id:)
+    def initialize(event:, visitor_id:, ip_digest:)
       @event = event
       @visitor_digest = Digest::SHA256.hexdigest(visitor_id)
+      @ip_digest = ip_digest
     end
 
     def status(join: false)
-      return { status: "disabled", slug: event.slug } unless event.checkout_waiting_room_enabled?
+      return disabled unless enabled?
 
       room = CheckoutWaitingRoom.find_by(event_id: event.id)
-      return { status: "disabled", slug: event.slug } unless room
+      return disabled unless room
 
+      now = Time.current
       entry = current_entry(room)
-      if join && needs_entry?(entry, Time.current)
-        entry = join!(room)
-        return { status: "disabled", slug: event.slug } unless entry
-      end
+      entry = join!(room) if join && needs_entry?(entry, now)
       return result("rejoin") if needs_entry?(entry, Time.current)
 
-      if entry.admitted_at.nil? && (room.next_admission_at.nil? || room.next_admission_at <= Time.current)
-        issue_due!(room)
-        entry.reload
+      if entry.admitted_at.nil?
+        refresh_presence(entry, now)
+        if room.next_admission_at.nil? || room.next_admission_at <= now
+          room, entry = issue_due(room, entry)
+        end
       end
 
       if entry.available_admission?
-        payload = [entry.id, entry.checkout_waiting_room_id, entry.generation]
-        token = self.class.verifier.generate(payload, expires_at: entry.expires_at)
-        result("admitted", admission_token: token, expires_at: entry.expires_at.iso8601(3),
+        result("admitted", admission_token: Admission.token_for(entry), expires_at: entry.expires_at.iso8601(3),
           expires_in_seconds: [(entry.expires_at - Time.current).floor, 0].max)
       elsif entry.admitted_at.nil?
-        ahead = room.current_entries.waiting.where(id: ...entry.id).count
-        result("waiting", position: ahead + 1)
+        position = [entry.id - room.head_entry_id.to_i, 1].max
+        result("waiting", position: position, poll_after: poll_after(position, room),
+          sales_open_at: room.sales_open_at&.iso8601(3))
       else
         result("rejoin")
       end
@@ -63,7 +49,15 @@ module CheckoutWaitingRooms
 
     private
 
-    attr_reader :event, :visitor_digest
+    attr_reader :event, :visitor_digest, :ip_digest
+
+    def disabled
+      { status: "disabled", slug: event.slug }
+    end
+
+    def enabled?
+      Admission.required?(event)
+    end
 
     def result(status, **details)
       { status: status, title: event.title, slug: event.slug }.merge(details)
@@ -74,48 +68,102 @@ module CheckoutWaitingRooms
     end
 
     def needs_entry?(entry, at)
-      entry.nil? || (entry.admitted_at.present? && !entry.available_admission?(at))
-    end
+      return true unless entry
+      return !entry.available_admission?(at) if entry.admitted_at
 
-    def enabled?
-      Event.where(id: event.id).pick(:checkout_waiting_room_enabled)
+      entry.last_presence_at <= at - PRESENCE_TTL
     end
 
     def join!(room)
-      # Serialize arrival with the issuer. The entry ID then reflects the
-      # committed arrival order even when several buyers press Buy together.
-      room.with_lock do
-        next unless enabled?
+      CheckoutWaitingRoomEntry.transaction(requires_new: true) do
+        Commerce::CheckoutLock.with_timeout do
+          # Serialize the cap check only for the same room, generation and
+          # network. No room lock. The FK's key share is compatible with the issuer.
+          connection = CheckoutWaitingRoomEntry.connection
+          key = Digest::SHA256.digest("waiting-room/#{room.id}/#{room.generation}/#{ip_digest}").unpack1("q>")
+          connection.execute("SELECT pg_advisory_xact_lock(#{connection.quote(key)}) IS NULL")
 
-        now = Time.current
-        entry = current_entry(room)
-        if needs_entry?(entry, now)
+          now = Time.current
+          entry = current_entry(room)
+          next entry unless needs_entry?(entry, now)
+
+          live = room.current_entries.where(ip_digest: ip_digest, retired_at: nil, consumed_at: nil)
+            .where("expires_at > :now OR (admitted_at IS NULL AND COALESCE(last_seen_at, created_at) > :cutoff)",
+              now: now, cutoff: now - PRESENCE_TTL)
+          limit = Integer(ENV["HAFAPASS_WAITING_ROOM_LIVE_ENTRIES_PER_IP"], exception: false)
+          limit = DEFAULT_NETWORK_LIMIT unless limit&.positive?
+          raise NetworkLimit if live.limit(limit).count >= limit
+
           entry&.update!(retired_at: now)
-          entry = room.current_entries.create!(visitor_digest: visitor_digest)
+          room.current_entries.insert_all(
+            [{ visitor_digest: visitor_digest, ip_digest: ip_digest, last_seen_at: now }],
+            unique_by: ACTIVE_VISITOR_INDEX
+          )
+          current_entry(room)
         end
-        issue_under_lock!(room) if room.next_admission_at.nil? || room.next_admission_at <= now
-        entry.reload
       end
     end
 
-    def issue_due!(room)
-      CheckoutWaitingRoom.transaction do
-        # Only one poller may issue a batch. Concurrent status readers keep
-        # their most recent result instead of waiting for this row.
+    def refresh_presence(entry, now)
+      return if entry.last_presence_at > now - HEARTBEAT_INTERVAL
+
+      CheckoutWaitingRoomEntry.transaction(requires_new: true) do
+        Commerce::CheckoutLock.with_timeout do
+          CheckoutWaitingRoomEntry.waiting.where(id: entry.id)
+            .where("COALESCE(last_seen_at, created_at) > ? AND COALESCE(last_seen_at, created_at) <= ?",
+              now - PRESENCE_TTL, now - HEARTBEAT_INTERVAL).update_all(last_seen_at: now)
+        end
+      end
+    end
+
+    def issue_due(room, entry)
+      CheckoutWaitingRoom.transaction(requires_new: true) do
+        # Key share from an inserting join can coexist with the issuer.
         issuing_room = CheckoutWaitingRoom.where(id: room.id, generation: room.generation)
           .where("next_admission_at IS NULL OR next_admission_at <= ?", Time.current)
-          .lock("FOR UPDATE SKIP LOCKED").first
-        issue_under_lock!(issuing_room) if issuing_room && enabled?
+          .lock("FOR NO KEY UPDATE SKIP LOCKED").first
+        next [room, entry] unless issuing_room
+
+        current_event = Event.find(issuing_room.event_id)
+        next [room, entry] unless Admission.required?(current_event)
+
+        issued_ids = issue_under_lock!(issuing_room, current_event)
+        [issuing_room, issued_ids.include?(entry.id) ? entry.reload : entry]
       end
     end
 
-    def issue_under_lock!(room)
-      ids = room.current_entries.waiting.order(:id).limit(room.admissions_per_second).ids
-      return if ids.empty?
-
+    def issue_under_lock!(room, current_event)
       at = Time.current
+      current_event.ticket_types.load
+      open, opens_at = sale_window(current_event, at)
+      unless open
+        room.update!(sales_open_at: opens_at, next_admission_at: [opens_at, at + 5.seconds].compact.min)
+        return []
+      end
+
+      ids = room.current_entries.waiting.recently_seen(at - PRESENCE_TTL).order(:id)
+        .limit(room.admissions_per_second).lock("FOR NO KEY UPDATE SKIP LOCKED").ids
       room.current_entries.where(id: ids).update_all(admitted_at: at, expires_at: at + ADMISSION_TTL, updated_at: at)
-      room.update!(next_admission_at: at + 1.second)
+      room.update!(next_admission_at: at + 1.second, sales_open_at: nil,
+        head_entry_id: [room.head_entry_id, ids.last].compact.max)
+      ids
+    end
+
+    def sale_window(current_event, at)
+      return [false, nil] unless current_event.sales_open?(at: at)
+
+      types = current_event.ticket_types
+      return [true, nil] if types.any? { |type| type.on_sale?(at: at) }
+
+      [false, types.filter_map { |type| type.sales_start_at if type.sales_start_at&.>(at) }.min]
+    end
+
+    def poll_after(position, room)
+      delay = (position.to_f / room.admissions_per_second / 3).clamp(2, 15)
+      if room.sales_open_at&.future?
+        delay = [delay, [room.sales_open_at - Time.current, 2].max].min
+      end
+      (delay + rand).round(2)
     end
   end
 end

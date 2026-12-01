@@ -12,6 +12,7 @@ RSpec.describe "Checkout waiting rooms", type: :request do
   let(:admin_path) { "/api/v1/admin/events/#{event.id}/waiting_room" }
 
   def configure(enabled: true, rate: 3)
+    ticket_type
     patch admin_path, params: { enabled: enabled, admissions_per_second: rate }, headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok), response.body
     response.parsed_body
@@ -25,12 +26,16 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     response.parsed_body
   end
 
-  def submit(key:, token: nil, quantity: 1)
+  def checkout_params(key:, token: nil, quantity: 1)
     params = { event_id: event.id, checkout_key: key * 64, buyer_name: "Buyer",
       buyer_email: "#{key}@example.invalid", terms_accepted: true, terms_version: PolicyRegistry.buyer_terms[:version],
       line_items: [{ ticket_type_id: ticket_type.id, quantity: quantity }] }
     params[:waiting_room_token] = token if token
-    post "/api/v1/orders", params: params, as: :json
+    params
+  end
+
+  def submit(**)
+    post "/api/v1/orders", params: checkout_params(**), as: :json
   end
 
   it "defaults to off and accepts ordinary public checkout without a token" do
@@ -122,6 +127,134 @@ RSpec.describe "Checkout waiting rooms", type: :request do
       expect(response.parsed_body).to include("code" => "waiting_room_required")
       expect(event.orders).to be_empty
     end
+  end
+
+  it "refuses missing and expired admission before claiming a checkout attempt or locking an event" do
+    configure
+    token = visit(1, join: true).fetch("admission_token")
+    travel CheckoutWaitingRooms::Queue::ADMISSION_TTL + 1.second do
+      statements = []
+      recorder = ->(*args) { statements << args.last[:sql] }
+      ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
+        submit(key: "a")
+        expect(response.parsed_body).to include("code" => "waiting_room_required")
+        submit(key: "b", token: token)
+        expect(response.parsed_body).to include("code" => "waiting_room_required")
+      end
+      expect(statements.grep(/FROM "events".*FOR (?:NO KEY )?UPDATE/i)).to be_empty
+      expect(CheckoutAttempt.count).to eq(0)
+    end
+  end
+
+  it "joins before scheduled sales and admits the present buyers in order after opening" do
+    freeze_time do
+      opens_at = 20.seconds.from_now
+      ticket_type.update!(sales_start_at: opens_at)
+      configure(rate: 1)
+      expect(visit(1, join: true)).to include("status" => "waiting", "position" => 1,
+        "sales_open_at" => opens_at.iso8601(3), "poll_after" => be_between(2, 3))
+      expect(visit(2, join: true)).to include("status" => "waiting", "position" => 2)
+      travel 19.seconds
+      expect(visit(2)).to include("status" => "waiting")
+      expect(CheckoutWaitingRoomEntry.waiting.count).to eq(2)
+      travel 1.second
+      expect(visit(2)).to include("status" => "waiting", "position" => 1)
+      expect(visit(1)).to include("status" => "admitted")
+      travel 1.second
+      expect(visit(2)).to include("status" => "admitted")
+    end
+  end
+
+  it "waits when the event has suspended sales even with an open ticket type" do
+    configure
+    event.update_columns(sales_suspended_at: Time.current)
+    expect(visit(1, join: true)).to include("status" => "waiting")
+    expect(CheckoutWaitingRoomEntry.sole.admitted_at).to be_nil
+  end
+
+  it "uses delayed, count-free polls and ignores abandoned entries" do
+    freeze_time do
+      configure(rate: 1)
+      room = CheckoutWaitingRoom.find_by!(event: event)
+      room.update!(next_admission_at: 70.seconds.from_now)
+      visit(1, join: true)
+      expect(visit(2, join: true)).to include("poll_after" => be_between(2, 3))
+      # An ID gap may include entries from another event.
+      room.current_entries.insert_all!([{ id: 300, visitor_digest: Digest::SHA256.hexdigest("0" * 63 + "3"), last_seen_at: Time.current }])
+      statements = []
+      recorder = ->(*args) { statements << args.last[:sql] }
+      travel 40.seconds
+      ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
+        expect(visit(3)).to include("poll_after" => be_between(15, 16))
+        expect(visit(2)).to include("status" => "waiting")
+      end
+      expect(statements.grep(/COUNT.*checkout_waiting_room_entries/i)).to be_empty
+      expect(room.current_entries.find_by!(id: 300).last_seen_at).to eq(Time.current)
+
+      travel 30.seconds
+      second = visit(3)
+      expect(second).to include("status" => "waiting", "position" => be < 300)
+      expect(visit(1)).to include("status" => "rejoin")
+      expect(visit(2)).to include("status" => "admitted")
+      travel 1.second
+      expect(visit(3)).to include("status" => "admitted")
+    end
+  end
+
+  it "applies a shared join throttle across rotating visitor headers and leaves polls available" do
+    configure
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M").and_return("2")
+    %w[a b c].each { |visitor| post public_path, headers: { "X-Waiting-Room-Id" => visitor * 64 } }
+    expect(response).to have_http_status(:too_many_requests)
+    expect(response.headers["Retry-After"].to_i).to be > 0
+    get public_path, headers: { "X-Waiting-Room-Id" => "a" * 64 }
+    expect(response).to have_http_status(:ok)
+    expect(CheckoutWaitingRoomEntry.count).to eq(2)
+  end
+
+  it "caps live entries per network and frees the slot after a waiter goes stale" do
+    configure
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("HAFAPASS_WAITING_ROOM_LIVE_ENTRIES_PER_IP").and_return("1")
+    CheckoutWaitingRoom.sole.update!(next_admission_at: 1.hour.from_now)
+    visit(1, join: true)
+    post public_path, headers: { "X-Waiting-Room-Id" => "b" * 64 }
+    expect(response).to have_http_status(:too_many_requests)
+    expect(response.parsed_body).to include("code" => "waiting_room_network_limit")
+    travel 61.seconds
+    expect(visit(2, join: true)).to include("status" => "waiting")
+  end
+
+  it "grandfathers only the original in-flight checkout during the hold window" do
+    freeze_time do
+      payload = checkout_params(key: "a")
+      controller = Api::V1::OrdersController.new
+      canonical = controller.send(:canonical_checkout_request, payload.except(:checkout_key).deep_stringify_keys.merge("authenticated_buyer_id" => nil))
+      attempt = CheckoutAttempt.claim!(key_digest: Digest::SHA256.hexdigest("a" * 64),
+        request_digest: Digest::SHA256.hexdigest(JSON.generate(canonical)))
+      attempt.attempt.release!(attempt.lease_token)
+
+      travel 1.second
+      configure
+      submit(key: "a", quantity: 2)
+      expect(response.parsed_body).to include("code" => "waiting_room_required")
+      submit(key: "b")
+      expect(response.parsed_body).to include("code" => "waiting_room_required")
+      submit(key: "a")
+      expect(response).to have_http_status(:created), response.body
+    end
+  end
+
+  it "does not grandfather an attempt older than the checkout hold window" do
+    payload = checkout_params(key: "a").except(:checkout_key).deep_stringify_keys.merge("authenticated_buyer_id" => nil)
+    canonical = Api::V1::OrdersController.new.send(:canonical_checkout_request, payload)
+    attempt = CheckoutAttempt.claim!(key_digest: Digest::SHA256.hexdigest("a" * 64),
+      request_digest: Digest::SHA256.hexdigest(JSON.generate(canonical)))
+    attempt.attempt.update_columns(created_at: 11.minutes.ago)
+    configure
+    submit(key: "a")
+    expect(response.parsed_body).to include("code" => "waiting_room_required")
   end
 
   it "lets authorized cash staff bypass admission and keeps admin settings read-only for the organizer" do

@@ -15,7 +15,8 @@ class CheckoutWaitingRoom < ApplicationRecord
 
   def summary(at: Time.current)
     counts = current_entries.left_joins(:order).pick(
-      Arel.sql("COUNT(*) FILTER (WHERE admitted_at IS NULL AND retired_at IS NULL)"),
+      Arel.sql("COUNT(*) FILTER (WHERE admitted_at IS NULL AND retired_at IS NULL AND COALESCE(checkout_waiting_room_entries.last_seen_at, checkout_waiting_room_entries.created_at) > ?)",
+        at - CheckoutWaitingRooms::Queue::PRESENCE_TTL),
       Arel.sql("COUNT(*) FILTER (WHERE checkout_waiting_room_entries.expires_at > ? AND retired_at IS NULL AND orders.completed_at IS NULL AND (consumed_at IS NULL OR (orders.status = ? AND orders.expires_at > ?)))",
         at, Order.statuses.fetch("pending"), at),
       Arel.sql("COUNT(*) FILTER (WHERE orders.completed_at IS NOT NULL)")

@@ -63,6 +63,8 @@ const runId = `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffff).to
 const eventsIndexLatency = new Trend('rush_events_index_latency', true)
 const distLinkLatency = new Trend('rush_dist_link_latency', true)
 const eventShowLatency = new Trend('rush_event_show_latency', true)
+const waitingRoomJoinLatency = new Trend('rush_waiting_room_join_latency', true)
+const waitingRoomPollLatency = new Trend('rush_waiting_room_poll_latency', true)
 const waitingRoomLatency = new Trend('rush_waiting_room_latency', true)
 const freeOrderLatency = new Trend('rush_free_order_latency', true)
 const paidHoldLatency = new Trend('rush_paid_hold_latency', true)
@@ -358,6 +360,7 @@ function waitForAdmission(slug) {
   const began = Date.now()
   const deadline = began + 150_000
   let response = http.post(url, null, params)
+  waitingRoomJoinLatency.add(response.timings.duration)
   while (recordHttpStatus(response, [200])) {
     const state = response.json()
     if (state.status === 'admitted' && state.admission_token) {
@@ -365,8 +368,9 @@ function waitForAdmission(slug) {
       return state.admission_token
     }
     if (state.status !== 'waiting' || Date.now() >= deadline) break
-    sleep(1.5 + Math.random())
+    sleep(state.poll_after || 2 + Math.random())
     response = http.get(url, params)
+    waitingRoomPollLatency.add(response.timings.duration)
   }
   unexpectedErrors.add(true)
   return null
@@ -570,7 +574,11 @@ export function handleSummary(data) {
       distribution_link: metricLatency(data, 'rush_dist_link_latency'),
       event_show: metricLatency(data, 'rush_event_show_latency'),
       free_order: metricLatency(data, 'rush_free_order_latency'),
-      ...(queueEnabled ? { waiting_room: metricLatency(data, 'rush_waiting_room_latency') } : {}),
+      ...(queueEnabled ? {
+        waiting_room: metricLatency(data, 'rush_waiting_room_latency'),
+        waiting_room_join: metricLatency(data, 'rush_waiting_room_join_latency'),
+        waiting_room_poll: metricLatency(data, 'rush_waiting_room_poll_latency'),
+      } : {}),
       paid_hold: metricLatency(data, 'rush_paid_hold_latency'),
       payment_resume: metricLatency(data, 'rush_payment_resume_latency'),
     },

@@ -11,21 +11,33 @@ module Seating
       new(**).call
     end
 
-    def initialize(event:, event_seat_ids:, accessibility_attested:, user: nil, source: "online", at: Time.current)
+    def initialize(event:, event_seat_ids:, accessibility_attested:, user: nil, source: "online", at: Time.current, public_checkout: false, waiting_room_token: nil)
       @event = event
       @event_seat_ids = Array(event_seat_ids).map(&:to_i).uniq.sort
       @accessibility_attested = ActiveModel::Type::Boolean.new.cast(accessibility_attested) || false
       @user = user
       @source = source
       @at = at
+      @public_checkout = public_checkout
+      @waiting_room_token = waiting_room_token
     end
 
     def call
+      if @public_checkout
+        CheckoutWaitingRooms::Admission.preflight!(event: event, token: @waiting_room_token)
+      end
       raise HoldError, "Select at least one seat" if event_seat_ids.empty?
       raise HoldError, "This event is not currently on sale" unless event.sales_open?(at: at)
 
       result = nil
       SeatHoldSession.transaction do
+        if @public_checkout
+          Commerce::CheckoutLock.with_timeout do
+            event.organization.lock!("FOR KEY SHARE")
+            event.lock!("FOR NO KEY UPDATE")
+            CheckoutWaitingRooms::Admission.check!(event: event, token: @waiting_room_token)
+          end
+        end
         configuration = event.event_seating_configuration&.lock!
         raise HoldError, "Assigned seating is not active for this event" unless configuration&.status_active?
 

@@ -9,12 +9,16 @@ export default function CheckoutWaitingRoomPage() {
   const { slug } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const selection = location.state
   const [entry, setEntry] = useState(null)
   const [error, setError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const eventTitle = selection?.event?.title || entry?.title
+  const salesOpenAt = entry?.sales_open_at && Date.parse(entry.sales_open_at)
+  const salesOpenLabel = Number.isFinite(salesOpenAt) && new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }).format(salesOpenAt)
 
   useEffect(() => {
     const abort = new AbortController()
@@ -44,12 +48,18 @@ export default function CheckoutWaitingRoomPage() {
           return
         }
         if (data.status === 'rejoin') {
+          setEntry(null)
           timer = setTimeout(() => { void poll(true) }, 1_000)
           return
         }
 
-        setEntry(data)
-        timer = setTimeout(poll, 1_500 + Math.random() * 1_000)
+        setEntry(previous => ({
+          ...data,
+          position: previous?.position ? Math.min(data.position, previous.position) : data.position,
+        }))
+        // An older API can omit the interval during a rolling deploy.
+        const delay = typeof data.poll_after === 'number' ? data.poll_after : 2 + Math.random()
+        timer = setTimeout(poll, delay * 1_000)
       } catch (failure) {
         if (abort.signal.aborted) return
         setError(true)
@@ -72,6 +82,9 @@ export default function CheckoutWaitingRoomPage() {
           {entry?.position ? t('checkoutWaitingRoom.position', { position: entry.position }) : t('checkoutWaitingRoom.joining')}
         </p>
         <p className="mt-2 text-sm text-neutral-700">{t('checkoutWaitingRoom.description')}</p>
+        {salesOpenLabel && <p className="mt-2 text-sm font-medium text-neutral-900">
+          {t('checkoutWaitingRoom.salesOpenAt', { date: salesOpenLabel })}
+        </p>}
         {error && <div className="mt-4">
           <p role="alert" className="text-sm text-red-700">{t('checkoutWaitingRoom.pollError')}</p>
           <button type="button" className="btn-secondary mt-2 min-h-11" onClick={() => { setError(false); setAttempt(value => value + 1) }}>

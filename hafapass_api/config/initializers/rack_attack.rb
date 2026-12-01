@@ -106,13 +106,18 @@ class Rack::Attack
 
   waiting_room_request = lambda do |req|
     (req.get? || req.head? || req.post?) &&
-      req.path.to_s.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+/+waiting_room(?:\.[a-z0-9]+)?/*\z})
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+/+waiting_room(?:\.[a-z0-9]+)?/*\z})
+  end
+
+  throttle("checkout-waiting-room/join-ip", period: 10.minutes,
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M", 300) }) do |req|
+    req.ip if req.post? && waiting_room_request.call(req)
   end
 
   # Up to 32,000 requests/minute per shared address for a busy venue. Split
   # the counter into 16 buckets so one NAT does not contend on one SQL row.
   throttle("checkout-waiting-room/ip-bucket", limit: 2_000, period: 1.minute) do |req|
-    if waiting_room_request.call(req)
+    if !req.post? && waiting_room_request.call(req)
       bucket = req.get_header("HTTP_X_WAITING_ROOM_ID").to_s[/\A[0-9a-f](?=[0-9a-f]{63}\z)/] || "invalid"
       "#{req.ip}:#{bucket}"
     end

@@ -78,6 +78,7 @@ test('admin can enable an event waiting room, change the rate, and see live coun
   const toggle = dialog.getByRole('checkbox', { name: 'Turn on the waiting room' })
   const rate = dialog.getByRole('spinbutton', { name: 'Buyers admitted per second' })
   await expect(toggle).not.toBeChecked()
+  await expect(dialog.getByText(/checkout or seat hold already in progress can finish/)).toBeVisible()
   await expect(rate).toHaveValue('3')
   await toggle.check()
   await rate.fill('4')

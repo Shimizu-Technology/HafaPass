@@ -186,13 +186,14 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   const queuedEvent = { ...event, checkout_waiting_room_enabled: true }
   await page.route('**/api/v1/events/guam-community-night', route => json(route, queuedEvent))
   const joins = []
+  const opensAt = '2099-01-04T00:00:00Z'
   let admitted = false
   await page.route('**/api/v1/events/guam-community-night/waiting_room', route => {
     const visitor = route.request().headers()['x-waiting-room-id']
     if (route.request().method() === 'POST') joins.push(visitor)
     if (admitted) return json(route, { status: 'admitted', slug: event.slug,
       admission_token: 'qa-signed-admission', expires_at: new Date(Date.now() + 900_000).toISOString() })
-    return json(route, { status: 'waiting', slug: event.slug, title: event.title, position: 4 })
+    return json(route, { status: 'waiting', slug: event.slug, title: event.title, position: 4, sales_open_at: opensAt, poll_after: 2 })
   })
   let request
   const completed = {
@@ -211,6 +212,7 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   await page.getByRole('button', { name: /Checkout/ }).click()
   await expect(page.getByRole('heading', { name: 'Checkout waiting room' })).toBeVisible()
   await expect(page.getByRole('status').filter({ hasText: 'number 4 in line' })).toBeVisible()
+  await expect(page.getByText(/Sales open at.*10:00 AM.*Guam time/)).toBeVisible()
   await page.reload()
   await expect(page.getByRole('status').filter({ hasText: 'number 4 in line' })).toBeVisible()
   expect(joins).toHaveLength(2)

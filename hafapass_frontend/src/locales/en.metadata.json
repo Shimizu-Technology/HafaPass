@@ -1884,6 +1884,12 @@
     "join": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },
+    "salesOpenAt": {
+      "context": "The local Guam date and time when ticket sales open."
+    },
+    "enablingEffect": {
+      "context": "Explains what happens to active checkouts when an admin enables the waiting room."
+    },
     "joining": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },

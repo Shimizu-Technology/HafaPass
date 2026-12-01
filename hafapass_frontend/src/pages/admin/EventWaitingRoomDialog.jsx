@@ -78,6 +78,7 @@ export default function EventWaitingRoomDialog({ event, beginRequest, onClose })
             onChange={change => setDraft({ ...settings, enabled: change.target.checked })} />
           {t('checkoutWaitingRoom.enable')}
         </label>
+        <p className="text-sm text-neutral-700">{t('checkoutWaitingRoom.enablingEffect')}</p>
         <label className="block text-sm font-semibold">
           {t('checkoutWaitingRoom.rate')}
           <input type="number" min="1" max="30" step="1" required inputMode="numeric"

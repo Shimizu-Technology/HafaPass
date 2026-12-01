@@ -19,6 +19,8 @@ class Api::V1::EventSeatingController < ApplicationController
       event_seat_ids: params[:event_seat_ids],
       accessibility_attested: params[:accessibility_attested],
       user: @current_user,
+      public_checkout: true,
+      waiting_room_token: params[:waiting_room_token],
       source: params[:source].presence || "online"
     )
     render json: {
@@ -28,6 +30,12 @@ class Api::V1::EventSeatingController < ApplicationController
         { id: seat.id, display_label: seat.display_label, ticket_type_id: seat.ticket_type_id }
       }
     }, status: :created
+  rescue CheckoutWaitingRooms::Admission::Required
+    render json: { code: CheckoutWaitingRooms::Admission::CODE,
+      error: I18n.t(:admission_required, scope: :checkout_waiting_room, locale: request_locale) }, status: :conflict
+  rescue Commerce::CheckoutLock::Busy
+    response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+    render json: { code: Commerce::CheckoutLock::CODE, error: Commerce::CheckoutLock::MESSAGE }, status: :service_unavailable
   rescue Seating::HoldAllocator::HoldError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end

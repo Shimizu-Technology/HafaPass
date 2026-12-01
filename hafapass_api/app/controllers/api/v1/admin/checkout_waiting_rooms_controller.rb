@@ -21,16 +21,22 @@ class Api::V1::Admin::CheckoutWaitingRoomsController < Api::V1::Admin::BaseContr
         return render json: { code: "invalid_waiting_room_configuration" }, status: :unprocessable_content
       end
 
-
       room = CheckoutWaitingRoom.find_or_create_by!(event: @event)
-      room.lock!
+      room.lock!("FOR NO KEY UPDATE")
       before = { enabled: @event.checkout_waiting_room_enabled?, admissions_per_second: room.admissions_per_second }
       after = { enabled: enabled, admissions_per_second: rate }
       toggled = before[:enabled] != enabled
       if toggled
         # Disable/re-enable cannot revive an old position or admission token.
-        room.generation += 1 if enabled
+        if enabled
+          room.generation += 1
+          room.enabled_at = Time.current
+          room.head_entry_id = CheckoutWaitingRoomEntry.connection.select_value(
+            "SELECT pg_sequence_last_value(pg_get_serial_sequence('checkout_waiting_room_entries', 'id'))"
+          )
+        end
         room.next_admission_at = nil
+        room.sales_open_at = nil
         @event.update!(checkout_waiting_room_enabled: enabled)
         PublicEventCache.bump_after_commit!
       end

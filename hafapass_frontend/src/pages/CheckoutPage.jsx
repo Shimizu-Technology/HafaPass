@@ -518,7 +518,7 @@ function CheckoutContent({ buyerId }) {
       return
     }
     const admissionToken = getWaitingRoomAdmission(slug)
-    if (event.checkout_waiting_room_enabled && !admissionToken && !getCheckoutAttempt(slug)) {
+    if (event.checkout_waiting_room_enabled && !admissionToken && !getCheckoutAttempt(slug) && !seatHoldToken) {
       returnToWaitingRoom(lineItems)
       return
     }

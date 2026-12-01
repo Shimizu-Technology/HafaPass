@@ -33,15 +33,13 @@ class Api::V1::OrdersController < ApplicationController
       canonical["authenticated_buyer_id"] = @current_user&.id
       Digest::SHA256.hexdigest(JSON.generate(canonical_checkout_request(canonical)))
     end
-    @checkout_claim = CheckoutAttempt.claim!(key_digest: Digest::SHA256.hexdigest(checkout_key),
-      request_digest: checkout_digest) if checkout_key
-    existing_order = @checkout_claim&.attempt&.order
+    key_digest = Digest::SHA256.hexdigest(checkout_key) if checkout_key
+    event = @public_checkout_event
 
-    event = checkout_event_scope.find_by(id: existing_order&.event_id || params[:event_id])
-    unless event
-      render_checkout_rejection("Event not found", status: :not_found)
-      return
-    end
+    CheckoutWaitingRooms::Admission.preflight!(event: event, token: params[:waiting_room_token],
+      key_digest: key_digest, request_digest: checkout_digest, seat_hold_token: params[:seat_hold_token], user: @current_user)
+    @checkout_claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: checkout_digest) if key_digest
+    existing_order = @checkout_claim&.attempt&.order
 
     if Rails.env.production? && !PolicyRegistry.production_approved?
       return render_checkout_rejection("Checkout is unavailable until the current policy register is approved", status: :service_unavailable)
@@ -72,7 +70,7 @@ class Api::V1::OrdersController < ApplicationController
     buyer_terms = PolicyRegistry.buyer_terms
     result = Commerce::OrderCreator.call(
       event: event,
-      checkout_key_digest: checkout_key && Digest::SHA256.hexdigest(checkout_key),
+      checkout_key_digest: key_digest,
       checkout_request_digest: checkout_digest,
       checkout_attempt: @checkout_claim&.attempt,
       checkout_lease_token: @checkout_claim&.lease_token,
@@ -131,8 +129,9 @@ class Api::V1::OrdersController < ApplicationController
     end
 
     render json: response_payload, status: :created
-  rescue CheckoutWaitingRooms::Queue::AdmissionRequired
-    render_checkout_rejection("Enter the waiting room to continue checkout", status: :conflict, code: "waiting_room_required")
+  rescue CheckoutWaitingRooms::Admission::Required
+    render_checkout_rejection(I18n.t(:admission_required, scope: :checkout_waiting_room, locale: request_locale),
+      status: :conflict, code: CheckoutWaitingRooms::Admission::CODE, checkout_recovery_required: false)
   rescue Commerce::CheckoutLock::Busy
     response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
     render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
@@ -437,7 +436,8 @@ class Api::V1::OrdersController < ApplicationController
 
   def ensure_public_checkout_event
     optional_authenticate_user!
-    return if checkout_event_scope.exists?(id: params[:event_id])
+    @public_checkout_event = checkout_event_scope.find_by(id: params[:event_id])
+    return if @public_checkout_event
 
     response.headers["Cache-Control"] = "private, no-store"
     render json: { error: "Event not found" }, status: :not_found

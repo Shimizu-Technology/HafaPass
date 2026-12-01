@@ -25,6 +25,13 @@ class Api::V1::CheckoutWaitingRoomsController < ApplicationController
     event = Event.find_by_public_slug!(params[:slug], scope: scope)
     return head :not_found unless event.publicly_visible?
 
-    render json: CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id).status(join: join)
+    ip_digest = Commerce::CheckoutIpDigest.call(ClientIp.bucket(request.env) || request.remote_ip)
+    render json: CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
+  rescue CheckoutWaitingRooms::Queue::NetworkLimit
+    response.headers["Retry-After"] = CheckoutWaitingRooms::Queue::PRESENCE_TTL.to_i.to_s
+    render json: { code: "waiting_room_network_limit" }, status: :too_many_requests
+  rescue Commerce::CheckoutLock::Busy
+    response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+    render json: { code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
   end
 end
