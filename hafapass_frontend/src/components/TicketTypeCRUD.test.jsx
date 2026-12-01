@@ -339,4 +339,21 @@ describe('organizer ticket setup', () => {
       expect.any(Object),
     ))
   })
+  it('shows why a pass is paused after a cancelled night and lets the organizer resume its sales', async () => {
+    const onRefresh = vi.fn()
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
+      included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
+      sales_pause_reason: 'An included night (Night 1) was cancelled. Pass sales are paused so new buyers don\'t pay the full price for fewer nights. Review the pass price, then resume sales.',
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    const banner = screen.getByTestId('ticket-type-paused-9')
+    expect(banner).toHaveTextContent('Sales paused')
+    expect(banner).toHaveTextContent('An included night (Night 1) was cancelled.')
+    await user.click(within(banner).getByRole('button', { name: 'Resume sales' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/42/ticket_types/9/resume_sales', {},
+      expect.objectContaining({ signal: expect.any(AbortSignal) })))
+    expect(await screen.findByRole('status')).toHaveTextContent('Sales resumed for Tourney Pass.')
+    expect(onRefresh).toHaveBeenCalled()
+  })
 })

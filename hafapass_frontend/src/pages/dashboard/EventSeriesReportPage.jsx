@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -138,6 +139,7 @@ function extractSplitSettingsFromReport(report) {
     revenue_share_includes_door_cash: Boolean(share.revenue_share_includes_door_cash),
     revenue_share_label: report?.series?.revenue_share_label ?? share.revenue_share_label ?? '',
     primary_share_label: report?.series?.primary_share_label ?? share.primary_share_label ?? '',
+    pass_night_refunds_enabled: report?.series?.pass_night_refunds_enabled !== false,
   }
 }
 
@@ -154,6 +156,10 @@ function extractSplitSettingsFromPatch(patchData, submittedPayload, fallbackSett
       source.revenue_share_label ?? submittedPayload.revenue_share_label ?? fallbackSettings?.revenue_share_label ?? '',
     primary_share_label:
       source.primary_share_label ?? submittedPayload.primary_share_label ?? fallbackSettings?.primary_share_label ?? '',
+    pass_night_refunds_enabled:
+      typeof source.pass_night_refunds_enabled === 'boolean'
+        ? source.pass_night_refunds_enabled
+        : (submittedPayload.pass_night_refunds_enabled ?? fallbackSettings?.pass_night_refunds_enabled) !== false,
   }
 }
 
@@ -175,6 +181,7 @@ export default function EventSeriesReportPage() {
 }
 
 function EventSeriesReportSession({ seriesId, identity, path }) {
+  const { t } = useTranslation()
   const { current, beginRequest } = useOrganizerRequests(identity, path)
   const [state, setState] = useState({ status: 'loading', data: null, error: null })
   const [canEditSplit, setCanEditSplit] = useState(false)
@@ -186,6 +193,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
   const [splitPercent, setSplitPercent] = useState('16.00')
   const [splitBase, setSplitBase] = useState('admissions_net_proceeds')
   const [includeDoorCash, setIncludeDoorCash] = useState(false)
+  const [passNightRefunds, setPassNightRefunds] = useState(true)
   const [shareLabel, setShareLabel] = useState('')
   const [primaryLabel, setPrimaryLabel] = useState('')
   const [savingSplit, setSavingSplit] = useState(false)
@@ -200,6 +208,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
     setSplitPercent(((settings.revenue_share_bps ?? 1600) / 100).toFixed(2))
     setSplitBase(settings.revenue_share_base || 'admissions_net_proceeds')
     setIncludeDoorCash(Boolean(settings.revenue_share_includes_door_cash))
+    setPassNightRefunds(settings.pass_night_refunds_enabled !== false)
     setShareLabel(settings.revenue_share_label || '')
     setPrimaryLabel(settings.primary_share_label || '')
   }, [])
@@ -301,6 +310,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
       revenue_share_bps: bps,
       revenue_share_base: splitBase,
       revenue_share_includes_door_cash: includeDoorCash,
+      pass_night_refunds_enabled: passNightRefunds,
       revenue_share_label: shareLabel.trim(),
       primary_share_label: primaryLabel.trim(),
     }
@@ -565,6 +575,9 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
               <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${share.revenue_share_includes_door_cash ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
                 {share.revenue_share_includes_door_cash ? 'Includes door cash' : 'Excludes door cash'}
               </span>
+              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${data.series?.pass_night_refunds_enabled === false ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>
+                {data.series?.pass_night_refunds_enabled === false ? t('seriesPassRefunds.off') : t('seriesPassRefunds.on')}
+              </span>
             </div>
             <p className="mt-2 text-xs text-neutral-600">{baseMeta.description}</p>
 
@@ -648,6 +661,19 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                     className="h-4 w-4 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
                   />
                   Include door cash sales in revenue-share base
+                </label>
+                <label className="flex items-start gap-2 text-sm text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={passNightRefunds}
+                    onChange={(e) => setPassNightRefunds(e.target.checked)}
+                    disabled={savingSplit}
+                    className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
+                  />
+                  <span>
+                    {t('seriesPassRefunds.label')}
+                    <span className="block text-xs text-neutral-600">{t('seriesPassRefunds.help')}</span>
+                  </span>
                 </label>
                 <div className="flex flex-wrap justify-end gap-2">
                   <button

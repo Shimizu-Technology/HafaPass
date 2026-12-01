@@ -202,3 +202,59 @@ it('explains the refund-authority requirement to managers', async () => {
   expect(await screen.findByText(/Ask an owner to cancel/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Cancel event and refund all buyers' })).not.toBeInTheDocument()
 })
+
+const passPreview = {
+  holder_count: 2, ticket_count: 2, total_cents: 3334, cash_count: 1, withheld_holder_count: 0, withheld_ticket_count: 0,
+  free_holder_count: 1, refunds_enabled: true,
+  ticket_types: [{ id: 4, name: 'Tourney Pass', event_id: 3, event_title: 'FD Alumni Pass', sales_paused: false }],
+}
+
+it('shows pass holders and their pro-rated refunds before an included night is cancelled', async () => {
+  const user = userEvent.setup()
+  apiClient.post.mockResolvedValue({ data: {} })
+  apiClient.get.mockResolvedValue({ data: { preview: { count: 3, total_cents: 13334, cash_count: 1, order_count: 1,
+    order_total_cents: 10000, pass: passPreview }, run: null } })
+  render(<CancellationRefundProgress eventId={9} status="published" />)
+  await user.click(screen.getByRole('button', { name: 'Review cancellation and refunds' }))
+  const summary = await screen.findByTestId('pass-refund-summary')
+  expect(summary).toHaveTextContent("2 pass holders get $33.34 back in total: each pass's share for this night, including service fees. Their other nights stay valid.")
+  expect(summary).toHaveTextContent('1 of them paid cash')
+  expect(summary).toHaveTextContent('1 free or comp pass holder has no payment to refund.')
+  expect(summary).toHaveTextContent("Sales of Tourney Pass will pause so new buyers don't pay the full price for fewer nights.")
+  await user.click(screen.getByRole('button', { name: 'Cancel event and refund all buyers' }))
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByText('Refund 3 orders, $133.34 including service fees.')).toBeInTheDocument()
+  expect(within(dialog).getByTestId('pass-refund-summary')).toHaveTextContent('2 pass holders get $33.34 back')
+  await user.type(within(dialog).getByLabelText('Reason for cancellation'), 'Gym closed')
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm cancellation and refunds' }))
+  expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/9/cancel', {
+    reason: 'Gym closed', refund_count: 3, refund_total_cents: 13334,
+  })
+})
+
+it('says clearly when the series turned pass refunds off', async () => {
+  const user = userEvent.setup()
+  apiClient.get.mockResolvedValue({ data: { preview: { count: 0, total_cents: 0, cash_count: 0, pass: {
+    ...passPreview, holder_count: 0, total_cents: 0, cash_count: 0, free_holder_count: 0, withheld_holder_count: 1,
+    withheld_ticket_count: 1, refunds_enabled: false,
+  } }, run: null } })
+  render(<CancellationRefundProgress eventId={9} status="published" />)
+  await user.click(screen.getByRole('button', { name: 'Review cancellation and refunds' }))
+  const summary = await screen.findByTestId('pass-refund-summary')
+  expect(summary).toHaveTextContent('1 pass holder gets no refund: this series has pro-rated pass refunds turned off. Their ticket for this night will be voided.')
+  expect(summary).not.toHaveTextContent('back in total')
+})
+
+it('labels pass refunds in the run progress', async () => {
+  const user = userEvent.setup()
+  apiClient.get.mockResolvedValue({ data: { preview: { count: 0, total_cents: 0, cash_count: 0 }, run: {
+    id: 1, status: 'completed', total_orders: 1, total_cents: 1667, refunded: 1, pending: 0, failed: 0, needs_manual: 0,
+    skipped: 0, waiting_on_pending_refund: 0, waiting_on_dispute: 0, item_page: 1, item_total_pages: 1,
+    items: [{ id: 5, order_id: 8, order_reference: 'HP-PASS', status: 'refunded', amount_cents: 1667, kind: 'pass_night',
+      payment_method: 'stripe' }],
+  } } })
+  render(<CancellationRefundProgress eventId={9} status="cancelled" />)
+  await user.click(screen.getByRole('button', { name: 'View cancellation refunds' }))
+  expect(await screen.findByText('Pass refund')).toBeInTheDocument()
+  expect(screen.getByText('$16.67 refunded to card')).toBeInTheDocument()
+})

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Plus, Pencil, Trash2, ChevronDown, Loader2, RefreshCw, Sparkles, Lock } from 'lucide-react'
 import apiClient from '../api/client'
 import { useLocation } from 'react-router-dom'
@@ -473,12 +474,14 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
   const [deletingId, setDeletingId] = useState(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [confirmSyncId, setConfirmSyncId] = useState(null)
+  const { t } = useTranslation()
   const [syncingId, setSyncingId] = useState(null)
   const [syncNotice, setSyncNotice] = useState(null)
+  const [resumingId, setResumingId] = useState(null)
   const [expandedPassIds, setExpandedPassIds] = useState({})
   const [error, setError] = useState(null)
 
-  const locked = saving || deletingId !== null || syncingId !== null || Boolean(unconfirmed)
+  const locked = saving || deletingId !== null || syncingId !== null || resumingId !== null || Boolean(unconfirmed)
   const mutate = async (operation, send, onSuccess) => {
     if (!current() || busy.current || unconfirmed) return
     const request = beginRequest()
@@ -565,6 +568,33 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
       if (request.current()) {
         busy.current = false
         setSyncingId(null)
+      }
+    }
+  }
+
+  // Sales a cancelled included night paused (the API pauses the pass so new
+  // buyers don't pay full price for fewer nights).
+  const handleResumeSales = async (tt) => {
+    if (!current() || busy.current || unconfirmed) return
+    const request = beginRequest()
+    if (!request) return
+    busy.current = true
+    setResumingId(tt.id)
+    setError(null)
+    setSyncNotice(null)
+    try {
+      await apiClient.post(`/organizer/events/${eventId}/ticket_types/${tt.id}/resume_sales`, {}, request.config)
+      if (!request.current()) return
+      setSyncNotice(t('ticketTypes.salesResumed', { name: tt.name }))
+      await onRefresh?.()
+    } catch (err) {
+      if (!request.current()) return
+      setError(err.response?.data?.error || t('ticketTypes.resumeFailed'))
+    } finally {
+      request.release()
+      if (request.current()) {
+        busy.current = false
+        setResumingId(null)
       }
     }
   }
@@ -656,6 +686,15 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                         )}
                       </div>
                       {tt.description && <p className="text-sm text-neutral-500">{tt.description}</p>}
+                      {tt.sales_paused_at && (
+                        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-950" data-testid={`ticket-type-paused-${tt.id}`}>
+                          <p className="font-semibold">{t('ticketTypes.salesPaused')}</p>
+                          {tt.sales_pause_reason && <p className="mt-0.5 [overflow-wrap:anywhere]">{tt.sales_pause_reason}</p>}
+                          <button type="button" disabled={locked} onClick={() => handleResumeSales(tt)} className="btn-secondary mt-2 min-h-11">
+                            {resumingId === tt.id ? t('ticketTypes.resuming') : t('ticketTypes.resumeSales')}
+                          </button>
+                        </div>
+                      )}
                       {tt.is_pass && includedNights.length > 0 && (
                         <div className="mt-1.5">
                           <button

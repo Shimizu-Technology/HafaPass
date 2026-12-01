@@ -407,6 +407,10 @@ describe('EventSeriesReportPage', () => {
     await user.type(pctInput, '20')
     await user.selectOptions(screen.getByLabelText(/Calculation base/i), 'admissions_gross')
     await user.click(screen.getByLabelText(/Include door cash sales/i))
+    expect(screen.getByText('Pass refunds on for cancelled nights')).toBeInTheDocument()
+    const passRefunds = screen.getByRole('checkbox', { name: /Refund pass holders when a night is cancelled/i })
+    expect(passRefunds).toBeChecked()
+    await user.click(passRefunds)
     await user.click(screen.getByRole('button', { name: /Save Split Settings/i }))
 
     await waitFor(() => {
@@ -416,6 +420,7 @@ describe('EventSeriesReportPage', () => {
           revenue_share_bps: 2000,
           revenue_share_base: 'admissions_gross',
           revenue_share_includes_door_cash: false,
+          pass_night_refunds_enabled: false,
         }),
         expect.any(Object)
       )
