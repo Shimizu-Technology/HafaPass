@@ -33,7 +33,7 @@ module Admissions
       batches = 0
       reached_limit = false
 
-      candidate_event_ids(recovery_cutoff: recovery_cutoff).each_slice(100) do |event_id_slice|
+      candidate_event_ids(event_cutoff: event_cutoff, recovery_cutoff: recovery_cutoff).each_slice(100) do |event_id_slice|
         events = Event.where(id: event_id_slice)
           .includes(ticket_types: { ticket_type_included_events: :included_event })
           .order(:id)
@@ -77,8 +77,27 @@ module Admissions
       DataRetention.cutoff(rule.fetch("period"), at: at)
     end
 
-    def candidate_event_ids(recovery_cutoff:)
-      AdmissionManifest.expired_by(recovery_cutoff).distinct.order(:event_id).pluck(:event_id)
+    # Narrow candidates in SQL before reading legal holds, devices, or audit logs
+    # so historical events with nothing prunable do zero per-event audit scans.
+    def candidate_event_ids(event_cutoff:, recovery_cutoff:)
+      conditions_sql, *conditions_binds = prunable_manifest_conditions(recovery_cutoff: recovery_cutoff)
+      AdmissionManifest
+        .joins(:event)
+        .where(
+          "COALESCE(events.ends_at, events.starts_at) <= ? OR " \
+          "(events.starts_at <= ? AND EXISTS (" \
+          "SELECT 1 FROM ticket_types WHERE ticket_types.event_id = events.id AND ticket_types.is_pass = true))",
+          event_cutoff,
+          event_cutoff
+        )
+        .where(
+          "EXISTS (SELECT 1 FROM admission_manifests newer " \
+          "WHERE newer.event_id = admission_manifests.event_id AND newer.version > admission_manifests.version)"
+        )
+        .where(conditions_sql, *conditions_binds)
+        .distinct
+        .order(:event_id)
+        .pluck(:event_id)
     end
 
     def prune_event(event:, recovery_cutoff:, remaining:)
@@ -122,10 +141,12 @@ module Admissions
         current_latest = event.admission_manifests.maximum(:version)
         return 0 unless current_latest
 
+        conditions_sql, *conditions_binds = prunable_manifest_conditions(recovery_cutoff: recovery_cutoff)
+
         # Atomic batch delete: lock only the candidate manifest rows with
         # SKIP LOCKED (never events/organizations/users/scanner_devices) and
         # re-verify latest version, active recovery floor, device pointers,
-        # active leases, and admission actions in the same statement.
+        # active leases, admission actions, and rehearsal reviews in SQL.
         sql = AdmissionManifest.sanitize_sql_array([
           <<~SQL.squish,
             DELETE FROM admission_manifests
@@ -135,30 +156,7 @@ module Admissions
               WHERE id IN (?)
                 AND event_id = ?
                 AND version < ?
-                AND expires_at <= ?
-                AND generated_at <= ?
-                AND NOT EXISTS (
-                  SELECT 1 FROM scanner_devices
-                  WHERE scanner_devices.event_id = admission_manifests.event_id
-                    AND (
-                      (scanner_devices.last_manifest_version > 0 AND scanner_devices.last_manifest_version = admission_manifests.version)
-                      OR (scanner_devices.last_manifest_digest IS NOT NULL AND scanner_devices.last_manifest_digest = admission_manifests.digest)
-                    )
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM scanner_devices
-                  WHERE scanner_devices.event_id = admission_manifests.event_id
-                    AND scanner_devices.status = ?
-                    AND scanner_devices.authorization_expires_at > ?
-                    AND (scanner_devices.revoked_at IS NULL OR scanner_devices.revoked_at > ?)
-                    AND admission_manifests.expires_at > COALESCE(scanner_devices.authorization_started_at, scanner_devices.created_at)
-                    AND admission_manifests.generated_at < scanner_devices.authorization_expires_at
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM admission_actions
-                  WHERE admission_actions.event_id = admission_manifests.event_id
-                    AND admission_actions.manifest_version = admission_manifests.version
-                )
+                AND #{conditions_sql}
               ORDER BY id
               FOR UPDATE SKIP LOCKED
             )
@@ -166,14 +164,57 @@ module Admissions
           batch_ids,
           event.id,
           current_latest,
-          recovery_cutoff,
-          recovery_cutoff,
-          ScannerDevice.statuses.fetch("active"),
-          at,
-          at
+          *conditions_binds
         ])
         AdmissionManifest.connection.delete(sql, "AdmissionManifest Prune Batch")
       end
+    end
+
+    # Shared SQL filter used both to narrow candidate events before loading
+    # audit evidence and to re-verify row eligibility atomically inside DELETE.
+    def prunable_manifest_conditions(recovery_cutoff:)
+      sql = <<~SQL.squish
+        admission_manifests.expires_at <= ?
+        AND admission_manifests.generated_at <= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM scanner_devices
+          WHERE scanner_devices.event_id = admission_manifests.event_id
+            AND (
+              (scanner_devices.last_manifest_version > 0 AND scanner_devices.last_manifest_version = admission_manifests.version)
+              OR (scanner_devices.last_manifest_digest IS NOT NULL AND scanner_devices.last_manifest_digest = admission_manifests.digest)
+            )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM scanner_devices
+          WHERE scanner_devices.event_id = admission_manifests.event_id
+            AND scanner_devices.status = ?
+            AND scanner_devices.authorization_expires_at > ?
+            AND (scanner_devices.revoked_at IS NULL OR scanner_devices.revoked_at > ?)
+            AND admission_manifests.expires_at > COALESCE(scanner_devices.authorization_started_at, scanner_devices.created_at)
+            AND admission_manifests.generated_at < scanner_devices.authorization_expires_at
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM admission_actions
+          WHERE admission_actions.event_id = admission_manifests.event_id
+            AND admission_actions.manifest_version = admission_manifests.version
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM event_day_rehearsal_reviews
+          WHERE event_day_rehearsal_reviews.event_id = admission_manifests.event_id
+            AND (
+              event_day_rehearsal_reviews.manifest_results ->> 'version' = CAST(admission_manifests.version AS TEXT)
+              OR event_day_rehearsal_reviews.manifest_results ->> 'digest' = admission_manifests.digest
+            )
+        )
+      SQL
+      [
+        sql,
+        recovery_cutoff,
+        recovery_cutoff,
+        ScannerDevice.statuses.fetch("active"),
+        at,
+        at
+      ]
     end
 
     def protected_evidence_for(event, recovery_cutoff:)
@@ -194,10 +235,19 @@ module Admissions
           windows << [window_start, device.authorization_expires_at] if window_start && device.authorization_expires_at
         end
       end
-      digests.uniq!
 
       action_versions = event.admission_actions.where.not(manifest_version: nil).distinct.pluck(:manifest_version)
       versions.merge(action_versions)
+
+      event.event_day_rehearsal_reviews.pluck(
+        Arel.sql("manifest_results ->> 'version'"),
+        Arel.sql("manifest_results ->> 'digest'")
+      ).each do |version_raw, digest_raw|
+        version = Integer(version_raw, exception: false)
+        versions << version if version&.positive?
+        digests << digest_raw if digest_raw.present?
+      end
+      digests.uniq!
 
       device_ids = devices.map(&:id)
       skip_event = collect_audit_recovery_evidence!(
