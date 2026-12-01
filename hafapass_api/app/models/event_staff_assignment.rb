@@ -5,7 +5,6 @@ class EventStaffAssignment < ApplicationRecord
   belongs_to :event
   belongs_to :user
   belongs_to :assigned_by_user, class_name: "User", optional: true
-  has_many :scanner_invite_redemptions, class_name: "EventScannerInviteRedemption", dependent: :restrict_with_error
 
   enum :role, { box_office: 0, scanner: 1, manager: 2, scanner_lead: 3 }
   enum :status, { active: 0, revoked: 1 }, prefix: true

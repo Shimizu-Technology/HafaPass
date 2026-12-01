@@ -305,14 +305,16 @@
       "pii_columns": []
     },
     "event_scanner_invite_links": {
-      "category": "organizer PII",
-      "period": "account_lifetime",
+      "category": "scanner/device data",
+      "period": "7_years_after_year_end",
       "trigger": "expires_at",
-      "action": "keep",
-      "pii_columns": []
+      "action": "anonymize",
+      "pii_columns": [
+        "label"
+      ]
     },
     "event_scanner_invite_redemptions": {
-      "category": "organizer PII",
+      "category": "scanner/device data",
       "period": "account_lifetime",
       "trigger": "joined_at",
       "action": "keep",
@@ -1741,9 +1743,10 @@
       "created_by_user_id": "system",
       "event_id": "system",
       "expires_at": "system",
-      "label": "non-personal",
+      "label": "pii",
       "max_uses": "non-personal",
       "organization_id": "system",
+      "retention_anonymized_at": "system",
       "revoked_at": "system",
       "revoked_by_user_id": "system",
       "status": "system",
@@ -1756,9 +1759,12 @@
       "created_at": "system",
       "event_id": "system",
       "event_scanner_invite_link_id": "system",
-      "event_staff_assignment_id": "system",
+      "expires_at": "system",
       "joined_at": "system",
       "organization_id": "system",
+      "revoked_at": "system",
+      "revoked_by_user_id": "system",
+      "status": "system",
       "updated_at": "system",
       "user_id": "system"
     },

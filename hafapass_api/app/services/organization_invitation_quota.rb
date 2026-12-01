@@ -10,7 +10,7 @@ class OrganizationInvitationQuota
     # Always actor then organization, including across organizations. This
     # serializes per-person and per-team budgets on every app worker.
     actor.with_lock("FOR NO KEY UPDATE") do
-      organization.with_lock do
+      organization.with_lock("FOR NO KEY UPDATE") do
         recent = OrganizationInvitationDispatch.where(created_at: 1.hour.ago..)
         if recent.where(actor_user: actor).count >= ACTOR_HOURLY_LIMIT
           raise OrganizationTeam::TeamError, "You've sent 30 invitations in the past hour. Try again later or copy an existing invitation link."

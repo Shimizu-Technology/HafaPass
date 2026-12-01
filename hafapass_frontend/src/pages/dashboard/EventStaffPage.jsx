@@ -183,12 +183,6 @@ function EventStaffSession({ id, identity }) {
   })
   const revoke = assignment => mutate('Revoke event staff', config => apiClient.delete(`/organizer/events/${id}/staff_assignments/${assignment.id}`, config), () => {
     setAssignments(items => items.map(item => item.id === assignment.id ? { ...item, status: 'revoked' } : item))
-    setScannerLinks(items => items.map(item => ({
-      ...item,
-      volunteers: (item.volunteers || []).map(v => v.assignment_id === assignment.id
-        ? { ...v, assignment_status: 'revoked', assignment_effective: false, active_devices_count: 0 }
-        : v),
-    })))
   })
   const createScannerLink = async payload => {
     const request = beginRequest()
@@ -221,13 +215,12 @@ function EventStaffSession({ id, identity }) {
     if (!request) return null
     try {
       const response = await apiClient.delete(
-        `/organizer/events/${id}/scanner_invite_links/${scannerLink.id}/volunteers/${volunteer.assignment_id}`,
+        `/organizer/events/${id}/scanner_invite_links/${scannerLink.id}/volunteers/${volunteer.redemption_id}`,
         request.config,
       )
       if (!request.current()) return null
-      const { link: updatedLink, revoked_assignment_id: revokedId } = response.data
+      const { link: updatedLink } = response.data
       if (updatedLink) setScannerLinks(items => items.map(item => item.id === updatedLink.id ? updatedLink : item))
-      if (revokedId) setAssignments(items => items.map(item => item.id === revokedId ? { ...item, status: 'revoked' } : item))
       return response.data
     } finally {
       request.release()

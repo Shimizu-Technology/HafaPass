@@ -5,11 +5,19 @@ class EventScannerInviteRedemption < ApplicationRecord
   belongs_to :organization
   belongs_to :event
   belongs_to :user
-  belongs_to :event_staff_assignment
+  belongs_to :revoked_by_user, class_name: "User", optional: true
 
-  validates :joined_at, presence: true
+  enum :status, { active: 0, revoked: 1 }, prefix: true
+
+  validates :joined_at, :expires_at, presence: true
   validates :user_id, uniqueness: { scope: :event_scanner_invite_link_id }
   validate :relationships_match_link
+
+  scope :effective, ->(at = Time.current) { status_active.where("expires_at > ?", at) }
+
+  def effective?(at: Time.current)
+    status_active? && expires_at.present? && expires_at > at && (revoked_at.nil? || revoked_at > at)
+  end
 
   private
 
@@ -21,9 +29,6 @@ class EventScannerInviteRedemption < ApplicationRecord
     end
     if event_id != event_scanner_invite_link.event_id
       errors.add(:event, "must match the invite link")
-    end
-    if event_staff_assignment && (event_staff_assignment.event_id != event_id || event_staff_assignment.user_id != user_id)
-      errors.add(:event_staff_assignment, "must match the event and volunteer")
     end
   end
 end

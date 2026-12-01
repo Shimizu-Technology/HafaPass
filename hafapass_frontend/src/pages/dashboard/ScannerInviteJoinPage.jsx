@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import apiClient, { getApiAuthContext } from '../../api/client'
 import { useOrganizerIdentity } from '../../hooks/useOrganizerContext'
+import { clearScannerInviteToken, readScannerInviteToken } from '../../utils/authDestination'
 import { resetOrganizerOrganizations } from '../../utils/organizerOrganizations'
 
 export default function ScannerInviteJoinPage() {
@@ -12,11 +13,34 @@ export default function ScannerInviteJoinPage() {
   const location = useLocation()
   const navigate = useNavigate()
   const identity = useOrganizerIdentity()
-  const token = searchParams.get('token')
-  const visitKey = `${location.key}:${location.pathname}:${token}:${identity.accountKey}`
+  const queryToken = searchParams.get('token')
+  const intentNonce = searchParams.get('intent')
+  const capturedTokenRef = useRef({ key: null, token: null })
+  const sourceKey = `${location.key}:${queryToken || ''}:${intentNonce || ''}`
+  if (capturedTokenRef.current.key !== sourceKey) {
+    capturedTokenRef.current = {
+      key: sourceKey,
+      token: queryToken || (intentNonce ? readScannerInviteToken(intentNonce) : null),
+    }
+  }
+  const token = capturedTokenRef.current.token
+  const visitKey = `${location.key}:${location.pathname}:${token || ''}:${identity.accountKey}`
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const submitted = useRef(null)
+
+  useEffect(() => {
+    if (!queryToken || typeof window === 'undefined' || !window.history?.replaceState) return
+    // Strip the raw bearer token from the address bar so later navigations
+    // cannot leak it through document.referrer or browser history.
+    try {
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('token')) {
+        url.searchParams.delete('token')
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+      }
+    } catch { /* Non-fatal in synthetic environments. */ }
+  }, [queryToken])
 
   useEffect(() => {
     let active = true
@@ -48,6 +72,7 @@ export default function ScannerInviteJoinPage() {
 
     submission.promise.then(response => {
       if (!current()) return
+      if (intentNonce) clearScannerInviteToken(intentNonce)
       const data = response.data
       if (data.organization_id != null) {
         window.localStorage.setItem('hafapass_organization_id', data.organization_id.toString())
@@ -72,7 +97,7 @@ export default function ScannerInviteJoinPage() {
     })
 
     return () => { active = false }
-  }, [token, visitKey, identity.authContext, identity.ready, location.pathname, navigate, t])
+  }, [token, intentNonce, visitKey, identity.authContext, identity.ready, location.pathname, navigate, t])
 
   return (
     <main className="mx-auto max-w-lg px-4 py-16 sm:py-20">

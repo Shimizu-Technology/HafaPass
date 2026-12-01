@@ -163,8 +163,8 @@ class AuditActions
 
     define registry, area: "event_staff", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_id label status max_uses uses_count expires_at revoked_at target_user_id target_name],
-      metadata: %w[event_staff_assignment_id revoked_devices_count], actions: {
+      snapshots: %w[event_id label role status max_uses uses_count expires_at revoked_at target_user_id target_name],
+      metadata: %w[event_scanner_invite_link_id event_scanner_invite_redemption_id revoked_devices_count], actions: {
         "scanner_invite_link.created" => "Created a volunteer scanner invite link.",
         "scanner_invite_link.revoked" => "Revoked a volunteer scanner invite link.",
         "scanner_invite_link.joined" => "Joined as a door scanner via invite link.",

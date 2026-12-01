@@ -118,6 +118,10 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
 
   private
 
+  def allow_scanner_link_context?
+    true
+  end
+
   def set_event
     @event = find_organization_event(params[:event_id])
   end

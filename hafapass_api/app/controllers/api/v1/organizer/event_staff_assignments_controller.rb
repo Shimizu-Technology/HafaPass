@@ -110,7 +110,7 @@ class Api::V1::Organizer::EventStaffAssignmentsController < Api::V1::Organizer::
   # lock with campaign dispatch and recheck authority after any lock wait.
   def serialize_staff_mutation
     current_user.with_lock("FOR NO KEY UPDATE") do
-      current_organization.with_lock do
+      current_organization.with_lock("FOR NO KEY UPDATE") do
         yield if authorize_organization!(:manage_staff, event: @event)
       end
     end

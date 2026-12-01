@@ -73,7 +73,9 @@ class Rack::Attack
   # Wi-Fi / carrier CGNAT. Keep a tight per-user limit to prevent token guessing
   # while keeping the shared IP ceiling NAT-friendly.
   scanner_invite_join_request = lambda do |req|
-    req.post? && req.path.to_s.downcase.match?(%r{\A/+api/+v1/+scanner_invites/+join(?:\.[a-z0-9]+)?/*\z})
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+scanner_invites/+join(?:\.[^/]+)?/*\z}
+    )
   end
   scanner_invite_join_user = lambda do |req|
     next unless scanner_invite_join_request.call(req)

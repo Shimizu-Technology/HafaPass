@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 # Additive tables for one-tap volunteer scanner invite links and their
-# redemptions. Rolling-deploy safe: existing code ignores both tables.
+# event-scoped grant redemptions. Rolling-deploy safe: existing code ignores
+# both tables. Redemptions grant event-level :scan authority on their own
+# without creating or mutating organization memberships or event staff
+# assignments.
 class CreateEventScannerInviteLinks < ActiveRecord::Migration[8.1]
   def change
     create_table :event_scanner_invite_links do |t|
@@ -16,6 +19,7 @@ class CreateEventScannerInviteLinks < ActiveRecord::Migration[8.1]
       t.integer :uses_count, null: false, default: 0
       t.datetime :expires_at, null: false
       t.datetime :revoked_at
+      t.datetime :retention_anonymized_at
       t.timestamps
 
       t.index :token_digest, unique: true
@@ -33,13 +37,22 @@ class CreateEventScannerInviteLinks < ActiveRecord::Migration[8.1]
       t.references :organization, null: false, foreign_key: true
       t.references :event, null: false, foreign_key: true
       t.references :user, null: false, foreign_key: true
-      t.references :event_staff_assignment, null: false, foreign_key: true,
-        index: { name: "index_scanner_invite_redemptions_on_assignment_id" }
+      t.references :revoked_by_user, foreign_key: { to_table: :users }
+      t.integer :status, null: false, default: 0
+      t.datetime :expires_at, null: false
       t.datetime :joined_at, null: false
+      t.datetime :revoked_at
       t.timestamps
 
       t.index [:event_scanner_invite_link_id, :user_id], unique: true,
         name: "idx_scanner_invite_redemptions_link_user"
+      t.index [:event_id, :user_id, :status],
+        name: "idx_scanner_invite_redemptions_event_user_status"
+      t.index [:organization_id, :user_id, :status],
+        name: "idx_scanner_invite_redemptions_org_user_status"
+      t.index [:user_id, :status, :expires_at],
+        name: "idx_scanner_invite_redemptions_user_active"
+      t.check_constraint "status = ANY (ARRAY[0, 1])", name: "event_scanner_invite_redemptions_status_valid"
     end
   end
 end

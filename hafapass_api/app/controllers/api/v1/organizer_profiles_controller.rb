@@ -163,7 +163,22 @@ module Api
         )
       end
 
+      def payout_settings_access?(profile)
+        financial_access?(profile) || OrganizationAuthorization.allowed?(
+          user: current_user, organization: profile.organization, permission: :manage_payout_settings
+        )
+      end
+
+      def event_management_access?(profile)
+        OrganizationAuthorization.allowed?(
+          user: current_user, organization: profile.organization, permission: :manage_events
+        )
+      end
+
       def profile_json(profile)
+        can_view_readiness = owner?(profile) || event_management_access?(profile) || financial_access?(profile)
+        can_view_payouts = payout_settings_access?(profile)
+        accessible_events = OrganizationAuthorization.accessible_events(user: current_user, organization: profile.organization)
         {
           id: profile.id,
           organization: {
@@ -190,16 +205,16 @@ module Api
           policy_version: profile.policy_version,
           current_policy_version: PolicyRegistry.organizer_agreement[:version],
           policy_accepted: profile.policy_accepted?,
-          payout_ready: profile.organization.payout_ready?,
+          payout_ready: can_view_readiness ? profile.organization.payout_ready? : nil,
           connected_account: financial_access?(profile) ? connected_account_json(
             profile.organization.payout_account || profile.organization.connected_accounts.first
           ) : nil,
-          ready_to_publish_free_events: profile.ready_to_publish_free_events?,
-          ready_to_publish_paid_events: profile.ready_to_publish_paid_events?,
+          ready_to_publish_free_events: can_view_readiness ? profile.ready_to_publish_free_events? : nil,
+          ready_to_publish_paid_events: can_view_readiness ? profile.ready_to_publish_paid_events? : nil,
           setup_progress: {
-            events_count: profile.organization.events.count,
-            published_events_count: profile.organization.events.where.not(status: :draft).count,
-            payout_method: (profile.organization.payout_account || profile.organization.connected_accounts.order(:id).last)&.provider
+            events_count: accessible_events.count,
+            published_events_count: accessible_events.where.not(status: :draft).count,
+            payout_method: can_view_payouts ? (profile.organization.payout_account || profile.organization.connected_accounts.order(:id).last)&.provider : nil
           },
           created_at: profile.created_at,
           updated_at: profile.updated_at

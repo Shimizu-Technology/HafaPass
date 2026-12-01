@@ -4,6 +4,7 @@ class User < ApplicationRecord
   has_many :organization_memberships, dependent: :restrict_with_error
   has_many :organizations, through: :organization_memberships
   has_many :event_staff_assignments, dependent: :restrict_with_error
+  has_many :event_scanner_invite_redemptions, dependent: :restrict_with_error
   has_many :scanner_devices, dependent: :restrict_with_error
   has_many :admission_actions, foreign_key: :actor_user_id, dependent: :restrict_with_error,
     inverse_of: :actor_user

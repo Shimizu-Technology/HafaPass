@@ -86,21 +86,28 @@ module Admissions
       hard_limit = [event_limit, now + MAX_AUTHORIZATION].min
       return hard_limit if user.admin?
 
-      membership = event.organization.organization_memberships.effective(now).find_by(user: user)
-      return now unless membership
+      membership = event.organization.organization_memberships.find_by(user: user)
+      return now if membership&.status_revoked?
 
       path_expirations = []
-      membership_permissions = OrganizationAuthorization::PERMISSIONS.fetch(membership.role.to_sym, [])
-      unless OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(membership.role)
-        path_expirations << [hard_limit, membership.expires_at].compact.min if membership_permissions.include?(:scan)
+      if membership&.effective?(at: now)
+        membership_permissions = OrganizationAuthorization::PERMISSIONS.fetch(membership.role.to_sym, [])
+        unless OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(membership.role)
+          path_expirations << [hard_limit, membership.expires_at].compact.min if membership_permissions.include?(:scan)
+        end
+
+        event.event_staff_assignments.effective(now).where(user: user).find_each do |assignment|
+          permissions = OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(assignment.role.to_sym, [])
+          next unless permissions.include?(:scan)
+
+          path_expirations << [hard_limit, membership.expires_at, assignment.expires_at].compact.min
+        end
       end
 
-      event.event_staff_assignments.effective(now).where(user: user).find_each do |assignment|
-        permissions = OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(assignment.role.to_sym, [])
-        next unless permissions.include?(:scan)
-
-        path_expirations << [hard_limit, membership.expires_at, assignment.expires_at].compact.min
+      event.event_scanner_invite_redemptions.effective(now).where(user: user).find_each do |redemption|
+        path_expirations << [hard_limit, redemption.expires_at].compact.min
       end
+
       path_expirations.max || now
     end
   end

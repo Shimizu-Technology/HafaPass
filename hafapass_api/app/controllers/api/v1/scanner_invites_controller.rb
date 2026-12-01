@@ -11,16 +11,17 @@ class Api::V1::ScannerInvitesController < ApplicationController
     )
     event = outcome.fetch(:event)
     organization = outcome.fetch(:organization)
-    assignment = outcome.fetch(:assignment)
+    redemption = outcome.fetch(:redemption)
 
     render json: {
       already_joined: outcome.fetch(:already_joined),
+      redemption_id: redemption.id,
       organization_id: organization.id,
       organization_name: organization.name,
-      role: assignment.role,
-      role_label: OrganizationRoles.label(assignment.role),
-      role_description: OrganizationRoles.description(assignment.role),
-      expires_at: assignment.expires_at,
+      role: "scanner",
+      role_label: OrganizationRoles.label("scanner"),
+      role_description: OrganizationRoles.description("scanner"),
+      expires_at: redemption.expires_at,
       event: {
         id: event.id,
         title: event.title,

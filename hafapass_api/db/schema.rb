@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -699,6 +699,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
     t.integer "uses_count", default: 0, null: false
     t.datetime "expires_at", null: false
     t.datetime "revoked_at"
+    t.datetime "retention_anonymized_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["created_by_user_id"], name: "index_event_scanner_invite_links_on_created_by_user_id"
@@ -719,16 +720,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
     t.bigint "organization_id", null: false
     t.bigint "event_id", null: false
     t.bigint "user_id", null: false
-    t.bigint "event_staff_assignment_id", null: false
+    t.bigint "revoked_by_user_id"
+    t.integer "status", default: 0, null: false
+    t.datetime "expires_at", null: false
     t.datetime "joined_at", null: false
+    t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index ["event_id", "user_id", "status"], name: "idx_scanner_invite_redemptions_event_user_status"
     t.index ["event_id"], name: "index_event_scanner_invite_redemptions_on_event_id"
     t.index ["event_scanner_invite_link_id", "user_id"], name: "idx_scanner_invite_redemptions_link_user", unique: true
     t.index ["event_scanner_invite_link_id"], name: "index_scanner_invite_redemptions_on_link_id"
-    t.index ["event_staff_assignment_id"], name: "index_scanner_invite_redemptions_on_assignment_id"
+    t.index ["organization_id", "user_id", "status"], name: "idx_scanner_invite_redemptions_org_user_status"
     t.index ["organization_id"], name: "index_event_scanner_invite_redemptions_on_organization_id"
+    t.index ["revoked_by_user_id"], name: "index_event_scanner_invite_redemptions_on_revoked_by_user_id"
+    t.index ["user_id", "status", "expires_at"], name: "idx_scanner_invite_redemptions_user_active"
     t.index ["user_id"], name: "index_event_scanner_invite_redemptions_on_user_id"
+    t.check_constraint "status = ANY (ARRAY[0, 1])", name: "event_scanner_invite_redemptions_status_valid"
   end
 
   create_table "event_seating_configurations", force: :cascade do |t|
@@ -3239,10 +3247,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
   add_foreign_key "event_scanner_invite_links", "users", column: "created_by_user_id"
   add_foreign_key "event_scanner_invite_links", "users", column: "revoked_by_user_id"
   add_foreign_key "event_scanner_invite_redemptions", "event_scanner_invite_links"
-  add_foreign_key "event_scanner_invite_redemptions", "event_staff_assignments"
   add_foreign_key "event_scanner_invite_redemptions", "events"
   add_foreign_key "event_scanner_invite_redemptions", "organizations"
   add_foreign_key "event_scanner_invite_redemptions", "users"
+  add_foreign_key "event_scanner_invite_redemptions", "users", column: "revoked_by_user_id"
   add_foreign_key "event_seating_configurations", "events", on_delete: :restrict
   add_foreign_key "event_seating_configurations", "venue_layouts", on_delete: :restrict
   add_foreign_key "event_seats", "event_seating_configurations", on_delete: :restrict

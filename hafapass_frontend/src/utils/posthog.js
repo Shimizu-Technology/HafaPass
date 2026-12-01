@@ -10,6 +10,11 @@ export const SENSITIVE_QUERY_PARAMS = new Set([
   'code',
   'state',
   'email',
+  'returnto',
+  'redirect_url',
+  'after_sign_in_url',
+  'after_sign_up_url',
+  'intent',
 ])
 
 const URL_PROPERTY_KEYS = new Set([
@@ -67,7 +72,8 @@ export function sanitizeUrlForAnalytics(
     parsed.pathname = sanitizePathForAnalytics(parsed.pathname)
 
     for (const key of Array.from(parsed.searchParams.keys())) {
-      if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      const value = parsed.searchParams.get(key) || ''
+      if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase()) || /(?:[?&#]|^)token=/i.test(value)) {
         parsed.searchParams.delete(key)
       }
     }
@@ -106,6 +112,9 @@ function sanitizeAutocaptureElements(elements) {
     if (typeof copy.attr__href === 'string') {
       copy.attr__href = sanitizeUrlForAnalytics(copy.attr__href)
     }
+    if (typeof copy.attr__value === 'string' && /token=|scanner-invites/i.test(copy.attr__value)) {
+      copy.attr__value = sanitizeUrlForAnalytics(copy.attr__value)
+    }
     if (copy.attributes && typeof copy.attributes === 'object') {
       copy.attributes = { ...copy.attributes }
       if (typeof copy.attributes.attr__href === 'string') {
@@ -114,6 +123,9 @@ function sanitizeAutocaptureElements(elements) {
       if (typeof copy.attributes.href === 'string') {
         copy.attributes.href = sanitizeUrlForAnalytics(copy.attributes.href)
       }
+      if (typeof copy.attributes.attr__value === 'string' && /token=|scanner-invites/i.test(copy.attributes.attr__value)) {
+        copy.attributes.attr__value = sanitizeUrlForAnalytics(copy.attributes.attr__value)
+      }
     }
     return copy
   })
@@ -121,8 +133,11 @@ function sanitizeAutocaptureElements(elements) {
 
 function sanitizeElementsChain(chain) {
   if (typeof chain !== 'string') return chain
-  return chain.replace(/(attr__href|href)="([^"]+)"/g, (_match, attr, rawHref) => {
-    return `${attr}="${sanitizeUrlForAnalytics(rawHref)}"`
+  return chain.replace(/(attr__href|href|attr__value|value)="([^"]+)"/g, (_match, attr, rawValue) => {
+    if ((attr === 'attr__value' || attr === 'value') && !/token=|scanner-invites/i.test(rawValue)) {
+      return `${attr}="${rawValue}"`
+    }
+    return `${attr}="${sanitizeUrlForAnalytics(rawValue)}"`
   })
 }
 

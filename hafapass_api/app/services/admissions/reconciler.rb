@@ -233,6 +233,7 @@ module Admissions
       device.lock!
       device.organization.organization_memberships.where(user_id: actor.id).order(:id).lock.load
       device.event.event_staff_assignments.where(user_id: actor.id).order(:id).lock.load
+      device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).lock.load
     end
 
     def reconcile_admission(input)

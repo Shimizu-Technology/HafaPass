@@ -8,7 +8,7 @@ class Api::V1::Organizer::ScannerInviteLinksController < Api::V1::Organizer::Bas
 
   def index
     links = @event.event_scanner_invite_links
-      .includes(:created_by_user, redemptions: [:user, :event_staff_assignment])
+      .includes(:created_by_user, redemptions: :user)
       .order(created_at: :desc, id: :desc)
 
     active_device_counts = @event.scanner_devices.status_active.group(:user_id).count
@@ -51,14 +51,14 @@ class Api::V1::Organizer::ScannerInviteLinksController < Api::V1::Organizer::Bas
   def revoke_volunteer
     outcome = ScannerInvites::Manager.revoke_volunteer!(
       link: @link,
-      assignment_id: params[:assignment_id],
+      redemption_id: params[:redemption_id],
       actor: current_user,
       request: request
     )
     active_device_counts = @event.scanner_devices.status_active.group(:user_id).count
     render json: {
       link: link_json(outcome.fetch(:link), active_device_counts: active_device_counts, include_email: can_manage_staff?),
-      revoked_assignment_id: outcome.fetch(:assignment).id,
+      revoked_redemption_id: outcome.fetch(:redemption).id,
       revoked_devices_count: outcome.fetch(:revoked_devices_count)
     }
   rescue ScannerInvites::Manager::ForbiddenError => e
@@ -96,17 +96,16 @@ class Api::V1::Organizer::ScannerInviteLinksController < Api::V1::Organizer::Bas
   def link_json(link, active_device_counts:, include_email:)
     now = Time.current
     volunteers = link.redemptions.sort_by { |r| [-r.joined_at.to_i, -r.id] }.map do |redemption|
-      assignment = redemption.event_staff_assignment
       user = redemption.user
       name = [user&.first_name, user&.last_name].compact_blank.join(" ").presence
       entry = {
         redemption_id: redemption.id,
-        assignment_id: assignment.id,
         user_id: redemption.user_id,
         name: name || (include_email ? user&.email : "Volunteer ##{redemption.user_id}"),
-        assignment_status: assignment.status,
-        assignment_effective: assignment.effective?(at: now),
-        expires_at: assignment.expires_at,
+        status: redemption.status,
+        effective: redemption.effective?(at: now),
+        expires_at: redemption.expires_at,
+        revoked_at: redemption.revoked_at,
         joined_at: redemption.joined_at,
         active_devices_count: active_device_counts.fetch(redemption.user_id, 0)
       }

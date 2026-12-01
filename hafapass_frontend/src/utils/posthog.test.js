@@ -190,4 +190,57 @@ describe('PostHog configuration and gating', () => {
       $current_url: `${window.location.origin}/orders/99/confirmation?view=receipt`,
     })
   })
+
+  it('strips auth destinations, nested invite tokens, and referrer tokens across sign-in, sign-up, and scanner invite flows', () => {
+    const mockClient = { init: vi.fn(), capture: vi.fn() }
+    initPostHog({ PROD: true, VITE_PUBLIC_POSTHOG_KEY: 'phc_RealProductionKey123' }, mockClient)
+
+    const secret = 'volunteer-raw-secret-token-xyz'
+
+    // 1. Direct scanner-invites/join pageview
+    capturePostHogPageView({
+      pathname: '/scanner-invites/join',
+      search: `?token=${secret}`,
+      hash: '',
+    }, mockClient)
+    expect(mockClient.capture).toHaveBeenLastCalledWith('$pageview', {
+      $current_url: `${window.location.origin}/scanner-invites/join`,
+    })
+
+    // 2. Sign-in and sign-up routes with returnTo / redirect_url / intent
+    for (const authPath of ['/sign-in', '/sign-up']) {
+      capturePostHogPageView({
+        pathname: authPath,
+        search: `?returnTo=${encodeURIComponent(`/scanner-invites/join?token=${secret}`)}&redirect_url=${encodeURIComponent(`/scanner-invites/join?intent=abc-123`)}`,
+        hash: '',
+      }, mockClient)
+      const lastCall = mockClient.capture.mock.calls.at(-1)
+      expect(lastCall[1].$current_url).toBe(`${window.location.origin}${authPath}`)
+      expect(JSON.stringify(lastCall)).not.toContain(secret)
+      expect(JSON.stringify(lastCall)).not.toContain('returnTo')
+      expect(JSON.stringify(lastCall)).not.toContain('redirect_url')
+    }
+
+    // 3. $referrer, $current_url, and autocapture elements never leak scanner invite tokens
+    const sanitized = sanitizePostHogProperties({
+      $current_url: `https://hafapass.app/sign-up?returnTo=%2Fscanner-invites%2Fjoin%3Ftoken%3D${secret}`,
+      $referrer: `https://hafapass.app/sign-in?returnTo=%2Fscanner-invites%2Fjoin%3Ftoken%3D${secret}`,
+      $initial_referrer: `https://hafapass.app/scanner-invites/join?token=${secret}`,
+      $elements: [
+        {
+          tag_name: 'input',
+          attr__value: `https://hafapass.app/scanner-invites/join?token=${secret}`,
+          attributes: { attr__value: `https://hafapass.app/scanner-invites/join?token=${secret}` },
+        },
+      ],
+      $elements_chain: `input:attr__value="https://hafapass.app/scanner-invites/join?token=${secret}"`,
+    })
+
+    const serialized = JSON.stringify(sanitized)
+    expect(serialized).not.toContain(secret)
+    expect(serialized).not.toContain('returnTo')
+    expect(sanitized.$current_url).toBe('https://hafapass.app/sign-up')
+    expect(sanitized.$referrer).toBe('https://hafapass.app/sign-in')
+    expect(sanitized.$initial_referrer).toBe('https://hafapass.app/scanner-invites/join')
+  })
 })

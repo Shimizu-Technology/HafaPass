@@ -65,6 +65,9 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
 
   def organization_json(organization, role)
     activity = OrganizationActivityAccess.new(user: current_user, organization: organization)
+    permissions = OrganizationAuthorization.permissions_for(user: current_user, organization: organization)
+    can_view_marketing = permissions[:manage_marketing] || permissions[:manage_organization]
+    can_view_payout_status = permissions[:view_finance] || permissions[:manage_payout_settings] || permissions[:manage_events]
     {
       id: organization.id,
       name: organization.name,
@@ -75,10 +78,10 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
       role: role,
       activity_access: activity.allowed?,
       activity_scope: activity.fingerprint,
-      permissions: OrganizationAuthorization.permissions_for(user: current_user, organization: organization),
-      payout_ready: organization.payout_ready?,
-      marketing_mailing_address: organization.marketing_mailing_address,
-      marketing_address_ready: organization.marketing_postal_address_ready?,
+      permissions: permissions,
+      payout_ready: can_view_payout_status ? organization.payout_ready? : nil,
+      marketing_mailing_address: can_view_marketing ? organization.marketing_mailing_address : nil,
+      marketing_address_ready: can_view_marketing ? organization.marketing_postal_address_ready? : nil,
       fee_change_notice: fee_change_notice(organization, role),
       admin_view: current_user.admin? && role.nil?
     }

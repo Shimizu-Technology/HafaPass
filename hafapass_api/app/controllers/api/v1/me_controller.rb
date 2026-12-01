@@ -26,9 +26,13 @@ module Api
 
         memberships = current_user.organization_memberships.effective
         roles = memberships.pluck(:role)
+        revoked_org_ids = current_user.organization_memberships.status_revoked.select(:organization_id)
+        has_scanner_link = current_user.event_scanner_invite_redemptions.effective
+          .where.not(organization_id: revoked_org_ids).exists?
         scanner = roles.intersect?(%w[owner manager]) ||
           current_user.event_staff_assignments.effective
-            .where(organization_id: memberships.select(:organization_id)).exists?
+            .where(organization_id: memberships.select(:organization_id)).exists? ||
+          has_scanner_link
         { organizations: roles.size, organizer: roles.any?, scanner: scanner }
       end
     end

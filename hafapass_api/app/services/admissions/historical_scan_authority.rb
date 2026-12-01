@@ -5,27 +5,30 @@ module Admissions
   # intervals; today's re-grant cannot authorize an earlier gap.
   class HistoricalScanAuthority
     FIELDS = %w[role status expires_at].freeze
-    TYPES = %w[OrganizationMembership EventStaffAssignment].freeze
+    TYPES = %w[OrganizationMembership EventStaffAssignment EventScannerInviteRedemption].freeze
 
     def self.snapshot(device)
       # Download updates acquire organization -> event before writing the
       # scanner row. Reuse the same strong, FK-compatible organization lock:
-      # grant writers take FOR UPDATE before changing authority or its audit.
-      # Never upgrade it after owning EVENT/SCANNER; unrelated order audit
-      # inserts may need a compatible organization FK KEY SHARE.
+      # grant writers take FOR NO KEY UPDATE / FOR UPDATE before changing
+      # authority or its audit. Never upgrade it after owning EVENT/SCANNER;
+      # unrelated order audit inserts may need a compatible organization FK KEY SHARE.
       device.organization.with_lock("FOR NO KEY UPDATE") do
         {
           version: 1, captured_at: Time.current.iso8601(6),
           audit_id: AuditLog.where(organization_id: device.organization_id).maximum(:id).to_i,
           admin: device.user.admin?,
           memberships: device.organization.organization_memberships.where(user_id: device.user_id).map { |row| grant_image(row) },
-          assignments: device.event.event_staff_assignments.where(user_id: device.user_id).map { |row| grant_image(row) }
+          assignments: device.event.event_staff_assignments.where(user_id: device.user_id).map { |row| grant_image(row) },
+          scanner_invite_redemptions: device.event.event_scanner_invite_redemptions.where(user_id: device.user_id).map { |row| grant_image(row) }
         }
       end
     end
 
     def self.grant_image(row)
-      row.attributes.slice("id", *FIELDS).merge("expires_at" => row.expires_at&.getutc&.iso8601(6))
+      attrs = row.attributes.slice("id", *FIELDS).merge("expires_at" => row.expires_at&.getutc&.iso8601(6))
+      attrs["role"] ||= "scanner" if row.is_a?(EventScannerInviteRedemption)
+      attrs
     end
     private_class_method :grant_image
 
@@ -45,14 +48,22 @@ module Admissions
       return false if at < @captured_at
       return true if @admin
 
-      membership = state.fetch("OrganizationMembership").values.sole
-      return false unless active?(membership, at)
+      memberships = state.fetch("OrganizationMembership").values
+      raise Reconciler::SyncError, "Historical staff authority is incomplete; retain the journal for investigation" if memberships.size > 1
 
-      assignments = state.fetch("EventStaffAssignment").values.select { |grant| active?(grant, at) }
-      role = membership.fetch("role")
-      organization_grant = OrganizationAuthorization::PERMISSIONS.fetch(role.to_sym, []).include?(:scan) &&
-        (!OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(role) || assignments.any? { |grant| grant["role"] == role })
-      organization_grant || assignments.any? { |grant| OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(grant["role"].to_sym, []).include?(:scan) }
+      membership = memberships.first
+      return false if membership && membership["status"] == "revoked"
+
+      if membership && active?(membership, at)
+        assignments = state.fetch("EventStaffAssignment").values.select { |grant| active?(grant, at) }
+        role = membership.fetch("role")
+        organization_grant = OrganizationAuthorization::PERMISSIONS.fetch(role.to_sym, []).include?(:scan) &&
+          (!OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(role) || assignments.any? { |grant| grant["role"] == role })
+        return true if organization_grant || assignments.any? { |grant| OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(grant["role"].to_sym, []).include?(:scan) }
+      end
+
+      redemptions = state.fetch("EventScannerInviteRedemption").values
+      redemptions.any? { |grant| active?(grant, at) }
     rescue KeyError, ArgumentError, TypeError, Enumerable::SoleItemExpectedError
       raise Reconciler::SyncError, "Historical staff authority is incomplete; retain the journal for investigation"
     end
@@ -64,7 +75,8 @@ module Admissions
       snapshot = @download.after_data["scan_authority"]
       current = {
         "OrganizationMembership" => @device.organization.organization_memberships.where(user_id: @device.user_id).to_a,
-        "EventStaffAssignment" => @device.event.event_staff_assignments.where(user_id: @device.user_id).to_a
+        "EventStaffAssignment" => @device.event.event_staff_assignments.where(user_id: @device.user_id).to_a,
+        "EventScannerInviteRedemption" => @device.event.event_scanner_invite_redemptions.where(user_id: @device.user_id).to_a
       }
       history = AuditLog.where(organization_id: @device.organization_id, auditable_type: TYPES)
         .where("after_data ->> 'target_user_id' = ?", @device.user_id.to_s)
@@ -77,14 +89,15 @@ module Admissions
         raise Reconciler::SyncError, "Malformed historical authority proof" unless [true, false].include?(@admin)
         @baseline = {
           "OrganizationMembership" => index(snapshot.fetch("memberships")),
-          "EventStaffAssignment" => index(snapshot.fetch("assignments"))
+          "EventStaffAssignment" => index(snapshot.fetch("assignments")),
+          "EventScannerInviteRedemption" => index(snapshot.fetch("scanner_invite_redemptions", []))
         }
         @history = history.select { |entry| entry.id > snapshot.fetch("audit_id") }
       else
         # Older downloads: reconstruct only when immutable before-images or
         # unchanged rows prove the initial state. Missing history fails closed.
         @admin = @device.user.admin? && @device.user.updated_at <= @captured_at
-        @baseline = current.transform_values { |rows| index(rows.select { |row| row.created_at <= @captured_at }.map(&:attributes)) }
+        @baseline = current.transform_values { |rows| index(rows.select { |row| row.created_at <= @captured_at }.map { |row| row_attributes(row) }) }
         @history = history.select { |entry| entry.occurred_at > @captured_at }
         current.each do |type, rows|
           rows.select { |row| row.created_at <= @captured_at }.each do |row|
@@ -105,13 +118,19 @@ module Admissions
       # manual investigation, never an inferred grant.
       ending = @baseline.deep_dup
       @history.each { |entry| apply!(ending, entry) }
-      unless ending == current.transform_values { |rows| index(rows.map(&:attributes)) }
+      unless ending == current.transform_values { |rows| index(rows.map { |row| row_attributes(row) }) }
         raise Reconciler::SyncError, "Historical staff update proof is incomplete"
       end
       if @admin && @device.user.updated_at > @captured_at
         raise Reconciler::SyncError, "Historical administrator authority needs investigation"
       end
       @prepared = true
+    end
+
+    def row_attributes(row)
+      attrs = row.attributes
+      attrs = attrs.merge("role" => "scanner") if row.is_a?(EventScannerInviteRedemption)
+      attrs
     end
 
     def index(rows)
@@ -148,7 +167,7 @@ module Admissions
             raise Reconciler::SyncError, "Historical staff before-image is missing"
           end
         end
-      elsif entry.action != "event_staff.assigned" || (FIELDS - entry.after_data.keys).any?
+      elsif !%w[event_staff.assigned scanner_invite_link.joined].include?(entry.action) || (FIELDS - entry.after_data.keys).any?
         raise Reconciler::SyncError, "Historical staff grant proof is missing"
       end
       grants[entry.auditable_id] = (previous || {}).merge(normalize(entry.after_data.slice(*FIELDS)))

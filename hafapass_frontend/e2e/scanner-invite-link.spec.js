@@ -5,9 +5,10 @@ const json = (route, data, status = 200) =>
 
 // Browser E2E flow using the Clerk-free CI/local build and synthetic API
 // fixtures: organizer creates a volunteer scanner invite link with QR code,
-// volunteer opens the link and lands on Check-in for that event, and the
-// organizer revokes the volunteer and the link.
-for (const width of [390, 1280]) {
+// checks briefing QR fits at 320px/390px/1280px, volunteer opens the link and
+// lands on Check-in for that event, and the organizer revokes the volunteer
+// link grant and the link.
+for (const width of [320, 390, 1280]) {
   test(`organizer creates volunteer scanner link, volunteer joins into Check-in, and organizer revokes at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {})
@@ -92,12 +93,11 @@ for (const width of [390, 1280]) {
         volunteers: [
           {
             redemption_id: 301,
-            assignment_id: 401,
             user_id: 88,
             name: 'Tasi Cruz',
             email: 'tasi@example.test',
-            assignment_status: 'active',
-            assignment_effective: true,
+            status: 'active',
+            effective: true,
             expires_at: '2027-01-30T10:00:00Z',
             joined_at: '2027-01-30T00:05:00Z',
             active_devices_count: 1,
@@ -106,6 +106,7 @@ for (const width of [390, 1280]) {
       }))
       return json(route, {
         already_joined: false,
+        redemption_id: 301,
         organization_id: 12,
         organization_name: 'Marianas Open',
         role: 'scanner',
@@ -119,19 +120,19 @@ for (const width of [390, 1280]) {
         scanner_path: '/dashboard/scanner?event=701',
       })
     })
-    await page.route('**/api/v1/organizer/events/701/scanner_invite_links/901/volunteers/401', route => {
+    await page.route('**/api/v1/organizer/events/701/scanner_invite_links/901/volunteers/301', route => {
       links = links.map(item => ({
         ...item,
         volunteers: item.volunteers.map(v => ({
           ...v,
-          assignment_status: 'revoked',
-          assignment_effective: false,
+          status: 'revoked',
+          effective: false,
           active_devices_count: 0,
         })),
       }))
       return json(route, {
         link: links[0],
-        revoked_assignment_id: 401,
+        revoked_redemption_id: 301,
         revoked_devices_count: 1,
       })
     })
@@ -183,12 +184,17 @@ for (const width of [390, 1280]) {
     expect(joinUrl).toContain(`/scanner-invites/join?token=${token}`)
     await expect(page.getByRole('img', { name: /Volunteer scanner invite QR code for Copa de Marianas 2027/ })).toBeVisible()
 
-    // Open and close the enlarged briefing QR dialog
+    // Open and close the enlarged briefing QR dialog; verify QR fits container at 320px without overflow
     await page.getByRole('button', { name: 'Show large QR' }).click()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    const dialogQr = dialog.getByRole('img', { name: /Volunteer scanner invite QR code/ })
+    await expect(dialogQr).toBeVisible()
+    const [dialogBox, qrBox] = await Promise.all([dialog.boundingBox(), dialogQr.boundingBox()])
+    expect(qrBox.width).toBeLessThanOrEqual(dialogBox.width)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     await page.getByRole('button', { name: 'Close' }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
 
     // 2. Volunteer opens the invite link and lands directly on the event scanner
     await page.goto(joinUrl)

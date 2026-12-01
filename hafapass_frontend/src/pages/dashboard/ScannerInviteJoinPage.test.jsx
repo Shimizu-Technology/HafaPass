@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '../../api/client'
+import { readScannerInviteToken, signInDestination } from '../../utils/authDestination'
 import ScannerInviteJoinPage from './ScannerInviteJoinPage'
 
 vi.mock('../../api/client', async original => ({
@@ -33,12 +34,14 @@ describe('ScannerInviteJoinPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
+    window.sessionStorage.clear()
   })
 
-  it('redeems the token, selects the event organization, and redirects straight to the event scanner', async () => {
+  it('redeems a direct token, selects the event organization, and redirects straight to the event scanner', async () => {
     apiClient.post.mockResolvedValue({
       data: {
         already_joined: false,
+        redemption_id: 501,
         organization_id: 9,
         organization_name: 'Marianas Open',
         role: 'scanner',
@@ -59,6 +62,44 @@ describe('ScannerInviteJoinPage', () => {
     expect(window.localStorage.getItem('hafapass_organization_id')).toBe('9')
     expect(screen.getByTestId('scanner-search')).toHaveTextContent('?event=77')
     expect(screen.getByTestId('scanner-state')).toHaveTextContent('Copa de Marianas 2027')
+  })
+
+  it('redeems a token stashed through the signed-out auth handoff without putting the token in sign-in or sign-up URLs', async () => {
+    const secretToken = 'signed-out-handoff-secret-token'
+    const authRedirect = signInDestination({
+      pathname: '/scanner-invites/join',
+      search: `?token=${secretToken}`,
+      hash: '',
+    })
+    expect(authRedirect).not.toContain(secretToken)
+
+    const returnTo = new URL(authRedirect, window.location.origin).searchParams.get('returnTo')
+    expect(returnTo).not.toContain(secretToken)
+    const intentNonce = new URL(returnTo, window.location.origin).searchParams.get('intent')
+    expect(readScannerInviteToken(intentNonce)).toBe(secretToken)
+
+    apiClient.post.mockResolvedValue({
+      data: {
+        already_joined: false,
+        redemption_id: 502,
+        organization_id: 9,
+        organization_name: 'Marianas Open',
+        role: 'scanner',
+        expires_at: '2027-01-30T10:00:00Z',
+        event: { id: 77, title: 'Copa de Marianas 2027', timezone: 'Pacific/Guam' },
+        scanner_path: '/dashboard/scanner?event=77',
+      },
+    })
+
+    renderJoin(returnTo)
+
+    expect(await screen.findByRole('heading', { name: 'Scanner landed' })).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/scanner_invites/join',
+      { token: secretToken },
+      expect.any(Object),
+    )
+    expect(readScannerInviteToken(intentNonce)).toBeNull()
   })
 
   it('shows a clear error when the token is missing', async () => {

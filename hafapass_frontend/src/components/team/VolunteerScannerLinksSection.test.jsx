@@ -19,7 +19,7 @@ describe('VolunteerScannerLinksSection', () => {
     })
   })
 
-  it('creates a volunteer scanner link, renders its QR code and large QR dialog, and copies the URL', async () => {
+  it('creates a volunteer scanner link, protects the QR panel from telemetry capture, constrains QR size, and copies the URL', async () => {
     const onCreateLink = vi.fn().mockResolvedValue({
       id: 42,
       label: 'Main gate',
@@ -52,7 +52,13 @@ describe('VolunteerScannerLinksSection', () => {
     expect(onCreateLink).toHaveBeenCalledWith({ label: 'Main gate', max_uses: 10 })
     const linkInput = await screen.findByLabelText('Volunteer scanner invite link')
     expect(linkInput).toHaveValue('https://hafapass.app/scanner-invites/join?token=test-secret-token')
-    expect(screen.getByRole('img', { name: /Volunteer scanner invite QR code for Copa de Marianas 2027/ })).toBeInTheDocument()
+    expect(linkInput.closest('.ph-no-capture')).not.toBeNull()
+
+    const inlineQr = screen.getByRole('img', { name: /Volunteer scanner invite QR code for Copa de Marianas 2027/ })
+    expect(inlineQr).toBeInTheDocument()
+    expect(inlineQr.closest('.ph-no-capture')).not.toBeNull()
+    expect(inlineQr.getAttribute('class')).toContain('w-full')
+    expect(inlineQr.getAttribute('class')).toContain('max-w-[180px]')
 
     await userEvent.click(screen.getByRole('button', { name: 'Copy link' }))
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('https://hafapass.app/scanner-invites/join?token=test-secret-token')
@@ -60,12 +66,18 @@ describe('VolunteerScannerLinksSection', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Show large QR' }))
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('img', { name: /Volunteer scanner invite QR code/ })).toBeInTheDocument()
+    const dialogQr = within(dialog).getByRole('img', { name: /Volunteer scanner invite QR code/ })
+    expect(dialogQr).toBeInTheDocument()
+    expect(dialogQr.closest('.ph-no-capture')).not.toBeNull()
+    expect(dialogQr.getAttribute('class')).toContain('w-full')
+    expect(dialogQr.getAttribute('class')).toContain('h-auto')
+    expect(dialogQr.getAttribute('class')).toContain('max-w-[260px]')
+
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('shows joined volunteers and supports revoking a link or an individual volunteer', async () => {
+  it('shows joined volunteers and supports revoking a link or an individual volunteer grant', async () => {
     const link = {
       id: 7,
       label: 'Door volunteers',
@@ -78,18 +90,17 @@ describe('VolunteerScannerLinksSection', () => {
       volunteers: [
         {
           redemption_id: 91,
-          assignment_id: 501,
           user_id: 88,
           name: 'Tasi Cruz',
           email: 'tasi@example.com',
-          assignment_status: 'active',
-          assignment_effective: true,
+          status: 'active',
+          effective: true,
           active_devices_count: 1,
         },
       ],
     }
     const onRevokeLink = vi.fn().mockResolvedValue({ ...link, status: 'revoked', state: 'revoked', effective: false })
-    const onRevokeVolunteer = vi.fn().mockResolvedValue({ revoked_assignment_id: 501, revoked_devices_count: 1 })
+    const onRevokeVolunteer = vi.fn().mockResolvedValue({ revoked_redemption_id: 91, revoked_devices_count: 1 })
 
     render(
       <VolunteerScannerLinksSection

@@ -10,12 +10,14 @@ export function monitoringPath(url) {
 }
 
 export function scrubTelemetry(value, key = '') {
-  if (/authorization|cookie|token|credential|password|email|body|request_body|tax_information|taxpayer/i.test(key) || /(^|[_-])tin($|[_-])/i.test(key) || /(^|[a-z])Tin([A-Z]|$)/.test(key) || /^tin[A-Z]/.test(key) || /^TIN/.test(key)) return '[redacted]'
+  if (/authorization|cookie|token|credential|password|email|body|request_body|tax_information|taxpayer|returnto|redirect_url|after_sign_in_url|after_sign_up_url/i.test(key) || /(^|[_-])tin($|[_-])/i.test(key) || /(^|[a-z])Tin([A-Z]|$)/.test(key) || /^tin[A-Z]/.test(key) || /^TIN/.test(key)) return '[redacted]'
   if (Array.isArray(value)) return value.map(item => scrubTelemetry(item))
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, scrubTelemetry(item, name)]))
   if (typeof value === 'string') {
     if (/url|href|from|to|path|filename|transaction/i.test(key)) return monitoringPath(value)
-    return value.replace(/(?:https?:\/\/[^\s]*\/tickets\/|\/tickets\/)[^\s/]+/gi, '/tickets/:id')
+    return value
+      .replace(/(?:https?:\/\/[^\s]*\/tickets\/|\/tickets\/)[^\s/]+/gi, '/tickets/:id')
+      .replace(/([?&]token=)[^&#\s]+/gi, '$1[redacted]')
   }
   return value
 }

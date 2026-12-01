@@ -58,10 +58,12 @@ export default function VolunteerScannerLinksSection({
   }
 
   const volunteerStatusMeta = volunteer => {
-    if (volunteer.assignment_status === 'revoked') {
+    const status = volunteer.status ?? volunteer.assignment_status
+    const isEffective = volunteer.effective ?? volunteer.assignment_effective
+    if (status === 'revoked') {
       return { label: t('scannerInvites.volunteerRevoked'), tone: 'bg-neutral-100 text-neutral-700' }
     }
-    if (!volunteer.assignment_effective) {
+    if (!isEffective) {
       return { label: t('scannerInvites.volunteerEnded'), tone: 'bg-amber-50 text-amber-900' }
     }
     return { label: t('scannerInvites.volunteerActive'), tone: 'bg-emerald-50 text-emerald-800' }
@@ -219,9 +221,9 @@ export default function VolunteerScannerLinksSection({
       </form>
 
       {sharedLink?.joinUrl && (
-        <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
+        <div className="ph-no-capture mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-            <div className="flex flex-col items-center rounded-xl border border-neutral-200 bg-white p-3 shadow-xs">
+            <div className="flex w-full max-w-[216px] flex-col items-center self-center rounded-xl border border-neutral-200 bg-white p-3 shadow-xs sm:w-auto sm:self-start">
               <QRCodeSVG
                 value={sharedLink.joinUrl}
                 size={180}
@@ -229,6 +231,7 @@ export default function VolunteerScannerLinksSection({
                 marginSize={3}
                 bgColor="#ffffff"
                 fgColor="#000000"
+                className="h-auto w-full max-w-[180px]"
                 role="img"
                 aria-label={t('scannerInvites.qrAriaLabel', { event: event?.title || '' })}
               />
@@ -340,10 +343,10 @@ export default function VolunteerScannerLinksSection({
                       <ul className="mt-2 divide-y divide-neutral-100">
                         {volunteers.map(volunteer => {
                           const meta = volunteerStatusMeta(volunteer)
-                          const canRevoke = volunteer.assignment_status !== 'revoked'
+                          const canRevoke = (volunteer.status ?? volunteer.assignment_status) !== 'revoked'
                           return (
                             <li
-                              key={volunteer.redemption_id || volunteer.assignment_id}
+                              key={volunteer.redemption_id || volunteer.user_id}
                               className="flex flex-wrap items-center justify-between gap-2 py-2.5"
                             >
                               <div className="min-w-0 [overflow-wrap:anywhere]">
@@ -389,14 +392,14 @@ export default function VolunteerScannerLinksSection({
       </div>
 
       {qrDialogOpen && sharedLink?.joinUrl && (
-        <Dialog labelledBy={qrDialogTitleId} onClose={() => setQrDialogOpen(false)} className="max-w-sm text-center">
+        <Dialog labelledBy={qrDialogTitleId} onClose={() => setQrDialogOpen(false)} className="ph-no-capture max-w-sm text-center">
           <h2 id={qrDialogTitleId} className="text-lg font-bold text-neutral-950">
             {sharedLink.label || t('scannerInvites.qrDialogTitle')}
           </h2>
           <p className="mt-1 text-sm text-content-muted">
             {t('scannerInvites.qrDialogSubtitle', { event: event?.title || '' })}
           </p>
-          <div className="my-5 flex justify-center rounded-2xl border border-neutral-200 bg-white p-4">
+          <div className="ph-no-capture my-5 flex justify-center rounded-2xl border border-neutral-200 bg-white p-4">
             <QRCodeSVG
               value={sharedLink.joinUrl}
               size={260}
@@ -404,6 +407,7 @@ export default function VolunteerScannerLinksSection({
               marginSize={3}
               bgColor="#ffffff"
               fgColor="#000000"
+              className="h-auto w-full max-w-[260px]"
               role="img"
               aria-label={t('scannerInvites.qrAriaLabel', { event: event?.title || '' })}
             />

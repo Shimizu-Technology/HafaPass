@@ -7,7 +7,7 @@ class DataRetentionPurgeJob < ApplicationJob
   # conservative: only rules with safe, tested disposal paths run here.
   RUNNABLE = %w[orders payouts organizer_tax_informations audit_logs message_deliveries
     tickets registration_responses ticket_transfers guest_list_entries support_notes admission_actions
-    admission_manifests message_provider_events privacy_requests marketing_unsubscribes
+    admission_manifests event_scanner_invite_links message_provider_events privacy_requests marketing_unsubscribes
     payments refunds disputes
     payment_events fee_components fee_changes fee_change_notices reconciliation_exceptions
     card_present_payment_attempts webhook_events].freeze

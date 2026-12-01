@@ -21,8 +21,13 @@ module Api
                 { event_seats: :active_precheckout_seat_holds }])
             .order(created_at: :desc, id: :desc)
           if params[:purpose] == "scan" && !OrganizationAuthorization.allowed?(user: current_user, organization: current_organization, permission: :scan)
-            assigned_ids = current_organization.event_staff_assignments.effective.where(user: current_user, role: [:manager, :box_office, :scanner, :scanner_lead]).select(:event_id)
-            events = events.where(id: assigned_ids)
+            link_ids = current_organization.event_scanner_invite_redemptions.effective.where(user: current_user).select(:event_id)
+            if effective_organization_member?
+              assigned_ids = current_organization.event_staff_assignments.effective.where(user: current_user, role: [:manager, :box_office, :scanner, :scanner_lead]).select(:event_id)
+              events = events.where(id: assigned_ids).or(events.where(id: link_ids))
+            else
+              events = events.where(id: link_ids)
+            end
           end
           query = params[:q].to_s.strip.first(200)
           if query.present?
@@ -35,6 +40,12 @@ module Api
           @event_permission_maps = OrganizationAuthorization.permissions_for_events(
             user: current_user, organization: current_organization, events: paginated_events.to_a
           )
+          unless effective_organization_member?
+            return render json: {
+              events: paginated_events.map { |event| scanner_event_json(event) },
+              meta: pagination_meta(pagy)
+            }
+          end
           pass_included_ids = paginated_events.select { |ev| ev.pass_inclusions.any? }.map(&:id)
           @pass_committed_by_event_id = EventCapacity.pass_committed_by_event_ids(pass_included_ids)
           archived_pass_night_ids = paginated_events.flat_map do |ev|
@@ -50,6 +61,8 @@ module Api
         end
 
         def show
+          return render json: scanner_event_json(@event) unless effective_organization_member?
+
           json = event_json(@event, include_ticket_types: true)
           if json[:permissions][:manage_inventory]
             json[:scanner_questions] = @event.registration_questions.where(show_on_scanner: true).order(:position, :id).map do |question|
@@ -531,6 +544,34 @@ module Api
         end
 
         private
+
+        def allow_scanner_link_context?
+          action_name == "show" || (action_name == "index" && params[:purpose] == "scan")
+        end
+
+        def scanner_event_json(event)
+          {
+            id: event.id,
+            organization_id: event.organization_id,
+            organization_name: event.organization&.name,
+            permissions: @event_permission_maps&.fetch(event.id) || OrganizationAuthorization.permissions_for(
+              user: current_user, organization: current_organization, event: event
+            ),
+            title: event.title,
+            slug: event.slug,
+            venue_name: event.venue_name,
+            starts_at: event.starts_at,
+            ends_at: event.ends_at,
+            doors_open_at: event.doors_open_at,
+            timezone: event.timezone,
+            status: event.status,
+            re_entry_mode: event.re_entry_mode,
+            re_entry_max_count: event.re_entry_max_count,
+            re_entry_cutoff_time: event.re_entry_cutoff_time,
+            re_entry_cooldown_minutes: event.re_entry_cooldown_minutes,
+            re_entry_rollover_hour: event.re_entry_rollover_hour
+          }
+        end
 
         def attendee_preloads(view)
           if view == "orders"
