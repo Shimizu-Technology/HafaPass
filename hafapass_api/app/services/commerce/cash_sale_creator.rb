@@ -45,14 +45,13 @@ module Commerce
           existing = Order.find_by(cash_sale_key: key) if key
           next replay(existing) if existing
 
-          if admit_now? && requested_pass_ticket_type?
-            raise OrderCreator::CheckoutError, "Multi-night passes cannot be admitted at the time of sale."
-          end
-
-          resolved_location = event.resolve_box_office_location(parameters["sales_location"])
-          if resolved_location.nil?
+          location_entry = event.find_box_office_location(parameters["sales_location"])
+          if location_entry.nil?
             raise OrderCreator::CheckoutError, "Unknown sales location for this event."
           end
+          resolved_location = location_entry.fetch("name")
+
+          validate_admit_now!(location_entry) if admit_now?
 
           order = OrderCreator.call(
             event: event,
@@ -85,6 +84,7 @@ module Commerce
             end
           end
 
+          ticket_count = admit_now? ? admitted_actions.size : requested_ticket_count
           AuditLogger.record!(
             action: "box_office.cash_sale_created",
             auditable: order,
@@ -94,7 +94,7 @@ module Commerce
             outcome: "succeeded",
             after_data: order.attributes.slice("status", "subtotal_cents", "service_fee_cents", "discount_cents", "total_cents", "payment_method"),
             metadata: {
-              ticket_count: order.tickets.where(parent_ticket_id: nil).count,
+              ticket_count: ticket_count,
               sales_location: order.sales_location,
               admitted_count: admitted_actions.size
             }.compact,
@@ -124,13 +124,53 @@ module Commerce
       @admit_now ||= ActiveModel::Type::Boolean.new.cast(parameters["admit_now"]) == true
     end
 
-    def requested_pass_ticket_type?
-      ids = Array(parameters["line_items"]).filter_map do |item|
+    def validate_admit_now!(location_entry)
+      unless location_entry.fetch("admits_at_door", false) == true
+        raise OrderCreator::CheckoutError,
+          "Sell and admit now is not enabled for #{location_entry.fetch("name")}. Turn off 'Sell and admit now' to issue tickets for later check-in."
+      end
+
+      now = Time.current
+      unless event.admit_now_open?(at: now)
+        window = event.admit_now_window
+        if window && now < window[:opens_at]
+          tz = event.event_time_zone
+          opens_label = window[:opens_at].in_time_zone(tz).strftime("%b %-d, %Y %-I:%M %p")
+          raise OrderCreator::CheckoutError,
+            "Sell and admit now opens at #{opens_label} (#{tz.tzinfo.name}). Turn off 'Sell and admit now' to issue tickets for later check-in."
+        end
+
+        raise OrderCreator::CheckoutError,
+          "Door admission is closed for this event. Turn off 'Sell and admit now' to issue tickets without check-in."
+      end
+
+      ids = requested_ticket_type_ids
+      return if ids.empty?
+
+      selected = event.ticket_types.where(id: ids).pluck(:is_pass, :door_check_mode)
+      if selected.any? { |is_pass, _| is_pass }
+        raise OrderCreator::CheckoutError, "Multi-night passes cannot be admitted at the time of sale."
+      end
+      if selected.any? { |_, door_check_mode| door_check_mode == "verify" }
+        raise OrderCreator::CheckoutError,
+          "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
+      end
+    end
+
+    def requested_ticket_type_ids
+      Array(parameters["line_items"]).filter_map do |item|
         next unless item.is_a?(Hash) || item.respond_to?(:[])
 
         (item["ticket_type_id"] || item[:ticket_type_id]).to_i
       end.select(&:positive?).uniq
-      ids.any? && event.ticket_types.where(id: ids, is_pass: true).exists?
+    end
+
+    def requested_ticket_count
+      Array(parameters["line_items"]).sum do |item|
+        next 0 unless item.is_a?(Hash) || item.respond_to?(:[])
+
+        (item["quantity"] || item[:quantity]).to_i
+      end
     end
 
     def replay(order)
@@ -146,7 +186,9 @@ module Commerce
       @request_digest ||= begin
         requested = parameters.slice("line_items", "buyer_name", "buyer_email", "buyer_phone", "payment_method",
           "expected_total_cents", "registration_answers")
-        requested["admit_now"] = admit_now?
+        # Preserve the legacy digest when neither new field is active so a
+        # pre-deploy saved sale whose response was lost replays without 409.
+        requested["admit_now"] = true if admit_now?
         location = parameters["sales_location"].to_s.strip.presence
         requested["sales_location"] = location if location
         requested["seat_hold_digest"] = Digest::SHA256.hexdigest(parameters["seat_hold_token"].to_s)

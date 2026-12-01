@@ -25,8 +25,15 @@ module Admissions
 
     def call
       raise Ticket::AdmissionError, "Staff identity is required for admission" unless @actor
+      unless OrganizationAuthorization.allowed?(user: @actor, organization: @event.organization,
+          permission: :scan, event: @event)
+        raise Ticket::AdmissionError, "Scanner assignment is no longer active"
+      end
+      raise Ticket::AdmissionError, "Event is #{@event.status}; check-in is unavailable" unless @event.published?
 
-      all_tickets = @order.tickets.includes(:ticket_type).order(:id).to_a
+      @order.lock!
+      all_tickets = @order.tickets.includes(:ticket_type, :inventory_retention).order(:id).lock.to_a
+      all_tickets.each { |ticket| ticket.association(:event).target = @event }
       if all_tickets.any? { |ticket| ticket.pass_parent? || ticket.pass_child? }
         raise Ticket::AdmissionError, "Multi-night passes cannot be admitted at the time of sale."
       end
@@ -34,11 +41,19 @@ module Admissions
       scannable = all_tickets.reject(&:pass_parent?)
       raise Ticket::AdmissionError, "No admissible tickets were issued for this order." if scannable.empty?
 
+      if scannable.any? { |ticket| ticket.ticket_type&.door_check_mode == "verify" }
+        raise Ticket::AdmissionError,
+          "Tickets requiring door verification cannot be admitted at the time of sale."
+      end
+      if scannable.any? { |ticket| !ticket.issued? }
+        raise Ticket::AdmissionError, "Ticket is not in issued status"
+      end
+
       gate_name = @order.sales_location.presence || @event.default_box_office_location
       scan_day = @event.occupancy_day_for(@occurred_at)
 
-      actions = scannable.map do |ticket|
-        ticket.check_in!(actor: @actor, occurred_at: @occurred_at)
+      scannable.map do |ticket|
+        ticket.check_in!(actor: @actor, occurred_at: @occurred_at, context_locked: true, skip_wallet_sync: true)
 
         action = AdmissionAction.create!(
           organization: @event.organization,
@@ -81,9 +96,6 @@ module Admissions
 
         action
       end
-
-      Admissions::Counts.expire_headcount_cache!(@event)
-      actions
     end
   end
 end

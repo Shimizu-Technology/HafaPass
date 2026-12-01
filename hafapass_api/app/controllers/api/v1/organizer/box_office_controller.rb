@@ -91,6 +91,8 @@ module Api
         # GET /api/v1/organizer/events/:event_id/box_office/recover
         # Server-side lost-response lookup by idempotency key for this event,
         # usable by any box-office-authorized staff member even after a tab closes.
+        # Returns an explicit recovery state plus the filtered BoxOfficeReceipt
+        # (never raw ticket credentials or display credentials).
         def recover
           response.headers["Cache-Control"] = "private, no-store"
           key = (request.headers["Idempotency-Key"].presence || params[:idempotency_key].presence).to_s.strip
@@ -101,12 +103,39 @@ module Api
             return render json: { error: "Idempotency-Key is too long" }, status: :unprocessable_entity
           end
 
-          order = find_recoverable_order(key)
-          if order
-            render json: { found: true, order: order_json(order) }
-          else
-            render json: { found: false, order: nil }
+          order, card_attempt = find_recoverable_order(key)
+          unless order
+            return render json: {
+              found: false,
+              state: "not_found",
+              order_id: nil,
+              reference: nil,
+              status: nil,
+              payment_method: nil,
+              sales_location: nil,
+              card_sale_accessible: false,
+              card_present_payment: nil,
+              receipt: nil
+            }
           end
+
+          state = recovery_state_for(order, card_attempt)
+          render json: {
+            found: true,
+            state: state,
+            order_id: order.id,
+            reference: order.reference,
+            status: order.status,
+            payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || order.event.default_box_office_location,
+            card_sale_accessible: card_sale_accessible?(order),
+            card_present_payment: card_attempt && {
+              status: card_attempt.status,
+              provider: card_attempt.provider,
+              reconciliation_required: card_attempt.status_initiated? || card_attempt.status_result_unknown?
+            },
+            receipt: state == "completed" ? Commerce::BoxOfficeReceipt.new(order).as_json : nil
+          }
         end
 
         # GET /api/v1/organizer/events/:event_id/box_office/drawer_report
@@ -167,15 +196,54 @@ module Api
 
         def find_recoverable_order(key)
           cash_order = @event.orders.where(source: "box_office").find_by(cash_sale_key: key)
-          return cash_order if cash_order
+          return [cash_order, nil] if cash_order
 
           card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
-          return card_attempt.order if card_attempt&.order&.source == "box_office"
+          return [card_attempt.order, card_attempt] if card_attempt&.order&.source == "box_office"
 
           key_digest = Digest::SHA256.hexdigest("online-door/#{key}")
           checkout_attempt = CheckoutAttempt.includes(:order).find_by(checkout_key_digest: key_digest)
-          order = checkout_attempt&.order
-          order if order && order.event_id == @event.id && order.source == "box_office"
+          order = checkout_attempt&.order || @event.orders.where(source: "box_office").find_by(checkout_key_digest: key_digest)
+          return [order, nil] if order && order.event_id == @event.id && order.source == "box_office"
+
+          [nil, nil]
+        end
+
+        def recovery_state_for(order, card_attempt)
+          return "outcome_unknown" if order.never_fulfilled?
+
+          if card_attempt
+            return "outcome_unknown" if card_attempt.status_initiated? || card_attempt.status_result_unknown?
+            return "completed" if order.completed? || order.partially_refunded? || order.refunded?
+            return "outcome_unknown" if card_attempt.status_succeeded?
+            return "failed" if card_attempt.status_failed? || order.cancelled? || order.expired?
+
+            return "pending_payment"
+          end
+
+          return "completed" if order.completed? || order.partially_refunded? || order.refunded?
+
+          if order.online_door_card?
+            return "outcome_unknown" if order.payments.any?(&:succeeded?)
+            return "pending_payment" if order.pending?
+
+            return "failed"
+          end
+
+          return "pending_payment" if order.pending?
+
+          "failed"
+        end
+
+        def card_sale_accessible?(order)
+          return false unless order.online_door_card?
+
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :manage_staff,
+            event: @event
+          )
         end
 
         def create_card_sale!(line_items:, buyer_name:, buyer_email:)

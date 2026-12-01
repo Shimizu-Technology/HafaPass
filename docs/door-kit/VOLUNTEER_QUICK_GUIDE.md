@@ -218,7 +218,7 @@ Copa spectator prices:
 1. **Pick your sales location** at the top of Box office (for example, **Door** or **Deal Depot**). Your phone remembers it for the rest of your shift.
 2. Make sure **Cash** is selected under **Payment method**.
 3. Use **Cash tendered** (`Exact`, `$20`, `$50`, `$100`, or **Custom amount**) to see **Change due** (or **Amount short**) in large print — no mental math.
-4. Leave **Sell and admit now** turned **ON** for single-night walk-ups so their tickets are checked in right away and they do not need to stop at a scanner lane. *(Turn it OFF if someone is buying tickets to hand to someone arriving later, or at an off-site retail outlet like Deal Depot. For multi-night passes it stays OFF automatically.)*
+4. Leave **Sell and admit now** turned **ON** at admitting door tables during event hours for single-night walk-ups so their tickets are checked in right away and they do not need to stop at a scanner lane. *(It turns OFF automatically at off-site presale outlets like Deal Depot, before doors open, for multi-night passes, and for tickets that require door verification — those tickets stay issued for scanning at entry. Turn it OFF manually if someone at the door is buying tickets for a friend arriving later.)*
 5. Tap **Process sale · $XX.XX (N tickets)** and **wait for the green `Sale complete!` card to appear on screen before taking the cash and handing back change.**
 6. When **Sell and admit now** was ON, the green card shows the **Admitted** badge — wave the walk-up group straight in (or stamp their wrist if using Option B hand stamps). If they also want a copy of their QR ticket (for re-entry or a printed receipt), use one of the three buttons:
    - **Show QR:** Opens a full-screen QR for each ticket (`Ticket 1 of N`) so the buyer can take a photo. Tap **Next ticket** for multi-ticket orders.
@@ -226,8 +226,8 @@ Copa spectator prices:
    - **Email tickets:** Type or confirm the buyer's email and tap **Send tickets**.
 
 > **Signal dropped or tab closed mid-sale? How a second staffer recovers it:**
-> - **Same phone/tab:** Tap **Check server status** on the amber banner (or **Retry saved sale**). Do **not** ring up a second sale until you check.
-> - **Tab closed or shift handoff to another volunteer:** Any authorized Box office volunteer (or Door lead) can open **Recent sales** on their own phone to see the newest door orders (with seller, location, amount, and status) and tap **Open receipt** to show QR, print, or email tickets. If you noted the `box-office-…` reference key from an interrupted screen, enter it under **Recover a lost sale** and tap **Check sale** to confirm on the server whether it completed.
+> - **Same phone/tab:** Tap **Check server status** on the amber banner (or **Retry saved sale**). Do **not** ring up a second sale until you check — unresolved card sales stay locked and resume their card checkout screen.
+> - **Tab closed or shift handoff to another volunteer:** Any authorized Box office volunteer (or Door lead) can open **Recent sales** on their own phone to see the newest door orders (with seller, location, and status; owners/managers also see other sellers' amounts) and tap **Open receipt** to show QR, print, or email tickets. If you noted the `box-office-…` reference key from an interrupted screen, enter it under **Recover a lost sale** and tap **Check sale** to confirm its server state before ringing up another order.
 
 ![Green Sale complete card showing order reference, $25.00 total, and Show QR, Print tickets, and Email tickets buttons. Demo data, all names fictional.](img/13-box-office-cash-complete-390.png)  
 *Completed cash sale with **Show QR**, **Print tickets**, and **Email tickets**. Demo data · all names fictional.*

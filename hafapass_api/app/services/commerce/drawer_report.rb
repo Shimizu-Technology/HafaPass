@@ -12,8 +12,8 @@ module Commerce
     UNSPECIFIED_LOCATION = "Unspecified"
     UNASSIGNED_SELLER = "Unassigned"
     CSV_HEADER = %w[
-      section seller location orders tickets cash_orders cash_gross cash_refunded cash_net
-      card_orders card_gross card_refunded card_net total_gross total_refunded total_net
+      section seller location orders tickets cash_orders cash_gross cash_refunded cash_net cash_proceeds
+      card_orders card_gross card_refunded card_net card_proceeds total_gross total_refunded total_net
       organizer_proceeds currency
     ].freeze
 
@@ -32,39 +32,42 @@ module Commerce
     end
 
     def call
-      rows = order_records
-      by_seller = aggregate_groups(rows, key_fn: ->(entry) { [entry[:seller_id], entry[:seller_name]] }) do |(sid, sname), bucket|
-        bucket.merge(seller_id: sid, seller_name: sname)
-      end.sort_by { |row| [row[:seller_name].downcase, row[:seller_id].to_i] }
+      with_consistent_snapshot do
+        rows = order_records
+        by_seller = aggregate_groups(rows, key_fn: ->(entry) { [entry[:seller_id], entry[:seller_name]] }) do |(sid, sname), bucket|
+          bucket.merge(seller_id: sid, seller_name: sname)
+        end.sort_by { |row| [row[:seller_name].downcase, row[:seller_id].to_i] }
 
-      by_location = aggregate_groups(rows, key_fn: ->(entry) { entry[:location] }) do |loc, bucket|
-        bucket.merge(location: loc)
-      end.sort_by { |row| row[:location].downcase }
+        by_location = aggregate_groups(rows, key_fn: ->(entry) { entry[:location] }) do |loc, bucket|
+          bucket.merge(location: loc)
+        end.sort_by { |row| row[:location].downcase }
 
-      by_seller_and_location = aggregate_groups(rows, key_fn: ->(entry) { [entry[:seller_id], entry[:seller_name], entry[:location]] }) do |(sid, sname, loc), bucket|
-        bucket.merge(seller_id: sid, seller_name: sname, location: loc)
-      end.sort_by { |row| [row[:seller_name].downcase, row[:location].downcase, row[:seller_id].to_i] }
+        by_seller_and_location = aggregate_groups(rows, key_fn: ->(entry) { [entry[:seller_id], entry[:seller_name], entry[:location]] }) do |(sid, sname, loc), bucket|
+          bucket.merge(seller_id: sid, seller_name: sname, location: loc)
+        end.sort_by { |row| [row[:seller_name].downcase, row[:location].downcase, row[:seller_id].to_i] }
 
-      totals = summarize(rows)
+        totals = summarize(rows)
+        tz = event.event_time_zone
 
-      {
-        event_id: event.id,
-        event_title: event.title,
-        currency: event.organization.currency.upcase,
-        timezone: event.event_time_zone.tzinfo.name,
-        scope: scope,
-        locations: event.effective_box_office_locations,
-        filters: {
-          from: from&.iso8601,
-          to: to&.iso8601,
-          seller_id: seller_id,
-          location: location
-        },
-        totals: totals,
-        by_seller: by_seller,
-        by_location: by_location,
-        by_seller_and_location: by_seller_and_location
-      }
+        {
+          event_id: event.id,
+          event_title: event.title,
+          currency: event.organization.currency.upcase,
+          timezone: tz.tzinfo.name,
+          scope: scope,
+          locations: event.effective_box_office_location_names,
+          filters: {
+            from: from&.in_time_zone(tz)&.iso8601,
+            to: to&.in_time_zone(tz)&.iso8601,
+            seller_id: seller_id,
+            location: location
+          },
+          totals: totals,
+          by_seller: by_seller,
+          by_location: by_location,
+          by_seller_and_location: by_seller_and_location
+        }
+      end
     end
 
     def csv_rows
@@ -88,20 +91,27 @@ module Commerce
 
     attr_reader :event, :from, :to, :seller_id, :location, :scope
 
+    def with_consistent_snapshot
+      if ActiveRecord::Base.connection.open_transactions.zero?
+        ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+          ActiveRecord::Base.connection.execute("SET TRANSACTION READ ONLY")
+          yield
+        end
+      else
+        yield
+      end
+    end
+
     def parse_time(value, field:)
       return nil if value.blank?
-      return value if value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
 
-      parsed = Time.zone.iso8601(value.to_s)
-      raise InvalidFilter, "Invalid #{field} timestamp" unless parsed
-
-      parsed
-    rescue ArgumentError
+      EventTimeParser.call(value, timezone: event.event_time_zone.tzinfo.name)
+    rescue EventTimeParser::ParseError
       raise InvalidFilter, "Invalid #{field} timestamp"
     end
 
     def validate_filters!
-      if from && to && from > to
+      if from && to && from >= to
         raise InvalidFilter, "Shift start time must be before end time"
       end
     end
@@ -120,21 +130,29 @@ module Commerce
         relation = relation.where("COALESCE(orders.completed_at, orders.created_at) >= ?", from)
       end
       if to
-        relation = relation.where("COALESCE(orders.completed_at, orders.created_at) <= ?", to)
+        relation = relation.where("COALESCE(orders.completed_at, orders.created_at) < ?", to)
       end
-      relation.includes(:sold_by, :order_items, :payments, :tickets, refunds: :refund_items).order(:id)
+      relation.includes(:sold_by, :order_items, :payments, :tickets).order(:id)
     end
 
     def order_records
-      @order_records ||= base_orders.reject(&:never_fulfilled?).map { |order| extract_order(order) }
+      @order_records ||= begin
+        sale_orders = base_orders.reject(&:never_fulfilled?)
+        sale_order_ids = sale_orders.map(&:id)
+        # Match Settlements::Calculator's exact on_sale refund scope so isolated
+        # payment-scope never-fulfilled captures never distort drawer totals.
+        refunds_by_order_id = if sale_order_ids.any?
+          Refund.succeeded.where(order_id: sale_order_ids).on_sale
+            .includes(:refund_items).order(:id).group_by(&:order_id)
+        else
+          {}
+        end
+        sale_orders.map { |order| extract_order(order, refunds_by_order_id.fetch(order.id, [])) }
+      end
     end
 
-    def extract_order(order)
+    def extract_order(order, succeeded_refunds)
       is_cash = order.payment_method == "door_cash" || order.payments.any? { |payment| payment.provider == "door_cash" }
-      succeeded_refunds = order.refunds.select do |refund|
-        refund.succeeded? &&
-          (order.fulfilled_by_payment_id.nil? || refund.payment_id.nil? || refund.payment_id == order.fulfilled_by_payment_id)
-      end
       refund_items = succeeded_refunds.flat_map(&:refund_items)
       gross_cents = order.total_cents
       refunded_cents = succeeded_refunds.sum(&:amount_cents)
@@ -175,10 +193,12 @@ module Commerce
       cash_gross = cash.sum { |entry| entry[:gross_cents] }
       cash_refunded = cash.sum { |entry| entry[:refunded_cents] }
       cash_net = cash_gross - cash_refunded
+      cash_proceeds = cash.sum { |entry| entry[:proceeds_cents] }
 
       card_gross = card.sum { |entry| entry[:gross_cents] }
       card_refunded = card.sum { |entry| entry[:refunded_cents] }
       card_net = card_gross - card_refunded
+      card_proceeds = card.sum { |entry| entry[:proceeds_cents] }
 
       {
         orders_count: entries.size,
@@ -187,14 +207,16 @@ module Commerce
         cash_gross_cents: cash_gross,
         cash_refunded_cents: cash_refunded,
         cash_cents: cash_net,
+        cash_proceeds_cents: cash_proceeds,
         card_orders_count: card.size,
         card_gross_cents: card_gross,
         card_refunded_cents: card_refunded,
         card_cents: card_net,
+        card_proceeds_cents: card_proceeds,
         total_gross_cents: cash_gross + card_gross,
         total_refunded_cents: cash_refunded + card_refunded,
         total_cents: cash_net + card_net,
-        organizer_proceeds_cents: entries.sum { |entry| entry[:proceeds_cents] }
+        organizer_proceeds_cents: cash_proceeds + card_proceeds
       }
     end
 
@@ -209,10 +231,12 @@ module Commerce
         FinanceExports.money(data[:cash_gross_cents]),
         FinanceExports.money(data[:cash_refunded_cents]),
         FinanceExports.money(data[:cash_cents]),
+        FinanceExports.money(data[:cash_proceeds_cents]),
         data[:card_orders_count],
         FinanceExports.money(data[:card_gross_cents]),
         FinanceExports.money(data[:card_refunded_cents]),
         FinanceExports.money(data[:card_cents]),
+        FinanceExports.money(data[:card_proceeds_cents]),
         FinanceExports.money(data[:total_gross_cents]),
         FinanceExports.money(data[:total_refunded_cents]),
         FinanceExports.money(data[:total_cents]),

@@ -8,8 +8,17 @@ module Api
 
         # GET /api/v1/organizer/events/:event_id/box_office/orders
         # Recent settled door orders for shift handoff and receipt reopen.
+        # Per docs/ROLE_MATRIX.md least privilege, ordinary box-office sellers
+        # see other sellers' orders for shift handoff without financial amounts,
+        # while managers, owners, and finance see all amounts.
         def index
           limit = params.fetch(:limit, 25).to_i.clamp(1, 50)
+          can_view_all_amounts = OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :view_finance,
+            event: @event
+          )
           orders = box_office_orders
             .where(status: [:completed, :partially_refunded, :refunded])
             .excluding_test_payments
@@ -18,7 +27,7 @@ module Api
             .limit(limit)
 
           render json: {
-            orders: orders.map { |order| recent_order_json(order) }
+            orders: orders.map { |order| recent_order_json(order, can_view_all_amounts: can_view_all_amounts) }
           }
         end
 
@@ -79,11 +88,11 @@ module Api
           @event.orders.where(source: "box_office")
         end
 
-        def recent_order_json(order)
+        def recent_order_json(order, can_view_all_amounts: false)
           scannable = order.tickets.reject { |t| t.parent_ticket_id.nil? && t.ticket_type.is_pass? }
           active_scannable = scannable.reject(&:cancelled?)
           admitted_count = active_scannable.count(&:checked_in?)
-          {
+          payload = {
             id: order.id,
             reference: order.reference,
             buyer_name: order.buyer_name,
@@ -91,13 +100,16 @@ module Api
             seller_name: Commerce::BoxOfficeReceipt.seller_display_name(order.sold_by) || "Unassigned",
             sales_location: order.sales_location.presence || @event.default_box_office_location,
             payment_method: order.payment_method,
-            total_cents: order.total_cents,
             status: order.status,
             ticket_count: order.tickets.count { |t| t.parent_ticket_id.nil? && !t.cancelled? },
             admitted_count: admitted_count,
             admitted: active_scannable.any? && admitted_count == active_scannable.size,
             completed_at: order.completed_at || order.created_at
           }
+          if can_view_all_amounts || order.sold_by_id == current_user.id
+            payload[:total_cents] = order.total_cents
+          end
+          payload
         end
 
         def valid_address?(address)

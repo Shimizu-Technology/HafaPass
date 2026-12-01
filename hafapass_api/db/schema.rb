@@ -863,7 +863,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_000000) do
     t.integer "re_entry_max_count"
     t.integer "re_entry_cooldown_minutes"
     t.string "re_entry_cutoff_time"
-    t.jsonb "box_office_locations", default: ["Door"], null: false
+    t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"

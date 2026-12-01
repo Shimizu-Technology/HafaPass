@@ -111,9 +111,11 @@ RSpec.describe Commerce::DrawerReport do
       cash_gross_cents: 11_600,
       cash_refunded_cents: 2900,
       cash_cents: 8700,
+      cash_proceeds_cents: 8700,
       card_gross_cents: 1850,
       card_refunded_cents: 0,
       card_cents: 1850,
+      card_proceeds_cents: 1700,
       total_cents: 10_550,
       organizer_proceeds_cents: 10_400
     )
@@ -153,26 +155,172 @@ RSpec.describe Commerce::DrawerReport do
     expect(csv_rows.select { |r| r[0] == "Box office by location" }.map { |r| r[1] }).to eq(["Deal Depot", "Door"])
   end
 
-  it "filters accurately by shift time window" do
+  it "interprets offsetless wall times in the event's named zone (Pacific/Guam) and uses half-open [start, end) intervals" do
     morning = guam(2027, 1, 30, 9, 30)
+    exact_boundary = guam(2027, 1, 30, 12, 0)
     afternoon = guam(2027, 1, 30, 14, 30)
 
     create_cash_sale!(seller: seller_a, location: "Door", ticket_type: adult, quantity: 2, at: morning)
+    create_cash_sale!(seller: seller_b, location: "Door", ticket_type: adult, quantity: 1, at: exact_boundary)
     create_cash_sale!(seller: seller_b, location: "Door", ticket_type: child, quantity: 1, at: afternoon)
 
-    morning_shift = described_class.call(event: event, from: guam(2027, 1, 30, 8, 0).iso8601, to: guam(2027, 1, 30, 12, 0).iso8601)
-    expect(morning_shift[:totals]).to include(orders_count: 1, tickets_count: 2, cash_cents: 3400)
-    expect(morning_shift[:by_seller].map { |r| r[:seller_name] }).to eq(["Ana Cruz"])
+    # Even when Rails Time.zone is UTC, offsetless wall times are interpreted in Pacific/Guam.
+    Time.use_zone("UTC") do
+      morning_shift = described_class.call(event: event, from: "2027-01-30T08:00", to: "2027-01-30T12:00")
+      expect(morning_shift[:totals]).to include(orders_count: 1, tickets_count: 2, cash_cents: 3400)
+      expect(morning_shift[:by_seller].map { |r| r[:seller_name] }).to eq(["Ana Cruz"])
 
-    afternoon_shift = described_class.call(event: event, from: guam(2027, 1, 30, 12, 0).iso8601, to: guam(2027, 1, 30, 18, 0).iso8601)
-    expect(afternoon_shift[:totals]).to include(orders_count: 1, tickets_count: 1, cash_cents: 1200)
-    expect(afternoon_shift[:by_seller].map { |r| r[:seller_name] }).to eq(["Ben Santos"])
+      afternoon_shift = described_class.call(event: event, from: "2027-01-30T12:00", to: "2027-01-30T18:00")
+      expect(afternoon_shift[:totals]).to include(orders_count: 2, tickets_count: 2, cash_cents: 2900)
+      expect(afternoon_shift[:by_seller].map { |r| r[:seller_name] }).to eq(["Ben Santos"])
+
+      # Adjacent shifts partition the day without double-counting the 12:00:00 boundary sale.
+      expect(morning_shift[:totals][:orders_count] + afternoon_shift[:totals][:orders_count]).to eq(3)
+      expect(morning_shift[:totals][:cash_cents] + afternoon_shift[:totals][:cash_cents]).to eq(6300)
+    end
   end
 
-  it "rejects invalid or inverted shift timestamps" do
+  it "rejects invalid, inverted, or zero-width shift timestamps" do
     expect { described_class.call(event: event, from: "not-a-date") }.to raise_error(described_class::InvalidFilter)
     expect {
-      described_class.call(event: event, from: guam(2027, 1, 30, 15, 0).iso8601, to: guam(2027, 1, 30, 10, 0).iso8601)
+      described_class.call(event: event, from: "2027-01-30T15:00", to: "2027-01-30T10:00")
     }.to raise_error(described_class::InvalidFilter)
+    expect {
+      described_class.call(event: event, from: "2027-01-30T12:00", to: "2027-01-30T12:00")
+    }.to raise_error(described_class::InvalidFilter)
+  end
+
+  it "reconciles retained proceeds separately from buyer-net drawer cash and fee-bearing card collections across partial refunds and isolated refunds" do
+    t1 = guam(2027, 1, 30, 9, 30)
+    t2 = guam(2027, 1, 30, 10, 0)
+
+    # 1) Fee-bearing door card sale (2 adults @ $17 + $1.50 fee each = $37 charged, $34 organizer proceeds)
+    #    with a partial refund of 1 ticket ($18.50 buyer refund, $17 organizer proceeds refunded, $1.50 fee refunded).
+    card_order = create_door_card_sale!(seller: seller_a, location: "Door", ticket_type: adult, quantity: 2, buyer_fee_cents: 150, at: t1)
+    card_item = card_order.order_items.sole
+    card_refund = create(:refund, order: card_order, payment: card_order.payments.sole, amount_cents: 1850)
+    create(:refund_item, refund: card_refund, order_item: card_item, amount_cents: 1850,
+      organizer_proceeds_cents: 1700, fee_cents: 150, quantity: 1)
+    card_order.tickets.order(:id).first.update_column(:status, Ticket.statuses[:cancelled])
+    card_order.update_columns(status: Order.statuses[:partially_refunded], refund_amount_cents: 1850)
+
+    # An isolated payment-scope never-fulfilled second payment + refund on the same card order must be excluded by Refund.on_sale!
+    card_order.update_column(:fulfilled_by_payment_id, card_order.payments.sole.id)
+    duplicate_payment = create(:payment, :succeeded, order: card_order, provider: "stripe", amount_cents: 3700)
+    create(:refund, order: card_order, payment: duplicate_payment, amount_cents: 3700)
+
+    # 2) Cash order with organizer-absorbed fee (buyer paid $17.00 cash, organizer proceeds $15.50, HåfaPass fee $1.50)
+    #    so buyer-net cash ($17.00) deliberately differs from organizer-retained cash proceeds ($15.50).
+    cash_order = create(:order, :completed, event: event, sold_by: seller_b, source: "box_office",
+      payment_method: "door_cash", sales_location: "Deal Depot", fee_policy_snapshot: "organizer_absorbs",
+      buyer_fee_percent_snapshot: 0, subtotal_cents: 1700, service_fee_cents: 0, organizer_fee_cents: 150,
+      total_cents: 1700, completed_at: t2)
+    cash_item = create(:order_item, order: cash_order, ticket_type: adult, name: adult.name,
+      unit_price_cents: 1700, quantity: 1, subtotal_cents: 1700, fee_cents: 0,
+      organizer_fee_cents: 150, organizer_proceeds_cents: 1550)
+    create(:payment, :succeeded, order: cash_order, provider: "door_cash", amount_cents: 1700)
+    create(:ticket, event: event, order: cash_order, order_item: cash_item, ticket_type: adult)
+
+    report = described_class.call(event: event)
+    expect(report[:totals]).to include(
+      cash_cents: 1700,
+      cash_proceeds_cents: 1550,
+      card_gross_cents: 3700,
+      card_refunded_cents: 1850,
+      card_cents: 1850,
+      card_proceeds_cents: 1700,
+      total_cents: 3550,
+      organizer_proceeds_cents: 3250
+    )
+
+    statement = PayoutStatement.call(event: event, at: guam(2027, 1, 30, 19, 0))
+    expect(statement[:reconciles]).to be(true)
+    expect(statement[:contradictions]).to eq([])
+    # Settlement's door_cash_cents equals retained cash proceeds ($15.50), while drawer cash_cents is $17.00
+    expect(statement[:totals][:door_cash_cents]).to eq(1550)
+    expect(statement[:box_office_breakdown][:totals][:cash_proceeds_cents]).to eq(1550)
+    expect(statement[:box_office_breakdown][:totals][:cash_cents]).to eq(1700)
+    expect(statement[:box_office_breakdown][:totals][:card_cents]).to eq(1850)
+    expect(statement[:box_office_breakdown][:totals][:card_proceeds_cents]).to eq(1700)
+    expect_statement_to_reconcile(statement, event)
+  end
+end
+
+RSpec.describe "PayoutStatement and DrawerReport repeatable-read snapshot", :non_transactional do
+  self.use_transactional_tests = false
+
+  before do
+    raise "Concurrency tests require PostgreSQL test" unless Rails.env.test? &&
+      ActiveRecord::Base.connection.adapter_name == "PostgreSQL"
+
+    clean_data
+    allow(EmailService).to receive(:send_order_confirmation_async)
+  end
+
+  after { clean_data }
+
+  def clean_data
+    ActiveRecord::Base.connection_pool.with_connection do |connection|
+      tables = connection.tables - %w[schema_migrations ar_internal_metadata]
+      connection.execute("TRUNCATE #{tables.map { |t| connection.quote_table_name(t) }.join(', ')} RESTART IDENTITY CASCADE")
+    end
+  end
+
+  it "reads Settlement calculator and DrawerReport in one repeatable-read snapshot even when a live cash sale commits between them" do
+    profile = create(:organizer_profile, :verified)
+    event = create(:event, :published, organization: profile.organization, organizer_profile: profile,
+      starts_at: 1.hour.ago, ends_at: 5.hours.from_now,
+      box_office_locations: [{ "name" => "Door", "admits_at_door" => true }])
+    adult = create(:ticket_type, event: event, name: "Adult", price_cents: 1700, quantity_available: 100)
+    seller = create(:user, first_name: "Ana", last_name: "Cruz")
+    create(:organization_membership, organization: profile.organization, user: seller, role: :box_office)
+    create(:event_staff_assignment, event: event, user: seller, role: :box_office)
+
+    # Seed one committed cash sale before the statement starts
+    Commerce::CashSaleCreator.call(
+      event: event, user: seller,
+      parameters: { line_items: [{ ticket_type_id: adult.id, quantity: 1 }], payment_method: "door_cash", sales_location: "Door" },
+      idempotency_key: "snapshot-seed-1"
+    )
+
+    paused = Queue.new
+    resume = Queue.new
+    allow(Commerce::DrawerReport).to receive(:call).and_wrap_original do |original, **args|
+      paused << true
+      Timeout.timeout(8) { resume.pop }
+      original.call(**args)
+    end
+
+    statement = nil
+    reader = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        statement = PayoutStatement.call(event: Event.find(event.id), at: 6.hours.from_now)
+      end
+    end
+
+    Timeout.timeout(8) { paused.pop }
+
+    # Commit a second live cash sale on another PostgreSQL connection while PayoutStatement
+    # has already run Settlements::Calculator and is about to run Commerce::DrawerReport.
+    writer = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Commerce::CashSaleCreator.call(
+          event: Event.find(event.id), user: User.find(seller.id),
+          parameters: { line_items: [{ ticket_type_id: adult.id, quantity: 2 }], payment_method: "door_cash", sales_location: "Door" },
+          idempotency_key: "snapshot-interleaved-2"
+        )
+      end
+    end
+    Timeout.timeout(8) { writer.join }
+    resume << true
+    Timeout.timeout(8) { reader.join }
+
+    # Both calculator and drawer report observed the pre-interleave snapshot ($17.00, 1 order).
+    expect(statement[:reconciles]).to be(true)
+    expect(statement[:contradictions]).to eq([])
+    expect(statement[:totals][:door_cash_cents]).to eq(1700)
+    expect(statement[:box_office_breakdown][:totals][:orders_count]).to eq(1)
+    expect(statement[:box_office_breakdown][:totals][:cash_cents]).to eq(1700)
+    expect(statement[:box_office_breakdown][:totals][:cash_proceeds_cents]).to eq(1700)
   end
 end

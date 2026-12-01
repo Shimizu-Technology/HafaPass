@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
-# Adds per-event box office sales locations (defaulting to ["Door"]) and stores
-# the selected location on box-office orders so drawer reports and settlement
-# statements can reconcile totals by location and seller. Additive and safe for
-# a rolling deploy.
+# Adds per-event box office sales locations (defaulting to
+# [{"name" => "Door", "admits_at_door" => true}]) and stores the selected
+# location on box-office orders so drawer reports and settlement statements
+# can reconcile totals by location and seller. Additive and safe for a rolling
+# deploy.
 class AddBoxOfficeLocationsAndSalesLocation < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 
@@ -11,7 +12,7 @@ class AddBoxOfficeLocationsAndSalesLocation < ActiveRecord::Migration[8.1]
 
   def up
     unless column_exists?(:events, :box_office_locations)
-      add_column :events, :box_office_locations, :jsonb, default: ["Door"], null: false
+      add_column :events, :box_office_locations, :jsonb, default: [{ "name" => "Door", "admits_at_door" => true }], null: false
     end
     unless column_exists?(:orders, :sales_location)
       add_column :orders, :sales_location, :string

@@ -105,17 +105,18 @@ RSpec.describe "Box office receipts", type: :request do
     expect(response).to have_http_status(:forbidden)
   end
 
-  it "lists recent door orders newest first with seller, location, amount and status" do
-    event.update!(box_office_locations: ["Door", "Deal Depot"])
+  it "lists recent door orders newest first with seller, location, and least-privilege amounts" do
+    event.update!(doors_open_at: 2.hours.ago, starts_at: 1.hour.ago, ends_at: 4.hours.from_now,
+      box_office_locations: [{ "name" => "Door", "admits_at_door" => true }, { "name" => "Deal Depot", "admits_at_door" => false }])
     other_seller = create(:user, first_name: "Maya", last_name: "Cruz")
     create(:organization_membership, organization: organization, user: other_seller, role: :box_office)
     create(:event_staff_assignment, event: event, user: other_seller, role: :box_office)
 
-    first = record_sale(ticket_type: ticket_type, sales_location: "Door")
+    first = record_sale(ticket_type: ticket_type, sales_location: "Deal Depot")
     post sale_path, params: {
       line_items: [{ ticket_type_id: ticket_type.id, quantity: 2 }],
       payment_method: "door_cash",
-      sales_location: "Deal Depot",
+      sales_location: "Door",
       admit_now: true
     }, headers: auth_headers(other_seller).merge("X-Organization-Id" => organization.id.to_s)
     expect(response).to have_http_status(:created)
@@ -123,24 +124,44 @@ RSpec.describe "Box office receipts", type: :request do
 
     create(:order, :completed, event: event, source: "web")
 
+    # Ordinary box_office seller sees own amount, but NOT another seller's amount
     get "#{sale_path}/orders", headers: headers
     expect(response).to have_http_status(:ok)
     orders = response.parsed_body.fetch("orders")
     expect(orders.map { |row| row.fetch("id") }).to eq([second_id, first.id])
     expect(orders.first).to include(
       "seller_name" => "Maya Cruz",
-      "sales_location" => "Deal Depot",
+      "sales_location" => "Door",
       "status" => "completed",
       "admitted" => true,
       "admitted_count" => 2,
       "ticket_count" => 2
     )
+    expect(orders.first).not_to have_key("total_cents")
     expect(orders.second).to include(
-      "sales_location" => "Door",
+      "sales_location" => "Deal Depot",
       "status" => "completed",
+      "total_cents" => first.total_cents,
       "admitted" => false,
       "admitted_count" => 0
     )
+
+    # Owner, manager, event manager, and finance+box_office see all sellers' amounts
+    manager = create(:user)
+    create(:organization_membership, organization: organization, user: manager, role: :manager)
+    event_manager = create(:user)
+    create(:organization_membership, organization: organization, user: event_manager, role: :box_office)
+    create(:event_staff_assignment, event: event, user: event_manager, role: :manager)
+    finance_seller = create(:user)
+    create(:organization_membership, organization: organization, user: finance_seller, role: :finance)
+    create(:event_staff_assignment, event: event, user: finance_seller, role: :box_office)
+    [profile.user, manager, event_manager, finance_seller].each do |privileged|
+      get "#{sale_path}/orders", headers: auth_headers(privileged).merge("X-Organization-Id" => organization.id.to_s)
+      expect(response).to have_http_status(:ok)
+      privileged_orders = response.parsed_body.fetch("orders")
+      expect(privileged_orders.first["total_cents"]).to eq(ticket_type.price_cents * 2)
+      expect(privileged_orders.second["total_cents"]).to eq(first.total_cents)
+    end
   end
 
   it "never includes cancelled or transferred admission credentials" do

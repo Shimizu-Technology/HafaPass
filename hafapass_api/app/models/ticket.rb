@@ -189,7 +189,15 @@ class Ticket < ApplicationRecord
     allocation[tickets.index(id)] || 0
   end
 
-  def check_in!(credential: nil, actor: nil, occurred_at: nil, device: nil)
+  def check_in!(credential: nil, actor: nil, occurred_at: nil, device: nil, context_locked: false, skip_wallet_sync: false)
+    if context_locked
+      unless self.class.connection.transaction_open?
+        raise ArgumentError, "context_locked requires the caller's open transaction"
+      end
+
+      return apply_check_in!(occurred_at: occurred_at, device: device, skip_wallet_sync: skip_wallet_sync)
+    end
+
     with_entry_lock(actor: actor) do
       if actor && !OrganizationAuthorization.allowed?(user: actor, organization: event.organization,
           permission: :scan, event: event)
@@ -204,19 +212,7 @@ class Ticket < ApplicationRecord
         raise AdmissionError, "Ticket credential has been replaced"
       end
 
-      at = Time.current
-      entry_at = occurred_at || at
-      update!(
-        status: :checked_in,
-        checked_in_at: at,
-        first_admitted_at: first_admitted_at || at,
-        occupancy_state: "inside",
-        occupancy_day: event.occupancy_day_for(entry_at),
-        last_entry_at: entry_at,
-        last_entry_device: device || last_entry_device,
-        re_entry_count: 0,
-        re_entry_conflict_flagged: false
-      )
+      apply_check_in!(occurred_at: occurred_at, device: device, skip_wallet_sync: skip_wallet_sync)
     end
   end
 
@@ -366,8 +362,28 @@ class Ticket < ApplicationRecord
     self.holder_email = holder_email.to_s.strip.downcase.presence
   end
 
+  def apply_check_in!(occurred_at:, device:, skip_wallet_sync: false)
+    at = Time.current
+    entry_at = occurred_at || at
+    previous_skip = @skip_wallet_sync
+    @skip_wallet_sync = skip_wallet_sync
+    update!(
+      status: :checked_in,
+      checked_in_at: at,
+      first_admitted_at: first_admitted_at || at,
+      occupancy_state: "inside",
+      occupancy_day: event.occupancy_day_for(entry_at),
+      last_entry_at: entry_at,
+      last_entry_device: device || last_entry_device,
+      re_entry_count: 0,
+      re_entry_conflict_flagged: false
+    )
+  ensure
+    @skip_wallet_sync = previous_skip
+  end
+
   def wallet_visible_change?
-    WALLET_VISIBLE_ATTRIBUTES.any? { |attribute| saved_change_to_attribute?(attribute) }
+    !@skip_wallet_sync && WALLET_VISIBLE_ATTRIBUTES.any? { |attribute| saved_change_to_attribute?(attribute) }
   end
 
   def refresh_wallet_passes

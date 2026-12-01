@@ -40,7 +40,16 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
   end
 
   describe "sell and admit now" do
-    it "atomically sells and admits tickets, updates live headcount, keeps re-entry occupancy valid, and marks the receipt Admitted" do
+    it "atomically sells and admits tickets, invalidates a prewarmed headcount cache, keeps re-entry occupancy valid, and marks the receipt Admitted" do
+      memory_cache = ActiveSupport::Cache::MemoryStore.new
+      allow(Rails).to receive(:cache).and_return(memory_cache)
+
+      # Prewarm the headcount cache BEFORE the sale so the test proves post-commit
+      # invalidation updates headcount_by_day without manual cache clearing.
+      before_counts = Admissions::Counts.call(event: event)
+      expect(before_counts).to include(admitted: 0, currently_inside: 0, live_headcount: 0)
+      expect(before_counts[:headcount_by_day].sum { |row| row[:headcount] }).to eq(0)
+
       post sale_path, params: {
         line_items: [{ ticket_type_id: adult.id, quantity: 2 }],
         payment_method: "door_cash",
@@ -102,9 +111,113 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(reconciled.first.action).to have_attributes(kind: "exit", result: "accepted", reason_code: "exited")
       expect(reconciled.second.action).to have_attributes(kind: "admit", result: "conflict", reason_code: "already_inside")
 
-      Admissions::Counts.expire_headcount_cache!(event)
       after_counts = Admissions::Counts.call(event: event)
       expect(after_counts).to include(admitted: 2, currently_inside: 1, live_headcount: 1, exits: 1)
+    end
+
+    it "refuses admit_now at non-admitting retail locations and keeps off-site presales issued" do
+      expect {
+        post sale_path, params: {
+          line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Deal Depot"
+        }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-deal-depot-admit-refused")
+      }.not_to change(Order, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/not enabled for Deal Depot/i)
+
+      # Selling at Deal Depot with admit_now off completes the presale as issued
+      post sale_path, params: {
+        line_items: [{ ticket_type_id: adult.id, quantity: 2 }],
+        payment_method: "door_cash",
+        admit_now: false,
+        sales_location: "Deal Depot"
+      }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-deal-depot-presale")
+
+      expect(response).to have_http_status(:created)
+      order = Order.find(response.parsed_body.fetch("id"))
+      expect(order.sales_location).to eq("Deal Depot")
+      expect(order.tickets.reload).to all(be_issued)
+      expect(response.parsed_body).to include("admitted" => false, "admitted_count" => 0)
+    end
+
+    it "enforces the admission window server-side so presales days before the event cannot admit early" do
+      presale_event = create(:event, :published, organizer_profile: profile, organization: organization,
+        doors_open_at: 3.days.from_now - 1.hour, starts_at: 3.days.from_now, ends_at: 3.days.from_now + 6.hours,
+        box_office_locations: [{ "name" => "Door", "admits_at_door" => true }, { "name" => "Deal Depot", "admits_at_door" => false }])
+      presale_ticket = create(:ticket_type, event: presale_event, name: "Adult", price_cents: 1700, quantity_available: 100)
+      create(:event_staff_assignment, event: presale_event, user: seller_a, role: :box_office)
+
+      expect {
+        post "/api/v1/organizer/events/#{presale_event.id}/box_office", params: {
+          line_items: [{ ticket_type_id: presale_ticket.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Door"
+        }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-early-window-refused")
+      }.not_to change(Order, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/opens at/i)
+
+      # Explicit admit_now: false succeeds and leaves tickets issued for event day
+      post "/api/v1/organizer/events/#{presale_event.id}/box_office", params: {
+        line_items: [{ ticket_type_id: presale_ticket.id, quantity: 1 }],
+        payment_method: "door_cash",
+        admit_now: false,
+        sales_location: "Door"
+      }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-early-presale-ok")
+
+      expect(response).to have_http_status(:created)
+      expect(Order.find(response.parsed_body.fetch("id")).tickets.sole).to be_issued
+
+      # After event ends, admit_now is also refused (door admission closed)
+      ended_event = create(:event, :published, organizer_profile: profile, organization: organization,
+        doors_open_at: 8.hours.ago, starts_at: 7.hours.ago, ends_at: 1.hour.ago,
+        box_office_locations: [{ "name" => "Door", "admits_at_door" => true }])
+      ended_ticket = create(:ticket_type, event: ended_event, name: "Adult", price_cents: 1700, quantity_available: 100)
+      create(:event_staff_assignment, event: ended_event, user: seller_a, role: :box_office)
+
+      expect {
+        post "/api/v1/organizer/events/#{ended_event.id}/box_office", params: {
+          line_items: [{ ticket_type_id: ended_ticket.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Door"
+        }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-ended-window-refused")
+      }.not_to change(Order, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/door admission is closed/i)
+    end
+
+    it "rejects admit_now for tickets requiring door verification (door_check_mode: verify)" do
+      verify_type = create(:ticket_type, event: event, name: "VIP ID Check", price_cents: 5000,
+        quantity_available: 50, door_check_mode: "verify")
+
+      expect {
+        post sale_path, params: {
+          line_items: [{ ticket_type_id: verify_type.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Door"
+        }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-verify-admit-refused")
+      }.not_to change(Order, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to match(/door verification/i)
+
+      post sale_path, params: {
+        line_items: [{ ticket_type_id: verify_type.id, quantity: 1 }],
+        payment_method: "door_cash",
+        admit_now: false,
+        sales_location: "Door"
+      }, headers: org_headers(seller_a).merge("Idempotency-Key" => "box-office-verify-issued")
+
+      expect(response).to have_http_status(:created)
+      expect(Order.find(response.parsed_body.fetch("id")).tickets.sole).to be_issued
     end
 
     it "rejects admit_now when the cart contains a multi-night pass ticket" do
@@ -145,13 +258,13 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
   end
 
   describe "server-side recovery by idempotency key" do
-    it "recovers a completed cash sale for any box-office staffer without sessionStorage and keeps idempotency conflict checks" do
+    it "returns explicit recovery state and filtered receipt without raw ticket or display credentials" do
       key = "box-office-recover-#{SecureRandom.hex(8)}"
       post sale_path, params: {
         line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
         payment_method: "door_cash",
         admit_now: true,
-        sales_location: "Deal Depot"
+        sales_location: "Door"
       }, headers: org_headers(seller_a).merge("Idempotency-Key" => key)
       expect(response).to have_http_status(:created)
       order_id = response.parsed_body.fetch("id")
@@ -159,46 +272,206 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       # Second staffer recovers by Idempotency-Key header
       get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => key)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to include("found" => true)
-      expect(response.parsed_body.dig("order", "id")).to eq(order_id)
-      expect(response.parsed_body.dig("order", "sales_location")).to eq("Deal Depot")
-      expect(response.parsed_body.dig("order", "receipt", "admitted")).to be(true)
+      body = response.parsed_body
+      expect(body).to include(
+        "found" => true,
+        "state" => "completed",
+        "order_id" => order_id,
+        "sales_location" => "Door",
+        "payment_method" => "door_cash"
+      )
+      expect(body).not_to have_key("order")
+      expect(body).not_to have_key("tickets")
+      expect(body.dig("receipt", "admitted")).to be(true)
+      expect(response.body).not_to include("display_credential")
 
       # Also works via query param
       get "#{sale_path}/recover", params: { idempotency_key: key }, headers: org_headers(seller_b)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.dig("order", "id")).to eq(order_id)
+      expect(response.parsed_body).to include("state" => "completed", "order_id" => order_id)
 
-      # Unknown key returns found: false
+      # Unknown key returns state: not_found
       get "#{sale_path}/recover", params: { idempotency_key: "box-office-never-existed" }, headers: org_headers(seller_b)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to eq("found" => false, "order" => nil)
+      expect(response.parsed_body).to include("found" => false, "state" => "not_found", "order_id" => nil, "receipt" => nil)
 
       # Another event never sees this key
       other_event = create(:event, :published, organizer_profile: profile, organization: organization)
       get "/api/v1/organizer/events/#{other_event.id}/box_office/recover",
         params: { idempotency_key: key }, headers: org_headers(owner)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to eq("found" => false, "order" => nil)
+      expect(response.parsed_body).to include("found" => false, "state" => "not_found", "order_id" => nil, "receipt" => nil)
 
       # Re-POSTing same key with changed admit_now conflicts (existing idempotency preserved)
       post sale_path, params: {
         line_items: [{ ticket_type_id: adult.id, quantity: 1 }],
         payment_method: "door_cash",
         admit_now: false,
-        sales_location: "Deal Depot"
+        sales_location: "Door"
       }, headers: org_headers(seller_a).merge("Idempotency-Key" => key)
       expect(response).to have_http_status(:conflict)
+    end
+
+    it "returns pending_payment, outcome_unknown, and failed states without releasing receipts for unresolved card sales" do
+      # 1) Pending Stripe online door-card reservation
+      stripe_key = "box-office-pending-#{SecureRandom.hex(8)}"
+      key_digest = Digest::SHA256.hexdigest("online-door/#{stripe_key}")
+      pending_order = create(:order, :pending, event: event, sold_by: seller_a, source: "box_office",
+        payment_method: "door_card_link", sales_location: "Door", checkout_key_digest: key_digest,
+        expires_at: 20.minutes.from_now)
+      create(:payment, order: pending_order, provider: "stripe", status: :pending, amount_cents: pending_order.total_cents)
+      CheckoutAttempt.create!(checkout_key_digest: key_digest, request_digest: "a" * 64, status: :reserved, order: pending_order)
+
+      get "#{sale_path}/recover", headers: org_headers(seller_a).merge("Idempotency-Key" => stripe_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "pending_payment",
+        "order_id" => pending_order.id,
+        "payment_method" => "door_card_link",
+        "card_sale_accessible" => true,
+        "receipt" => nil
+      )
+
+      # Another ordinary box_office seller sees pending_payment but cannot hijack seller_a's card sale
+      get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => stripe_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "state" => "pending_payment",
+        "card_sale_accessible" => false,
+        "receipt" => nil
+      )
+
+      # 2) Clover card-present attempt with unknown outcome
+      account = create(:card_present_account, :verified, organization: organization)
+      clover_unknown_key = "box-office-clover-unknown-#{SecureRandom.hex(6)}"
+      clover_order = create(:order, :pending, event: event, sold_by: seller_a, source: "box_office",
+        payment_method: "door_card", sales_location: "Door")
+      clover_payment = create(:payment, order: clover_order, provider: account.provider, status: :pending, amount_cents: clover_order.total_cents)
+      CardPresentPaymentAttempt.create!(
+        organization: organization, event: event, order: clover_order, payment: clover_payment,
+        card_present_account: account, initiated_by_user: seller_a, provider: account.provider,
+        idempotency_key: clover_unknown_key, external_payment_id: SecureRandom.hex(8),
+        amount_cents: clover_order.total_cents, currency: "usd", status: :result_unknown, initiated_at: Time.current
+      )
+
+      get "#{sale_path}/recover", headers: org_headers(seller_a).merge("Idempotency-Key" => clover_unknown_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "outcome_unknown",
+        "order_id" => clover_order.id,
+        "receipt" => nil
+      )
+      expect(response.parsed_body.dig("card_present_payment", "reconciliation_required")).to be(true)
+
+      # 3) Failed Clover attempt
+      clover_failed_key = "box-office-clover-failed-#{SecureRandom.hex(6)}"
+      failed_order = create(:order, :cancelled, event: event, sold_by: seller_a, source: "box_office",
+        payment_method: "door_card", sales_location: "Door")
+      failed_payment = create(:payment, order: failed_order, provider: account.provider, status: :failed, amount_cents: failed_order.total_cents)
+      CardPresentPaymentAttempt.create!(
+        organization: organization, event: event, order: failed_order, payment: failed_payment,
+        card_present_account: account, initiated_by_user: seller_a, provider: account.provider,
+        idempotency_key: clover_failed_key, external_payment_id: SecureRandom.hex(8),
+        amount_cents: failed_order.total_cents, currency: "usd", status: :failed, initiated_at: Time.current
+      )
+
+      get "#{sale_path}/recover", headers: org_headers(seller_a).merge("Idempotency-Key" => clover_failed_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "failed",
+        "order_id" => failed_order.id,
+        "receipt" => nil
+      )
+
+      # 4) Terminal succeeded on an expired/unfulfilled order MUST report outcome_unknown, never failed
+      clover_mismatch_key = "box-office-clover-mismatch-#{SecureRandom.hex(6)}"
+      mismatch_order = create(:order, :expired, event: event, sold_by: seller_a, source: "box_office",
+        payment_method: "door_card", sales_location: "Door")
+      mismatch_payment = create(:payment, :succeeded, order: mismatch_order, provider: account.provider,
+        amount_cents: mismatch_order.total_cents)
+      CardPresentPaymentAttempt.create!(
+        organization: organization, event: event, order: mismatch_order, payment: mismatch_payment,
+        card_present_account: account, initiated_by_user: seller_a, provider: account.provider,
+        idempotency_key: clover_mismatch_key, external_payment_id: SecureRandom.hex(8),
+        amount_cents: mismatch_order.total_cents, currency: "usd", status: :succeeded, initiated_at: Time.current
+      )
+
+      get "#{sale_path}/recover", headers: org_headers(seller_a).merge("Idempotency-Key" => clover_mismatch_key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "found" => true,
+        "state" => "outcome_unknown",
+        "order_id" => mismatch_order.id,
+        "receipt" => nil
+      )
+    end
+
+    it "withholds credentials for transferred and access-blocked tickets on recovery" do
+      key = "box-office-cred-filter-#{SecureRandom.hex(8)}"
+      post sale_path, params: {
+        line_items: [{ ticket_type_id: adult.id, quantity: 2 }],
+        payment_method: "door_cash",
+        admit_now: false,
+        sales_location: "Door"
+      }, headers: org_headers(seller_a).merge("Idempotency-Key" => key)
+      expect(response).to have_http_status(:created)
+
+      order = Order.find(response.parsed_body.fetch("id"))
+      transferred_ticket, kept_ticket = order.tickets.order(:id).to_a
+      transferred_ticket.update!(holder_user: create(:user))
+
+      get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => key)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body.dig("receipt", "admissions").pluck("id")).to eq([kept_ticket.id])
+      expect(response.body).not_to include(transferred_ticket.scan_credential)
+      expect(response.body).not_to include(transferred_ticket.display_credential)
+      expect(response.body).not_to include(kept_ticket.display_credential)
+
+      # Access-blocked order (open dispute) withholds every credential
+      Dispute.create!(order: order, payment: order.payments.sole, provider: "stripe",
+        provider_dispute_id: "dp_#{SecureRandom.hex(6)}", status: :open,
+        amount_cents: order.total_cents, currency: "usd", opened_at: Time.current)
+      get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => key)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("receipt", "admissions")).to eq([])
+      expect(response.body).not_to include(kept_ticket.scan_credential)
+      expect(response.body).not_to include(transferred_ticket.scan_credential)
     end
   end
 
   describe "sales locations" do
-    it "configures locations on an event and stores them on cash, Clover card, and online door-card sales" do
+    it "configures locations with admits_at_door flags on an event and stores them on cash, Clover card, and online door-card sales" do
+      patch "/api/v1/organizer/events/#{event.id}",
+        params: {
+          box_office_locations: [
+            { name: "Door", admits_at_door: true },
+            { name: "Deal Depot", admits_at_door: false },
+            { name: "Main Gate", admits_at_door: true }
+          ]
+        },
+        headers: org_headers(owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("box_office_locations")).to eq([
+        { "name" => "Door", "admits_at_door" => true },
+        { "name" => "Deal Depot", "admits_at_door" => false },
+        { "name" => "Main Gate", "admits_at_door" => true }
+      ])
+      expect(response.parsed_body.fetch("box_office_admit_window")).to include("open" => true)
+
+      # Legacy string list defaults admits_at_door true ONLY for Door
       patch "/api/v1/organizer/events/#{event.id}",
         params: { box_office_locations: ["Door", "Deal Depot", "Main Gate"] },
         headers: org_headers(owner)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("box_office_locations")).to eq(["Door", "Deal Depot", "Main Gate"])
+      expect(response.parsed_body.fetch("box_office_locations")).to eq([
+        { "name" => "Door", "admits_at_door" => true },
+        { "name" => "Deal Depot", "admits_at_door" => false },
+        { "name" => "Main Gate", "admits_at_door" => false }
+      ])
 
       # Default location when omitted
       post sale_path, params: {

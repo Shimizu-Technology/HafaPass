@@ -6,6 +6,14 @@ require "timeout"
 RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmock: true do
   self.use_transactional_tests = false
 
+  around do |example|
+    previous = ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"]
+    ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"] = "8000"
+    example.run
+  ensure
+    ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"] = previous
+  end
+
   before do
     raise "Concurrency tests require PostgreSQL test" unless Rails.env.test? &&
       ActiveRecord::Base.connection.adapter_name == "PostgreSQL"
@@ -181,5 +189,216 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
     expect(race[:holder]).to eq(:committed)
     expect(race[:worker]).to be_a(Commerce::CashSaleCreator::Result)
     expect(race[:worker].order.tickets.sole).to be_checked_in
+  end
+
+  it "completes cleanly in the reverse interleaving (scanner sync acquires prefix first, sell-and-admit waits)" do
+    device, manifest = prepare_device_and_manifest(@seller)
+
+    paused = Queue.new
+    release = Queue.new
+    outcomes = Queue.new
+    pids = Queue.new
+
+    allow(AuditLogger).to receive(:write!).and_wrap_original do |original, **args|
+      if Thread.current[:race_worker] == :scanner_sync && !Thread.current[:paused]
+        Thread.current[:paused] = true
+        paused << true
+        Timeout.timeout(8) { release.pop }
+      end
+      original.call(**args)
+    end
+
+    t_sync = spawn_worker(:scanner_sync, outcomes, pids) do
+      Admissions::Reconciler.call(
+        device: ScannerDevice.find(device.id),
+        actor: User.find(@seller.id),
+        actions: [{
+          action_uuid: SecureRandom.uuid,
+          sequence: 1,
+          kind: "admit",
+          source: "online",
+          ticket_id: @existing_ticket.id,
+          credential_hash: Digest::SHA256.hexdigest(@existing_ticket.scan_credential),
+          manifest_version: manifest.version,
+          occurred_at: (manifest.generated_at + 1.second).iso8601
+        }]
+      )
+    end
+
+    sync_pid = Timeout.timeout(8) { pids.pop }.last
+    Timeout.timeout(8) { paused.pop }
+
+    t_box = spawn_worker(:box_office, outcomes, pids) do
+      Commerce::CashSaleCreator.call(
+        event: Event.find(@event.id),
+        user: User.find(@seller.id),
+        parameters: {
+          line_items: [{ ticket_type_id: @ticket_type.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Door"
+        },
+        idempotency_key: "race-reverse-#{SecureRandom.hex(4)}"
+      )
+    end
+
+    box_pid = Timeout.timeout(8) { pids.pop }.last
+    expect(box_pid).not_to eq(sync_pid)
+    await { blocked_by?(box_pid, sync_pid) }
+
+    release << true
+    Timeout.timeout(12) { [t_sync, t_box].each(&:join) }
+
+    results = 2.times.map { outcomes.pop }.to_h
+    expect(results.values.grep(Exception)).to be_empty,
+      results.transform_values { |v| v.is_a?(Exception) ? "#{v.class}: #{v.message}" : v.class.name }.inspect
+    expect(results.fetch(:box_office).order.tickets.sole).to be_checked_in
+    expect(results.fetch(:scanner_sync).sole.action).to be_result_accepted
+  end
+
+  it "negative control: fails with PostgreSQL Deadlocked against real scanner sync when cash sale acquires actor/org late" do
+    device, manifest = prepare_device_and_manifest(@seller)
+
+    sync_has_actor_and_org = Queue.new
+    let_sync_lock_event = Queue.new
+    broken_has_event = Queue.new
+    run_late_checkin = Queue.new
+    outcomes = Queue.new
+    pids = Queue.new
+
+    # Pause real Admissions::Reconciler right after it has acquired actor + org
+    # (FOR NO KEY UPDATE) and right before it requests event.lock! (FOR UPDATE).
+    allow_any_instance_of(Event).to receive(:lock!).and_wrap_original do |original, *args|
+      if Thread.current[:race_worker] == :scanner_sync && !Thread.current[:paused_event_lock]
+        Thread.current[:paused_event_lock] = true
+        sync_has_actor_and_org << true
+        Timeout.timeout(8) { let_sync_lock_event.pop }
+      end
+      original.call(*args)
+    end
+
+    t_sync = spawn_worker(:scanner_sync, outcomes, pids) do
+      Admissions::Reconciler.call(
+        device: ScannerDevice.find(device.id),
+        actor: User.find(@seller.id),
+        actions: [{
+          action_uuid: SecureRandom.uuid,
+          sequence: 1,
+          kind: "admit",
+          source: "online",
+          ticket_id: @existing_ticket.id,
+          credential_hash: Digest::SHA256.hexdigest(@existing_ticket.scan_credential),
+          manifest_version: manifest.version,
+          occurred_at: (manifest.generated_at + 1.second).iso8601
+        }]
+      )
+    end
+
+    sync_pid = Timeout.timeout(8) { pids.pop }.last
+    Timeout.timeout(8) { sync_has_actor_and_org.pop }
+
+    # Broken sell-and-admit: takes plain cash locks (org FOR KEY SHARE -> event FOR NO KEY UPDATE)
+    # and then performs a deliberately late Ticket#check_in!(actor:) inside the same transaction.
+    t_broken = spawn_worker(:broken_admit, outcomes, pids) do
+      Order.transaction do
+        Organization.find(@organization.id).lock!("FOR KEY SHARE")
+        Event.find(@event.id).lock!("FOR NO KEY UPDATE")
+        broken_has_event << true
+        Timeout.timeout(8) { run_late_checkin.pop }
+        Ticket.find(@existing_ticket.id).check_in!(actor: User.find(@seller.id))
+      end
+      :ok
+    end
+
+    broken_pid = Timeout.timeout(8) { pids.pop }.last
+    Timeout.timeout(8) { broken_has_event.pop }
+
+    # Let Reconciler attempt event.lock! -> blocks on broken_admit's event lock.
+    let_sync_lock_event << true
+    await { blocked_by?(sync_pid, broken_pid) }
+
+    # Now let broken_admit perform its late actor/org lock -> PostgreSQL deadlocks.
+    run_late_checkin << true
+    Timeout.timeout(12) { [t_sync, t_broken].each(&:join) }
+
+    results = 2.times.map { outcomes.pop }.to_h
+    expect(results.values.any? { |v| v.is_a?(ActiveRecord::Deadlocked) }).to be(true),
+      "Expected PostgreSQL deadlock on deliberately late actor/org acquisition, got #{results.inspect}"
+  end
+
+  it "reconciles an offline scanner sync for the same sell-and-admit ticket as a conflict without double-counting" do
+    cash_result = Commerce::CashSaleCreator.call(
+      event: @event,
+      user: @seller,
+      parameters: {
+        line_items: [{ ticket_type_id: @ticket_type.id, quantity: 1 }],
+        payment_method: "door_cash",
+        admit_now: true,
+        sales_location: "Door"
+      },
+      idempotency_key: "offline-same-ticket-#{SecureRandom.hex(4)}"
+    )
+    admitted_ticket = cash_result.order.tickets.sole
+    expect(admitted_ticket).to be_checked_in
+
+    device, manifest = prepare_device_and_manifest(@scanner_staff)
+
+    reconciled = Admissions::Reconciler.call(
+      device: device,
+      actor: @scanner_staff,
+      actions: [{
+        action_uuid: SecureRandom.uuid,
+        sequence: 1,
+        kind: "admit",
+        source: "offline",
+        ticket_id: admitted_ticket.id,
+        credential_hash: Digest::SHA256.hexdigest(admitted_ticket.scan_credential),
+        manifest_version: manifest.version,
+        occurred_at: (manifest.generated_at + 5.seconds).iso8601
+      }]
+    )
+
+    action = reconciled.sole.action
+    expect(action).to have_attributes(source: "offline", result: "conflict", reason_code: "already_inside")
+
+    counts = Admissions::Counts.call(event: @event.reload)
+    expect(counts).to include(admitted: 1, currently_inside: 1, live_headcount: 1, conflicts: 1)
+  end
+
+  it "bounds sell-and-admit parent lock waits with CheckoutLock.with_timeout" do
+    ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"] = "150"
+    locked = Queue.new
+    release = Queue.new
+    outcomes = Queue.new
+    pids = Queue.new
+
+    holder = spawn_worker(:holder, outcomes, pids) do
+      Order.transaction do
+        Organization.find(@organization.id).lock!("FOR NO KEY UPDATE")
+        locked << true
+        Timeout.timeout(8) { release.pop }
+      end
+      :held
+    end
+
+    Timeout.timeout(8) { pids.pop }
+    Timeout.timeout(8) { locked.pop }
+
+    expect {
+      Commerce::CashSaleCreator.call(
+        event: Event.find(@event.id),
+        user: User.find(@seller.id),
+        parameters: {
+          line_items: [{ ticket_type_id: @ticket_type.id, quantity: 1 }],
+          payment_method: "door_cash",
+          admit_now: true,
+          sales_location: "Door"
+        },
+        idempotency_key: "timeout-admit-#{SecureRandom.hex(4)}"
+      )
+    }.to raise_error(Commerce::CheckoutLock::Busy)
+
+    release << true
+    Timeout.timeout(8) { holder.join }
   end
 end
