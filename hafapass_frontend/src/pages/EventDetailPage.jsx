@@ -1,3 +1,4 @@
+import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath } from '../utils/checkoutWaitingRoom'
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
@@ -242,19 +243,22 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
+  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${location.search}`, { state })
+
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
-    navigate(`/checkout/${slug}`, { state: { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom } })
+    const state = { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
+    else navigate(`/checkout/${slug}`, { state })
   }
 
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    navigate(`/checkout/${slug}`, {
-      state: { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom },
-    })
+    const state = { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom }
+    navigate(`/checkout/${slug}`, { state })
   }
 
   const marketplaceAction = async (kind, ensureOn = false) => {
@@ -370,10 +374,16 @@ function EventDetailContent() {
   const closedStatus = ['postponed', 'cancelled'].includes(event.status) ? event.status : null
   const primaryAction = getPrimaryAction(event, summary, getServerNow())
   const onSale = ['paid', 'free'].includes(primaryAction.kind)
+  const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
+    !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
+      event.ticket_types?.some(type => Date.parse(type.sales_start_at) > getServerNow()))
   const selectedAction = selectionAction({ ...selection, formattedTotal: formatTicketPrice(selection.totalCents) })
   const openPrimaryAction = click => {
     click.preventDefault()
     if (primaryAction.kind === 'notify') return void marketplaceAction('reminder')
+    if (onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) {
+      return joinCheckoutWaitingRoom({ event, browseFrom })
+    }
     const panel = document.getElementById(primaryAction.target || 'tickets')
     panel?.scrollIntoView({ behavior: 'auto', block: 'start' })
     if (primaryAction.kind === 'waitlist') panel?.querySelector('input')?.focus({ preventScroll: true })
@@ -521,6 +531,10 @@ function EventDetailContent() {
                 {waitlistOffer?.error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{waitlistOffer.error}</div>}
                 {primaryAction.kind === 'waitlist' && <div id="waitlist" className="scroll-mt-24"><WaitlistForm event={event} ticketTypes={event.ticket_types} showOriginal={content.showingOriginal} accent soldOutFirst /></div>}
                 <div className="card p-3 sm:p-5">
+                  {canJoinBeforeSale && <button type="button" className="btn-primary mb-3 min-h-11 w-full"
+                    onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
+                    {t('checkoutWaitingRoom.join')}
+                  </button>}
                   {closedStatus ? (
                     <div className="p-2 text-sm text-neutral-700">
                       <p className="font-semibold text-neutral-900">{t('buyer.EventDetail.salesClosed')}</p>
@@ -531,8 +545,16 @@ function EventDetailContent() {
                       <button type="button" disabled aria-describedby="preview-ticket-explanation" className="btn-primary w-full min-h-11 opacity-60">{t('buyer.EventDetail.getTickets')}</button>
                       <p id="preview-ticket-explanation" className="mt-2">{t('organizerVerification.previewTicketsDisabled')}</p>
                     </div>
+                  ) : event.assigned_seating && onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug) ? (
+                    <button type="button" className="btn-primary min-h-11 w-full" onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
+                      {t('checkoutWaitingRoom.join')}
+                    </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector event={event} onReserved={handleSeatCheckout} />
+                    <SeatSelector event={event} onReserved={handleSeatCheckout}
+                      onWaitingRoomRequired={() => {
+                        clearWaitingRoomAdmission(slug)
+                        joinCheckoutWaitingRoom({ event, browseFrom })
+                      }} />
                   ) : event.ticket_types && event.ticket_types.length > 0 ? (
                     primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
                   ) : (

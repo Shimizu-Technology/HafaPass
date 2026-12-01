@@ -14,12 +14,18 @@ class Api::V1::EventSeatingController < ApplicationController
   end
 
   def create_hold
+    box_office = params[:source] == "box_office" && @current_user &&
+      OrganizationAuthorization.allowed?(user: @current_user, organization: @event.organization,
+        permission: :box_office, event: @event)
+
     result = Seating::HoldAllocator.call(
       event: @event,
       event_seat_ids: params[:event_seat_ids],
       accessibility_attested: params[:accessibility_attested],
       user: @current_user,
-      source: params[:source].presence || "online"
+      public_checkout: !box_office,
+      waiting_room_token: params[:waiting_room_token],
+      source: box_office ? "box_office" : "online"
     )
     render json: {
       token: result.token,
@@ -28,6 +34,12 @@ class Api::V1::EventSeatingController < ApplicationController
         { id: seat.id, display_label: seat.display_label, ticket_type_id: seat.ticket_type_id }
       }
     }, status: :created
+  rescue CheckoutWaitingRooms::Admission::Required
+    render json: { code: CheckoutWaitingRooms::Admission::CODE,
+      error: I18n.t(:admission_required, scope: :checkout_waiting_room, locale: request_locale) }, status: :conflict
+  rescue Commerce::CheckoutLock::Busy
+    response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+    render json: { code: Commerce::CheckoutLock::CODE, error: Commerce::CheckoutLock::MESSAGE }, status: :service_unavailable
   rescue Seating::HoldAllocator::HoldError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
