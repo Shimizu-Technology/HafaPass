@@ -1,6 +1,10 @@
 require "rails_helper"
 
 RSpec.describe "Platform signup throttle", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  around { |example| freeze_time { example.run } }
+
   it "covers format suffixes and normalized slash spellings with a carrier NAT budget" do
     app = Rack::Attack.new(->(_env) { [201, {}, []] })
     paths = ["/api/v1/platform_subscriptions.html", "/api/v1/platform_subscriptions.json/", "//api/v1/platform_subscriptions"]

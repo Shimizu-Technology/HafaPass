@@ -7,6 +7,10 @@ RSpec.describe Operations::WebhookRejections do
 
   let(:clock) { { now: 1000.0 } }
 
+  around do |example|
+    travel_to(Time.utc(2026, 12, 1, 12, 2, 0)) { example.run }
+  end
+
   before { allow(described_class).to receive(:monotonic_now) { clock[:now] } }
 
   def record(times = 1, reason: "invalid_signature", at: Time.current)
@@ -119,7 +123,11 @@ RSpec.describe Operations::WebhookRejections do
 
   it "claims the flush slot inside the lock, so two concurrent first rejections write once" do
     allow(WebhookRejectionCount).to receive(:upsert_all).and_call_original
-    threads = Array.new(8) { Thread.new { record(5) } }
+    threads = Array.new(8) do
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) { record(5) }
+      end
+    end
     threads.each(&:join)
     expect(WebhookRejectionCount).to have_received(:upsert_all).once
     described_class.flush!
