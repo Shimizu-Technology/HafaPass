@@ -1442,5 +1442,91 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
         expect(ticket_after_reactivation.reload).to be_checked_in
       end
     end
+
+    it "refuses volunteer offline scans queued during an organizer suspension after admin reinstatement and audits the restamp" do
+      start_time = Time.current.change(usec: 0) - 2.hours
+      travel_to(start_time) do
+        admin = create(:user, :admin)
+        admin_headers = auth_headers(admin)
+        local_volunteer = create(:user, email: "vol-suspend-api@example.test")
+        suspended_event = create(:event, :published, organizer_profile: profile, starts_at: start_time, ends_at: start_time + 8.hours)
+        ticket_type = create(:ticket_type, event: suspended_event)
+        order = create(:order, event: suspended_event)
+        ticket_during_suspension = create(:ticket, event: suspended_event, order: order, ticket_type: ticket_type)
+        ticket_after_reinstatement = create(:ticket, event: suspended_event, order: order, ticket_type: ticket_type)
+
+        post "/api/v1/organizer/events/#{suspended_event.id}/scanner_invite_links",
+          params: { label: "Reinstatement Gate" },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:created)
+        raw_token = response.parsed_body.fetch("token")
+
+        volunteer_headers = auth_headers(local_volunteer)
+        post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: volunteer_headers, as: :json
+        expect(response).to have_http_status(:ok)
+        redemption = EventScannerInviteRedemption.find(response.parsed_body.fetch("redemption_id"))
+
+        org_volunteer_headers = volunteer_headers.merge("X-Organization-Id" => organization.id.to_s)
+        post "/api/v1/organizer/events/#{suspended_event.id}/scanner_devices",
+          params: { identifier: "vol-suspend-phone", name: "Reinstatement Gate" },
+          headers: org_volunteer_headers
+        expect(response).to have_http_status(:created)
+        device = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+        get "/api/v1/organizer/events/#{suspended_event.id}/scanner_devices/#{device.id}/manifest",
+          headers: org_volunteer_headers
+        expect(response).to have_http_status(:ok)
+        manifest_version = response.parsed_body.dig("payload", "version")
+
+        # Admin suspends organizer at +20m
+        travel_to(start_time + 20.minutes)
+        patch "/api/v1/admin/organizer_profiles/#{profile.id}",
+          params: { verification_status: "suspended", verification_notes: "Temporary compliance review" },
+          headers: admin_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+
+        # Admin reinstates organizer at +50m
+        travel_to(start_time + 50.minutes)
+        patch "/api/v1/admin/organizer_profiles/#{profile.id}",
+          params: { verification_status: "verified" },
+          headers: admin_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(redemption.reload.scan_access_started_at).to eq(start_time + 50.minutes)
+
+        restamp_audit = AuditLog.find_by(action: "scanner_invite_link.access_restamped", organization: organization, event: suspended_event)
+        expect(restamp_audit).to be_present
+        expect(restamp_audit.actor_user_id).to eq(admin.id)
+        expect(restamp_audit.after_data["restamped_count"]).to eq(1)
+        expect(restamp_audit.metadata["trigger"]).to eq("organizer_reinstated")
+
+        # Syncing a scan queued during suspension (+35m) is refused; post-reinstatement (+55m) succeeds
+        travel_to(start_time + 60.minutes)
+        post "/api/v1/organizer/events/#{suspended_event.id}/scanner_devices/#{device.id}/sync",
+          params: {
+            actions: [
+              {
+                action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 1,
+                ticket_id: ticket_during_suspension.id, credential_hash: Digest::SHA256.hexdigest(ticket_during_suspension.scan_credential),
+                manifest_version: manifest_version, occurred_at: (start_time + 35.minutes).iso8601(6)
+              },
+              {
+                action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 2,
+                ticket_id: ticket_after_reinstatement.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_reinstatement.scan_credential),
+                manifest_version: manifest_version, occurred_at: (start_time + 55.minutes).iso8601(6)
+              }
+            ]
+          },
+          headers: org_volunteer_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include("result" => "rejected", "reason_code" => "device_authorization_expired")
+        expect(ticket_during_suspension.reload).to be_issued
+        expect(response.parsed_body.dig("results", 1)).to include("result" => "accepted")
+        expect(ticket_after_reinstatement.reload).to be_checked_in
+      end
+    end
   end
 end

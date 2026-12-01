@@ -277,4 +277,71 @@ RSpec.describe Admissions::LiveScanAuthority do
       expect(authority.allowed_scan_at?(at: start_time + 35.minutes, device: device)).to be(true)
     end
   end
+
+  it "clamps fallback and pre-cutoff old-code continuity timestamps to tracking_started_at while leaving post-cutoff new-code paths unaffected" do
+    cutoff = start_time + 30.minutes
+    travel_to(start_time) do
+      profile = create(:organizer_profile, :verified)
+      org = profile.organization
+      event = create(:event, :published, organizer_profile: profile, starts_at: start_time, ends_at: start_time + 8.hours)
+
+      # Pre-cutoff manager with stale non-null timestamp and NULL fallback
+      manager = create(:user, email: "cutoff-manager@example.com")
+      membership = create(:organization_membership, organization: org, user: manager, role: :manager, status: :active, accepted_at: start_time)
+      manager_device = create(:scanner_device, organization: org, event: event, user: manager, authorization_started_at: start_time)
+
+      # Pre-cutoff assigned scanner with stale device authorization_started_at
+      door_user = create(:user, email: "cutoff-door@example.com")
+      door_membership = create(:organization_membership, organization: org, user: door_user, role: :scanner, status: :active, accepted_at: start_time)
+      assignment = create(:event_staff_assignment, organization: org, event: event, user: door_user, role: :scanner)
+      door_device = create(:scanner_device, organization: org, event: event, user: door_user)
+      ScannerDevice.where(id: door_device.id).update_all(authorization_started_at: nil)
+
+      # Pre-cutoff admin with stale admin_since
+      admin = create(:user, :admin, email: "cutoff-admin@example.com")
+      admin_device = create(:scanner_device, organization: org, event: event, user: admin, authorization_started_at: start_time)
+
+      # Simulate old-code NULL columns on manager membership
+      OrganizationMembership.where(id: membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+
+      # Pre-cutoff scans (+20m < +30m cutoff) are refused for both NULL and stale pre-cutoff rows
+      manager_auth = described_class.new(
+        actor: manager, organization: org, event: event,
+        memberships: [membership.reload], assignments: [], redemptions: [],
+        tracking_started_at: cutoff
+      )
+      expect(manager_auth.allowed_scan_at?(at: start_time + 20.minutes, device: manager_device, now: start_time + 40.minutes)).to be(false)
+      expect(manager_auth.allowed_scan_at?(at: start_time + 35.minutes, device: manager_device, now: start_time + 40.minutes)).to be(true)
+
+      door_auth = described_class.new(
+        actor: door_user, organization: org, event: event,
+        memberships: [door_membership], assignments: [assignment], redemptions: [],
+        tracking_started_at: cutoff
+      )
+      expect(door_auth.allowed_scan_at?(at: start_time + 20.minutes, device: door_device.reload, now: start_time + 40.minutes)).to be(false)
+      expect(door_auth.allowed_scan_at?(at: start_time + 35.minutes, device: door_device, now: start_time + 40.minutes)).to be(true)
+
+      admin_auth = described_class.new(
+        actor: admin, organization: org, event: event,
+        memberships: [], assignments: [], redemptions: [],
+        tracking_started_at: cutoff
+      )
+      expect(admin_auth.allowed_scan_at?(at: start_time + 20.minutes, device: admin_device, now: start_time + 40.minutes)).to be(false)
+      expect(admin_auth.allowed_scan_at?(at: start_time + 35.minutes, device: admin_device, now: start_time + 40.minutes)).to be(true)
+
+      # Post-cutoff normal new-code row is unaffected by the earlier cutoff
+      travel_to(start_time + 45.minutes)
+      new_staff = create(:user, email: "post-cutoff-staff@example.com")
+      new_membership = create(:organization_membership, organization: org, user: new_staff, role: :manager, status: :active, accepted_at: Time.current)
+      new_device = Admissions::DeviceRegistrar.call(event: event, user: new_staff, identifier: "post-cutoff-phone", name: "East Gate")
+
+      new_auth = described_class.new(
+        actor: new_staff, organization: org, event: event,
+        memberships: [new_membership], assignments: [], redemptions: [],
+        tracking_started_at: cutoff
+      )
+      expect(new_auth.allowed_scan_at?(at: start_time + 40.minutes, device: new_device, now: start_time + 50.minutes)).to be(false)
+      expect(new_auth.allowed_scan_at?(at: start_time + 46.minutes, device: new_device, now: start_time + 50.minutes)).to be(true)
+    end
+  end
 end

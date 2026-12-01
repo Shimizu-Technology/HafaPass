@@ -67,7 +67,13 @@ class EventLifecycle
         before_data = event_snapshot
         attributes = { status: to_status }
         attributes[:published_at] = at if action == :publish && event.published_at.blank?
-        event.update!(attributes)
+        reinstated_for_links = %w[archived cancelled].include?(from_status) && !%w[archived cancelled].include?(to_status)
+        begin
+          event.skip_redemption_restamp_callback = true if reinstated_for_links
+          event.update!(attributes)
+        ensure
+          event.skip_redemption_restamp_callback = false if reinstated_for_links
+        end
         event.event_state_changes.create!(
           actor_user: actor,
           action: action,
@@ -76,6 +82,15 @@ class EventLifecycle
           reason: reason,
           occurred_at: at
         )
+        if reinstated_for_links
+          ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
+            organization: event.organization,
+            event: event,
+            actor: actor,
+            at: at,
+            trigger: "event_reinstated"
+          )
+        end
         buyer_change = record_buyer_change!(before_data) if %i[postpone cancel].include?(action)
         if action == :cancel
           cancel_pass_child_tickets!

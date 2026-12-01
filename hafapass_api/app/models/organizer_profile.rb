@@ -1,5 +1,7 @@
 class OrganizerProfile < ApplicationRecord
   VERIFICATION_DETAILS = %w[business_name business_description verification_phone verification_link verification_request_note].freeze
+  attr_accessor :skip_redemption_restamp_callback
+  after_update :restamp_scanner_redemptions_on_reinstatement
 
   def verification_details
     attributes.slice(*VERIFICATION_DETAILS)
@@ -87,5 +89,23 @@ class OrganizerProfile < ApplicationRecord
 
   def ready_to_publish_paid_events?
     ready_to_publish_free_events? && organization.payout_ready?
+  end
+
+  private
+
+  def restamp_scanner_redemptions_on_reinstatement
+    return if skip_redemption_restamp_callback
+    return unless saved_change_to_verification_status?
+    return unless ScannerInvites::Manager.profile_reinstated_for_links?(
+      previous_status: verification_status_before_last_save,
+      current_status: verification_status
+    )
+
+    ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
+      organization: organization,
+      actor: AuditContext.actor || verified_by_user,
+      at: Time.current,
+      trigger: "organizer_reinstated"
+    )
   end
 end

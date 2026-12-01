@@ -6,25 +6,46 @@ class Api::V1::Admin::OrganizerProfilesController < Api::V1::Admin::BaseControll
 
   def update
     profile = OrganizerProfile.find(params[:id])
+    organization = profile.organization
+    organization.lock!("FOR NO KEY UPDATE")
     profile.lock!
     before_data = profile_json(profile)
     previous_status = profile.verification_status
-    profile.with_lock do
-      if %w[verified rejected].include?(params[:verification_status].to_s) && profile.verification_status_pending? &&
-          params[:verification_request_version].to_s != profile.verification_request_version.to_s
-        raise StaleVerificationRequest
-      end
-      apply_verification!(profile) if params[:verification_status].present?
-      profile.verification_notes = params[:verification_notes] if params.key?(:verification_notes)
-      profile.verification_notes = nil if profile.verification_status_verified? && !params.key?(:verification_notes)
+    reinstated_at = nil
+
+    if %w[verified rejected].include?(params[:verification_status].to_s) && profile.verification_status_pending? &&
+        params[:verification_request_version].to_s != profile.verification_request_version.to_s
+      raise StaleVerificationRequest
+    end
+    apply_verification!(profile) if params[:verification_status].present?
+    profile.verification_notes = params[:verification_notes] if params.key?(:verification_notes)
+    profile.verification_notes = nil if profile.verification_status_verified? && !params.key?(:verification_notes)
+    if ScannerInvites::Manager.profile_reinstated_for_links?(previous_status: previous_status, current_status: profile.verification_status)
+      reinstated_at = Time.current
+    end
+
+    begin
+      profile.skip_redemption_restamp_callback = true
       profile.save!
+    ensure
+      profile.skip_redemption_restamp_callback = false
+    end
+
+    if reinstated_at
+      ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
+        organization: organization,
+        actor: current_user,
+        at: reinstated_at,
+        trigger: "organizer_reinstated",
+        request: request
+      )
     end
 
     AuditLogger.record!(
       action: "organizer.verification_updated",
       auditable: profile,
       actor: current_user,
-      organization: profile.organization,
+      organization: organization,
       before_data: before_data,
       after_data: profile_json(profile),
       request: request

@@ -7,8 +7,9 @@ class Event < ApplicationRecord
   busts_public_event_cache on: :update, condition: -> { saved_changes.keys.intersect?(PUBLIC_AVAILABILITY_ATTRIBUTES) }
 
   # Source identity is transient, supplied by the clone operation before save.
-  attr_accessor :audit_clone_source, :audit_sales_note
+  attr_accessor :audit_clone_source, :audit_sales_note, :skip_redemption_restamp_callback
   after_update :audit_sales_suspension_change
+  after_update :restamp_scanner_redemptions_on_reinstatement
 
   audits_operations :event,
     fields: %w[organization_id organizer_profile_id venue_id starts_at ends_at doors_open_at timezone
@@ -1093,6 +1094,21 @@ class Event < ApplicationRecord
         sales_suspension_reason: sales_suspension_reason_before_last_save },
       after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason },
       metadata: { note: audit_sales_note }.compact)
+  end
+
+  def restamp_scanner_redemptions_on_reinstatement
+    return if skip_redemption_restamp_callback
+    return unless saved_change_to_status? &&
+      %w[archived cancelled].include?(status_before_last_save) &&
+      !cancelled? && !archived?
+
+    ScannerInvites::Manager.restamp_active_redemptions_for_reinstatement!(
+      organization: organization,
+      event: self,
+      actor: AuditContext.actor,
+      at: Time.current,
+      trigger: "event_reinstated"
+    )
   end
 
   def operational_audit_action(operation)

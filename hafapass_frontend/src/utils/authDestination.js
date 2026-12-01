@@ -97,6 +97,7 @@ function sanitizeAuthDestination(pathname, search = '', hash = '') {
     const rawToken = hashToken || queryToken
     deleteParamCaseInsensitive(searchParams, 'token')
     if (rawToken) {
+      deleteParamCaseInsensitive(searchParams, 'intent')
       const intent = stashScannerInviteToken(rawToken)
       if (intent) searchParams.set('intent', intent)
     }

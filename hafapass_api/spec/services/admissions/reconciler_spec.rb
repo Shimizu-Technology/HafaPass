@@ -397,11 +397,13 @@ RSpec.describe Admissions::Reconciler do
       measure = lambda do |batch_actions|
         audit_selects = 0
         non_locking_auth_selects = 0
+        site_settings_selects = 0
         callback = lambda do |*args|
           sql = args.last[:sql]
           next unless sql.match?(/\ASELECT\b/i)
 
           audit_selects += 1 if sql.include?('"audit_logs"')
+          site_settings_selects += 1 if sql.include?('"site_settings"')
           if sql.match?(/"(?:organization_memberships|event_staff_assignments|event_scanner_invite_redemptions)"/) &&
               !sql.match?(/FOR (?:NO KEY )?UPDATE/i)
             non_locking_auth_selects += 1
@@ -411,7 +413,11 @@ RSpec.describe Admissions::Reconciler do
           results = described_class.call(device: local_device.reload, actor: local_actor, actions: batch_actions)
           expect(results.map { |r| r.action.result }).to all(eq("accepted"))
         end
-        { audit_selects: audit_selects, non_locking_auth_selects: non_locking_auth_selects }
+        {
+          audit_selects: audit_selects,
+          non_locking_auth_selects: non_locking_auth_selects,
+          site_settings_selects: site_settings_selects
+        }
       end
 
       single_input = [{
@@ -432,6 +438,8 @@ RSpec.describe Admissions::Reconciler do
 
       expect(one_stats[:audit_selects]).to eq(0)
       expect(ten_stats[:audit_selects]).to eq(0)
+      expect(one_stats[:site_settings_selects]).to eq(1)
+      expect(ten_stats[:site_settings_selects]).to eq(1)
       expect(one_stats[:non_locking_auth_selects]).to be <= 3
       expect(ten_stats[:non_locking_auth_selects]).to eq(one_stats[:non_locking_auth_selects])
     end
@@ -694,57 +702,195 @@ RSpec.describe Admissions::Reconciler do
     end
   end
 
-  it "accepts offline scans for an effective grant written without scan_access_started_at during a rolling deploy" do
-    start_time = Time.current.change(usec: 0) - 1.hour
+  it "refuses pre-cutoff offline scans on old-code null or stale continuity rows for live sync while accepting post-cutoff scans and preserving manager journal recovery" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    cutoff = start_time + 30.minutes
     travel_to(start_time) do
       local_profile = create(:organizer_profile)
       local_org = local_profile.organization
+      local_owner = local_profile.user
       local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
       local_type = create(:ticket_type, event: local_event)
       local_order = create(:order, event: local_event)
-      ticket_fallback = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
-      ticket_backfilled = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_before_null = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after_null = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_before_stale = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after_stale = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_new_code = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
 
-      staff = create(:user, email: "rolling-deploy-scanner@example.com")
-      membership = create(:organization_membership, organization: local_org, user: staff, role: :scanner, status: :active, accepted_at: start_time)
-      assignment = create(:event_staff_assignment, organization: local_org, event: local_event, user: staff, role: :scanner)
-      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "rolling-phone", name: "South Gate")
-      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
+      # Old-code row 1: NULL continuity columns (e.g. written by old instance during rollout)
+      null_staff = create(:user, email: "rolling-null-scanner@example.com")
+      null_membership = create(:organization_membership, organization: local_org, user: null_staff, role: :scanner, status: :active, accepted_at: start_time)
+      null_assignment = create(:event_staff_assignment, organization: local_org, event: local_event, user: null_staff, role: :scanner)
+      null_device = Admissions::DeviceRegistrar.call(event: local_event, user: null_staff, identifier: "rolling-null-phone", name: "South Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: null_staff)
+      null_device.with_manifest_lock do
+        null_device.update!(last_manifest_version: prepared.version, last_manifest_digest: prepared.digest, manifest_downloaded_at: Time.current)
+      end
 
-      # Simulate old-release code writing the rows after migration backfill ran (leaving columns NULL)
-      OrganizationMembership.where(id: membership.id).update_all(active_since: nil, scan_access_started_at: nil)
-      EventStaffAssignment.where(id: assignment.id).update_all(scan_access_started_at: nil)
+      # Old-code row 2: stale pre-cutoff timestamps (e.g. old code demoted/re-promoted or renewed lapsed device leaving old date)
+      stale_staff = create(:user, email: "rolling-stale-manager@example.com")
+      stale_membership = create(:organization_membership, organization: local_org, user: stale_staff, role: :manager, status: :active, accepted_at: start_time)
+      stale_device = Admissions::DeviceRegistrar.call(event: local_event, user: stale_staff, identifier: "rolling-stale-phone", name: "North Gate")
 
-      # Live sync accepts via in-memory fallback before backfill even runs
-      travel_to(start_time + 15.minutes)
-      fallback_results = described_class.call(
-        device: local_device.reload,
-        actor: staff,
+      # Simulate rollout cutoff recorded on first boot/backfill at +30m
+      travel_to(cutoff)
+      Admissions::ScanAccessBackfill.ensure_tracking_started_at!(now: cutoff)
+      OrganizationMembership.where(id: null_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+      EventStaffAssignment.where(id: null_assignment.id).update_all(scan_access_started_at: nil)
+      ScannerDevice.where(id: null_device.id).update_all(authorization_started_at: nil)
+
+      # Live sync before backfill runs: pre-cutoff scan (+15m) is refused; post-cutoff scan (+35m) is accepted
+      travel_to(cutoff + 10.minutes)
+      null_results = described_class.call(
+        device: null_device.reload,
+        actor: null_staff,
+        actions: [
+          {
+            action_uuid: "rolling-null-before-cutoff", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 15.minutes).iso8601(6),
+            ticket_id: ticket_before_null.id, credential_hash: Digest::SHA256.hexdigest(ticket_before_null.scan_credential)
+          },
+          {
+            action_uuid: "rolling-null-after-cutoff", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (cutoff + 5.minutes).iso8601(6),
+            ticket_id: ticket_after_null.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_null.scan_credential)
+          }
+        ]
+      )
+      expect(null_results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_before_null.reload).to be_issued
+      expect(null_results[1].action).to be_result_accepted
+      expect(ticket_after_null.reload).to be_checked_in
+
+      # Legitimate pre-cutoff scan remains recoverable via manager journal recovery (audit replay)
+      recovered = Admissions::JournalRecovery.call(
+        device: null_device.reload,
+        actor: local_owner,
+        reason: "Manager reviewed door log for pre-cutoff offline scan",
+        window_start: start_time.iso8601(6),
+        window_end: (Time.current - 1.second).iso8601(6),
         actions: [{
-          action_uuid: "rolling-fallback-scan", kind: "admit", source: "offline", sequence: 1,
-          manifest_version: prepared.version, occurred_at: (start_time + 10.minutes).iso8601(6),
-          ticket_id: ticket_fallback.id, credential_hash: Digest::SHA256.hexdigest(ticket_fallback.scan_credential)
+          action_uuid: "rolling-null-recovered", kind: "admit", source: "offline", sequence: 3,
+          manifest_version: prepared.version, occurred_at: (start_time + 15.minutes).iso8601(6),
+          ticket_id: ticket_before_null.id, credential_hash: Digest::SHA256.hexdigest(ticket_before_null.scan_credential)
         }]
       )
-      expect(fallback_results.sole.action).to be_result_accepted
-      expect(ticket_fallback.reload).to be_checked_in
+      expect(recovered.sole.action).to be_result_accepted
+      expect(ticket_before_null.reload).to be_checked_in
 
-      # Post-deploy backfill populates the columns and subsequent sync stays accepted
+      # Backfill clamps NULL rows to at least cutoff; stale non-NULL pre-cutoff rows are also clamped to cutoff
       Admissions::ScanAccessBackfill.call
-      expect(membership.reload.active_since).to eq(start_time)
-      expect(assignment.reload.scan_access_started_at).to eq(assignment.created_at)
+      expect(null_membership.reload.active_since).to eq(cutoff)
+      expect(null_assignment.reload.scan_access_started_at).to eq(cutoff)
+      expect(null_device.reload.authorization_started_at).to eq(cutoff)
 
-      backfilled_results = described_class.call(
-        device: local_device.reload,
-        actor: staff,
+      expect(stale_membership.reload.scan_access_started_at).to eq(start_time)
+      expect(stale_device.reload.authorization_started_at).to eq(start_time)
+      stale_results = described_class.call(
+        device: stale_device.reload,
+        actor: stale_staff,
+        actions: [
+          {
+            action_uuid: "rolling-stale-before-cutoff", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 20.minutes).iso8601(6),
+            ticket_id: ticket_before_stale.id, credential_hash: Digest::SHA256.hexdigest(ticket_before_stale.scan_credential)
+          },
+          {
+            action_uuid: "rolling-stale-after-cutoff", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (cutoff + 5.minutes).iso8601(6),
+            ticket_id: ticket_after_stale.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_stale.scan_credential)
+          }
+        ]
+      )
+      expect(stale_results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_before_stale.reload).to be_issued
+      expect(stale_results[1].action).to be_result_accepted
+      expect(ticket_after_stale.reload).to be_checked_in
+
+      # Normal post-cutoff new-code path is unaffected
+      new_staff = create(:user, email: "post-cutoff-new-code@example.com")
+      create(:organization_membership, organization: local_org, user: new_staff, role: :manager, status: :active, accepted_at: Time.current)
+      new_device = Admissions::DeviceRegistrar.call(event: local_event, user: new_staff, identifier: "post-cutoff-new-phone", name: "VIP Gate")
+      travel_to(cutoff + 15.minutes)
+      new_results = described_class.call(
+        device: new_device.reload,
+        actor: new_staff,
         actions: [{
-          action_uuid: "rolling-backfilled-scan", kind: "admit", source: "offline", sequence: 2,
-          manifest_version: prepared.version, occurred_at: (start_time + 12.minutes).iso8601(6),
-          ticket_id: ticket_backfilled.id, credential_hash: Digest::SHA256.hexdigest(ticket_backfilled.scan_credential)
+          action_uuid: "post-cutoff-new-scan", kind: "admit", source: "offline", sequence: 1,
+          manifest_version: prepared.version, occurred_at: (cutoff + 12.minutes).iso8601(6),
+          ticket_id: ticket_new_code.id, credential_hash: Digest::SHA256.hexdigest(ticket_new_code.scan_credential)
         }]
       )
-      expect(backfilled_results.sole.action).to be_result_accepted
-      expect(ticket_backfilled.reload).to be_checked_in
+      expect(new_results.sole.action).to be_result_accepted
+      expect(ticket_new_code.reload).to be_checked_in
+    end
+  end
+
+  it "restamps active volunteer redemptions on organizer or event reinstatement so scans queued during suspension or archival are refused after reinstatement" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile, :verified)
+      local_org = local_profile.organization
+      local_owner = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_during_suspension = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after_reinstatement = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      volunteer = create(:user, email: "suspension-bridge-volunteer@example.com")
+      _link, raw_token = ScannerInvites::Manager.create!(event: local_event, actor: local_owner, label: "Main Gate")
+      redemption = ScannerInvites::Manager.join!(token: raw_token, user: volunteer).fetch(:redemption)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: volunteer, identifier: "suspension-vol-phone", name: "Main Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: volunteer)
+      original_updated_at = redemption.updated_at
+
+      # Suspend organizer at +20m
+      travel_to(start_time + 20.minutes)
+      local_profile.update!(verification_status: :suspended)
+
+      # Reinstate organizer at +50m; active redemption is restamped without touching updated_at and audited
+      travel_to(start_time + 50.minutes)
+      local_profile.update!(verification_status: :verified)
+      expect(redemption.reload.scan_access_started_at).to eq(start_time + 50.minutes)
+      expect(redemption.updated_at).to eq(original_updated_at)
+      expect(AuditLog.where(action: "scanner_invite_link.access_restamped", organization: local_org, event: local_event)).to exist
+
+      # Offline scan queued during suspension (+35m) is refused; post-reinstatement scan (+55m) is accepted
+      travel_to(start_time + 60.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: volunteer,
+        actions: [
+          {
+            action_uuid: "during-suspension-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 35.minutes).iso8601(6),
+            ticket_id: ticket_during_suspension.id, credential_hash: Digest::SHA256.hexdigest(ticket_during_suspension.scan_credential)
+          },
+          {
+            action_uuid: "post-reinstatement-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 55.minutes).iso8601(6),
+            ticket_id: ticket_after_reinstatement.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_reinstatement.scan_credential)
+          }
+        ]
+      )
+      expect(results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_during_suspension.reload).to be_issued
+      expect(results[1].action).to be_result_accepted
+      expect(ticket_after_reinstatement.reload).to be_checked_in
+
+      # Event archival -> unarchive reinstatement also restamps active redemptions
+      travel_to(start_time + 70.minutes)
+      draft_event = create(:event, status: :draft, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      _draft_link, draft_token = ScannerInvites::Manager.create!(event: draft_event, actor: local_owner, label: "Draft Gate")
+      draft_redemption = ScannerInvites::Manager.join!(token: draft_token, user: volunteer).fetch(:redemption)
+      EventLifecycle.call(event: draft_event, action: :archive, actor: local_owner)
+
+      travel_to(start_time + 90.minutes)
+      EventLifecycle.call(event: draft_event.reload, action: :unarchive, actor: create(:user, :admin), reason: "Reopening event review")
+      expect(draft_redemption.reload.scan_access_started_at).to eq(start_time + 90.minutes)
+      expect(AuditLog.where(action: "scanner_invite_link.access_restamped", organization: local_org, event: draft_event)).to exist
     end
   end
 end

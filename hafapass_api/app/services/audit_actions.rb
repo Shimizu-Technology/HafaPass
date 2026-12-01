@@ -171,6 +171,13 @@ class AuditActions
         "scanner_invite_link.volunteer_revoked" => "Revoked a volunteer scanner joined via invite link."
       }
 
+    define registry, area: "event_staff", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[event_id restamped_count scan_access_started_at],
+      metadata: %w[trigger], actions: {
+        "scanner_invite_link.access_restamped" => "Reset volunteer scanner sync window after reinstatement."
+      }
+
     define registry, area: "verification", audience: %w[org_owner],
       tenant: true, event_required: false,
       snapshots: %w[verification_status verification_requested_at verification_request_version verified_at], metadata: %w[], actions: {

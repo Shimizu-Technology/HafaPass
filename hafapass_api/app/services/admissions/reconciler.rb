@@ -57,6 +57,7 @@ module Admissions
         return { status: "rejected", reason_code: "credential_not_in_manifest" }
       end
 
+      tracking_started_at
       AdmissionAction.transaction do
         with_locked_admission_context do
           validate_authorization!
@@ -198,6 +199,7 @@ module Admissions
     end
 
     def reconcile(input)
+      tracking_started_at
       AdmissionAction.transaction do
         with_locked_admission_context do
           validate_authorization!
@@ -245,12 +247,19 @@ module Admissions
         event: device.event,
         memberships: memberships,
         assignments: assignments,
-        redemptions: redemptions
+        redemptions: redemptions,
+        tracking_started_at: tracking_started_at
       )
     end
 
     def current_authority
       @locked_authority || (@batch_authority ||= load_live_authority)
+    end
+
+    def tracking_started_at
+      return @tracking_started_at if defined?(@tracking_started_at)
+
+      @tracking_started_at = Admissions::ScanAccessBackfill.tracking_started_at
     end
 
     def load_live_authority
@@ -261,7 +270,8 @@ module Admissions
           event: device.event,
           memberships: [],
           assignments: [],
-          redemptions: []
+          redemptions: [],
+          tracking_started_at: tracking_started_at
         )
       end
 
@@ -271,7 +281,8 @@ module Admissions
         event: device.event,
         memberships: device.organization.organization_memberships.where(user_id: actor.id).order(:id).to_a,
         assignments: device.event.event_staff_assignments.where(user_id: actor.id).order(:id).to_a,
-        redemptions: device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).to_a
+        redemptions: device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).to_a,
+        tracking_started_at: tracking_started_at
       )
     end
 

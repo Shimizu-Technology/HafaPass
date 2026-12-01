@@ -3139,7 +3139,8 @@
       "fee_notice_days": "non-personal",
       "backup_withholding_mode": "financial",
       "backup_withholding_rate_bps": "financial",
-      "tax_reporting_thresholds": "financial"
+      "tax_reporting_thresholds": "financial",
+      "scan_access_tracking_started_at": "system"
     },
     "solid_queue_batch_executions": {
       "id": "system",

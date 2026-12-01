@@ -74,6 +74,24 @@ describe('authentication destination', () => {
     }
   })
 
+  it('replaces any supplied intent parameter with a fresh nonce when a raw scanner invite token is also present', () => {
+    const secretToken = 'fresh-auth-handoff-token-456'
+    for (const raw of [
+      `/scanner-invites/join?intent=stale-nonce#token=${secretToken}`,
+      `/scanner-invites/join?INTENT=stale-nonce&token=${secretToken}`,
+    ]) {
+      const sanitized = safeReturnPath(raw)
+      expect(sanitized).toMatch(/^\/scanner-invites\/join\?intent=[0-9a-f-]+$/i)
+      expect(sanitized).not.toContain('stale-nonce')
+      expect(sanitized).not.toContain(secretToken)
+      const url = new URL(sanitized, window.location.origin)
+      const nonce = url.searchParams.get('intent')
+      expect(url.searchParams.getAll('intent')).toEqual([nonce])
+      expect(readScannerInviteToken(nonce)).toBe(secretToken)
+      clearScannerInviteToken(nonce)
+    }
+  })
+
   it('strips token parameters from query and fragment on arbitrary non-email-bound paths', () => {
     const secretToken = 'arbitrary-route-secret-token-777'
     for (const variant of [

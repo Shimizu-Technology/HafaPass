@@ -170,4 +170,56 @@ describe('ScannerInviteJoinPage', () => {
     )
     expect(readScannerInviteToken(intentNonce)).toBeNull()
   })
+
+  it.each([
+    ['fragment token with stale intent', '/scanner-invites/join?intent=stale-supplied-nonce#token=fresh-raw-volunteer-token'],
+    ['query token with stale intent', '/scanner-invites/join?intent=stale-supplied-nonce&token=fresh-raw-volunteer-token'],
+    ['fragment token with uppercase INTENT', '/scanner-invites/join?INTENT=stale-supplied-nonce#token=fresh-raw-volunteer-token'],
+  ])('always stashes a raw token under a fresh nonce when both raw token and intent are present so reload retries work (%s)', async (_label, url) => {
+    const directToken = 'fresh-raw-volunteer-token'
+    window.history.replaceState({}, '', url)
+
+    apiClient.post.mockRejectedValueOnce(new Error('Network Error'))
+    const firstRender = renderJoin(url)
+
+    expect(await screen.findByRole('heading', { name: 'Volunteer link unavailable' })).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/scanner_invites/join',
+      { token: directToken },
+      expect.any(Object),
+    )
+    expect(window.location.href).not.toContain(directToken)
+    expect(window.location.href).not.toContain('stale-supplied-nonce')
+
+    const scrubbedUrl = new URL(window.location.href)
+    const freshNonce = scrubbedUrl.searchParams.get('intent')
+    expect(freshNonce).toBeTruthy()
+    expect(freshNonce).not.toBe('stale-supplied-nonce')
+    expect(scrubbedUrl.searchParams.getAll('intent')).toEqual([freshNonce])
+    expect(readScannerInviteToken(freshNonce)).toBe(directToken)
+    firstRender.unmount()
+
+    // Reloading at the scrubbed URL retries with the raw token stored under the fresh nonce
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        already_joined: false,
+        redemption_id: 504,
+        organization_id: 9,
+        organization_name: 'Marianas Open',
+        role: 'scanner',
+        expires_at: '2027-01-30T10:00:00Z',
+        event: { id: 77, title: 'Copa de Marianas 2027', timezone: 'Pacific/Guam' },
+        scanner_path: '/dashboard/scanner?event=77',
+      },
+    })
+
+    renderJoin(`${scrubbedUrl.pathname}${scrubbedUrl.search}`)
+    expect(await screen.findByRole('heading', { name: 'Scanner landed' })).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenLastCalledWith(
+      '/scanner_invites/join',
+      { token: directToken },
+      expect.any(Object),
+    )
+    expect(readScannerInviteToken(freshNonce)).toBeNull()
+  })
 })

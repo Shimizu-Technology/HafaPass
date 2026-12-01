@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe RuntimeRecoveryJob do
+  include ActiveSupport::Testing::TimeHelpers
+
   around do |example|
     previous_profile = ENV["HAFAPASS_RUNTIME"]
     previous_adapter = ActiveJob::Base.queue_adapter
@@ -197,7 +199,7 @@ RSpec.describe RuntimeRecoveryJob do
     expect(jobs.count).to eq(1)
   end
 
-  it "runs idempotent post-deploy scan continuity backfill without touching updated_at or non-effective rows, and stops after the 24h window" do
+  it "runs idempotent post-deploy scan continuity backfill with a one-time conservative cutoff without touching updated_at or non-effective rows, and stops after the 24h window" do
     profile = create(:organizer_profile, :verified)
     org = profile.organization
     event = create(:event, :published, organizer_profile: profile)
@@ -218,47 +220,64 @@ RSpec.describe RuntimeRecoveryJob do
     redemption = ScannerInvites::Manager.join!(token: raw_token, user: volunteer).fetch(:redemption)
 
     admin = create(:user, :admin)
+    device = create(:scanner_device, organization: org, event: event, user: manager)
 
-    # Simulate old-release rows missing continuity columns
+    # Simulate old-release rows created before rollout cutoff with missing continuity columns
     OrganizationMembership.where(id: manager_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
     EventStaffAssignment.where(id: assignment.id).update_all(scan_access_started_at: nil)
     EventScannerInviteRedemption.where(id: redemption.id).update_all(scan_access_started_at: nil)
     User.where(id: admin.id).update_all(admin_since: nil)
+    ScannerDevice.where(id: device.id).update_all(authorization_started_at: nil)
 
     manager_updated_at = manager_membership.reload.updated_at
     assignment_updated_at = assignment.reload.updated_at
     redemption_updated_at = redemption.reload.updated_at
     admin_updated_at = admin.reload.updated_at
+    device_updated_at = device.reload.updated_at
 
-    described_class.perform_now
+    first_run_at = Time.current.change(usec: 0) + 10.minutes
+    travel_to(first_run_at) do
+      described_class.perform_now
+    end
 
-    expect(manager_membership.reload.active_since).to be_within(1.second).of(manager_membership.accepted_at)
-    expect(manager_membership.scan_access_started_at).to be_within(1.second).of(manager_membership.accepted_at)
+    cutoff = SiteSetting.pick(:scan_access_tracking_started_at)
+    expect(cutoff).to be_within(1.second).of(first_run_at)
+
+    # Pre-cutoff rows are clamped to at least the conservative rollout cutoff (never predating it)
+    expect(manager_membership.reload.active_since).to eq(cutoff)
+    expect(manager_membership.scan_access_started_at).to eq(cutoff)
     expect(manager_membership.updated_at).to eq(manager_updated_at)
 
-    expect(assignment.reload.scan_access_started_at).to be_within(1.second).of(assignment.created_at)
+    expect(assignment.reload.scan_access_started_at).to eq(cutoff)
     expect(assignment.updated_at).to eq(assignment_updated_at)
 
-    expect(redemption.reload.scan_access_started_at).to be_within(1.second).of(redemption.joined_at)
+    expect(redemption.reload.scan_access_started_at).to eq(cutoff)
     expect(redemption.updated_at).to eq(redemption_updated_at)
 
-    expect(admin.reload.admin_since).to be_within(1.second).of(admin.updated_at)
+    expect(admin.reload.admin_since).to eq(cutoff)
     expect(admin.updated_at).to eq(admin_updated_at)
+
+    expect(device.reload.authorization_started_at).to eq(cutoff)
+    expect(device.updated_at).to eq(device_updated_at)
 
     # Non-effective rows stay NULL
     expect(revoked_membership.reload.active_since).to be_nil
     expect(revoked_membership.scan_access_started_at).to be_nil
     expect(revoked_assignment.reload.scan_access_started_at).to be_nil
 
-    # Second run is idempotent (0 updates)
-    expect(Admissions::ScanAccessBackfill.call).to eq(
-      memberships_active_since: 0,
-      memberships_scan_access: 0,
-      assignments: 0,
-      redemptions: 0,
-      admins: 0,
-      devices: 0
-    )
+    # Subsequent runs are idempotent (0 updates) and NEVER move scan_access_tracking_started_at
+    travel_to(first_run_at + 1.hour) do
+      expect(Admissions::ScanAccessBackfill.call).to eq(
+        memberships_active_since: 0,
+        memberships_scan_access: 0,
+        assignments: 0,
+        redemptions: 0,
+        admins: 0,
+        devices: 0
+      )
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(cutoff)
+      expect(Admissions::ScanAccessBackfill.ensure_tracking_started_at!).to eq(cutoff)
+    end
 
     # Past the 24h post-boot window, RuntimeRecoveryJob skips the backfill
     expect(Admissions::ScanAccessBackfill.within_post_boot_window?(

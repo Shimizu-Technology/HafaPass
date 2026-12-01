@@ -29,7 +29,9 @@ export default function ScannerInviteJoinPage() {
       key: sourceKey,
       token: urlToken || (intentNonce ? readScannerInviteToken(intentNonce) : null),
     }
-    activeIntentRef.current = intentNonce || null
+    // When a raw token is present in the URL, ignore any supplied `intent`
+    // nonce so useLayoutEffect always stashes the raw token under a fresh nonce.
+    activeIntentRef.current = urlToken ? null : (intentNonce || null)
   }
   const token = capturedTokenRef.current.token
   const visitKey = `${location.key}:${location.pathname}:${token || ''}:${identity.accountKey}`
@@ -69,6 +71,9 @@ export default function ScannerInviteJoinPage() {
       if (changed) {
         if (urlToken) {
           const nonce = activeIntentRef.current || stashScannerInviteToken(urlToken)
+          for (const key of Array.from(url.searchParams.keys())) {
+            if (key.toLowerCase() === 'intent') url.searchParams.delete(key)
+          }
           if (nonce) {
             activeIntentRef.current = nonce
             url.searchParams.set('intent', nonce)
