@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_26_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1777,10 +1777,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_26_150000) do
     t.string "stripe_checkout_session_id"
     t.text "stripe_checkout_url"
     t.datetime "capture_recorded_at"
+    t.datetime "provider_cancel_due_at"
+    t.integer "provider_cancel_attempts", default: 0, null: false
     t.index ["id", "order_id"], name: "index_payments_on_id_and_order_id", unique: true
     t.index ["idempotency_key"], name: "index_payments_on_idempotency_key", unique: true
     t.index ["order_id"], name: "index_payments_on_order_id"
     t.index ["provider", "provider_payment_id"], name: "index_payments_on_unique_provider_payment", unique: true, where: "(provider_payment_id IS NOT NULL)"
+    t.index ["provider_cancel_due_at"], name: "index_payments_on_provider_cancel_due_at", where: "(provider_cancel_due_at IS NOT NULL)"
     t.index ["retention_anonymized_at"], name: "index_payments_on_retention_anonymized_at"
     t.index ["stripe_checkout_session_id"], name: "index_payments_on_stripe_checkout_session_id", unique: true, where: "(stripe_checkout_session_id IS NOT NULL)"
     t.check_constraint "amount_cents >= 0", name: "payments_amount_nonnegative"

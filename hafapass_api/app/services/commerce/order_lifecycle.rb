@@ -8,9 +8,23 @@ module Commerce
     # Raised when code holding only an order row (with_order_only_lock!) tries
     # to take the event context, which docs/LOCKING.md ranks above the order.
     class LockOrderViolation < StandardError; end
+    # Expiry could not learn whether a lapsed order's payment succeeded (a
+    # Stripe 429, timeout or outage). The order stays pending for the next
+    # run; its holds already stopped counting at expires_at.
+    class ProviderCheckUnavailable < StandardError; end
     # Expiry asks Stripe whether a lapsed order's payment already succeeded.
     # Keep it short: the expiry job works through many orders per minute.
     PROVIDER_CHECK_TIMEOUT = 5.seconds
+    # After this long past expires_at, an order whose provider check still
+    # fails is released anyway, so a permanently failing lookup (a revoked
+    # key, a deleted intent) cannot keep it pending forever. Its payment then
+    # carries the cancel follow-up, which asks Stripe again before cancelling
+    # and fulfils or refunds a payment that turns out to have succeeded.
+    PROVIDER_CHECK_DEFER_LIMIT = 30.minutes
+    # A released order's PaymentIntent cancel. Expiry bounds each one tightly:
+    # a failure is retried by ProviderCancelFollowUp, not lost.
+    PROVIDER_CANCEL_TIMEOUT = 30.seconds
+    EXPIRY_PROVIDER_CANCEL_TIMEOUT = 10.seconds
     ORDER_ONLY_LOCK_DEPTH = :commerce_order_only_lock_depth
 
     class << self
@@ -26,13 +40,33 @@ module Commerce
         end
       end
 
+      def order_only_lock_held?
+        ActiveSupport::IsolatedExecutionState[ORDER_ONLY_LOCK_DEPTH].to_i.positive?
+      end
+
+      # For code that locks or writes a row ranked above the order (the
+      # organization, the event, site settings and scheduled fee changes) or
+      # inserts a row referencing one (an audit with an organization: its
+      # foreign key check takes KEY SHARE on the organization row, which a
+      # waitlist order's cancel holds FOR UPDATE while it waits for the order).
+      def refuse_inside_order_only_lock!(what)
+        return unless order_only_lock_held?
+
+        raise LockOrderViolation, "#{what} requested while holding only an order lock"
+      end
+
       # The order row alone (rank 3), without the event context (rank 2). For
       # work that reads the reservation and records payment bookkeeping but
       # changes no inventory: it then never queues behind the event's
       # checkouts. The block must not complete, fail, cancel or expire the
       # order. Those take the event lock first, and taking it after the order
       # would invert the lock order, so lock_event_context! raises
-      # LockOrderViolation inside this block.
+      # LockOrderViolation inside this block. Nor may it lock or write a row
+      # ranked above the order, or insert one that references such a row (an
+      # audit naming an organization takes KEY SHARE on it): a waitlist
+      # order's cancel holds its organization while it waits for this order.
+      # SiteSetting.instance therefore skips fee change activation in here,
+      # and FeeChange.activate_due! raises (refuse_inside_order_only_lock!).
       def with_order_only_lock!(order)
         state = ActiveSupport::IsolatedExecutionState
         state[ORDER_ONLY_LOCK_DEPTH] = state[ORDER_ONLY_LOCK_DEPTH].to_i + 1
@@ -257,14 +291,20 @@ module Commerce
 
             release_locked_order!(order, reason: reason, claimed_offer: lock_claimed_waitlist_offer!(order),
               holds: holds, catalog_holds: catalog_holds)
-            order.payments.pending.update_all(status: Payment.statuses[:cancelled], stripe_checkout_url: nil, updated_at: Time.current)
+            cancel_pending_payments!(order, at: Time.current)
           end
         end
         cancel_provider_payments!(order, payments_to_cancel)
       end
 
+      # Returns whether this call expired the order. False also when the
+      # provider check failed: the order stays pending for the expiry job.
       def expire!(order, at: Time.current, provider_expired: false)
-        provider_check = expiry_provider_check(order, at: at)
+        begin
+          provider_check = expiry_provider_check(order, at: at)
+        rescue ProviderCheckUnavailable
+          return false
+        end
         expired_now, payments_to_cancel = expire_after_provider_check!(order, provider_check, at: at,
           provider_expired: provider_expired)
         cancel_provider_payments!(order, payments_to_cancel)
@@ -280,6 +320,9 @@ module Commerce
       # payment that already succeeded (for example, its webhook is delayed)
       # must be fulfilled or refunded, never cancelled underneath the buyer.
       # Returns [payment, intent] for a succeeded payment, otherwise nil.
+      # Raises ProviderCheckUnavailable when Stripe could not answer: an
+      # unknown status is never treated as unpaid (until
+      # PROVIDER_CHECK_DEFER_LIMIT, after which the cancel follow-up rechecks).
       def expiry_provider_check(order, at:)
         return if order.online_door_card?
 
@@ -313,16 +356,17 @@ module Commerce
             payments_to_cancel = order.payments.pending.where(provider: "stripe").order(:id).lock.to_a
             release_locked_order!(order, reason: "hold_expired", expired: true, at: at,
               claimed_offer: lock_claimed_waitlist_offer!(order), holds: holds, catalog_holds: catalog_holds)
-            order.payments.pending.update_all(status: Payment.statuses[:cancelled], stripe_checkout_url: nil, updated_at: at)
+            cancel_pending_payments!(order, at: at)
             expired_now = true
           end
         end
         [expired_now, payments_to_cancel]
       end
 
-      # Step 3, network only, no locks.
+      # Step 3, network only (and the payment's own follow-up columns). A
+      # failed or interrupted cancel is retried by ProviderCancelFollowUp.
       def cancel_expired_provider_payments!(order, payments)
-        cancel_provider_payments!(order, payments)
+        cancel_provider_payments!(order, payments, timeout: EXPIRY_PROVIDER_CANCEL_TIMEOUT)
       end
 
       # A capture an older release acknowledged on a sold order without
@@ -353,7 +397,11 @@ module Commerce
 
         [payment, intent]
       rescue Stripe::StripeError, StripeService::PaymentError, IOError, Timeout::Error => e
-        Rails.logger.warn({ event: "order_expiry_payment_check_failed", order_id: order.id, error_class: e.class.name }.to_json)
+        deferred = order.expires_at > at - PROVIDER_CHECK_DEFER_LIMIT
+        Rails.logger.warn({ event: "order_expiry_payment_check_failed", order_id: order.id, error_class: e.class.name,
+          outcome: deferred ? "deferred" : "released_with_follow_up" }.to_json)
+        raise ProviderCheckUnavailable, "Payment status unavailable (#{e.class.name})" if deferred
+
         nil
       end
 
@@ -419,10 +467,7 @@ module Commerce
       end
 
       def lock_event_context!(order)
-        if ActiveSupport::IsolatedExecutionState[ORDER_ONLY_LOCK_DEPTH].to_i.positive?
-          raise LockOrderViolation, "Event context requested while holding only an order lock"
-        end
-
+        refuse_inside_order_only_lock!("Event context")
         order.event.organization.lock! if order.waitlist_offer&.claimed?
         Passes::Locking.lock_events_for_order!(order)
       end
@@ -785,25 +830,35 @@ module Commerce
         redemption.update!(status: :finalized, finalized_at: Time.current)
       end
 
-      def cancel_provider_payments!(order, payments)
+      # Marks the order's pending payments cancelled in one statement. Each
+      # Stripe intent HåfaPass will cancel after commit is stamped due for the
+      # cancel follow-up, so a cancel that fails, or never runs because the
+      # process stopped after this commit, is retried
+      # (ProviderCancelFollowUp). A successful cancel clears the stamp.
+      def cancel_pending_payments!(order, at:)
+        follow_up = order.online_door_card? ? nil : at + ProviderCancelFollowUp::FIRST_RETRY_AFTER
+        order.payments.pending.update_all([
+          "status = :cancelled, stripe_checkout_url = NULL, updated_at = :at, " \
+            "provider_cancel_due_at = CASE WHEN :follow_up IS NOT NULL AND #{ProviderCancelFollowUp::ELIGIBLE_SQL} " \
+            "THEN CAST(:follow_up AS timestamp) ELSE provider_cancel_due_at END",
+          { cancelled: Payment.statuses[:cancelled], at: at, follow_up: follow_up }
+        ])
+      end
+
+      def cancel_provider_payments!(order, payments, timeout: PROVIDER_CANCEL_TIMEOUT)
         payments.each do |payment|
           next if payment.provider_payment_id.blank? || order.online_door_card?
 
-          Timeout.timeout(30.seconds) do
+          Timeout.timeout(timeout) do
             StripeService.cancel_payment_intent(
               payment.provider_payment_id,
               idempotency_key: "cancel:payment:#{payment.id}",
               payment: payment
             )
           end
+          ProviderCancelFollowUp.settled!(payment) if ProviderCancelFollowUp.eligible?(payment)
         rescue Stripe::StripeError, StripeService::PaymentError, IOError, Timeout::Error => e
-          ReconciliationException.create!(
-            order: order,
-            payment: payment,
-            code: "provider_payment_cancel_failed",
-            details: { error_class: e.class.name }
-          )
-          Sentry.capture_exception(e)
+          ProviderCancelFollowUp.failed!(payment, e, attempt: 0)
         end
       end
     end

@@ -40,18 +40,27 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       provider_called
       sleep stripe_latency
       status = intent_statuses.fetch(payment.provider_payment_id, "requires_payment_method")
+      @after_retrieve&.call(payment)
       OpenStruct.new(id: payment.provider_payment_id, amount: payment.amount_cents, currency: payment.currency,
-        livemode: false, status: status, amount_received: status == "succeeded" ? payment.amount_cents : 0,
+        livemode: payment.provider_environment == "live", status: status,
+        amount_received: status == "succeeded" ? payment.amount_cents : 0,
         client_secret: "#{payment.provider_payment_id}_secret",
         allowed_payment_method_types: ["card"], payment_method_types: ["card"])
     end
     allow(StripeService).to receive(:cancel_payment_intent) do |intent_id, **|
       provider_called
+      @before_cancel&.call(intent_id)
       sleep stripe_latency
+      # Stripe refuses to cancel an intent that has succeeded.
+      if intent_statuses[intent_id] == "succeeded"
+        raise Stripe::InvalidRequestError.new("This PaymentIntent's status is succeeded", nil)
+      end
+
       cancelled_ids << intent_id
       OpenStruct.new(id: intent_id, status: "canceled")
     end
     allow(EmailService).to receive(:send_order_confirmation_async)
+    allow(LateCaptureRefundJob).to receive(:perform_later)
   end
 
   after { clean_test_data }
@@ -223,14 +232,155 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       Commerce::OrderLifecycle.fail!(order)
       expect(order.reload).to be_cancelled
     end
+
+    # Codex review of 6b435ec5, P1: a fee change that came due was activated
+    # by the in-lock policy read (SiteSetting.instance) while resume held the
+    # order. Its organization audit (KEY SHARE on the organization) then
+    # waited for a waitlist order's cancel, which held the organization and
+    # event while it waited for the order: PostgreSQL aborted one of them.
+    it "does not activate a fee change inside its order lock, so a waitlist cancel and resume never deadlock" do
+      order = waitlist_order(paid_checkout(1))
+      live_payment!(order)
+      change = schedule_fee_change!
+      inside = Queue.new
+      proceed = Queue.new
+      latch_recovery_inside_order_only_lock(inside, proceed)
+      pids = Queue.new
+      results = Queue.new
+      recovery = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          Thread.current[:latch_recovery] = true
+          connection.execute("SET lock_timeout = '8s'")
+          results << [:recovery, Commerce::PaymentRecovery.call(order: Order.find(order.id))]
+        ensure
+          connection.execute("SET lock_timeout = 0")
+        end
+      rescue StandardError => e
+        results << [:recovery, e]
+      end
+      Timeout.timeout(5) { inside.pop }
+      # The change comes due while resume holds the order.
+      make_fee_change_due!(change)
+      canceller = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          pids << connection.select_value("SELECT pg_backend_pid()")
+          connection.execute("SET lock_timeout = '8s'")
+          Commerce::OrderLifecycle.cancel!(Order.find(order.id))
+          results << [:cancel, :cancelled]
+        ensure
+          connection.execute("SET lock_timeout = 0")
+        end
+      rescue StandardError => e
+        results << [:cancel, e]
+      end
+      wait_until_blocked(Timeout.timeout(5) { pids.pop })
+      # The cancel holds the organization and the event and waits for the order.
+      expect { Organization.transaction { Organization.lock("FOR UPDATE NOWAIT").find(event.organization_id) } }
+        .to raise_error(ActiveRecord::LockWaitTimeout)
+      proceed << true
+      [recovery, canceller].each { |thread| thread.join(20) }
+      outcomes = Array.new(2) { results.pop(timeout: 1) }.to_h
+
+      expect(outcomes.values.grep(ActiveRecord::Deadlocked)).to be_empty
+      expect(outcomes[:recovery]).to be_a(Commerce::PaymentRecovery::Result)
+      expect(outcomes[:recovery].payment_intent.id).to eq(payment_id(order))
+      expect(outcomes[:cancel]).to eq(:cancelled)
+      expect(order.reload).to be_cancelled
+      expect(order.waitlist_offer.reload).to be_expired
+      # Activated later, by the next reader holding no order lock.
+      expect(change.reload.activated_at).to be_nil
+      SiteSetting.instance
+      expect(change.reload.activated_at).to be_present
+      expect(AuditLog.where(action: "organization.fee_terms_activated", organization_id: event.organization_id)).to exist
+    ensure
+      proceed&.push(true)
+      [recovery, canceller].compact.each { |thread| thread.kill if thread.alive? }
+    end
+
+    it "only reads, locks the order and payment, and writes payment bookkeeping inside its order-only locks" do
+      resumable = paid_checkout(1)
+      live = live_payment!(paid_checkout(2))
+      mismatched = paid_checkout(3)
+      allow(StripeService).to receive(:card_only_intent?).and_wrap_original do |original, intent|
+        intent.id == payment_id(mismatched) ? false : original.call(intent)
+      end
+
+      admin = create(:user, :admin, email: "fee-admin@example.invalid")
+      PlatformCapabilityReviews::Manager.quick_approve!(capability: "policy_register", actor: admin)
+      injected = nil
+      statements = order_only_lock_statements do
+        # The production-only policy check (PolicyRegistry.production_approved?
+        # -> PlatformCapabilities -> SiteSetting.instance) runs inside the lock.
+        # Its answer does not matter here, only what it executes.
+        allow(Rails.env).to receive(:production?).and_return(true)
+        begin
+          Commerce::PaymentRecovery.call(order: Order.find(resumable.id))
+        rescue Commerce::PaymentRecovery::RecoveryError => e
+          expect(e.message).to match(/Payment confirmation is unavailable/)
+        end
+        allow(Rails.env).to receive(:production?).and_call_original
+        expect(Commerce::PaymentRecovery.call(order: Order.find(resumable.id)).payment_intent.id).to eq(payment_id(resumable))
+        # A fee change comes due (on another connection) after the pre-lock
+        # activation, while resume holds the order.
+        allow(SiteSetting).to receive(:instance).and_wrap_original do |original|
+          if Commerce::OrderLifecycle.order_only_lock_held? && injected.nil?
+            injected = Thread.new do
+              ActiveRecord::Base.connection_pool.with_connection { schedule_fee_change!.tap { |change| make_fee_change_due!(change) } }
+            end.value
+          end
+          original.call
+        end
+        Commerce::PaymentRecovery.call(order: Order.find(live.id))
+        expect { Commerce::PaymentRecovery.call(order: Order.find(mismatched.id)) }
+          .to raise_error(Commerce::PaymentRecovery::RecoveryError, /needs support review/)
+      end
+
+      expect(statements).not_to be_empty
+      expect(statements.reject { |sql| order_only_statement_allowed?(sql) }).to eq([])
+      expect(statements.grep(/INSERT INTO "reconciliation_exceptions"/)).not_to be_empty
+      expect(statements.grep(/UPDATE "payments"/)).not_to be_empty
+      # The change that came due inside the lock was activated by the next
+      # caller outside it (the following resume's pre-lock read).
+      expect(injected).to be_present
+      expect(injected.reload.activated_at).to be_present
+    end
+
+    it "refuses fee change activation inside an order-only lock, and SiteSetting.instance only reads there" do
+      order = paid_checkout(1)
+      change = schedule_fee_change!
+      make_fee_change_due!(change)
+      settings = SiteSetting.first!
+
+      Commerce::OrderLifecycle.with_order_only_lock!(order) do
+        expect { FeeChange.activate_due!(settings) }.to raise_error(Commerce::OrderLifecycle::LockOrderViolation)
+        expect(SiteSetting.instance).to eq(settings)
+      end
+
+      expect(change.reload.activated_at).to be_nil
+      SiteSetting.instance
+      expect(change.reload.activated_at).to be_present
+    end
   end
 
   describe "the expiry job" do
     it "expires each order and cancels each payment once when two runs overlap" do
       orders = 6.times.map { |index| lapse!(paid_checkout(index)) }
+      # Latch: hold each lookup until the other run has looked up the same
+      # order, so both runs decide on the same orders at once. Serial runs
+      # never meet here (the second finds the orders already expired).
+      lookups = Hash.new(0)
+      met = Queue.new
+      mutex = Mutex.new
+      @after_retrieve = lambda do |payment|
+        count = mutex.synchronize { lookups[payment.id] += 1 }
+        met << payment.id if count == 2
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
+        sleep 0.005 until mutex.synchronize { lookups[payment.id] } >= 2 || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      end
 
       run_concurrently(2) { ExpireInventoryHoldsJob.perform_now(Time.current, concurrency: 3) }
 
+      expect(met.size).to be >= 3
       expect(orders.map { |order| order.reload.status }).to all(eq("expired"))
       expect(Array.new(cancelled_ids.size) { cancelled_ids.pop }).to match_array(orders.map { |order| payment_id(order) })
       expect(AuditLog.where(action: "order.expired").group(:auditable_id).count.values).to all(eq(1))
@@ -263,6 +413,78 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       end
       expect(ticket_type.reload.quantity_sold).to eq(6)
       expect(cancelled_ids).to be_empty
+    end
+
+    # Codex review of 6b435ec5, minor 4: force the success into the window
+    # between the job's lookup (unpaid) and its cancel.
+    it "never cancels an intent that succeeds after the lookup and before the cancel; the follow-up refunds it" do
+      order = lapse!(paid_checkout(1, quantity: 2))
+      intent_id = payment_id(order)
+      about_to_cancel = Queue.new
+      webhook_done = Queue.new
+      @before_cancel = lambda do |id|
+        next unless id == intent_id
+
+        about_to_cancel << true
+        Timeout.timeout(10) { webhook_done.pop }
+      end
+      webhook = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Timeout.timeout(10) { about_to_cancel.pop }
+          intent_statuses[intent_id] = "succeeded"
+          late_webhook!(order)
+        ensure
+          webhook_done << true
+        end
+      end
+
+      ExpireInventoryHoldsJob.perform_now(Time.current, concurrency: 1)
+      webhook.join(10)
+
+      payment = order.payments.order(:id).last
+      expect(order.reload).to be_expired
+      expect(payment.reload).to be_succeeded
+      expect(cancelled_ids).to be_empty
+      expect(order.reconciliation_exceptions.pluck(:code))
+        .to contain_exactly("late_payment_success_after_inventory_release", "provider_payment_cancel_failed")
+      expect(LateCaptureRefundJob).to have_received(:perform_later).with(payment.id).once
+      expect(payment.provider_cancel_due_at).to be_present
+
+      # The follow-up rechecks, finds the success and stops; it never cancels.
+      ExpireInventoryHoldsJob.perform_now(payment.provider_cancel_due_at + 1.second)
+
+      expect(payment.reload.provider_cancel_due_at).to be_nil
+      expect(cancelled_ids).to be_empty
+      expect(order.reconciliation_exceptions.where(code: "late_payment_success_after_inventory_release").count).to eq(1)
+      expect(LateCaptureRefundJob).to have_received(:perform_later).with(payment.id).once
+      expect(order.tickets).to be_empty
+    ensure
+      webhook&.kill if webhook&.alive?
+    end
+
+    it "fulfils, and never cancels, a payment whose webhook lands after the lookup and before the release" do
+      order = lapse!(paid_checkout(1, quantity: 2))
+      intent_id = payment_id(order)
+      @after_retrieve = lambda do |payment|
+        next unless payment.provider_payment_id == intent_id && !Thread.current[:late_webhook]
+
+        Thread.new do
+          Thread.current[:late_webhook] = true
+          ActiveRecord::Base.connection_pool.with_connection do
+            intent_statuses[intent_id] = "succeeded"
+            late_webhook!(order)
+          end
+        end.join(10)
+      end
+
+      ExpireInventoryHoldsJob.perform_now(Time.current, concurrency: 1)
+
+      expect(order.reload).to be_completed
+      expect(order.tickets.count).to eq(2)
+      expect(order.payments.last).to be_succeeded
+      expect(order.reconciliation_exceptions).not_to exist
+      expect(cancelled_ids).to be_empty
+      expect(order.payments.last.provider_cancel_due_at).to be_nil
     end
 
     it "never oversells when a lapsed success races new buyers for the last tickets" do
@@ -359,6 +581,87 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
     puts format("Expiry job, %d lapsed paid orders, Stripe %d ms per call, effective RTT %.2f ms: " \
       "%.1f s, %.1f orders/s, about %d per 45 s run\n", expired, latency * 1000, effective_rtt_ms, elapsed,
       expired / elapsed, (expired / elapsed * 45).floor)
+  end
+
+  def late_webhook!(order)
+    payment = order.payments.order(:id).last
+    Commerce::OrderLifecycle.complete!(Order.find(order.id), payment: Payment.find(payment.id),
+      provider_amount_cents: payment.amount_cents, provider_currency: "usd", late_completion: true,
+      provider_lookup: { provider_object_id: payment.provider_payment_id, livemode: false })
+  end
+
+  # Claims the order for a waitlist offer, so its cancel locks the organization first.
+  def waitlist_order(order)
+    entry = create(:waitlist_entry, event: event, ticket_type: ticket_type, status: :offered)
+    offer = create(:waitlist_offer, waitlist_entry: entry, event: event, ticket_type: ticket_type)
+    offer.update_columns(status: WaitlistOffer.statuses.fetch("claimed"), claimed_at: Time.current, order_id: order.id)
+    order
+  end
+
+  def live_payment!(order)
+    Payment.where(order_id: order.id).update_all(provider_environment: "live")
+    allow_any_instance_of(SiteSetting).to receive(:can_enable_live?).and_return(true)
+    order
+  end
+
+  def schedule_fee_change!
+    admin = User.find_by(email: "fee-admin@example.invalid") || create(:user, :admin, email: "fee-admin@example.invalid")
+    PlatformCapabilityReviews::Manager.quick_approve!(capability: "policy_register", actor: admin) unless
+      PlatformCapabilities.active_approval("policy_register")
+    settings = SiteSetting.instance
+    attributes = { service_fee_percent: settings.service_fee_percent.to_d + 1 }
+    FeeChange.schedule!(settings: settings, attributes: attributes, actor: admin, future_terms_approved: true,
+      effective_at: (settings.fee_notice_days + 1).days.from_now,
+      approved_registry_digest: FeeChange.proposed_registry_digest(settings: settings, attributes: attributes))
+  end
+
+  def make_fee_change_due!(change)
+    FeeChange.where(id: change.id).update_all(effective_at: 1.minute.ago)
+    PlatformCapabilityReview.where(id: change.preapproval_id).update_all(effective_at: 1.minute.ago)
+  end
+
+  # Pauses PaymentRecovery (on a thread flagged :latch_recovery) inside its
+  # second order-only lock, just before the policy reads.
+  def latch_recovery_inside_order_only_lock(inside, proceed)
+    allow_any_instance_of(Event).to receive(:sales_open?).and_wrap_original do |original, *args, **options|
+      if Thread.current[:latch_recovery] && Commerce::OrderLifecycle.order_only_lock_held?
+        Thread.current[:latch_recovery] = false
+        inside << true
+        Timeout.timeout(15) { proceed.pop }
+      end
+      original.call(*args, **options)
+    end
+  end
+
+  def wait_until_blocked(pid)
+    Timeout.timeout(5) do
+      sleep 0.02 until ActiveRecord::Base.connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
+    end
+  end
+
+  # Statements this thread ran while holding only an order lock.
+  def order_only_lock_statements
+    thread = Thread.current
+    statements = []
+    callback = lambda do |*, payload|
+      next unless Thread.current == thread && Commerce::OrderLifecycle.order_only_lock_held?
+      next if payload[:name] == "SCHEMA"
+
+      statements << payload[:sql].to_s.squish
+    end
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+    statements
+  end
+
+  # Reads; row locks on the order and its payments only; payment bookkeeping.
+  # Nothing that locks or writes a row ranked above the order, or inserts a
+  # row referencing one (an audit naming an organization).
+  def order_only_statement_allowed?(sql)
+    return true if sql.match?(/\A(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/)
+    return sql.match?(/\ASELECT .* FROM "(orders|payments)" .*FOR UPDATE\z/) if sql.match?(/\bFOR (NO KEY )?(UPDATE|SHARE)\b|\bFOR KEY SHARE\b/)
+    return true if sql.start_with?("SELECT ")
+
+    sql.match?(/\A(UPDATE "payments"|INSERT INTO "reconciliation_exceptions")/)
   end
 
   # Event-locked transactions this thread ran in the block, the statements

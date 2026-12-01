@@ -50,6 +50,12 @@ module Commerce
       # Account verification and provider retrieval must not hold the order's
       # row lock. Reload the reservation and exact payment identity afterwards.
       intent = Timeout.timeout(PROVIDER_REQUEST_TIMEOUT) { StripeService.retrieve_payment_intent(payment) }
+      # Activate any due fee change now, holding no lock. Inside the order-only
+      # lock below the policy checks read settings without activating
+      # (SiteSetting.activate_due_fee_changes!): activation locks site
+      # settings and audits each organization, and a waitlist order's cancel
+      # holds its organization while it waits for this order.
+      SiteSetting.instance
       # Only a succeeded or canceled intent reaches complete!/fail! below, and
       # those take event -> order. Decide the lock from the same status the
       # block branches on; with_order_only_lock! raises if that ever drifts.
@@ -118,6 +124,8 @@ module Commerce
       end
     end
 
+    # A lapsed reservation. expire! leaves the order pending when Stripe could
+    # not say whether it was paid; the expiry job retries it.
     def expire_reservation!
       OrderLifecycle.expire!(@order)
       result(nil, nil)

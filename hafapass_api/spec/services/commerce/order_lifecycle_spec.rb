@@ -263,18 +263,32 @@ RSpec.describe "Commerce order lifecycle" do
       expect(ReconciliationException.find_by!(order: result.order).code).to eq("late_payment_success_after_hold_expiry")
     end
 
-    it "expires and cancels as before when the payment has not succeeded or cannot be checked" do
+    it "expires and cancels as before when the payment has not succeeded" do
       result = lapsed_test_mode_order
       stub_intent(result, status: "requires_payment_method")
       expect(Commerce::OrderLifecycle.expire!(result.order)).to be(true)
       expect(result.order.reload).to be_expired
+      expect(result.payment.reload).to be_cancelled
+      expect(result.payment.provider_cancel_due_at).to be_nil
       expect(StripeService).to have_received(:cancel_payment_intent).once
+    end
 
-      other = lapsed_test_mode_order
-      allow(StripeService).to receive(:retrieve_payment_intent).with(other.payment).and_raise(Stripe::APIConnectionError, "down")
-      expect(Commerce::OrderLifecycle.expire!(other.order)).to be(true)
-      expect(other.order.reload).to be_expired
-      expect(StripeService).to have_received(:cancel_payment_intent).twice
+    it "leaves the order pending when the payment cannot be checked, and releases it with a cancel follow-up after the defer limit" do
+      result = lapsed_test_mode_order
+      stub_intent(result, status: "requires_payment_method")
+      allow(StripeService).to receive(:retrieve_payment_intent).with(result.payment).and_raise(Stripe::APIConnectionError, "down")
+
+      expect(Commerce::OrderLifecycle.expire!(result.order)).to be(false)
+      expect(result.order.reload).to be_pending
+      expect(result.payment.reload).to be_pending
+      expect(StripeService).not_to have_received(:cancel_payment_intent)
+
+      later = result.order.expires_at + Commerce::OrderLifecycle::PROVIDER_CHECK_DEFER_LIMIT + 1.minute
+      expect(Commerce::OrderLifecycle.expire!(result.order, at: later)).to be(true)
+      expect(result.order.reload).to be_expired
+      expect(StripeService).to have_received(:cancel_payment_intent).once
+      # The cancel succeeded, so nothing is left for the follow-up.
+      expect(result.payment.reload.provider_cancel_due_at).to be_nil
     end
 
     it "never fulfils a mismatched provider amount" do
