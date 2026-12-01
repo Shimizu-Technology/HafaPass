@@ -67,6 +67,7 @@ class EventLifecycle
         before_data = event_snapshot
         attributes = { status: to_status }
         attributes[:published_at] = at if action == :publish && event.published_at.blank?
+        # Event stamps restored scanner access in this save while both locks are held.
         event.update!(attributes)
         event.event_state_changes.create!(
           actor_user: actor,

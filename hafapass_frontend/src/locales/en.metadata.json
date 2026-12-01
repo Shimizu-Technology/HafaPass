@@ -1971,6 +1971,9 @@
     },
     "invitation": {
       "context": "Browser tab title for accepting an invitation to join an organizer team on HåfaPass."
+    },
+    "scannerInvite": {
+      "context": "Browser tab title for a volunteer joining an event as a door ticket scanner via a one-tap invite link."
     }
   },
   "common": {
@@ -2150,6 +2153,203 @@
       "lapsedTitleSoon": {
         "context": "The picked send time is still in the future but less than one minute away, which is too soon to schedule."
       }
+    }
+  },
+  "scannerInvites": {
+    "sectionTitle": {
+      "context": "Section heading on an event's team page for creating a shareable one-tap invite link for volunteer ticket scanners."
+    },
+    "sectionSubtitle": {
+      "context": "Explains that volunteers open the link or QR code, sign in on their own phone, and get door-scanner access for this event only (no payments, box office, or buyer emails)."
+    },
+    "labelField": {
+      "context": "Optional short label for a volunteer scanner invite link, such as a gate name."
+    },
+    "labelPlaceholder": {
+      "context": "Example placeholder text for a volunteer scanner link label."
+    },
+    "maxUsesField": {
+      "context": "Optional cap on how many volunteers can join through a scanner invite link."
+    },
+    "maxUsesPlaceholder": {
+      "context": "Placeholder shown when there is no limit on volunteer joins."
+    },
+    "expiresAtField": {
+      "context": "Optional date and time when the volunteer scanner link and joined volunteers' access end."
+    },
+    "defaultExpiryHint": {
+      "context": "Helper text showing the default expiry time (when the event ends) and maximum allowed window (3 days after the event ends)."
+    },
+    "createButton": {
+      "context": "Button to create a new volunteer scanner invite link."
+    },
+    "creatingButton": {
+      "context": "Button loading label while creating a volunteer scanner invite link."
+    },
+    "createdNotice": {
+      "context": "Status notice shown right after a volunteer scanner invite link is created."
+    },
+    "sharePanelTitle": {
+      "context": "Heading for the shareable link and QR code panel shown right after creating a volunteer scanner invite link."
+    },
+    "sharePanelSubtitle": {
+      "context": "Explains how volunteers use the QR code or link on their phones."
+    },
+    "shareOnceNote": {
+      "context": "Security note explaining that the raw invite token is only displayed at creation time because it is stored hashed."
+    },
+    "copyLink": {
+      "context": "Button to copy the volunteer scanner invite URL to the clipboard."
+    },
+    "copied": {
+      "context": "Short confirmation label after copying the invite link."
+    },
+    "linkInputLabel": {
+      "context": "Accessible label for the read-only input showing the volunteer scanner invite URL."
+    },
+    "qrCaption": {
+      "context": "Caption below the volunteer scanner invite QR code."
+    },
+    "qrAriaLabel": {
+      "context": "Accessible label for the volunteer scanner invite QR code image."
+    },
+    "enlargeQr": {
+      "context": "Button to open a larger full-screen QR code dialog to show volunteers at a briefing."
+    },
+    "qrDialogTitle": {
+      "context": "Dialog title for the enlarged volunteer scanner QR code."
+    },
+    "qrDialogSubtitle": {
+      "context": "Subtitle inside the enlarged QR code dialog explaining that volunteers scan it to join as door scanners."
+    },
+    "close": {
+      "context": "Button to close the QR code dialog."
+    },
+    "dismiss": {
+      "context": "Button to dismiss the newly-created link share panel."
+    },
+    "activeLinksHeading": {
+      "context": "Subheading for the list of volunteer scanner invite links created for this event."
+    },
+    "noLinksYet": {
+      "context": "Empty state when an event has no volunteer scanner invite links yet."
+    },
+    "untitledLink": {
+      "context": "Fallback name for a volunteer scanner link created without a custom label."
+    },
+    "statusActive": {
+      "context": "Status pill: the volunteer scanner invite link is active and accepting joins."
+    },
+    "statusRevoked": {
+      "context": "Status pill: the volunteer scanner invite link was revoked by an organizer."
+    },
+    "statusExpired": {
+      "context": "Status pill: the volunteer scanner invite link has passed its expiry time."
+    },
+    "statusFull": {
+      "context": "Status pill: the volunteer scanner invite link reached its maximum number of volunteer joins."
+    },
+    "usesUnlimited_one": {
+      "context": "Count of volunteers who joined an uncapped scanner invite link (singular)."
+    },
+    "usesUnlimited_other": {
+      "context": "Count of volunteers who joined an uncapped scanner invite link (plural)."
+    },
+    "usesCapped": {
+      "context": "Count of volunteers who joined out of the maximum cap on a scanner invite link."
+    },
+    "expiresLabel": {
+      "context": "Shows when access granted by this volunteer scanner link ends."
+    },
+    "revokeLink": {
+      "context": "Button to revoke a volunteer scanner invite link so no new volunteers can join."
+    },
+    "revokeLinkAria": {
+      "context": "Accessible label for revoking a specific volunteer scanner link."
+    },
+    "revokedLinkNotice": {
+      "context": "Status notice confirming a volunteer scanner link was revoked and explaining that already-joined volunteers keep access until revoked individually."
+    },
+    "joinedVolunteersHeading": {
+      "context": "Subheading showing how many volunteers joined through a link."
+    },
+    "noVolunteersYet": {
+      "context": "Empty state when no volunteer has redeemed a scanner invite link yet."
+    },
+    "volunteerActive": {
+      "context": "Status label for a joined volunteer whose scanner access is currently active."
+    },
+    "volunteerEnded": {
+      "context": "Status label for a joined volunteer whose event scanner access has expired."
+    },
+    "volunteerRevoked": {
+      "context": "Status label for a joined volunteer whose scanner access was revoked."
+    },
+    "activeDevices_one": {
+      "context": "Number of active scanner phones bound to a volunteer for this event (singular)."
+    },
+    "activeDevices_other": {
+      "context": "Number of active scanner phones bound to a volunteer for this event (plural)."
+    },
+    "revokeVolunteer": {
+      "context": "Button to revoke one volunteer's scanner access and active scanner phones for this event."
+    },
+    "revokeVolunteerAria": {
+      "context": "Accessible label for revoking a specific volunteer's scanner access."
+    },
+    "volunteerRevokedNotice": {
+      "context": "Status notice confirming a volunteer's scanner assignment was revoked."
+    },
+    "volunteerRevokedWithDevicesNotice_one": {
+      "context": "Status notice confirming a volunteer's scanner assignment and 1 active scanner phone were revoked."
+    },
+    "volunteerRevokedWithDevicesNotice_other": {
+      "context": "Status notice confirming a volunteer's scanner assignment and multiple active scanner phones were revoked."
+    },
+    "loadError": {
+      "context": "Error message when volunteer scanner links fail to load."
+    },
+    "createError": {
+      "context": "Error message when creating a volunteer scanner invite link fails."
+    },
+    "revokeError": {
+      "context": "Error message when revoking a volunteer scanner invite link fails."
+    },
+    "revokeVolunteerError": {
+      "context": "Error message when revoking an individual volunteer's scanner access fails."
+    },
+    "joinLoading": {
+      "context": "Loading status shown to a volunteer while their one-tap scanner invite link is being redeemed."
+    },
+    "joinUnavailableTitle": {
+      "context": "Heading shown when a volunteer opens an invalid, expired, or revoked scanner invite link."
+    },
+    "joinMissingToken": {
+      "context": "Error shown when the scanner invite URL is missing its secure token."
+    },
+    "joinFallbackError": {
+      "context": "Fallback error shown when redeeming a volunteer scanner invite link fails."
+    },
+    "joinContactOrganizer": {
+      "context": "Guidance telling a volunteer to ask their event organizer or door lead for a new link."
+    },
+    "joinSwitchedOrg": {
+      "context": "Error shown if the user changed organizations in another tab while redeeming the scanner invite link."
+    },
+    "joinSuccessTitle": {
+      "context": "Heading shown if the volunteer stays on the join confirmation card before entering the scanner."
+    },
+    "joinSuccessBanner": {
+      "context": "Success banner shown on the Check-in scanner page right after a volunteer joins via an invite link."
+    },
+    "joinAlreadyBanner": {
+      "context": "Info banner shown on the Check-in scanner page when a volunteer re-opens a scanner invite link they already joined."
+    },
+    "openScanner": {
+      "context": "Button to open the Check-in ticket scanner."
+    },
+    "goToDashboard": {
+      "context": "Secondary link to open the organizer dashboard."
     }
   },
   "eventClone": {

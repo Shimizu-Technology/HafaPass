@@ -36,6 +36,8 @@ class RuntimeRecoveryJob < ApplicationJob
   def perform
     return unless RuntimeConfiguration.solid_queue?
 
+    Admissions::ScanAccessBackfill.call if Admissions::ScanAccessBackfill.within_post_boot_window?
+
     failures = SolidQueue::FailedExecution.joins(:job)
     interrupted = failures.where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)

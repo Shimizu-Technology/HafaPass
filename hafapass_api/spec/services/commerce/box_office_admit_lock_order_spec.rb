@@ -19,6 +19,7 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
       ActiveRecord::Base.connection.adapter_name == "PostgreSQL"
 
     clean_data
+    ScanAccessTrackingTestHelper.initialize_cutoff!
     allow(EmailService).to receive(:send_order_confirmation_async)
     allow(Stripe::StripeClient).to receive(:new).and_raise("NO PROVIDER CLIENTS ALLOWED")
 

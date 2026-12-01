@@ -7,6 +7,7 @@ import EventAccessNotice from '../../components/EventAccessNotice'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
 import { RoleRadioGroup, RoleSelect } from '../../components/team/RoleChoice'
 import { InvitationLinkPanel, InvitationStatusPill } from '../../components/team/TeamManager'
+import VolunteerScannerLinksSection from '../../components/team/VolunteerScannerLinksSection'
 import { EVENT_ASSIGNMENT_ROLES, EVENT_INVITE_ROLES, OFFLINE_SCANNER_ACCESS_NOTE, accessExpiryLabel, effectiveAssignmentStatus, emailDeliveryLabel, invitationUrl, roleLabel } from '../../utils/roles'
 
 const label = roleLabel
@@ -27,6 +28,9 @@ function EventStaffSession({ id, identity }) {
   const [accessTime, setAccessTime] = useState(Date.now)
   const [candidates, setCandidates] = useState([])
   const [invitations, setInvitations] = useState([])
+  const [scannerLinks, setScannerLinks] = useState([])
+  const [scannerDefaultExpiry, setScannerDefaultExpiry] = useState(null)
+  const [scannerMaxExpiry, setScannerMaxExpiry] = useState(null)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('scanner')
   const [link, setLink] = useState(null)
@@ -51,6 +55,7 @@ function EventStaffSession({ id, identity }) {
     catch { setError('The saved recovery record could not be cleared. Check browser storage before another change.'); return false }
   }
   const load = useCallback(async () => {
+    if (busyRef.current) return
     const request = beginRequest()
     if (!request) return
     loadState.current.request?.controller.abort()
@@ -67,18 +72,36 @@ function EventStaffSession({ id, identity }) {
       if (!canApply()) return
       const savedEvent = eventResponse.data
       if (String(savedEvent.id) !== String(id) || (identity.organizationId != null && savedEvent.organization_id != null && String(savedEvent.organization_id) !== String(identity.organizationId))) throw new Error('Wrong event context')
-      if (savedEvent.permissions?.manage_staff !== true) {
-        setEvent(savedEvent); setAssignments([]); setCandidates([]); setInvitations([])
+      const canManageStaff = savedEvent.permissions?.manage_staff === true
+      const canManageScannerInvites = savedEvent.permissions?.manage_scanner_invites === true || canManageStaff
+      if (!canManageStaff && !canManageScannerInvites) {
+        setEvent(savedEvent); setAssignments([]); setCandidates([]); setInvitations([]); setScannerLinks([])
         return
       }
-      const staffResponse = await apiClient.get(`/organizer/events/${id}/staff_assignments`, request.config)
+      const [staffResponse, linksResponse] = await Promise.all([
+        canManageStaff ? apiClient.get(`/organizer/events/${id}/staff_assignments`, request.config) : Promise.resolve(null),
+        canManageScannerInvites ? apiClient.get(`/organizer/events/${id}/scanner_invite_links`, request.config) : Promise.resolve(null),
+      ])
       if (!canApply()) return
       setEvent(savedEvent)
-      setAssignments(staffResponse.data.assignments || [])
-      setInvitations(staffResponse.data.pending_invitations || [])
-      const available = staffResponse.data.candidates || []
-      setCandidates(available)
-      setUserId(value => available.some(candidate => String(candidate.user_id) === value) ? value : available[0]?.user_id?.toString() || '')
+      if (staffResponse) {
+        setAssignments(staffResponse.data.assignments || [])
+        setInvitations(staffResponse.data.pending_invitations || [])
+        const available = staffResponse.data.candidates || []
+        setCandidates(available)
+        setUserId(value => available.some(candidate => String(candidate.user_id) === value) ? value : available[0]?.user_id?.toString() || '')
+      } else {
+        setAssignments([]); setInvitations([]); setCandidates([]); setUserId('')
+      }
+      if (linksResponse && Array.isArray(linksResponse.data?.links)) {
+        setScannerLinks(linksResponse.data.links)
+        setScannerDefaultExpiry(linksResponse.data.default_expires_at || savedEvent.ends_at || null)
+        setScannerMaxExpiry(linksResponse.data.max_expires_at || null)
+      } else {
+        setScannerLinks([])
+        setScannerDefaultExpiry(savedEvent.ends_at || null)
+        setScannerMaxExpiry(null)
+      }
       loaded.current = true
       setReviewed(Boolean(pendingRef.current))
     } catch (requestError) {
@@ -162,6 +185,48 @@ function EventStaffSession({ id, identity }) {
   const revoke = assignment => mutate('Revoke event staff', config => apiClient.delete(`/organizer/events/${id}/staff_assignments/${assignment.id}`, config), () => {
     setAssignments(items => items.map(item => item.id === assignment.id ? { ...item, status: 'revoked' } : item))
   })
+  const runScannerMutation = async work => {
+    if (refreshingRef.current || busyRef.current || !current()) return null
+    const request = beginRequest()
+    if (!request) return null
+    loadState.current.generation += 1
+    loadState.current.request?.controller.abort()
+    busyRef.current = true
+    setBusy(true)
+    try {
+      return await work(request)
+    } finally {
+      if (request.current()) {
+        busyRef.current = false
+        setBusy(false)
+      }
+      request.release()
+    }
+  }
+  const createScannerLink = payload => runScannerMutation(async request => {
+    const response = await apiClient.post(`/organizer/events/${id}/scanner_invite_links`, payload, request.config)
+    if (!request.current()) return null
+    const created = response.data
+    setScannerLinks(items => [created, ...items.filter(item => item.id !== created.id)])
+    return created
+  })
+  const revokeScannerLink = scannerLink => runScannerMutation(async request => {
+    const response = await apiClient.delete(`/organizer/events/${id}/scanner_invite_links/${scannerLink.id}`, request.config)
+    if (!request.current()) return null
+    const updated = response.data
+    setScannerLinks(items => items.map(item => item.id === updated.id ? updated : item))
+    return updated
+  })
+  const revokeScannerVolunteer = (scannerLink, volunteer) => runScannerMutation(async request => {
+    const response = await apiClient.delete(
+      `/organizer/events/${id}/scanner_invite_links/${scannerLink.id}/volunteers/${volunteer.redemption_id}`,
+      request.config,
+    )
+    if (!request.current()) return null
+    const { link: updatedLink } = response.data
+    if (updatedLink) setScannerLinks(items => items.map(item => item.id === updatedLink.id ? updatedLink : item))
+    return response.data
+  })
   const acknowledge = () => {
     if (!current() || busyRef.current || !reviewed) return
     if (clearPending()) setError(null)
@@ -170,7 +235,9 @@ function EventStaffSession({ id, identity }) {
   if (loading) return <div role="status" aria-label="Loading event staff" className="flex justify-center py-20"><Loader2 className="h-8 w-8 animate-spin text-brand-500" /></div>
 
   if (!event) return <div className="mx-auto max-w-3xl p-6"><p role="alert" className="text-red-700">{error || 'Event staff could not be loaded.'}</p><button disabled={refreshing} onClick={load} className="btn-secondary mt-4">Retry staff list</button></div>
-  if (event.permissions?.manage_staff !== true) return <EventAccessNotice event={event} message="Your role doesn’t include managing this event’s team. Ask your organization owner if you need it." />
+  const canManageStaff = event.permissions?.manage_staff === true
+  const canManageScannerInvites = event.permissions?.manage_scanner_invites === true || canManageStaff
+  if (!canManageStaff && !canManageScannerInvites) return <EventAccessNotice event={event} message="Your role doesn’t include managing this event’s team. Ask your organization owner if you need it." />
   const locked = refreshing || busy || Boolean(pending)
   return (
     <EventWorkspace eventId={id} event={event}><main className="mx-auto max-w-3xl">
@@ -182,6 +249,21 @@ function EventStaffSession({ id, identity }) {
       {pending && <div role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><p>{pending.label} may have completed. Review the refreshed staff list before making another change.</p><button disabled={busy || refreshing || !reviewed} onClick={acknowledge} className="btn-secondary mt-3">I verified the staff list</button></div>}
       {notice && <p role="status" className="mt-4 rounded-xl border border-brand-200 bg-brand-50 p-3 text-sm text-brand-900">{notice}</p>}
       {link && <InvitationLinkPanel url={link.url} email={link.email} onDismiss={() => setLink(null)} />}
+
+      {canManageScannerInvites && (
+        <VolunteerScannerLinksSection
+          event={event}
+          links={scannerLinks}
+          defaultExpiresAt={scannerDefaultExpiry}
+          maxExpiresAt={scannerMaxExpiry}
+          locked={locked}
+          onCreateLink={createScannerLink}
+          onRevokeLink={revokeScannerLink}
+          onRevokeVolunteer={revokeScannerVolunteer}
+        />
+      )}
+
+      {canManageStaff && (<>
       <section className="mt-8 rounded-2xl border border-neutral-200 bg-white p-5" aria-labelledby="invite-staff-heading">
         <h2 id="invite-staff-heading" className="flex items-center gap-2 font-semibold text-neutral-900"><UserPlus aria-hidden="true" className="h-4 w-4 text-brand-600" />Invite door staff by email</h2>
         <p className="mt-1 text-sm text-content-muted">They get an email and can work this event as soon as they accept. They only see the events you assign.</p>
@@ -240,6 +322,7 @@ function EventStaffSession({ id, identity }) {
           {assignments.length === 0 && <p className="px-5 py-8 text-center text-sm text-neutral-500">No event-specific assignments yet.</p>}
         </div>
       </section>
+      </>)}
     </main></EventWorkspace>
   )
 }

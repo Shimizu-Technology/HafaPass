@@ -35,6 +35,7 @@
       "edit_event_content",
       "manage_inventory",
       "manage_staff",
+      "manage_scanner_invites",
       "view_attendees",
       "manage_attendees",
       "manage_marketing",
@@ -55,6 +56,7 @@
       "edit_event_content",
       "manage_inventory",
       "manage_staff",
+      "manage_scanner_invites",
       "view_attendees",
       "view_finance",
       "manage_attendees",
@@ -97,6 +99,7 @@
       "edit_event_content",
       "manage_inventory",
       "manage_staff",
+      "manage_scanner_invites",
       "view_attendees",
       "view_finance",
       "manage_attendees",
@@ -121,7 +124,8 @@
     "scanner_lead": [
       "view_events",
       "scan",
-      "override_re_entry"
+      "override_re_entry",
+      "manage_scanner_invites"
     ]
   },
   "assignment_required_roles": [
@@ -389,7 +393,7 @@
     {
       "key": "staff",
       "label": "Assign staff to events",
-      "note": "Event managers can assign door staff on their events. Organization-wide invitations and role changes require the Owner.",
+      "note": "Event managers can assign door staff on their events; Scanner leads can create and revoke one-tap volunteer scanner invite links for their assigned events. Organization-wide invitations and role changes require the Owner.",
       "values": {
         "owner": "Yes",
         "manager": "Yes",

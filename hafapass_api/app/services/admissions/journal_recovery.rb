@@ -22,7 +22,7 @@ module Admissions
     def call
       AdmissionAction.transaction do
         lock_admission_context!
-        results = super
+        results = super(initialize_cutoff: false)
         # Required privileged audit: failure rolls back check-ins, actions and
         # sequence updates together. Normal door scanning remains fail-open.
         AuditLogger.record!(action: "scanner_device.journal_recovered", auditable: device,
@@ -83,15 +83,25 @@ module Admissions
       evidence = evidence_for(manifest)
       occurred = input.fetch(:occurred_at)
       stop = [manifest.expires_at, device.revoked_at].compact.min
+      last_authority_error = nil
       valid = occurred >= @window_start && occurred < @window_end && occurred >= manifest.generated_at &&
         occurred >= device.created_at && occurred < stop && evidence.any? do |downloaded, lease, download|
           next false unless occurred >= downloaded && occurred < lease
 
           @authorities ||= {}
           authority = @authorities[download.id] ||= HistoricalScanAuthority.new(device: device, download: download)
-          authority.allowed?(at: occurred)
+          begin
+            authority.allowed?(at: occurred)
+          rescue SyncError => e
+            last_authority_error = e
+            false
+          end
         end
-      raise SyncError, "Scan is outside the reviewed server-issued device/manifest window; retain it for manual investigation" unless valid
+      unless valid
+        raise last_authority_error if last_authority_error
+
+        raise SyncError, "Scan is outside the reviewed server-issued device/manifest window; retain it for manual investigation"
+      end
 
       entry = entries_for(manifest)[input[:ticket_id].to_i]
       unless entry && entry["state"] == "valid" && secure_equal?(entry["credential_hash"], input[:credential_hash])
@@ -128,6 +138,12 @@ module Admissions
         raise SyncError, "Recovery retry must preserve the original ticket, manifest and scan time"
       end
       super
+    end
+
+    # JournalRecovery already proves the immutable download/lease window and
+    # HistoricalScanAuthority in validate_evidence! before entering reconcile.
+    def authorized_for_scan_at?(_scan_time, **)
+      true
     end
   end
 end

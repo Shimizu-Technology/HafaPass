@@ -318,6 +318,22 @@
       "action": "keep",
       "pii_columns": []
     },
+    "event_scanner_invite_links": {
+      "category": "scanner/device data",
+      "period": "7_years_after_year_end",
+      "trigger": "expires_at",
+      "action": "anonymize",
+      "pii_columns": [
+        "label"
+      ]
+    },
+    "event_scanner_invite_redemptions": {
+      "category": "scanner/device data",
+      "period": "account_lifetime",
+      "trigger": "joined_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "event_slug_redirects": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -1805,6 +1821,38 @@
       "role": "non-personal",
       "updated_at": "system"
     },
+    "event_scanner_invite_links": {
+      "id": "system",
+      "created_at": "system",
+      "created_by_user_id": "system",
+      "event_id": "system",
+      "expires_at": "system",
+      "label": "pii",
+      "max_uses": "non-personal",
+      "organization_id": "system",
+      "retention_anonymized_at": "system",
+      "revoked_at": "system",
+      "revoked_by_user_id": "system",
+      "status": "system",
+      "token_digest": "system",
+      "updated_at": "system",
+      "uses_count": "non-personal"
+    },
+    "event_scanner_invite_redemptions": {
+      "id": "system",
+      "created_at": "system",
+      "event_id": "system",
+      "event_scanner_invite_link_id": "system",
+      "expires_at": "system",
+      "joined_at": "system",
+      "organization_id": "system",
+      "revoked_at": "system",
+      "revoked_by_user_id": "system",
+      "scan_access_started_at": "system",
+      "status": "system",
+      "updated_at": "system",
+      "user_id": "system"
+    },
     "event_slug_redirects": {
       "id": "system",
       "event_id": "system",
@@ -1820,6 +1868,7 @@
       "expires_at": "system",
       "organization_id": "system",
       "role": "non-personal",
+      "scan_access_started_at": "system",
       "status": "system",
       "updated_at": "system",
       "user_id": "system"
@@ -1917,7 +1966,8 @@
       "re_entry_max_count": "non-personal",
       "re_entry_cutoff_time": "non-personal",
       "re_entry_cooldown_minutes": "non-personal",
-      "box_office_locations": "non-personal"
+      "box_office_locations": "non-personal",
+      "suspension_lifted_at": "system"
     },
     "fee_change_notices": {
       "id": "system",
@@ -2438,6 +2488,7 @@
     "organization_memberships": {
       "id": "system",
       "accepted_at": "system",
+      "active_since": "system",
       "created_at": "system",
       "expires_at": "system",
       "invitation_version": "system",
@@ -2446,6 +2497,7 @@
       "invited_email": "pii",
       "organization_id": "system",
       "role": "non-personal",
+      "scan_access_started_at": "system",
       "status": "system",
       "updated_at": "system",
       "user_id": "system",
@@ -2463,7 +2515,8 @@
       "updated_at": "system",
       "marketing_mailing_address": "pii",
       "marketing_address_certified_at": "system",
-      "payout_connected_account_id": "system"
+      "payout_connected_account_id": "system",
+      "suspension_lifted_at": "system"
     },
     "organizer_follows": {
       "id": "system",
@@ -2499,7 +2552,8 @@
       "verification_requested_at": "pii",
       "verification_status": "pii",
       "verified_at": "system",
-      "verified_by_user_id": "system"
+      "verified_by_user_id": "system",
+      "suspension_lifted_at": "system"
     },
     "organizer_sales_export_requests": {
       "id": "system",
@@ -2998,6 +3052,7 @@
     "scanner_devices": {
       "id": "system",
       "authorization_expires_at": "system",
+      "authorization_started_at": "system",
       "created_at": "system",
       "event_id": "system",
       "identifier": "pii",
@@ -3145,7 +3200,8 @@
       "fee_notice_days": "non-personal",
       "backup_withholding_mode": "financial",
       "backup_withholding_rate_bps": "financial",
-      "tax_reporting_thresholds": "financial"
+      "tax_reporting_thresholds": "financial",
+      "scan_access_tracking_started_at": "system"
     },
     "solid_queue_batch_executions": {
       "id": "system",
@@ -3404,6 +3460,7 @@
     },
     "users": {
       "id": "system",
+      "admin_since": "system",
       "clerk_id": "pii",
       "created_at": "system",
       "email": "pii",

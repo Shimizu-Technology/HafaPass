@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -740,6 +740,59 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "event_reminders_status_valid"
   end
 
+  create_table "event_scanner_invite_links", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "created_by_user_id"
+    t.bigint "revoked_by_user_id"
+    t.string "token_digest", limit: 64, null: false
+    t.string "label", limit: 120
+    t.integer "status", default: 0, null: false
+    t.integer "max_uses"
+    t.integer "uses_count", default: 0, null: false
+    t.datetime "expires_at", null: false
+    t.datetime "revoked_at"
+    t.datetime "retention_anonymized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_user_id"], name: "index_event_scanner_invite_links_on_created_by_user_id"
+    t.index ["event_id", "status"], name: "index_event_scanner_invite_links_on_event_id_and_status"
+    t.index ["event_id"], name: "index_event_scanner_invite_links_on_event_id"
+    t.index ["organization_id"], name: "index_event_scanner_invite_links_on_organization_id"
+    t.index ["revoked_by_user_id"], name: "index_event_scanner_invite_links_on_revoked_by_user_id"
+    t.index ["token_digest"], name: "index_event_scanner_invite_links_on_token_digest", unique: true
+    t.check_constraint "char_length(token_digest::text) = 64", name: "event_scanner_invite_links_token_digest_length"
+    t.check_constraint "max_uses IS NULL OR max_uses > 0", name: "event_scanner_invite_links_max_uses_positive"
+    t.check_constraint "max_uses IS NULL OR uses_count <= max_uses", name: "event_scanner_invite_links_uses_within_cap"
+    t.check_constraint "status = ANY (ARRAY[0, 1])", name: "event_scanner_invite_links_status_valid"
+    t.check_constraint "uses_count >= 0", name: "event_scanner_invite_links_uses_count_nonnegative"
+  end
+
+  create_table "event_scanner_invite_redemptions", force: :cascade do |t|
+    t.bigint "event_scanner_invite_link_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "revoked_by_user_id"
+    t.integer "status", default: 0, null: false
+    t.datetime "expires_at", null: false
+    t.datetime "joined_at", null: false
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "scan_access_started_at"
+    t.index ["event_id", "user_id", "status"], name: "idx_scanner_invite_redemptions_event_user_status"
+    t.index ["event_id"], name: "index_event_scanner_invite_redemptions_on_event_id"
+    t.index ["event_scanner_invite_link_id", "user_id"], name: "idx_scanner_invite_redemptions_link_user", unique: true
+    t.index ["event_scanner_invite_link_id"], name: "index_scanner_invite_redemptions_on_link_id"
+    t.index ["organization_id", "user_id", "status"], name: "idx_scanner_invite_redemptions_org_user_status"
+    t.index ["organization_id"], name: "index_event_scanner_invite_redemptions_on_organization_id"
+    t.index ["revoked_by_user_id"], name: "index_event_scanner_invite_redemptions_on_revoked_by_user_id"
+    t.index ["user_id", "status", "expires_at"], name: "idx_scanner_invite_redemptions_user_active"
+    t.index ["user_id"], name: "index_event_scanner_invite_redemptions_on_user_id"
+    t.check_constraint "status = ANY (ARRAY[0, 1])", name: "event_scanner_invite_redemptions_status_valid"
+  end
+
   create_table "event_seating_configurations", force: :cascade do |t|
     t.datetime "activated_at"
     t.datetime "created_at", null: false
@@ -822,6 +875,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.integer "status", default: 0, null: false
     t.datetime "updated_at", null: false
     t.bigint "user_id", null: false
+    t.datetime "scan_access_started_at"
     t.index ["assigned_by_user_id"], name: "index_event_staff_assignments_on_assigned_by_user_id"
     t.index ["event_id", "user_id", "role"], name: "idx_event_staff_assignments_unique_role", unique: true
     t.index ["event_id"], name: "index_event_staff_assignments_on_event_id"
@@ -932,6 +986,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.string "re_entry_cutoff_time"
     t.boolean "checkout_waiting_room_enabled", default: false, null: false
     t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
+    t.datetime "suspension_lifted_at"
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -1667,6 +1722,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.bigint "user_id"
     t.datetime "invitation_expires_at"
     t.jsonb "pending_event_assignments", default: [], null: false
+    t.datetime "scan_access_started_at"
+    t.datetime "active_since"
     t.index "organization_id, lower((invited_email)::text)", name: "idx_organization_memberships_unique_invite", unique: true, where: "((invited_email IS NOT NULL) AND (status = 0))"
     t.index ["invited_by_user_id"], name: "index_organization_memberships_on_invited_by_user_id"
     t.index ["organization_id", "user_id"], name: "idx_organization_memberships_unique_user", unique: true, where: "(user_id IS NOT NULL)"
@@ -1690,6 +1747,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.text "marketing_mailing_address"
     t.datetime "marketing_address_certified_at"
     t.bigint "payout_connected_account_id"
+    t.datetime "suspension_lifted_at"
     t.index ["payout_connected_account_id"], name: "index_organizations_on_payout_connected_account_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
     t.check_constraint "char_length(currency::text) = 3", name: "organizations_currency_length"
@@ -1733,6 +1791,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.text "verification_request_note"
     t.integer "verification_request_version", default: 0, null: false
     t.jsonb "verification_change_diff", default: {}, null: false
+    t.datetime "suspension_lifted_at"
     t.index ["organization_id"], name: "index_organizer_profiles_on_organization_id", unique: true
     t.index ["user_id"], name: "index_organizer_profiles_on_user_id", unique: true
     t.index ["verification_status"], name: "index_organizer_profiles_on_verification_status"
@@ -2479,6 +2538,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
 
   create_table "scanner_devices", force: :cascade do |t|
     t.datetime "authorization_expires_at", null: false
+    t.datetime "authorization_started_at"
     t.datetime "created_at", null: false
     t.bigint "event_id", null: false
     t.string "identifier", null: false
@@ -2681,6 +2741,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.string "backup_withholding_mode", default: "block", null: false
     t.integer "backup_withholding_rate_bps", default: 2400, null: false
     t.jsonb "tax_reporting_thresholds", default: {"1099-k"=>2000000, "1099-nec"=>200000, "1099-misc"=>200000}, null: false
+    t.datetime "scan_access_tracking_started_at"
     t.index ["singleton_guard"], name: "index_site_settings_on_singleton_guard", unique: true
     t.check_constraint "backup_withholding_mode::text = ANY (ARRAY['block'::character varying::text, 'withhold'::character varying::text])", name: "site_settings_backup_withholding_mode_valid"
     t.check_constraint "processing_fee_bearer::text = ANY (ARRAY['platform'::character varying::text, 'organizer'::character varying::text])", name: "site_settings_processing_fee_bearer_valid"
@@ -3045,6 +3106,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.integer "role", default: 0, null: false
     t.datetime "updated_at", null: false
     t.datetime "clerk_profile_checked_at"
+    t.datetime "admin_since"
     t.index ["clerk_id"], name: "index_users_on_clerk_id", unique: true
   end
 
@@ -3321,6 +3383,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   add_foreign_key "event_referrals", "users", on_delete: :cascade
   add_foreign_key "event_reminders", "events", on_delete: :cascade
   add_foreign_key "event_reminders", "users", on_delete: :cascade
+  add_foreign_key "event_scanner_invite_links", "events"
+  add_foreign_key "event_scanner_invite_links", "organizations"
+  add_foreign_key "event_scanner_invite_links", "users", column: "created_by_user_id"
+  add_foreign_key "event_scanner_invite_links", "users", column: "revoked_by_user_id"
+  add_foreign_key "event_scanner_invite_redemptions", "event_scanner_invite_links"
+  add_foreign_key "event_scanner_invite_redemptions", "events"
+  add_foreign_key "event_scanner_invite_redemptions", "organizations"
+  add_foreign_key "event_scanner_invite_redemptions", "users"
+  add_foreign_key "event_scanner_invite_redemptions", "users", column: "revoked_by_user_id"
   add_foreign_key "event_seating_configurations", "events", on_delete: :restrict
   add_foreign_key "event_seating_configurations", "venue_layouts", on_delete: :restrict
   add_foreign_key "event_seats", "event_seating_configurations", on_delete: :restrict

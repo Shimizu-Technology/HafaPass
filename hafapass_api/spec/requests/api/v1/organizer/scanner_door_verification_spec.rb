@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "Scanner door verification", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:profile) { create(:organizer_profile) }
   let(:event) { create(:event, :published, organizer_profile: profile) }
   let(:owner) { profile.user }
@@ -44,6 +46,72 @@ RSpec.describe "Scanner door verification", type: :request do
       "door_check_mode" => "instant", "door_fields" => [], "door_alert_label" => nil, "door_instructions" => nil)
     expect(result.fetch("ticket")).not_to have_key("buyer_name")
     expect(ticket.reload).to be_checked_in
+  end
+
+  {
+    "before cutoff initialization" => nil,
+    "during the grace window" => 10.minutes,
+    "after the cutoff" => -10.minutes
+  }.each do |rollout_phase, cutoff_offset|
+    it "admits a previewed online scan #{rollout_phase}" do
+      live_at = Time.current.change(usec: 0) + 2.minutes
+      travel_to(live_at - 1.minute) { prepare }
+      ScannerDevice.where(id: device.id).update_all(authorization_started_at: nil)
+      event.organization.organization_memberships.where(user: owner).update_all(scan_access_started_at: nil)
+      if cutoff_offset
+        cutoff = live_at + cutoff_offset
+        SiteSetting.instance.update!(scan_access_tracking_started_at: cutoff)
+        travel_to(live_at - 30.seconds) { Admissions::ScanAccessBackfill.call }
+        expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(cutoff)
+      else
+        expect(SiteSetting.pick(:scan_access_tracking_started_at)).to be_nil
+      end
+
+      travel_to(live_at) do
+        expect(scan).to include("status" => "ready")
+        expect(AdmissionAction.where(scanner_device: device)).not_to exist
+      end
+      travel_to(live_at + 3.seconds) do
+        expect(sync(occurred_at: (live_at + 1.second).iso8601(6))).to include("result" => "accepted", "reason_code" => "admitted")
+      end
+      expect(ticket.reload).to be_checked_in
+    end
+  end
+
+  context "with a newly authorized volunteer" do
+    let(:volunteer) { create(:user) }
+    let(:headers) { auth_headers(volunteer).merge("X-Organization-Id" => event.organization_id.to_s) }
+    let(:device) { Admissions::DeviceRegistrar.call(event: event, user: volunteer, identifier: "slow-phone", name: "Gate") }
+
+    it "uses server receipt when the phone clock is behind the join, device registration and manifest" do
+      server_time = Time.current.change(usec: 0) + 1.minute
+      travel_to(server_time)
+      profile.update!(verification_status: :verified)
+      _link, token = ScannerInvites::Manager.create!(event: event, actor: owner)
+      ScannerInvites::Manager.join!(token: token, user: volunteer)
+      prepare
+      expect(scan).to include("status" => "ready")
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to be_nil
+
+      travel 2.seconds
+      phone_time = (Time.current - 30.seconds).iso8601(6)
+      expect(sync(occurred_at: phone_time)).to include("result" => "accepted", "reason_code" => "admitted")
+      expect(ticket.reload).to be_checked_in
+    end
+  end
+
+  it "ignores client preview_now and applies server time to queued scans" do
+    recorded_at = Time.current.change(usec: 0) + 1.minute
+    travel_to(recorded_at - 30.seconds) { prepare }
+    expect(SiteSetting.pick(:scan_access_tracking_started_at)).to be_nil
+
+    travel_to(recorded_at + 2.minutes) do
+      expect(sync(source: "offline", occurred_at: recorded_at.iso8601(6), preview_now: { forged: true }))
+        .to include("result" => "rejected", "reason_code" => "device_authorization_expired")
+      expect(sync(sequence: 2, source: "online", occurred_at: recorded_at.iso8601(6), preview_now: recorded_at.iso8601(6)))
+        .to include("result" => "rejected", "reason_code" => "device_authorization_expired")
+    end
+    expect(ticket.reload).to be_issued
   end
 
   it "holds without persisting, allows cancellation, and admits only on explicit confirmation" do
@@ -91,7 +159,7 @@ RSpec.describe "Scanner door verification", type: :request do
     expect(ticket.admission_actions).to be_empty
   end
 
-  it "syncs a verified offline admission and rejects unconfirmed v2 actions" do
+  it "syncs a verified offline admission and rejects unconfirmed v2 actions", :post_rollout_scan_access do
     type.update!(door_check_mode: "verify")
     prepare
     expect(sync(source: "offline", confirmed: "true")).to include("result" => "rejected", "reason_code" => "verification_required")

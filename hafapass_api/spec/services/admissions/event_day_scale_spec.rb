@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Event-day scale and multi-device reconciliation" do
+RSpec.describe "Event-day scale and multi-device reconciliation", :post_rollout_scan_access do
   let(:profile) { create(:organizer_profile) }
   let(:organization) { profile.organization }
   let(:actor) { profile.user }

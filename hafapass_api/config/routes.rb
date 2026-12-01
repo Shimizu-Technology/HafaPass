@@ -49,6 +49,7 @@ Rails.application.routes.draw do
       post "organizer_profile/submit_verification", to: "organizer_profiles#submit_verification"
       post "organization_invitations/accept", to: "organization_invitations#accept"
       post "platform_invitations/accept", to: "platform_invitations#accept"
+      post "scanner_invites/join", to: "scanner_invites#join", format: false
 
       # Presigned upload URL (authenticated) - works in simulate mode too
       post "uploads/presign", to: "uploads#presign"
@@ -230,6 +231,9 @@ Rails.application.routes.draw do
           end
           resources :staff_assignments, only: [:index, :create, :update, :destroy],
                     controller: "event_staff_assignments"
+          resources :scanner_invite_links, only: [:index, :create, :destroy] do
+            delete "volunteers/:redemption_id", action: :revoke_volunteer, on: :member
+          end
           post "staff_invitations/:membership_id/resend", to: "event_staff_assignments#resend_invitation"
           delete "staff_invitations/:membership_id", to: "event_staff_assignments#revoke_invitation"
           resources :scanner_devices, only: [:index, :create, :update, :destroy] do

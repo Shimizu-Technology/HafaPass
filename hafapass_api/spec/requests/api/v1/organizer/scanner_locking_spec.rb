@@ -11,6 +11,7 @@ RSpec.describe "Scanner download lock ordering", type: :request, webmock: true d
     raise "Scanner concurrency tests require test" unless Rails.env.test?
 
     clean_data
+    ScanAccessTrackingTestHelper.initialize_cutoff!
     allow(EmailService).to receive(:send_refund_notification_async)
     allow(StripeService).to receive(:verify_payment_context!).and_return(true)
     allow(Stripe::StripeClient).to receive(:new).and_raise("NO PROVIDER CLIENTS ALLOWED")
@@ -27,6 +28,48 @@ RSpec.describe "Scanner download lock ordering", type: :request, webmock: true d
   end
 
   after { clean_data }
+
+  it "starts restored volunteer access after waiting for the unarchive locks" do
+    profile = @event.organizer_profile
+    profile.update!(verification_status: :verified)
+    organization = profile.organization
+    event = create(:event, organizer_profile: profile, status: :draft)
+    volunteer = create(:user)
+    admin = create(:user, :admin)
+    _link, token = ScannerInvites::Manager.create!(event: event, actor: profile.user)
+    redemption = ScannerInvites::Manager.join!(token: token, user: volunteer).fetch(:redemption)
+    device = Admissions::DeviceRegistrar.call(event: event, user: volunteer, identifier: "archive-wait", name: "Gate")
+    EventLifecycle.call(event: event, action: :archive, actor: profile.user)
+    outcomes, connections, completed = Queue.new, Queue.new, Queue.new
+    unarchive = nil
+    recorded_during_wait = nil
+
+    organization.with_lock do
+      holding_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+      unarchive = worker(:unarchive, outcomes, connections, completed) do
+        EventLifecycle.call(event: Event.find(event.id), action: :unarchive, actor: admin, reason: "Restore event")
+      end
+      waiting_pid = Timeout.timeout(6) { connections.pop.last }
+      await { blocked_by?(waiting_pid, holding_pid) }
+      expect(event.reload).to be_archived
+      recorded_during_wait = Time.current
+    end
+
+    Timeout.timeout(6) { unarchive.join }
+    _, result = outcomes.pop
+    raise result if result.is_a?(Exception)
+
+    expect(event.reload).to be_draft
+    expect(event.suspension_lifted_at).to be > recorded_during_wait
+    authority = Admissions::LiveScanAuthority.new(actor: volunteer, organization: organization, event: event,
+      memberships: [], assignments: [], redemptions: [redemption], tracking_started_at: SiteSetting.pick(:scan_access_tracking_started_at))
+    expect(authority.allowed_scan_at?(at: recorded_during_wait, device: device)).to be(false)
+    expect(authority.allowed_scan_at?(at: recorded_during_wait, device: device, live: true)).to be(false)
+    expect(authority.allowed_scan_at?(at: event.suspension_lifted_at, device: device)).to be(true)
+  ensure
+    unarchive&.kill if unarchive&.alive?
+    unarchive&.join
+  end
 
   it "finishes manifest download, existing-ID renewal and external refund without a lock cycle" do
     type = create(:ticket_type, event: @event, quantity_sold: 2, quantity_available: 10)
