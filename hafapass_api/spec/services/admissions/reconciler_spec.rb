@@ -314,9 +314,13 @@ RSpec.describe Admissions::Reconciler do
 
       pre_transfer_at = start_time + 5.minutes
       travel_to(start_time + 10.minutes)
+      original_manager_started_at = manager_membership.scan_access_started_at
+      original_owner_started_at = local_org.organization_memberships.find_by!(user: local_owner).scan_access_started_at
       OrganizationTeam.transfer_ownership!(organization: local_org, to_membership: manager_membership, actor: local_owner)
       expect(manager_membership.reload).to be_owner
+      expect(manager_membership.scan_access_started_at).to eq(original_manager_started_at)
       expect(local_org.organization_memberships.find_by!(user: local_owner)).to be_manager
+      expect(local_org.organization_memberships.find_by!(user: local_owner).scan_access_started_at).to eq(original_owner_started_at)
 
       travel_to(start_time + 15.minutes)
       expect(Admissions::HistoricalScanAuthority).not_to receive(:new)
@@ -430,6 +434,170 @@ RSpec.describe Admissions::Reconciler do
       expect(ten_stats[:audit_selects]).to eq(0)
       expect(one_stats[:non_locking_auth_selects]).to be <= 3
       expect(ten_stats[:non_locking_auth_selects]).to eq(one_stats[:non_locking_auth_selects])
+    end
+  end
+
+  it "rejects an offline scan from a manager -> finance -> manager role gap while accepting post-restore scans" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_owner = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_gap = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_restored = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      manager = create(:user, email: "role-gap-manager@example.com")
+      membership = create(:organization_membership, organization: local_org, user: manager, role: :manager)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: manager, identifier: "role-gap-phone", name: "Main Gate")
+      expect(local_device.authorization_started_at).to be_nil
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: manager)
+
+      # Demoted manager -> finance at +20m; offline scan occurs in finance gap (+35m); restored finance -> manager at +50m
+      travel_to(start_time + 20.minutes)
+      OrganizationTeam.change_role!(membership: membership, role: "finance", actor: local_owner)
+
+      travel_to(start_time + 50.minutes)
+      OrganizationTeam.change_role!(membership: membership, role: "manager", actor: local_owner)
+      expect(membership.reload.scan_access_started_at).to eq(start_time + 50.minutes)
+
+      travel_to(start_time + 60.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: manager,
+        actions: [
+          {
+            action_uuid: "finance-gap-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 35.minutes).iso8601(6),
+            ticket_id: ticket_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential)
+          },
+          {
+            action_uuid: "post-restore-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 55.minutes).iso8601(6),
+            ticket_id: ticket_restored.id, credential_hash: Digest::SHA256.hexdigest(ticket_restored.scan_credential)
+          }
+        ]
+      )
+      expect(results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_gap.reload).to be_issued
+      expect(results[1].action).to be_result_accepted
+      expect(ticket_restored.reload).to be_checked_in
+    end
+  end
+
+  it "rejects an offline scan from a revoked interval after membership revocation cascades to a link redemption and the user is re-invited" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile, :verified)
+      local_org = local_profile.organization
+      local_owner = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_gap = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      staff = create(:user, email: "revoked-link-staff@example.com")
+      membership = create(:organization_membership, organization: local_org, user: staff, role: :marketer, invited_email: staff.email)
+      _link, raw_token = ScannerInvites::Manager.create!(event: local_event, actor: local_owner, label: "South Gate")
+      redemption = ScannerInvites::Manager.join!(token: raw_token, user: staff).fetch(:redemption)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "revoked-link-phone", name: "South Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
+
+      # Revoke organization membership at +20m; cascades to volunteer link redemption
+      travel_to(start_time + 20.minutes)
+      OrganizationTeam.revoke!(membership: membership, actor: local_owner)
+      expect(redemption.reload).to be_status_revoked
+      expect(redemption.scan_access_started_at).to be_nil
+
+      # Re-invite and accept as manager at +50m; old redemption stays revoked
+      travel_to(start_time + 50.minutes)
+      allow(ClerkIdentity).to receive(:verified_email_addresses).and_return([])
+      allow(ClerkIdentity).to receive(:verified_email_addresses).with(staff.clerk_id).and_return([staff.email])
+      _reinvited, invite_token = OrganizationTeam.invite!(
+        organization: local_org, email: staff.email, role: "manager", actor: local_owner, deliver: false
+      )
+      OrganizationInvitation.accept!(token: invite_token, user: staff)
+      expect(membership.reload).to be_status_active
+      expect(membership.scan_access_started_at).to eq(start_time + 50.minutes)
+      expect(redemption.reload).to be_status_revoked
+
+      # Syncing an offline scan from the revoked interval (+35m) fails; post-reinvitation (+55m) succeeds
+      travel_to(start_time + 60.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: staff,
+        actions: [
+          {
+            action_uuid: "revoked-interval-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 35.minutes).iso8601(6),
+            ticket_id: ticket_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential)
+          },
+          {
+            action_uuid: "reinvited-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 55.minutes).iso8601(6),
+            ticket_id: ticket_after.id, credential_hash: Digest::SHA256.hexdigest(ticket_after.scan_credential)
+          }
+        ]
+      )
+      expect(results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_gap.reload).to be_issued
+      expect(results[1].action).to be_result_accepted
+      expect(ticket_after.reload).to be_checked_in
+    end
+  end
+
+  it "rejects an offline scan from a reactivated event assignment gap despite old created_at and null device lease start" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_gap = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      staff = create(:user, email: "reactivated-door@example.com")
+      create(:organization_membership, organization: local_org, user: staff, role: :scanner)
+      assignment = create(:event_staff_assignment, organization: local_org, event: local_event, user: staff, role: :scanner)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "reactivated-phone", name: "East Gate")
+      expect(local_device.authorization_started_at).to be_nil
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
+
+      # Assignment is revoked at +20m and later reactivated on the same row at +50m
+      travel_to(start_time + 20.minutes)
+      assignment.update!(status: :revoked)
+      expect(assignment.reload.scan_access_started_at).to be_nil
+
+      travel_to(start_time + 50.minutes)
+      assignment.update!(status: :active)
+      expect(assignment.reload.created_at).to eq(start_time)
+      expect(assignment.scan_access_started_at).to eq(start_time + 50.minutes)
+
+      travel_to(start_time + 60.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: staff,
+        actions: [
+          {
+            action_uuid: "reactivated-gap-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 35.minutes).iso8601(6),
+            ticket_id: ticket_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential)
+          },
+          {
+            action_uuid: "post-reactivation-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 55.minutes).iso8601(6),
+            ticket_id: ticket_after.id, credential_hash: Digest::SHA256.hexdigest(ticket_after.scan_credential)
+          }
+        ]
+      )
+      expect(results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_gap.reload).to be_issued
+      expect(results[1].action).to be_result_accepted
+      expect(ticket_after.reload).to be_checked_in
     end
   end
 end

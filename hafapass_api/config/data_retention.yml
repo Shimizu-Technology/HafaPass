@@ -1825,6 +1825,7 @@
       "organization_id": "system",
       "revoked_at": "system",
       "revoked_by_user_id": "system",
+      "scan_access_started_at": "system",
       "status": "system",
       "updated_at": "system",
       "user_id": "system"
@@ -1844,6 +1845,7 @@
       "expires_at": "system",
       "organization_id": "system",
       "role": "non-personal",
+      "scan_access_started_at": "system",
       "status": "system",
       "updated_at": "system",
       "user_id": "system"
@@ -2447,6 +2449,7 @@
       "invited_email": "pii",
       "organization_id": "system",
       "role": "non-personal",
+      "scan_access_started_at": "system",
       "status": "system",
       "updated_at": "system",
       "user_id": "system",

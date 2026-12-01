@@ -14,9 +14,17 @@ class OrganizationMembership < ApplicationRecord
   validate :active_membership_has_acceptance
   validate :user_or_invited_email_present
   validate :pending_event_assignments_shape
+  before_save :sync_scan_access_started_at
   after_update :audit_acceptance
 
   scope :effective, ->(at = Time.current) { status_active.where("expires_at IS NULL OR expires_at > ?", at) }
+
+  def self.direct_scan_role?(role_name)
+    return false if role_name.blank?
+
+    OrganizationAuthorization::PERMISSIONS.fetch(role_name.to_sym, []).include?(:scan) &&
+      !OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(role_name.to_s)
+  end
 
   # expires_at is when an owner chose to end this person's access. It never
   # carries the invitation link's lifetime (see invitation_expires_at).
@@ -42,6 +50,32 @@ class OrganizationMembership < ApplicationRecord
   end
 
   private
+
+  def sync_scan_access_started_at
+    return if will_save_change_to_scan_access_started_at?
+
+    now = Time.current
+    unless effective?(at: now)
+      self.scan_access_started_at = nil
+      return
+    end
+
+    if new_record?
+      self.scan_access_started_at = accepted_at || now
+      return
+    end
+
+    was_effective = status_in_database == "active" &&
+      (expires_at_in_database.nil? || expires_at_in_database > now)
+
+    if !was_effective
+      self.scan_access_started_at = now
+    elsif !self.class.direct_scan_role?(role_in_database) && self.class.direct_scan_role?(role)
+      self.scan_access_started_at = now
+    elsif scan_access_started_at.nil?
+      self.scan_access_started_at = now
+    end
+  end
 
   def audit_acceptance
     return unless saved_change_to_status? && status_active? && accepted_at

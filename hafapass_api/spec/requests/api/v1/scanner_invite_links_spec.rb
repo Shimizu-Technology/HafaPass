@@ -1185,5 +1185,146 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
       expect(response).to have_http_status(:ok)
       expect(device_a3.reload.name).to eq("Manager Renamed Gate")
     end
+
+    it "cascades org membership revocation to volunteer link redemptions, blocks revoked-interval live sync after re-invitation, and rejects reactivated assignment gaps" do
+      start_time = Time.current.change(usec: 0) - 2.hours
+      travel_to(start_time) do
+        link_event = create(:event, :published,
+          organization: organization,
+          organizer_profile: profile,
+          starts_at: start_time,
+          ends_at: start_time + 8.hours)
+        ticket_type = create(:ticket_type, event: link_event)
+        ticket_pre_revoke = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+        ticket_revoked_gap = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+        ticket_reactivated_gap = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+        ticket_after_reactivation = create(:ticket, event: link_event, order: create(:order, event: link_event), ticket_type: ticket_type)
+
+        # (b) Org member with live volunteer link grant
+        member_user = create(:user, email: "link-and-member@example.test")
+        membership = create(:organization_membership, organization: organization, user: member_user, role: :marketer, invited_email: member_user.email)
+
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_invite_links", headers: owner_headers
+        expect(response).to have_http_status(:created)
+        raw_token = response.parsed_body.fetch("token")
+
+        post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(member_user)
+        expect(response).to have_http_status(:ok)
+        redemption = EventScannerInviteRedemption.find(response.parsed_body.fetch("redemption_id"))
+
+        member_headers = auth_headers(member_user).merge("X-Organization-Id" => organization.id.to_s)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "member-link-phone", name: "Link Gate" },
+          headers: member_headers
+        expect(response).to have_http_status(:created)
+        link_device = ScannerDevice.find(response.parsed_body.fetch("id"))
+
+        get "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{link_device.id}/manifest", headers: member_headers
+        expect(response).to have_http_status(:ok)
+        manifest_version = response.parsed_body.dig("payload", "version")
+
+        # Revoke org membership via API at +20m -> cascades to redemption
+        travel_to(start_time + 20.minutes)
+        delete "/api/v1/organizer/memberships/#{membership.id}", headers: owner_headers
+        expect(response).to have_http_status(:no_content)
+        expect(redemption.reload).to be_status_revoked
+
+        # Re-invite and accept as manager at +50m -> old redemption does NOT revive
+        travel_to(start_time + 50.minutes)
+        post "/api/v1/organizer/memberships", params: { email: member_user.email, role: "manager" }, headers: owner_headers
+        expect(response).to have_http_status(:created)
+        invite_token = response.parsed_body.fetch("invitation_token")
+        post "/api/v1/organization_invitations/accept", params: { token: invite_token }, headers: auth_headers(member_user)
+        expect(response).to have_http_status(:ok)
+        expect(redemption.reload).to be_status_revoked
+
+        # Live sync of revoked-interval scan (+35m) is rejected
+        travel_to(start_time + 55.minutes)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{link_device.id}/sync",
+          params: {
+            actions: [{
+              action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 1,
+              ticket_id: ticket_revoked_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_revoked_gap.scan_credential),
+              manifest_version: manifest_version, occurred_at: (start_time + 35.minutes).iso8601(6)
+            }]
+          },
+          headers: member_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include("result" => "rejected", "reason_code" => "device_authorization_expired")
+        expect(ticket_revoked_gap.reload).to be_issued
+
+        # Legitimate pre-revocation scan (+10m) is still recoverable via manager journal recovery
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{link_device.id}/recover",
+          params: {
+            reason: "Manager reviewed gate log from before membership revocation",
+            window_start: start_time.iso8601(6),
+            window_end: (Time.current - 1.second).iso8601(6),
+            actions: [{
+              action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 2,
+              ticket_id: ticket_pre_revoke.id, credential_hash: Digest::SHA256.hexdigest(ticket_pre_revoke.scan_credential),
+              manifest_version: manifest_version, occurred_at: (start_time + 10.minutes).iso8601(6)
+            }]
+          },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(ticket_pre_revoke.reload).to be_checked_in
+
+        # (c) Reactivating an event assignment via POST /staff_assignments resets scan_access_started_at
+        travel_to(start_time)
+        door_staff = create(:user, email: "reactivate-api-staff@example.test")
+        create(:organization_membership, organization: organization, user: door_staff, role: :scanner)
+        post "/api/v1/organizer/events/#{link_event.id}/staff_assignments",
+          params: { user_id: door_staff.id, role: "scanner", expires_at: (start_time + 20.minutes).iso8601(6) },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:created)
+        assignment = EventStaffAssignment.find(response.parsed_body.fetch("id"))
+
+        door_headers = auth_headers(door_staff).merge("X-Organization-Id" => organization.id.to_s)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices",
+          params: { identifier: "door-reactivate-phone", name: "West Gate" },
+          headers: door_headers
+        expect(response).to have_http_status(:created)
+        door_device = ScannerDevice.find(response.parsed_body.fetch("id"))
+        # Extend device lease independently (e.g., if staff had a longer lease) so only assignment gap is tested
+        door_device.update!(authorization_expires_at: start_time + 4.hours)
+
+        # Assignment expires at +20m; reactivated via POST /staff_assignments at +50m
+        travel_to(start_time + 50.minutes)
+        post "/api/v1/organizer/events/#{link_event.id}/staff_assignments",
+          params: { user_id: door_staff.id, role: "scanner", expires_at: nil },
+          headers: owner_headers,
+          as: :json
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.fetch("id")).to eq(assignment.id)
+        expect(assignment.reload.scan_access_started_at).to eq(start_time + 50.minutes)
+
+        travel_to(start_time + 55.minutes)
+        post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{door_device.id}/sync",
+          params: {
+            actions: [
+              {
+                action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 1,
+                ticket_id: ticket_reactivated_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_reactivated_gap.scan_credential),
+                manifest_version: manifest_version, occurred_at: (start_time + 35.minutes).iso8601(6)
+              },
+              {
+                action_uuid: SecureRandom.uuid, kind: "admit", source: "offline", sequence: 2,
+                ticket_id: ticket_after_reactivation.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_reactivation.scan_credential),
+                manifest_version: manifest_version, occurred_at: (start_time + 52.minutes).iso8601(6)
+              }
+            ]
+          },
+          headers: door_headers,
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0)).to include("result" => "rejected", "reason_code" => "device_authorization_expired")
+        expect(ticket_reactivated_gap.reload).to be_issued
+        expect(response.parsed_body.dig("results", 1)).to include("result" => "accepted")
+        expect(ticket_after_reactivation.reload).to be_checked_in
+      end
+    end
   end
 end

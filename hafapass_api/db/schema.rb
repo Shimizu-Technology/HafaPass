@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -777,6 +777,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
     t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "scan_access_started_at"
     t.index ["event_id", "user_id", "status"], name: "idx_scanner_invite_redemptions_event_user_status"
     t.index ["event_id"], name: "index_event_scanner_invite_redemptions_on_event_id"
     t.index ["event_scanner_invite_link_id", "user_id"], name: "idx_scanner_invite_redemptions_link_user", unique: true
@@ -871,6 +872,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
     t.integer "status", default: 0, null: false
     t.datetime "updated_at", null: false
     t.bigint "user_id", null: false
+    t.datetime "scan_access_started_at"
     t.index ["assigned_by_user_id"], name: "index_event_staff_assignments_on_assigned_by_user_id"
     t.index ["event_id", "user_id", "role"], name: "idx_event_staff_assignments_unique_role", unique: true
     t.index ["event_id"], name: "index_event_staff_assignments_on_event_id"
@@ -1685,6 +1687,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
     t.bigint "user_id"
     t.datetime "invitation_expires_at"
     t.jsonb "pending_event_assignments", default: [], null: false
+    t.datetime "scan_access_started_at"
     t.index "organization_id, lower((invited_email)::text)", name: "idx_organization_memberships_unique_invite", unique: true, where: "((invited_email IS NOT NULL) AND (status = 0))"
     t.index ["invited_by_user_id"], name: "index_organization_memberships_on_invited_by_user_id"
     t.index ["organization_id", "user_id"], name: "idx_organization_memberships_unique_user", unique: true, where: "(user_id IS NOT NULL)"

@@ -206,7 +206,10 @@ module Admissions
 
         check_image!(state, delta.fetch(:after))
         before_image = delta.fetch(:before)
-        raise Reconciler::SyncError, "Historical staff before-image is missing" unless before_image.key?("role")
+        unless before_image.key?("role")
+          raise Reconciler::SyncError,
+            "Legacy ownership transfer audit omits the incoming owner's prior role and cannot be replayed without a manifest download snapshot; retain the journal for manual investigation"
+        end
 
         return state.merge(normalize(before_image.slice(*FIELDS)))
       end

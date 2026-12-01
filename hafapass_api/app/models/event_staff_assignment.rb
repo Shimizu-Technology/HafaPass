@@ -11,16 +11,46 @@ class EventStaffAssignment < ApplicationRecord
 
   validates :role, uniqueness: { scope: [:event_id, :user_id] }
   validate :event_matches_organization
+  before_save :sync_scan_access_started_at
   after_create :audit_creation
   after_update :audit_changes
 
   scope :effective, ->(at = Time.current) { status_active.where("expires_at IS NULL OR expires_at > ?", at) }
+
+  def self.grants_scan_role?(role_name)
+    return false if role_name.blank?
+
+    OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(role_name.to_sym, []).include?(:scan)
+  end
 
   def effective?(at: Time.current)
     status_active? && (expires_at.nil? || expires_at > at)
   end
 
   private
+
+  def sync_scan_access_started_at
+    return if will_save_change_to_scan_access_started_at?
+
+    now = Time.current
+    unless effective?(at: now) && self.class.grants_scan_role?(role)
+      self.scan_access_started_at = nil
+      return
+    end
+
+    if new_record?
+      self.scan_access_started_at = now
+      return
+    end
+
+    was_grants_scan = status_in_database == "active" &&
+      (expires_at_in_database.nil? || expires_at_in_database > now) &&
+      self.class.grants_scan_role?(role_in_database)
+
+    if !was_grants_scan || scan_access_started_at.nil?
+      self.scan_access_started_at = now
+    end
+  end
 
   def audit_creation
     audit_assignment("event_staff.assigned", {})

@@ -41,7 +41,7 @@ module Admissions
       false
     end
 
-    def allowed_scan_at?(at:, device:)
+    def allowed_scan_at?(at:, device:, now: Time.current)
       return false if device.authorization_started_at.present? && at < device.authorization_started_at
       return true if @actor.admin?
       return false unless @event.organization_id == @organization.id
@@ -49,17 +49,17 @@ module Admissions
       membership = @memberships.first
       return false if membership&.status_revoked?
 
-      if membership && membership_effective_at?(membership, at)
+      if membership && membership_effective_at?(membership, at, now: now)
         role = membership.role
         membership_allowed = role_allowed?(role, :scan)
-        active_roles = @assignments.select { |assignment| assignment_effective_at?(assignment, at) }.map(&:role)
+        active_roles = @assignments.select { |assignment| assignment_effective_at?(assignment, at, now: now) }.map(&:role)
         if OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(role)
           membership_allowed &&= active_roles.include?(role)
         end
         return true if membership_allowed || active_roles.any? { |r| role_allowed?(r, :scan, assignment: true) }
       end
 
-      @redemptions.any? { |redemption| redemption_effective_at?(redemption, at) }
+      @redemptions.any? { |redemption| redemption_effective_at?(redemption, at, now: now) }
     end
 
     private
@@ -69,31 +69,26 @@ module Admissions
       matrix.fetch(role.to_sym, []).include?(permission)
     end
 
-    def membership_effective_at?(membership, at)
-      return false unless membership.status_active?
-
-      started_at = membership.accepted_at || membership.created_at
-      return false if started_at.present? && at < started_at
+    def membership_effective_at?(membership, at, now:)
+      return false unless membership.effective?(at: now)
+      return false unless membership.scan_access_started_at.present? && membership.scan_access_started_at <= at
 
       membership.expires_at.nil? || membership.expires_at > at
     end
 
-    def assignment_effective_at?(assignment, at)
-      return false unless assignment.status_active?
-      return false if assignment.created_at.present? && at < assignment.created_at
+    def assignment_effective_at?(assignment, at, now:)
+      return false unless assignment.effective?(at: now)
+      return false unless assignment.scan_access_started_at.present? && assignment.scan_access_started_at <= at
 
       assignment.expires_at.nil? || assignment.expires_at > at
     end
 
-    def redemption_effective_at?(redemption, at)
+    def redemption_effective_at?(redemption, at, now:)
+      return false unless redemption.effective?(at: now)
+      return false unless redemption.scan_access_started_at.present? && redemption.scan_access_started_at <= at
       return false unless redemption.joined_at.present? && redemption.joined_at <= at
-      return false unless redemption.expires_at.present? && redemption.expires_at > at
 
-      if redemption.status_active?
-        redemption.revoked_at.nil? || redemption.revoked_at > at
-      else
-        redemption.revoked_at.present? && redemption.revoked_at > at
-      end
+      redemption.expires_at.present? && redemption.expires_at > at
     end
   end
 end

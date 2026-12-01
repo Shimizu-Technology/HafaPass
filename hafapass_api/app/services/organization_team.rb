@@ -142,15 +142,60 @@ class OrganizationTeam
 
         OrganizationInvitation.revoke!(membership)
         if membership.user_id
-          membership.organization.event_staff_assignments.status_active.where(user_id: membership.user_id).find_each do |assignment|
+          assignments = membership.organization.event_staff_assignments.status_active
+            .where(user_id: membership.user_id).includes(:event).order(:id).lock.to_a
+          assignments.each do |assignment|
             AuditLogger.record!(action: "event_staff.revoked", auditable: assignment, actor: actor,
               organization: membership.organization, event: assignment.event,
               before_data: { status: assignment.status, role: assignment.role, target_user_id: assignment.user_id },
               after_data: { status: "revoked", role: assignment.role, target_user_id: assignment.user_id },
               metadata: { cause: "organization_membership_revoked" }, request: request)
           end
-          membership.organization.event_staff_assignments.status_active.where(user_id: membership.user_id)
-            .update_all(status: EventStaffAssignment.statuses[:revoked], updated_at: Time.current)
+          if assignments.any?
+            membership.organization.event_staff_assignments.where(id: assignments.map(&:id))
+              .update_all(status: EventStaffAssignment.statuses[:revoked], scan_access_started_at: nil, updated_at: Time.current)
+          end
+
+          redemptions = membership.organization.event_scanner_invite_redemptions.status_active
+            .where(user_id: membership.user_id).includes(:event, :event_scanner_invite_link).order(:id).lock.to_a
+          if redemptions.any?
+            revoked_at = Time.current
+            target_name = [membership.user&.first_name, membership.user&.last_name].compact_blank.join(" ")
+            redemptions.each do |redemption|
+              before_status = redemption.status
+              redemption.update!(status: :revoked, revoked_at: revoked_at, revoked_by_user: actor)
+              AuditLogger.record!(
+                action: "scanner_invite_link.volunteer_revoked",
+                auditable: redemption,
+                actor: actor,
+                organization: membership.organization,
+                event: redemption.event,
+                before_data: {
+                  role: "scanner",
+                  status: before_status,
+                  expires_at: redemption.expires_at,
+                  target_user_id: redemption.user_id
+                },
+                after_data: {
+                  event_id: redemption.event_id,
+                  label: redemption.event_scanner_invite_link&.label,
+                  role: "scanner",
+                  status: redemption.status,
+                  expires_at: redemption.expires_at,
+                  revoked_at: redemption.revoked_at,
+                  target_user_id: redemption.user_id,
+                  target_name: target_name
+                },
+                metadata: {
+                  cause: "organization_membership_revoked",
+                  event_scanner_invite_link_id: redemption.event_scanner_invite_link_id,
+                  event_scanner_invite_redemption_id: redemption.id,
+                  team_role: "scanner"
+                },
+                request: request
+              )
+            end
+          end
         end
         AuditLogger.record!(action: "organization.membership_revoked", auditable: membership, actor: actor,
           organization: membership.organization,

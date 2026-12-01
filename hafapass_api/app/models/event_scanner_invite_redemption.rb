@@ -12,6 +12,7 @@ class EventScannerInviteRedemption < ApplicationRecord
   validates :joined_at, :expires_at, presence: true
   validates :user_id, uniqueness: { scope: :event_scanner_invite_link_id }
   validate :relationships_match_link
+  before_save :sync_scan_access_started_at
 
   scope :effective, ->(at = Time.current) { status_active.where("joined_at <= ? AND expires_at > ?", at, at) }
 
@@ -20,6 +21,30 @@ class EventScannerInviteRedemption < ApplicationRecord
   end
 
   private
+
+  def sync_scan_access_started_at
+    return if will_save_change_to_scan_access_started_at?
+
+    now = Time.current
+    unless effective?(at: now)
+      self.scan_access_started_at = nil
+      return
+    end
+
+    if new_record?
+      self.scan_access_started_at = joined_at || now
+      return
+    end
+
+    was_effective = status_in_database == "active" &&
+      joined_at_in_database.present? && joined_at_in_database <= now &&
+      expires_at_in_database.present? && expires_at_in_database > now &&
+      (revoked_at_in_database.nil? || revoked_at_in_database > now)
+
+    if !was_effective || scan_access_started_at.nil?
+      self.scan_access_started_at = now
+    end
+  end
 
   def relationships_match_link
     return unless event_scanner_invite_link

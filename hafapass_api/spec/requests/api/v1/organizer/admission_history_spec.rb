@@ -325,4 +325,35 @@ RSpec.describe "Historical admission authority intervals", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(@tickets.map { |ticket| ticket.reload.status }).to eq(%w[checked_in checked_in])
   end
+
+  it "fails closed with a clear manager-facing reason for a legacy snapshot-less download spanning a legacy ownership_transferred audit" do
+    member_update(role: "manager")
+    delete "#{@base}/staff_assignments/#{@assignment.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    download(legacy: true)
+
+    travel_to(@start + 1.hour)
+    OrganizationTeam.transfer_ownership!(organization: @event.organization, to_membership: @member.reload, actor: @profile.user)
+    transfer_audit = AuditLog.where(organization: @event.organization, action: "organization.ownership_transferred").last!
+    # Emulate a pre-enrichment ownership_transferred row (only membership_id, user_id, email)
+    legacy_before = {
+      "owners" => transfer_audit.before_data.fetch("owners").map { |row| row.slice("membership_id", "user_id", "email") },
+      "new_owner" => transfer_audit.before_data.fetch("new_owner").slice("membership_id", "user_id", "email")
+    }
+    legacy_after = {
+      "owner" => transfer_audit.after_data.fetch("owner").slice("membership_id", "user_id", "email"),
+      "previous_owners_now" => "manager"
+    }
+    AuditLog.redact!(AuditLog.where(id: transfer_audit.id), before_data: legacy_before, after_data: legacy_after)
+
+    retire_and_review
+    import([input(@start + 30.minutes)])
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("error")).to include("Legacy ownership transfer audit omits the incoming owner's prior role")
+    expect(response.parsed_body.fetch("error")).to include("manifest download snapshot")
+    expect(response.parsed_body.fetch("error")).to include("manual investigation")
+    expect(@event.admission_actions).not_to exist
+    expect(@event.tickets.checked_in).not_to exist
+    expect(@device.reload.last_sequence).to eq(0)
+  end
 end

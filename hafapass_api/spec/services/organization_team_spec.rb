@@ -76,6 +76,77 @@ RSpec.describe OrganizationTeam do
     described_class.revoke!(membership: membership, actor: owner)
 
     expect(assignment.reload).to be_status_revoked
+    expect(assignment.scan_access_started_at).to be_nil
+  end
+
+  it "revokes active volunteer scanner link redemptions in the organization atomically, audits them, and does not revive them on re-invitation" do
+    verified_profile = create(:organizer_profile, :verified)
+    verified_org = verified_profile.organization
+    verified_owner = verified_profile.user
+    event = create(:event, :published, organizer_profile: verified_profile)
+
+    other_profile = create(:organizer_profile, :verified)
+    other_event = create(:event, :published, organizer_profile: other_profile)
+
+    staff = create(:user, first_name: "Koa", last_name: "Meno", email: "koa-revoke@example.com")
+    membership = create(:organization_membership, organization: verified_org, user: staff, role: :marketer, invited_email: staff.email)
+
+    _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: verified_owner, label: "Gate 1")
+    redemption = ScannerInvites::Manager.join!(token: raw_token, user: staff).fetch(:redemption)
+
+    _other_link, other_token = ScannerInvites::Manager.create!(event: other_event, actor: other_profile.user, label: "Other Org Gate")
+    other_redemption = ScannerInvites::Manager.join!(token: other_token, user: staff).fetch(:redemption)
+
+    described_class.revoke!(membership: membership, actor: verified_owner)
+
+    expect(membership.reload).to be_status_revoked
+    expect(redemption.reload).to be_status_revoked
+    expect(redemption.revoked_at).to be_present
+    expect(redemption.revoked_by_user).to eq(verified_owner)
+    expect(redemption.scan_access_started_at).to be_nil
+    # Another organization's redemption is untouched
+    expect(other_redemption.reload).to be_status_active
+
+    audit = AuditLog.where(action: "scanner_invite_link.volunteer_revoked", auditable: redemption).last!
+    expect(audit.organization).to eq(verified_org)
+    expect(audit.event).to eq(event)
+    expect(audit.before_data).to include("role" => "scanner", "status" => "active", "target_user_id" => staff.id)
+    expect(audit.after_data).to include("role" => "scanner", "status" => "revoked", "target_user_id" => staff.id)
+    expect(audit.metadata).to include("cause" => "organization_membership_revoked", "event_scanner_invite_redemption_id" => redemption.id)
+
+    # Re-invitation does not revive the revoked redemption
+    allow(ClerkIdentity).to receive(:verified_email_addresses).and_return([])
+    allow(ClerkIdentity).to receive(:verified_email_addresses).with(staff.clerk_id).and_return([staff.email])
+    _reinvited, invite_token = described_class.invite!(organization: verified_org, email: staff.email, role: "marketer",
+      actor: verified_owner, deliver: false)
+    OrganizationInvitation.accept!(token: invite_token, user: staff)
+    expect(membership.reload).to be_status_active
+    expect(redemption.reload).to be_status_revoked
+    expect(OrganizationAuthorization.allowed?(user: staff, organization: verified_org, permission: :scan, event: event)).to be(false)
+  end
+
+  it "rolls back membership, assignment, and link redemption revocation if an audit cannot be saved" do
+    verified_profile = create(:organizer_profile, :verified)
+    verified_org = verified_profile.organization
+    verified_owner = verified_profile.user
+    event = create(:event, :published, organizer_profile: verified_profile)
+
+    staff = create(:user, email: "atomic-redemption-revoke@example.com")
+    membership = create(:organization_membership, organization: verified_org, user: staff, role: :scanner, invited_email: staff.email)
+    assignment = create(:event_staff_assignment, organization: verified_org, event: event, user: staff)
+    _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: verified_owner, label: "Atomic Gate")
+    redemption = ScannerInvites::Manager.join!(token: raw_token, user: staff).fetch(:redemption)
+
+    allow(AuditLogger).to receive(:record!).and_call_original
+    allow(AuditLogger).to receive(:record!).with(hash_including(action: "scanner_invite_link.volunteer_revoked"))
+      .and_raise(AuditLogger::WriteError)
+
+    expect { described_class.revoke!(membership: membership, actor: verified_owner) }.to raise_error(AuditLogger::WriteError)
+    expect(membership.reload).to be_status_active
+    expect(assignment.reload).to be_status_active
+    expect(redemption.reload).to be_status_active
+    expect(redemption.revoked_at).to be_nil
+    expect(redemption.scan_access_started_at).to be_present
   end
 
   it "rolls back membership and assignment revocation if its audit cannot be saved" do
