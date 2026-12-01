@@ -199,6 +199,31 @@ await expectRefusal('refuses an unknown PROFILE', { ...base, PROFILE: 'spike' },
     message.includes('NETWORK_CALL_ATTEMPTED'), message)
 }
 
+// REQUIRE_STAGING_TARGET (set by the distributed GitHub workflow) refuses any
+// /config answer other than staging with a simulate or test payment mode.
+async function strictConfigOutcome(config) {
+  const mod = await load({ ...base, REQUIRE_STAGING_TARGET: 'true' }, {
+    get: url => url.endsWith('/api/v1/config')
+      ? { status: 200, json: () => config }
+      : (() => { throw new Error('NETWORK_CALL_ATTEMPTED') })(),
+  })
+  try { mod.setup(); return 'passed' } catch (error) { return String(error.message) }
+}
+for (const [label, config] of [
+  ['missing environment', { payment_mode: 'simulate' }],
+  ['environment "development"', { environment: 'development', payment_mode: 'simulate' }],
+  ['missing payment_mode', { environment: 'staging' }],
+  ['payment_mode "live"', { environment: 'staging', payment_mode: 'live' }],
+]) {
+  const message = await strictConfigOutcome(config)
+  record(`REQUIRE_STAGING_TARGET refuses ${label}`, /REQUIRE_STAGING_TARGET|live payment_mode/.test(message), message)
+}
+for (const mode of ['simulate', 'test']) {
+  const message = await strictConfigOutcome({ environment: 'staging', payment_mode: mode })
+  record(`REQUIRE_STAGING_TARGET accepts staging + ${mode} (reaches the next request)`,
+    message.includes('NETWORK_CALL_ATTEMPTED'), message)
+}
+
 // --- copa_scanners.js: options, thresholds, and safety rails -------------------
 async function expectScannerRefusal(label, env, pattern, mocks = {}, expectZeroCalls = true) {
   const mod = await loadScanner(env, mocks)
