@@ -90,6 +90,10 @@ class Ticket < ApplicationRecord
     end
   end
 
+  # Set at issuance when the pass's checkout outlived one of its nights
+  # (Passes::Issuance.basis); completion then adds that night's share.
+  attr_accessor :pass_nights_missed
+
   def pass_child?
     parent_ticket_id.present?
   end

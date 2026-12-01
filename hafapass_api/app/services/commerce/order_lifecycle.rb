@@ -259,7 +259,7 @@ module Commerce
             fulfilled_by_payment_id: payment&.id)
           # A night cancelled while this pass checkout was in flight was issued
           # no ticket; add the order's share to that night's refund run.
-          Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_parent?)
+          Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_nights_missed)
           PublicEventCache.bump_after_commit! if completed_late
           AuditLogger.record!(action: "order.completed", auditable: order,
             organization: order.event.organization, event: order.event, outcome: "succeeded",
@@ -729,6 +729,11 @@ module Commerce
             next
           end
           allocation_ids = allocation_ids_by_item.fetch(item.id, [])
+          if item.ticket_type.pass?
+            # Loaded once per line, shared by every pass on it.
+            nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
+            pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+          end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
             existing << order.tickets.create!(
@@ -738,14 +743,16 @@ module Commerce
               event: order.event,
               qr_code: SecureRandom.uuid,
               inventory_allocation_id: allocation_ids[existing.length],
+              pass_night_event_ids: pass_basis.presence,
               **attendee_attributes(order, attendees[existing.length])
             )
           end
+          existing.each { |ticket| ticket.pass_nights_missed = pass_missed } if item.ticket_type.pass?
           existing.each_with_index do |ticket, index|
             ticket.issue_qr_code!
             record_ticket_responses!(order, item, ticket, attendees[index])
             # Night tickets copy the pass holder's attendee name and email.
-            Passes::Issuance.call(order: order, parent_ticket: ticket) if ticket.pass_parent?
+            Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights) if ticket.pass_parent?
           end
           issued.concat(existing)
         end

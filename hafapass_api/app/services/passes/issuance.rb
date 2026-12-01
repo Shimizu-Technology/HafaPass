@@ -6,6 +6,23 @@ module Passes
       new(order: order, parent_ticket: parent_ticket, included_events: included_events).call
     end
 
+    # The nights a pass is bought with, stored on its ticket at insert: the
+    # nights it is issued, and any night cancelled while its checkout was in
+    # flight (after the order was created). A night cancelled before the buyer
+    # started checkout, or added later, is not part of what they paid for
+    # (Passes::NightRefunds). Returns [event ids, whether a night was missed].
+    def self.basis(order, included_events)
+      eligible = included_events.select(&:eligible_pass_night?).map(&:id)
+      cancelled = included_events.reject(&:eligible_pass_night?).map(&:id)
+      missed = if cancelled.any?
+        EventStateChange.where(event_id: cancelled, action: "cancel")
+          .where("occurred_at > ?", order.created_at).distinct.pluck(:event_id)
+      else
+        []
+      end
+      [(eligible + missed).uniq.sort, missed.any?]
+    end
+
     def initialize(order:, parent_ticket:, included_events: nil)
       @order = order
       @parent_ticket = parent_ticket
@@ -15,9 +32,7 @@ module Passes
     def call
       return [] unless parent_ticket.pass_parent?
 
-      all_events = resolve_included_events
-      events = all_events.select(&:eligible_pass_night?)
-      record_basis!(all_events, events)
+      events = resolve_included_events.select(&:eligible_pass_night?)
       return [] if events.empty?
 
       existing_event_ids = Ticket.where(parent_ticket_id: parent_ticket.id, event_id: events.map(&:id))
@@ -50,24 +65,6 @@ module Passes
 
     attr_reader :order, :parent_ticket, :included_events
 
-    # The nights the pass was bought with, recorded once at first issuance:
-    # the nights it is issued, and any night cancelled while its checkout was
-    # in flight (after the order was created). A night cancelled before the
-    # buyer started checkout, or added later, is not part of what they paid
-    # for (Passes::NightRefunds).
-    def record_basis!(all_events, eligible)
-      return unless parent_ticket.pass_night_event_ids.nil? && included_events.nil?
-
-      cancelled = all_events.reject(&:eligible_pass_night?)
-      in_flight_ids = if cancelled.any?
-        EventStateChange.where(event_id: cancelled.map(&:id), action: "cancel")
-          .where("occurred_at > ?", order.created_at).distinct.pluck(:event_id)
-      else
-        []
-      end
-      basis = (eligible.map(&:id) + in_flight_ids).uniq.sort
-      parent_ticket.update_columns(pass_night_event_ids: basis) if basis.any?
-    end
 
     def resolve_included_events
       return Array(included_events) unless included_events.nil?
