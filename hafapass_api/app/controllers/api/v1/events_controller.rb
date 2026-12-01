@@ -279,7 +279,9 @@ module Api
 
             started = Time.current
             payload, deadline = yield(true)
-            write_versioned_cache(cache_key, version, payload, deadline || (started + PUBLIC_CACHE_TTL))
+            # The payload's own deadline is measured from its build time, which
+            # can trail `started`; the bound InventoryHold relies on is from `started`.
+            write_versioned_cache(cache_key, version, payload, [deadline, started + PUBLIC_CACHE_TTL].compact.min)
             payload
           ensure
             stripe.unlock
