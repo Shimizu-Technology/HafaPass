@@ -9,10 +9,9 @@
 #
 # - a checkout that takes the last unit of a ticket type, price tier, event
 #   capacity or included pass night;
-# - inventory coming back (a hold released or promptly expired when it reopens
-#   exhausted inventory, see InventoryHoldReopenCheck; a ticket cancelled or
-#   refunded; a waitlist offer issued or ended);
-# - an organizer saving a ticket type, price tier or event availability field.
+# - inventory coming back (a hold released or expired, a ticket cancelled or
+#   refunded, a waitlist offer issued or ended);
+# - an organizer saving a ticket type or price tier.
 #
 # Bumps run after the outermost transaction commits, so a reader that sees the
 # new generation also sees the committed inventory. Checkout never trusts this
@@ -42,26 +41,6 @@ module PublicEventCache
 
   def generation
     key_version.last
-  end
-
-  # True when bump_after_commit! has already queued a bump that will run when
-  # the current transaction commits (the same test bump_after_commit! uses to
-  # coalesce), so a conditional reopen check can be skipped.
-  def bump_pending_for_current_transaction?
-    transaction = ApplicationRecord.with_connection(&:current_transaction)
-    return false unless transaction.open? && transaction.joinable?
-
-    pending = ActiveSupport::IsolatedExecutionState[PENDING_BUMP_KEY]
-    return false unless pending
-
-    pending.open? && pending.connection.equal?(transaction.connection)
-  end
-
-  # True while the bump bump_after_commit! queued for +transaction+ has not run
-  # yet (its after_commit callback clears the flag), so a reopen check that
-  # runs earlier in the same commit can skip its queries.
-  def bump_queued_for?(transaction)
-    ActiveSupport::IsolatedExecutionState[PENDING_BUMP_KEY].equal?(transaction)
   end
 
   # Queues one bump for the enclosing transaction; later calls while that

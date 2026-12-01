@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 class InventoryHold < ApplicationRecord
-  # Released or expired holds return inventory to the public pages. The
-  # 0-query guards run here; InventoryHoldReopenCheck decides after commit
-  # whether the release reopened exhausted inventory and needs a cache bump.
-  after_update :check_public_event_cache_reopen
+  # Released or expired holds return inventory to the public pages. After the
+  # release commits, InventoryHoldReopenRule bumps PublicEventCache when a live
+  # cached response may still show that inventory as exhausted. Rails runs
+  # after_commit only for records whose transaction, savepoints included,
+  # actually committed; a hold created and released in one transaction never
+  # counted publicly (on: :update skips it).
+  after_update :note_public_inventory_freed
+  after_commit :check_public_event_cache_reopen, on: :update
 
   belongs_to :order
   belongs_to :order_item
@@ -37,16 +41,24 @@ class InventoryHold < ApplicationRecord
 
   private
 
+  # saved_changes describes only an instance's last save, so the transition
+  # is noted here, right after the save that made it, and read after commit.
+  # The note is not cleared on rollback: a rolled-back savepoint that saved
+  # this hold again must not erase a release the parent still commits. A
+  # stale note costs at most one extra check (a fully rolled-back release
+  # restores status to active, which the commit guard rejects).
+  def note_public_inventory_freed
+    @public_inventory_freed = true if saved_change_to_status? && status_before_last_save == "active" && (released? || expired?)
+  end
+
+  # 0 queries until the guards pass; the rule itself never raises.
   def check_public_event_cache_reopen
-    return unless saved_change_to_status? && status_before_last_save == "active" && (released? || expired?)
+    freed = @public_inventory_freed
+    @public_inventory_freed = false
+    return unless freed && (released? || expired?)
     return unless PublicEventCache.enabled?
-    return if PublicEventCache.bump_pending_for_current_transaction?
+    return unless InventoryHoldReopenRule.may_be_cached?(self)
 
-    # Holds stop counting against public inventory at expires_at (InventoryHold.current)
-    # even before ExpireInventoryHoldsJob marks them expired. Once a hold is more than
-    # PUBLIC_CACHE_TTL past expires_at, no live cached response could still count it.
-    return if expired? && expires_at <= Time.current - Api::V1::EventsController::PUBLIC_CACHE_TTL
-
-    InventoryHoldReopenCheck.register(self)
+    InventoryHoldReopenRule.call(self)
   end
 end
