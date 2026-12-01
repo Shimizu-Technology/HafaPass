@@ -1869,6 +1869,29 @@
       }
     }
   },
+  "eventClone": {
+    "passNightsUnlinked": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "questionTargetsMissing": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "onlineDoorCardApprovalRequired": {
+      "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
+    },
+    "catalogUnavailable": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceTemplate": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceRole": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "useDefault": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    }
+  },
   "boxOfficeCard": {
     "busyRetrying": {
       "context": "Live status for Box office staff while the app retries a saved cash or card sale."

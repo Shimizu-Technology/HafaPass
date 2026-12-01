@@ -985,7 +985,7 @@ class Event < ApplicationRecord
     else
       0
     end
-    [
+    checklist = [
       checklist_item("launch_scope", "Event features supported for this release", LaunchCapabilities.event_supported?(self)),
       # In production an unverified organizer may publish (to preview and
       # share); tickets go on sale once HåfaPass verifies them. Elsewhere
@@ -1008,6 +1008,10 @@ class Event < ApplicationRecord
       checklist_item("payout", paid_event ? "Payout details on file for paid sales" : "No payout details needed for a free event",
         !paid_event || organization.payout_ready?)
     ]
+    if ticket_types.any? { |type| type.is_pass? && type.ticket_type_included_events.empty? }
+      checklist << checklist_item("pass_included_nights", "Add at least one included night to each pass ticket type", false)
+    end
+    checklist
   end
 
   def ready_to_publish?(at: Time.current)
@@ -1148,6 +1152,9 @@ class Event < ApplicationRecord
 
   # Remembers which English each piece of organizer wording was written for.
   def record_localized_content_sources
+    # A copy carries the original English digests, including stale translations.
+    return if new_record? && audit_clone_source
+
     before = localized_content_in_database || {}
     self.localized_content_sources = localized_content.to_h do |locale, fields|
       kept = localized_content_sources.fetch(locale, {})

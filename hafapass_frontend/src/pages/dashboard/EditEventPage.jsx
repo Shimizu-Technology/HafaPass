@@ -1,8 +1,9 @@
+import CloneWarnings from '../../components/CloneWarnings'
 import { validEventCapacity } from '../../utils/eventCapacity'
 import EventWorkspace from '../../components/EventWorkspace'
 import { Loader2 } from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom'
 import { AlertTriangle, Clock3, Trash2, XCircle, CheckCircle2, Eye, Copy, RefreshCw, PauseCircle, Archive, Link2 } from 'lucide-react'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import apiClient from '../../api/client'
@@ -78,6 +79,8 @@ function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, o
 }
 
 function EditEventSession({ id, identity }) {
+  const { state } = useLocation()
+  const [recurrenceWarnings, setRecurrenceWarnings] = useState([])
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${id}/edit`)
   const loadGeneration = useRef(0)
   const pendingLoad = useRef(null)
@@ -530,8 +533,9 @@ function EditEventSession({ id, identity }) {
               try {
                 const res = await apiClient.post(`/organizer/events/${id}/clone`, {}, request.config)
                 if (!request.current()) return
-                setSuccessMessage('Event cloned! Update the details and publish when ready.')
-                navigate(`/dashboard/events/${res.data.id}/edit`)
+                navigate(`/dashboard/events/${res.data.id}/edit`, {
+                  state: { cloneWarnings: res.data.warnings, cloneOrganizationId: identity.organizationId },
+                })
               } catch (err) {
                 if (!request.current()) return
                 setSubmitError(err.response?.data?.errors?.join(', ') || 'Failed to clone event')
@@ -551,6 +555,9 @@ function EditEventSession({ id, identity }) {
       <h2 className="mb-6 text-xl font-semibold text-neutral-950">Event details</h2>
 
       {hasUnsavedChanges && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">You have unsaved changes. Save changes before publishing. Preview shows the last saved event in a new tab; the live preview below shows your draft.</p>}
+
+      <CloneWarnings warnings={state?.cloneOrganizationId === identity.organizationId ? state?.cloneWarnings?.filter(code => code !== 'pass_nights_unlinked') : undefined} />
+      <CloneWarnings warnings={recurrenceWarnings} />
 
       {/* Publish Button for Draft Events */}
       {canManage && event?.status === 'draft' && (
@@ -890,6 +897,7 @@ function EditEventSession({ id, identity }) {
                       if (!request.current()) return
                       setSuccessMessage(`Generated ${res.data.generated_count} recurring event(s).`)
                       setRecurrenceChildren(res.data.events || [])
+                      setRecurrenceWarnings(res.data.warnings || [])
                     } catch (err) {
                       if (!request.current()) return
                       setSubmitError(err.response?.data?.error || 'Failed to generate recurring events')
