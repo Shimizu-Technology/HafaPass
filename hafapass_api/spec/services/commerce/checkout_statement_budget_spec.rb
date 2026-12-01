@@ -46,13 +46,16 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
   # coded: a paid hidden-type checkout with a capped, per-buyer access code
   # adds the code row lock, its ticket type links, the cap and per-buyer sums
   # and the redemption insert (docs/LOCKING.md rank 6).
-  { free: 45, paid: 27, coded: 34, cash: 64, cash_admit_now: 90, pass: 60 }.each do |kind, budget|
+  # The box office reads and locks all eligible named holds in one query.
+  # An actual draw also writes its ledger row, reads the draws in issuance
+  # order, links the tickets to their allocation, and records an audit.
+  { free: 45, paid: 27, coded: 34, cash: 65, cash_draw: 71, cash_admit_now: 91, pass: 60 }.each do |kind, budget|
     it "bounds the #{kind} checkout critical section" do
       SiteSetting.instance.update!(payment_mode: "simulate")
       event = create(:event, :published, max_capacity: 200,
         starts_at: kind == :cash_admit_now ? 1.hour.ago : 3.days.from_now,
         ends_at: kind == :cash_admit_now ? 4.hours.from_now : 3.days.from_now + 4.hours)
-      type = create(:ticket_type, price_cents: %i[paid coded cash cash_admit_now].include?(kind) ? 2_500 : 0, event: event, is_pass: kind == :pass,
+      type = create(:ticket_type, price_cents: %i[paid coded cash cash_draw cash_admit_now].include?(kind) ? 2_500 : 0, event: event, is_pass: kind == :pass,
         visibility: kind == :coded ? "hidden" : "public")
       if kind == :coded
         code = PromoCode.new(event: event, code: "RUSH", kind: "access", discount_type: "percentage", discount_value: 10,
@@ -60,7 +63,7 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
         code.promo_code_ticket_types.build(ticket_type: type)
         code.save!
       end
-      buyer = if %i[cash cash_admit_now].include?(kind)
+      buyer = if %i[cash cash_draw cash_admit_now].include?(kind)
         staff = create(:user)
         create(:organization_membership, organization: event.organization, user: staff, role: :box_office)
         create(:event_staff_assignment, event: event, user: staff, role: :box_office)
@@ -73,6 +76,10 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
           TicketTypeIncludedEvent.create!(ticket_type: type, included_event: night, position: index)
         end
       end
+      if kind == :cash_draw
+        InventoryAllocationManager.new(type.inventory_allocations.build)
+          .save!(name: "Event counter", purpose: "box_office", quantity: 2)
+      end
       if %i[paid coded].include?(kind)
         allow(StripeService).to receive(:payment_enabled?).and_return(true)
         allow(StripeService).to receive(:create_payment_intent).and_return(double(id: "sim_pi_budget", client_secret: "sim_secret"))
@@ -80,7 +87,7 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
 
       result = nil
       statements = statements_under_event_lock do
-        if kind == :cash
+        if %i[cash cash_draw].include?(kind)
           result = Commerce::CashSaleCreator.call(event: event, user: buyer, idempotency_key: "cash-budget",
             parameters: { line_items: [{ ticket_type_id: type.id, quantity: 1 }] })
         elsif kind == :cash_admit_now

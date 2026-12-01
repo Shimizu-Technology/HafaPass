@@ -53,6 +53,7 @@ class EventSeriesReport
     direct_paid_tickets_count
     free_tickets_count
     pass_child_tickets_count
+    held_tickets_count
     checked_in_count
   ].freeze
 
@@ -145,6 +146,9 @@ class EventSeriesReport
   end
 
   def preload_series_data(event_ids)
+    at = Time.current
+    @held_tickets_by_event = EventCapacity.direct_allocations_by_event(event_ids, at: at)
+      .merge(EventCapacity.pass_allocations_by_event(event_ids, at: at)) { |_id, direct, pass| direct + pass }
     @latest_settlements = latest_settlements(event_ids)
     @payouts = organization.payouts.where(event_id: event_ids).group(:event_id, :status).sum(:amount_cents)
     @sales = item_sales(event_ids)
@@ -255,6 +259,7 @@ class EventSeriesReport
     )
 
     ticket_counts = compute_ticket_counts(@tickets_by_event_id.fetch(event.id, []))
+      .merge(held_tickets_count: @held_tickets_by_event.fetch(event.id, 0))
 
     {
       event_id: event.id,

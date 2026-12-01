@@ -1028,8 +1028,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.bigint "ticket_type_id", null: false
     t.datetime "updated_at", null: false
     t.datetime "retention_anonymized_at"
+    t.bigint "inventory_allocation_id"
     t.index ["event_id", "guest_email"], name: "index_guest_list_entries_on_event_id_and_guest_email"
     t.index ["event_id"], name: "index_guest_list_entries_on_event_id"
+    t.index ["inventory_allocation_id"], name: "index_guest_list_entries_on_inventory_allocation_id"
     t.index ["order_id"], name: "index_guest_list_entries_on_order_id"
     t.index ["retention_anonymized_at"], name: "index_guest_list_entries_on_retention_anonymized_at"
     t.index ["ticket_type_id"], name: "index_guest_list_entries_on_ticket_type_id"
@@ -1051,6 +1053,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.index ["user_id"], name: "index_image_upload_receipts_on_user_id"
   end
 
+  create_table "inventory_allocation_draws", force: :cascade do |t|
+    t.bigint "inventory_allocation_id", null: false
+    t.bigint "inventory_hold_id", null: false
+    t.integer "quantity", null: false
+    t.index ["inventory_allocation_id"], name: "index_inventory_allocation_draws_on_inventory_allocation_id"
+    t.index ["inventory_hold_id", "inventory_allocation_id"], name: "index_allocation_draws_on_hold_and_allocation", unique: true
+    t.check_constraint "quantity > 0", name: "inventory_allocation_draws_positive_quantity"
+  end
+
+  create_table "inventory_allocations", force: :cascade do |t|
+    t.bigint "ticket_type_id", null: false
+    t.string "name", null: false
+    t.string "purpose", null: false
+    t.string "sales_location"
+    t.datetime "auto_release_at"
+    t.integer "quantity", null: false
+    t.integer "issued_quantity", default: 0, null: false
+    t.integer "released_quantity", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
+    t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
+    t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
+  end
+
   create_table "inventory_holds", force: :cascade do |t|
     t.datetime "consumed_at"
     t.datetime "created_at", null: false
@@ -1065,6 +1092,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.integer "status", default: 0, null: false
     t.bigint "ticket_type_id", null: false
     t.datetime "updated_at", null: false
+    t.boolean "allocation_drawn", default: false, null: false
     t.index ["event_id"], name: "index_inventory_holds_on_event_id"
     t.index ["order_id"], name: "index_inventory_holds_on_order_id"
     t.index ["order_item_id"], name: "index_inventory_holds_on_order_item_id", unique: true
@@ -2970,12 +2998,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
     t.bigint "last_entry_device_id"
     t.integer "re_entry_count", default: 0, null: false
     t.boolean "re_entry_conflict_flagged", default: false, null: false
+    t.bigint "inventory_allocation_id"
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
     t.index ["event_seat_id"], name: "index_tickets_on_event_seat_id"
     t.index ["event_seat_id"], name: "index_tickets_one_active_per_event_seat", unique: true, where: "((event_seat_id IS NOT NULL) AND (status = ANY (ARRAY[0, 1, 3])))"
     t.index ["holder_user_id"], name: "index_tickets_on_holder_user_id"
+    t.index ["inventory_allocation_id"], name: "index_tickets_on_inventory_allocation_id", where: "(inventory_allocation_id IS NOT NULL)"
     t.index ["last_entry_device_id"], name: "index_tickets_on_last_entry_device_id", where: "(last_entry_device_id IS NOT NULL)"
     t.index ["order_id"], name: "index_tickets_on_order_id"
     t.index ["order_item_id"], name: "index_tickets_on_order_item_id"
@@ -3322,11 +3352,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   add_foreign_key "fee_components", "order_items", on_delete: :restrict
   add_foreign_key "fee_components", "orders", on_delete: :restrict
   add_foreign_key "guest_list_entries", "events"
+  add_foreign_key "guest_list_entries", "inventory_allocations"
   add_foreign_key "guest_list_entries", "orders"
   add_foreign_key "guest_list_entries", "ticket_types"
   add_foreign_key "image_upload_receipts", "events", on_delete: :cascade
   add_foreign_key "image_upload_receipts", "organizations", on_delete: :cascade
   add_foreign_key "image_upload_receipts", "users", on_delete: :cascade
+  add_foreign_key "inventory_allocation_draws", "inventory_allocations"
+  add_foreign_key "inventory_allocation_draws", "inventory_holds", on_delete: :cascade
+  add_foreign_key "inventory_allocations", "ticket_types"
   add_foreign_key "inventory_holds", "events", on_delete: :restrict
   add_foreign_key "inventory_holds", "order_items", on_delete: :restrict
   add_foreign_key "inventory_holds", "orders", on_delete: :restrict
@@ -3528,6 +3562,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   add_foreign_key "ticket_types", "events"
   add_foreign_key "tickets", "event_seats", on_delete: :restrict
   add_foreign_key "tickets", "events"
+  add_foreign_key "tickets", "inventory_allocations"
   add_foreign_key "tickets", "order_items", on_delete: :restrict
   add_foreign_key "tickets", "orders"
   add_foreign_key "tickets", "pricing_tiers"

@@ -17,38 +17,51 @@ module WaitlistOffers
 
     def call
       offer = nil
-      Event.transaction do
-        # docs/LOCKING.md: organization precedes event and waitlist locks.
-        entry.event.organization.lock!
-        entry.event.lock!
-        WaitlistLocks.with(entry: entry) do
-          raise OfferError, "Only waiting entries can receive an offer" unless entry.waiting?
-          at = Time.current
-          # Covers policy holds and suspended or closed sales: an offer reserves
-          # inventory and emails the buyer, so it must not go out while nobody can buy.
-          raise OfferError, "This event is not currently on sale" unless entry.event.sales_open?(at: at)
-          WaitlistDelivery.ensure_address!(entry.event)
+      Passes::Locking.with_lock_retry do
+        Event.transaction do
+          # docs/LOCKING.md: organization precedes event and waitlist locks.
+          entry.event.organization.lock!
+          types = ticket_type || entry.ticket_type
+          candidates = types ? [types.id] : entry.event.ticket_types.ids
+          locked_events = Passes::Locking.lock_events_for_line_items!(event: entry.event,
+            line_items: candidates.map { |id| { ticket_type_id: id } })
+          WaitlistLocks.with(entry: entry) do
+            raise OfferError, "Only waiting entries can receive an offer" unless entry.waiting?
+            at = Time.current
+            # Covers policy holds and suspended or closed sales: an offer reserves
+            # inventory and emails the buyer, so it must not go out while nobody can buy.
+            raise OfferError, "This event is not currently on sale" unless entry.event.sales_open?(at: at)
+            WaitlistDelivery.ensure_address!(entry.event)
 
-          selected = select_ticket_type(at: at)
-          selected.lock!
-          unless selected.on_sale?(at: at)
-            raise OfferError, "#{selected.name} is not currently on sale"
+            selected = select_ticket_type(at: at)
+            selected.lock!
+            if !candidates.include?(selected.id)
+              raise Passes::Locking::LockSetChanged, "Waitlist ticket types changed while acquiring event locks"
+            end
+            unless selected.on_sale?(at: at)
+              raise OfferError, "#{selected.name} is not currently on sale"
+            end
+            night_ids = selected.ticket_type_included_events.pluck(:included_event_id)
+            nights = locked_events.select { |night| night_ids.include?(night.id) && night.eligible_pass_night? }
+            raise OfferError, "All included nights for this pass have been cancelled" if selected.pass? && nights.empty?
+
+            remaining = EventCapacity.remaining_for_events([entry.event, *nights], at: at)
+            quantity = [entry.quantity, selected.checkout_available_quantity(at: at), *remaining.values].min
+            raise OfferError, "No inventory is available for this waitlist entry" unless quantity.positive?
+
+            tier = selected.active_pricing_tier(at: at)
+            tier&.lock!
+            offer = entry.waitlist_offers.create!(
+              event: entry.event,
+              ticket_type: selected,
+              pricing_tier: tier,
+              quantity: quantity,
+              unit_price_cents: tier&.price_cents || selected.price_cents,
+              expires_at: OFFER_DURATION.from_now
+            )
+            entry.update!(status: :offered, notified_at: Time.current, expires_at: offer.expires_at, delivery_failure: nil)
+            EmailService.send_waitlist_offer_async(offer)
           end
-          quantity = [entry.quantity, selected.available_quantity, entry.event.remaining_capacity].min
-          raise OfferError, "No inventory is available for this waitlist entry" unless quantity.positive?
-
-          tier = selected.active_pricing_tier(at: at)
-          tier&.lock!
-          offer = entry.waitlist_offers.create!(
-            event: entry.event,
-            ticket_type: selected,
-            pricing_tier: tier,
-            quantity: quantity,
-            unit_price_cents: tier&.price_cents || selected.price_cents,
-            expires_at: OFFER_DURATION.from_now
-          )
-          entry.update!(status: :offered, notified_at: Time.current, expires_at: offer.expires_at, delivery_failure: nil)
-          EmailService.send_waitlist_offer_async(offer)
         end
       end
       offer

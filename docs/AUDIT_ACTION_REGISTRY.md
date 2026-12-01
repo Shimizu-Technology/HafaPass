@@ -226,10 +226,10 @@ entries are described above and defined in the registry's audience variants.
 | `event_waiver.deleted` | yes | attendees | O/M | yes | yes | `event_id`, `active`, `required` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Deleted an event waiver. |
 | `event_waiver.updated` | yes | attendees | O/M | yes | yes | `event_id`, `active`, `required` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Updated an event waiver. |
 | `finance.exported` | yes | exports | O/F | yes | no | — | `row_count`, `format`, `scope`, `event_id`, `export`, `event_title` | Exported a finance summary. |
-| `guest_list.created` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Created a guest list entry. |
-| `guest_list.deleted` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Deleted a guest list entry. |
-| `guest_list.redeemed` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Redeemed guest list. |
-| `guest_list.updated` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Updated a guest list entry. |
+| `guest_list.created` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `inventory_allocation_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Created a guest list entry. |
+| `guest_list.deleted` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `inventory_allocation_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Deleted a guest list entry. |
+| `guest_list.redeemed` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `inventory_allocation_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Redeemed guest list. |
+| `guest_list.updated` | yes | attendees | O/M | yes | yes | `event_id`, `ticket_type_id`, `inventory_allocation_id`, `quantity`, `redeemed`, `order_id` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `ticket_type_label`, `quantity` | Updated a guest list entry. |
 | `guest_purchase.recovered` | yes | orders | O/F | yes | yes | — | `recovered_tickets`, `event_title`, `order_reference`, `amount_cents`, `currency` | Linked a guest purchase to its buyer account. |
 | `legal_hold.placed` | yes | privacy | A | no | no | — | — | Placed a legal hold. |
 | `legal_hold.released` | yes | privacy | A | no | no | — | — | Released a legal hold. |
@@ -253,6 +253,11 @@ entries are described above and defined in the registry's audience variants.
 | `live_pilot_run.paused` | yes | platform | A | yes | yes | — | — | Paused a live pilot run. |
 | `live_pilot_run.resumed` | yes | platform | A | yes | yes | — | — | Resumed a live pilot run. |
 | `live_pilot_run.started` | yes | platform | A | yes | yes | — | — | Started a live pilot run. |
+| `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Created an inventory hold. |
+| `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Deleted an inventory hold. |
+| `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Issued tickets from an inventory hold. |
+| `inventory_allocation.released` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Released tickets from an inventory hold. |
+| `inventory_allocation.updated` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Updated an inventory hold. |
 | `message_delivery.replayed` | yes | messaging | A | no | no | — | — | Replayed a message delivery. |
 | `message_provider_event.external_confirmed` | yes | messaging | A | no | no | — | — | Confirmed an external email receipt using reviewed evidence. |
 | `message_provider_event.external_source_confirmed` | yes | messaging | A | no | no | — | — | Confirmed an external email receipt from signed application provenance. |
@@ -476,7 +481,7 @@ entries are described above and defined in the registry's audience variants.
 
 ## Verification
 
-This table is generated from the 289 registered definitions. The
+This table is generated from the registered definitions. The
 completeness spec requires a row for each definition. See
 [AUDIT_INTEGRITY.md](AUDIT_INTEGRITY.md) for combined test results, deployment and
 privacy/retention behavior. See [Organization activity projection](AUDIT_INTEGRITY.md#organization-activity-projection) for the Activity endpoints and UI.

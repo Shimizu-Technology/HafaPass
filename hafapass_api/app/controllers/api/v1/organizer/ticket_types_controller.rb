@@ -96,7 +96,9 @@ module Api
         end
 
         def destroy
-          destroyed = @event.with_lock("FOR NO KEY UPDATE") do
+          destroyed = TicketType.transaction do
+            @event.organization.lock!("FOR KEY SHARE")
+            @event.lock!("FOR NO KEY UPDATE")
             @ticket_type.lock!
             @ticket_type.destroy
           end

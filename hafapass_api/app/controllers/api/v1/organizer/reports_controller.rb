@@ -40,7 +40,8 @@ class Api::V1::Organizer::ReportsController < Api::V1::Organizer::BaseController
       raise OrganizerSalesQuery::InvalidFilter, "The roster is too large. Filter it before downloading."
     end
 
-    header, rows = EventReportExport.new(report: report, report_type: type, roster: query).data
+    holds = type == "sales_by_tier" && @permissions[:manage_inventory] ? holds_for_export : []
+    header, rows = EventReportExport.new(report: report, report_type: type, roster: query, holds: holds).data
     view = type.tr("_", "-")
     AuditLogger.record!(action: "sales.exported", auditable: @event, actor: current_user,
       organization: current_organization, metadata: { view: type }, request: request)
@@ -87,6 +88,12 @@ class Api::V1::Organizer::ReportsController < Api::V1::Organizer::BaseController
 
   def report
     @report ||= EventReportingService.new(event: @event, params: params)
+  end
+
+  def holds_for_export
+    holds = @event.inventory_allocations.includes(:ticket_type).order(:id)
+    holds = holds.where(ticket_type_id: params[:ticket_type_id]) if params[:ticket_type_id].present?
+    holds.to_a
   end
 
   def roster_query

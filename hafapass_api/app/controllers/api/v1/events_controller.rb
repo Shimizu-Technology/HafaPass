@@ -612,6 +612,8 @@ module Api
         @event_earliest_hold_expiry = {}
         @ticket_type_earliest_hold_expiry = {}
         @pricing_tier_earliest_hold_expiry = {}
+        @event_allocation_counts = Hash.new(0)
+        @ticket_type_allocation_counts = Hash.new(0)
         @event_waitlist_counts = Hash.new(0)
         @ticket_type_waitlist_counts = Hash.new(0)
         @pricing_tier_waitlist_counts = Hash.new(0)
@@ -656,10 +658,11 @@ module Api
           end
         end
 
-        InventoryHold.active.where(event_id: event_ids).where("expires_at > ?", at)
-          .group(:event_id, :ticket_type_id, :pricing_tier_id)
-          .pluck(:event_id, :ticket_type_id, :pricing_tier_id, Arel.sql("SUM(quantity)"), Arel.sql("MIN(expires_at)"))
-          .each do |event_id, ticket_type_id, pricing_tier_id, qty, min_expires_at|
+        ticket_reservation_rows(event_ids, at: at).each do |event_id, ticket_type_id, pricing_tier_id, qty, min_expires_at, allocated|
+          if allocated
+            @event_allocation_counts[event_id] += qty.to_i
+            @ticket_type_allocation_counts[ticket_type_id] += qty.to_i
+          else
             qty = qty.to_i
             expiry = coerce_cutoff_time(min_expires_at)
             @event_hold_counts[event_id] += qty
@@ -669,6 +672,7 @@ module Api
             record_earliest_expiry(@ticket_type_earliest_hold_expiry, ticket_type_id, expiry)
             record_earliest_expiry(@pricing_tier_earliest_hold_expiry, pricing_tier_id, expiry) if pricing_tier_id
           end
+        end
 
         WaitlistOffer.holding_inventory(at).where(event_id: event_ids)
           .group(:event_id, :ticket_type_id, :pricing_tier_id).sum(:quantity)
@@ -718,6 +722,19 @@ module Api
         end
       end
 
+      def ticket_reservation_rows(event_ids, at:)
+        checkout = InventoryHold.active.where(event_id: event_ids).where("expires_at > ?", at)
+          .group(:event_id, :ticket_type_id, :pricing_tier_id)
+          .select(:event_id, :ticket_type_id, :pricing_tier_id, "SUM(quantity)", "MIN(expires_at)", "FALSE")
+        allocations = InventoryAllocation.joins(:ticket_type).where(ticket_types: { event_id: event_ids })
+          .group("ticket_types.event_id", "inventory_allocations.ticket_type_id")
+          .select("ticket_types.event_id", "inventory_allocations.ticket_type_id", "NULL::bigint",
+            Arel.sql(InventoryAllocation::COMMITTED_SUM_SQL, at: at), "NULL::timestamp", "TRUE")
+        Event.connection.select_rows(<<~SQL, "Ticket reservations")
+          #{checkout.to_sql} UNION ALL #{allocations.to_sql}
+        SQL
+      end
+
       def record_earliest_expiry(map, key, expires_at)
         return if expires_at.nil?
 
@@ -729,7 +746,8 @@ module Api
         return Float::INFINITY if event.max_capacity.blank?
 
         sold = event.ticket_types.sum(&:quantity_sold)
-        held = @event_hold_counts[event.id] + @event_waitlist_counts[event.id] + @event_seat_hold_counts[event.id]
+        held = @event_hold_counts[event.id] + @event_waitlist_counts[event.id] + @event_seat_hold_counts[event.id] +
+          @event_allocation_counts[event.id]
         pass_committed = @pass_committed_counts.fetch(event.id, 0)
         [event.max_capacity - sold - held - pass_committed, 0].max
       end
@@ -737,7 +755,7 @@ module Api
       def ticket_type_available_quantity(ticket_type)
         held = @ticket_type_hold_counts[ticket_type.id] +
           @ticket_type_waitlist_counts[ticket_type.id] +
-          @ticket_type_seat_hold_counts[ticket_type.id]
+          @ticket_type_seat_hold_counts[ticket_type.id] + @ticket_type_allocation_counts.fetch(ticket_type.id, 0)
         remaining = [ticket_type.quantity_available - ticket_type.quantity_sold - held, 0].max
         return remaining unless ticket_type.is_pass?
 

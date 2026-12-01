@@ -79,6 +79,8 @@ RSpec.describe "Api::V1::Events performance, caching, and include_sold_out", typ
       pending_order = create(:order, :pending, event: event)
       order_item = create(:order_item, order: pending_order, ticket_type: tt, pricing_tier: tier, quantity: 3)
       create(:inventory_hold, order: pending_order, order_item: order_item, event: event, ticket_type: tt, pricing_tier: tier, quantity: 3)
+      InventoryAllocationManager.new(tt.inventory_allocations.build)
+        .save!(name: "Sponsors", purpose: "sponsor", quantity: 2)
 
       queries = count_sql_queries do
         get "/api/v1/events", params: { per_page: 20 }
@@ -89,7 +91,7 @@ RSpec.describe "Api::V1::Events performance, caching, and include_sold_out", typ
       expect(row.fetch("attendee_count")).to eq(1)
       expect(row.fetch("attendees_preview")).to eq(["Juan C."])
       first_tt = row.fetch("ticket_types").first
-      expect(first_tt.fetch("quantity_remaining")).to eq(97)
+      expect(first_tt.fetch("quantity_remaining")).to eq(95)
       expect(first_tt.dig("active_tier", "remaining")).to eq(17)
       expect(queries.size).to be <= 22
     end
