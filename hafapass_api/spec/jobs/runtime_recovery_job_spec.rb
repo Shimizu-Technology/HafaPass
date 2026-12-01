@@ -39,9 +39,14 @@ RSpec.describe RuntimeRecoveryJob do
     fresh_run = create(:event, :cancelled).then { |other| other.create_event_cancellation_refund_run!(started_by: create(:user)) }
     fresh_run.items.create!(order: create(:order, :completed, event: fresh_run.event), amount_cents: 500, status: :pending)
 
+    waiting_run = create(:event, :cancelled).then { |other| other.create_event_cancellation_refund_run!(started_by: create(:user)) }
+    resolved = waiting_run.items.create!(order: create(:order, :completed, event: waiting_run.event), amount_cents: 500,
+      status: :waiting_on_pending_refund)
+    resolved.update_columns(updated_at: 11.minutes.ago)
+
     2.times { described_class.perform_now }
     jobs = SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
-    expect(jobs.map { |job| job.arguments["arguments"] }).to eq([[run.id]])
+    expect(jobs.map { |job| job.arguments["arguments"] }).to contain_exactly([run.id], [waiting_run.id])
   end
 
   it "recovers a committed outbox row without a queue entry and avoids another entry while one is pending" do

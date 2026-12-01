@@ -1,0 +1,311 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Round-2 review findings on pro-rated pass refunds (PR #276). Each example
+# reproduces a finding against the first version.
+RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
+  include ActiveJob::TestHelper
+
+  let(:owner) { create(:user) }
+  let(:profile) { create(:organizer_profile, user: owner) }
+  let(:org) { profile.organization }
+  let(:pass_event) do
+    create(:event, :published, organizer_profile: profile, organization: org,
+      title: "FD Alumni Pass", max_capacity: 100, starts_at: 2.days.from_now, ends_at: 10.days.from_now)
+  end
+  let(:nights) do
+    (1..3).map do |number|
+      create(:event, :published, organizer_profile: profile, organization: org, title: "Night #{number}",
+        max_capacity: 50, starts_at: (number + 1).days.from_now, ends_at: (number + 1).days.from_now + 3.hours)
+    end
+  end
+  let(:pass_tt) { create(:ticket_type, event: pass_event, name: "Tourney Pass", price_cents: 6000, quantity_available: 50) }
+  let(:stripe_refunds) { [] }
+
+  before do
+    allow(EmailService).to receive(:send_order_confirmation_async)
+    allow(EmailService).to receive(:send_refund_notification_async)
+    allow(StripeService).to receive(:payment_enabled?).and_return(true)
+    allow(StripeService).to receive(:verify_payment_context!).and_return(true)
+    allow(StripeService).to receive(:find_refund).and_return(nil)
+    allow(StripeService).to receive(:create_payment_intent) do |order, **|
+      OpenStruct.new(id: "pi_review_#{order.id}", client_secret: "cs_review_#{order.id}",
+        allowed_payment_method_types: ["card"], payment_method_types: ["card"])
+    end
+    allow(StripeService).to receive(:refund_payment) do |_pi, amount_cents:, **|
+      stripe_refunds << amount_cents
+      OpenStruct.new(id: "re_review_#{SecureRandom.hex(6)}", status: "succeeded", amount: amount_cents, currency: "usd")
+    end
+    nights.each_with_index do |night, index|
+      TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: night, position: index)
+    end
+  end
+
+  def checkout(line_items, email: "fan@example.com", **options)
+    Commerce::OrderCreator.call(event: pass_event, line_items: line_items, buyer_email: email, buyer_name: "Pass Fan",
+      payment_required: true, **options)
+  end
+
+  def complete(checkout)
+    Commerce::OrderLifecycle.complete!(checkout.order, payment: checkout.payment,
+      provider_amount_cents: checkout.payment.amount_cents, provider_currency: checkout.payment.currency)
+    checkout.order.reload
+  end
+
+  def buy_pass(**options)
+    complete(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }], **options))
+  end
+
+  def cancel(night)
+    perform_enqueued_jobs(only: EventCancellationRefundJob) do
+      EventLifecycle.call(event: night, action: :cancel, actor: owner, reason: "Gym closed")
+    end
+  end
+
+  def parent_of(order)
+    order.tickets.find_by!(parent_ticket_id: nil)
+  end
+
+  def pass_item(night, order)
+    night.reload.event_cancellation_refund_run.pass_items.find_by!(order: order)
+  end
+
+  def pass_refunds(order)
+    order.reload.refunds.where(reason: Passes::NightRefunds::REASON).order(:id).to_a
+  end
+
+  it "caps a share at what is left on the pass line, so Stripe never gets more than the ledger records (H1)" do
+    single = create(:ticket_type, event: pass_event, name: "Opening Night", price_cents: 6000, quantity_available: 50)
+    order = complete(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }, { ticket_type_id: single.id, quantity: 1 }]))
+    pass_line = order.order_items.find_by!(ticket_type: pass_tt)
+    custom = Commerce::RefundCreator.call(order: order, amount_cents: 5000, reason: "goodwill", requested_by: owner,
+      organizer_initiated: true, preserve_tickets: true, idempotency_key: "custom-50")
+    expect(custom.refund_items.pluck(:order_item_id)).to eq([pass_line.id])
+    left_on_line = Commerce::LineLedger.capacity(pass_line)
+    expect(left_on_line).to be < parent_of(order).price_share_cents / 3
+
+    cancel(nights.first)
+    refund = pass_refunds(order).sole
+    expect(refund).to be_succeeded
+    expect(stripe_refunds.last).to eq(left_on_line)
+    expect(refund.amount_cents).to eq(left_on_line)
+    expect(refund.refund_items.sole).to have_attributes(order_item_id: pass_line.id, amount_cents: left_on_line)
+    expect(pass_item(nights.first, order)).to have_attributes(status: "refunded", amount_cents: left_on_line)
+    expect(Commerce::LineLedger.capacity(pass_line)).to eq(0)
+  end
+
+  it "refunds the share of a night cancelled while the pass checkout was in flight (H2)" do
+    pending_checkout = checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }])
+    cancel(nights.first)
+    order = nil
+    perform_enqueued_jobs(only: EventCancellationRefundJob) { order = complete(pending_checkout) }
+
+    parent = parent_of(order)
+    expect(parent.pass_night_event_ids).to eq(nights.map(&:id).sort)
+    expect(parent.child_tickets.pluck(:event_id)).to match_array(nights.drop(1).map(&:id))
+    item = pass_item(nights.first, order)
+    expect(item).to have_attributes(status: "refunded", amount_cents: parent.price_share_cents / 3)
+    expect(pass_refunds(order).sole.amount_cents).to eq(parent.price_share_cents / 3)
+    expect(nights.first.event_cancellation_refund_run.reload).to be_completed
+  end
+
+  it "keeps a buyer who started checkout after a night was cancelled on the remaining nights only (H2)" do
+    cancel(nights.first)
+    pass_tt.reload.update!(sales_paused_at: nil, sales_pause_reason: nil)
+    order = buy_pass(email: "after@example.com")
+    expect(parent_of(order).pass_night_event_ids).to eq(nights.drop(1).map(&:id).sort)
+    expect(nights.first.event_cancellation_refund_run.pass_items.where(order: order)).to be_empty
+  end
+
+  context "with a whole-pass refund still pending when the night is cancelled (H3)" do
+    let(:order) { buy_pass }
+    let!(:whole) do
+      allow(StripeService).to receive(:refund_payment).and_return(
+        OpenStruct.new(id: "re_whole_pending", status: "pending", amount: parent_of(order).price_share_cents, currency: "usd"))
+      Commerce::RefundCreator.call(order: order, tickets: [parent_of(order)], reason: "requested_by_customer",
+        requested_by: owner, idempotency_key: "whole-pass")
+    end
+
+    before do
+      allow(StripeService).to receive(:refund_payment) do |_pi, amount_cents:, **|
+        stripe_refunds << amount_cents
+        OpenStruct.new(id: "re_review_#{SecureRandom.hex(6)}", status: "succeeded", amount: amount_cents, currency: "usd")
+      end
+      expect(whole).to be_pending
+      cancel(nights.first)
+    end
+
+    def settle(status)
+      perform_enqueued_jobs(only: EventCancellationRefundJob) do
+        Commerce::RefundCreator.reconcile_refund!(refund: whole.reload, identity_verified: true,
+          provider_refund: OpenStruct.new(id: "re_whole_pending", status: status, amount: whole.amount_cents, currency: "usd"))
+      end
+    end
+
+    it "keeps the night's item waiting and pays the share when that refund fails" do
+      item = pass_item(nights.first, order)
+      expect(item).to have_attributes(status: "waiting_on_pending_refund", amount_cents: 0)
+      expect(item.pass_ticket_shares).to eq(parent_of(order).id.to_s => parent_of(order).price_share_cents / 3)
+
+      settle("failed")
+      expect(item.reload).to have_attributes(status: "refunded", amount_cents: parent_of(order).price_share_cents / 3)
+      expect(stripe_refunds).to eq([parent_of(order).price_share_cents / 3])
+    end
+
+    it "closes the item as covered when that refund succeeds" do
+      settle("succeeded")
+      expect(pass_item(nights.first, order)).to have_attributes(status: "skipped",
+        last_error: Passes::NightRefunds::COVERED_MESSAGE)
+      expect(pass_refunds(order)).to be_empty
+      expect(order.reload.refunds.succeeded.sum(:amount_cents)).to eq(parent_of(order).price_share_cents)
+    end
+  end
+
+  describe "disputes (H4)" do
+    def open_dispute(order)
+      Dispute.create!(order: order, payment: order.payments.first, provider: "stripe", status: :open,
+        provider_dispute_id: "dp_#{SecureRandom.hex(4)}", amount_cents: 500, currency: "usd", opened_at: Time.current)
+    end
+
+    it "wakes the cancelled night's run when the pass order's dispute is won" do
+      order = buy_pass
+      dispute = open_dispute(order)
+      cancel(nights.first)
+      item = pass_item(nights.first, order)
+      expect(item).to be_waiting_on_dispute
+
+      expect { dispute.update!(status: :won, closed_at: Time.current) }
+        .to have_enqueued_job(EventCancellationRefundJob).with(nights.first.event_cancellation_refund_run.id)
+      perform_enqueued_jobs(only: EventCancellationRefundJob)
+      expect(item.reload).to be_refunded
+    end
+
+    it "does not send a share when a dispute opens between planning and reservation" do
+      order = buy_pass
+      allow(Commerce::RefundCreator).to receive(:call).and_wrap_original do |method, **options|
+        open_dispute(options[:order]) if options[:pass_night] && options[:order].disputes.none?
+        method.call(**options)
+      end
+      cancel(nights.first)
+      expect(stripe_refunds).to be_empty
+      expect(pass_item(nights.first, order)).to have_attributes(status: "waiting_on_dispute",
+        last_error: "Waiting for dispute resolution")
+    end
+
+    it "closes the share as covered when the buyer's whole-pass refund wins that gap" do
+      order = buy_pass
+      allow(Commerce::RefundCreator).to receive(:call).and_wrap_original do |method, **options|
+        if options[:pass_night] && !order.refunds.exists?(idempotency_key: "gap-refund")
+          method.call(order: order.reload, tickets: [parent_of(order)], reason: "requested_by_customer",
+            requested_by: owner, idempotency_key: "gap-refund")
+        end
+        method.call(**options)
+      end
+      cancel(nights.first)
+      expect(pass_item(nights.first, order)).to have_attributes(status: "skipped",
+        last_error: Passes::NightRefunds::COVERED_MESSAGE)
+      expect(order.reload.refunds.succeeded.sum(:amount_cents)).to eq(parent_of(order).price_share_cents)
+      expect(pass_refunds(order)).to be_empty
+    end
+  end
+
+  describe "ledger allocation (H5)" do
+    it "books a 100% promo pass's share as buyer fee only, never as unfunded organizer fee or proceeds" do
+      pass_event.update!(fee_policy: :split_fees, buyer_fee_percent: 50)
+      create(:promo_code, event: pass_event, code: "FREEPASS", discount_type: "percentage", discount_value: 100)
+      order = complete(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }], promo_code: "FREEPASS"))
+      line = order.order_items.sole
+      expect(line).to have_attributes(discount_cents: line.subtotal_cents)
+      expect(line.fee_cents).to be_positive
+      expect(line.organizer_fee_cents).to be_positive
+
+      cancel(nights.first)
+      item = pass_refunds(order).sole.refund_items.sole
+      expect(item).to have_attributes(organizer_proceeds_cents: 0, organizer_fee_cents: 0, tax_cents: 0,
+        fee_cents: line.fee_cents / 3)
+    end
+
+    it "keeps every component within what the buyer funded and never puts a cent on a zero component" do
+      taxed = OrderItem.new(subtotal_cents: 1000, discount_cents: 0, organizer_fee_cents: 150, fee_cents: 0, tax_cents: 75,
+        organizer_proceeds_cents: 850)
+      # The old allocator hands remainder cents out by position.
+      expect(Commerce::MoneyAllocator.call(7, [850, 0, 150, 75])[1]).to eq(1)
+      allocation = Commerce::LineLedger.allocate(taxed, 7)
+      expect(allocation[1]).to eq(0)
+      expect(allocation.sum).to eq(7)
+
+      scoped = OrderItem.new(subtotal_cents: 4000, discount_cents: 1500, organizer_fee_cents: 300, fee_cents: 200,
+        tax_cents: 0, organizer_proceeds_cents: 2200)
+      expect(Commerce::LineLedger.funded(scoped)).to eq([2200, 200, 300, 0])
+      full = Commerce::LineLedger.allocate(scoped, 2700)
+      expect(full).to eq([2200, 200, 300, 0])
+      expect { Commerce::LineLedger.allocate(scoped, 2701) }.to raise_error(Commerce::BoundedAllocator::OutOfBounds)
+    end
+  end
+
+  it "keeps pass items away from the previous release's job during a rolling deploy (H6)" do
+    load_base_job = lambda do
+      next if defined?(BaseEventCancellationRefundJob709ce460)
+
+      source = Rails.root.join("spec/support/legacy_709ce460/event_cancellation_refund_job.rb.txt").read
+      Object.class_eval(source.sub("class EventCancellationRefundJob ", "class BaseEventCancellationRefundJob709ce460 "),
+        "event_cancellation_refund_job@709ce460")
+    end
+    load_base_job.call
+    order = buy_pass
+    EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+    run = nights.first.reload.event_cancellation_refund_run
+    item = pass_item(nights.first, order)
+    expect(item).to be_pending
+
+    BaseEventCancellationRefundJob709ce460.new.perform(run.id)
+    expect(stripe_refunds).to be_empty
+    expect(order.reload.refunds).to be_empty
+    expect(item.reload).to have_attributes(status: "pending", amount_cents: parent_of(order).price_share_cents / 3)
+
+    EventCancellationRefundJob.perform_now(run.id)
+    expect(stripe_refunds).to eq([parent_of(order).price_share_cents / 3])
+  end
+
+  describe "night basis fixed at purchase" do
+    let(:bonus) do
+      create(:event, :published, organizer_profile: profile, organization: org, title: "Bonus Night",
+        max_capacity: 50, starts_at: 6.days.from_now, ends_at: 6.days.from_now + 3.hours)
+    end
+
+    it "treats a night added after purchase as a bonus and keeps the remainder over the original nights" do
+      early = buy_pass(email: "early@example.com")
+      TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: bonus, position: 3)
+      Passes::SyncPassHolders.call(ticket_type: pass_tt.reload, actor: owner)
+      late = buy_pass(email: "late@example.com")
+      early_parent = parent_of(early)
+      late_parent = parent_of(late)
+      expect(early_parent.reload.pass_night_event_ids).to eq(nights.map(&:id).sort)
+      expect(early_parent.child_tickets.count).to eq(4)
+      expect(late_parent.pass_night_event_ids).to eq((nights.map(&:id) + [bonus.id]).sort)
+
+      cancel(bonus)
+      expect(pass_refunds(early)).to be_empty
+      expect(pass_refunds(late).sole.amount_cents).to eq(late_parent.price_share_cents / 4)
+
+      nights.each { |night| cancel(night) }
+      expect(pass_refunds(early).sum(&:amount_cents)).to eq(early_parent.price_share_cents)
+      expect(pass_refunds(early).map(&:amount_cents).first(2)).to eq([early_parent.price_share_cents / 3] * 2)
+      expect(pass_refunds(late).sum(&:amount_cents)).to eq(late_parent.price_share_cents)
+    end
+  end
+
+  it "refuses a paused pass even when an access code unlocks it" do
+    pass_tt.update!(visibility: "hidden")
+    access = build(:promo_code, event: pass_event, code: "ALUMNI", kind: "access", discount_value: 0)
+    access.promo_code_ticket_types.build(ticket_type: pass_tt)
+    access.save!
+    expect(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }], promo_code: "ALUMNI").order).to be_persisted
+
+    cancel(nights.first)
+    expect(pass_tt.reload).to be_sales_paused
+    expect { checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }], email: "coded@example.com", promo_code: "ALUMNI") }
+      .to raise_error(Commerce::OrderCreator::SalesClosed, /not currently on sale/)
+  end
+end

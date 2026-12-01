@@ -257,6 +257,10 @@ module Commerce
         # return evidence and is never refused because the outbound balance is
         # exhausted (design §7.3). Its posting separates applied from excess.
         inbound_classified = inbound_classified_return?
+        # The buyer's whole refund got there first: the night's share is covered.
+        if @pass_night && !(order.completed? || order.partially_refunded?)
+          raise PassShareChanged, "The pass order was refunded since"
+        end
         unless isolated || inbound_classified || order.completed? || order.partially_refunded? || refundable_late_capture?
           raise RefundError, "Only completed or partially refunded orders can be refunded"
         end

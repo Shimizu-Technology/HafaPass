@@ -205,4 +205,47 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
     expect(returned(data[:order])).to eq(price)
     expect(run.pass_items.sole.reload).to have_attributes(status: "refunded", amount_cents: price / 3)
   end
+
+  describe "resume pass sales racing a night cancellation" do
+    def paused_pass
+      data = setup_pass(nights_count: 2)
+      ticket_type = data[:parent].ticket_type
+      ticket_type.update_columns(sales_paused_at: Time.current, sales_pause_reason: "Night cancelled")
+      data.merge(ticket_type: ticket_type)
+    end
+
+    # The cancellation holds the organization (FOR UPDATE), then reaches for
+    # the night, as EventLifecycle does.
+    def cancellation_holder(data)
+      -> { connection_night_lock(data[:nights].first) && :cancelled }
+    end
+
+    def connection_night_lock(night)
+      ActiveRecord::Base.connection.select_value("SELECT id FROM events WHERE id = #{night.id.to_i} FOR UPDATE")
+    end
+
+    it "deadlocks with the old order: pass event and nights first, then the audit's organization key share" do
+      data = paused_pass
+      outcome = race(org: data[:org], holder_lock: "FOR UPDATE", holder_work: cancellation_holder(data),
+        worker_work: lambda {
+          TicketType.transaction do
+            Passes::Locking.lock_events!([data[:ticket_type].event, *data[:nights]].map { |event| Event.find(event.id) })
+            ActiveRecord::Base.connection.select_value("SELECT id FROM organizations WHERE id = #{data[:org].id.to_i} FOR KEY SHARE")
+          end
+          :resumed
+        })
+      errors = outcome.values.grep(StandardError)
+      expect(errors.map { |error| "#{error.class} #{error.message}" }.join(" ")).to match(/Deadlock|deadlock/)
+    end
+
+    it "waits behind the cancellation without deadlocking now that it takes the organization first" do
+      data = paused_pass
+      outcome = race(org: data[:org], holder_lock: "FOR UPDATE", holder_work: cancellation_holder(data),
+        worker_work: lambda {
+          Passes::NightRefunds.resume_sales!(ticket_type: TicketType.find(data[:ticket_type].id), actor: User.find(data[:owner].id))
+        })
+      expect(outcome).to eq(holder: :cancelled, worker: true)
+      expect(data[:ticket_type].reload).not_to be_sales_paused
+    end
+  end
 end

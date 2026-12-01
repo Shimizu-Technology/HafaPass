@@ -3367,6 +3367,7 @@
     "tickets": {
       "id": "system",
       "inventory_allocation_id": "system",
+      "pass_night_event_ids": "system",
       "attendee_email": "pii",
       "attendee_name": "pii",
       "cancellation_reason": "pii",

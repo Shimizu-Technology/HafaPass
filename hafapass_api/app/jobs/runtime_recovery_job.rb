@@ -89,7 +89,10 @@ class RuntimeRecoveryJob < ApplicationJob
   # idempotent per item (its own locks and refund keys) and runs one at a time
   # per run (limits_concurrency), so an extra enqueue only repeats a check.
   def recover_cancellation_refund_runs
-    run_ids = EventCancellationRefundItem.pending.where(updated_at: ..CANCELLATION_ITEM_STALE_AFTER.ago)
+    # Also an item still waiting on a refund that has since resolved.
+    waiting = EventCancellationRefundItem.waiting_on_pending_refund
+      .where.not(order_id: Refund.pending.select(:order_id))
+    run_ids = EventCancellationRefundItem.pending.or(waiting).where(updated_at: ..CANCELLATION_ITEM_STALE_AFTER.ago)
       .order(:id).limit(BATCH_SIZE * 4)
       .pluck(:event_cancellation_refund_run_id, :pass_night_run_id).flatten.compact.uniq.first(BATCH_SIZE)
     run_ids.each { |run_id| self.class.enqueue_unless_pending(EventCancellationRefundJob, run_id) }

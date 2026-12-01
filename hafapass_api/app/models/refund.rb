@@ -56,8 +56,10 @@ class Refund < ApplicationRecord
   # in the same transaction, whichever writer recorded it.
   after_save -> { Commerce::BuyerRepayment.record_outcome!(self) },
     if: -> { repayment_operation_id.present? && saved_change_to_status? && !pending? }
-  after_commit :resume_event_cancellation_refunds,
-    if: -> { saved_change_to_status? && (succeeded? || failed? || cancelled?) }
+  # Flagged on save: the refund writers reload the row before their
+  # transaction commits, which clears saved_change_to_status?.
+  after_save -> { @resume_cancellation_runs = true }, if: -> { saved_change_to_status? && (succeeded? || failed? || cancelled?) }
+  after_commit :resume_event_cancellation_refunds, if: -> { @resume_cancellation_runs }
 
   def historical_observation?
     provider_payload["historical_observation"] == true
@@ -66,6 +68,7 @@ class Refund < ApplicationRecord
   # A pass order can have items in its own event's run and in each cancelled
   # included night's run.
   def resume_event_cancellation_refunds
+    @resume_cancellation_runs = false
     EventCancellationRefundItem.resume_runs_for_order!(order_id)
   end
 
