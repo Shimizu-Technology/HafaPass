@@ -365,6 +365,9 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
   describe "the expiry job" do
     it "expires each order and cancels each payment once when two runs overlap" do
       orders = 6.times.map { |index| lapse!(paid_checkout(index)) }
+      # Both runs start at the same point (no rotation) so they meet on the
+      # same orders; the rotation has its own spec.
+      allow(Random).to receive(:rand).and_return(0)
       # Latch: hold each lookup until the other run has looked up the same
       # order, so both runs decide on the same orders at once. Serial runs
       # never meet here (the second finds the orders already expired).
@@ -468,26 +471,28 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       payment.update_columns(provider_cancel_due_at: 5.minutes.ago, provider_cancel_attempts: 0)
       holding = Queue.new
       release = Queue.new
+      failing_pid = Queue.new
       # The lifecycle path holds the order, then (after failed! has started)
       # takes the payment. failed! locking the payment first would deadlock.
       lifecycle = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           Commerce::OrderLifecycle.with_order_lock!(Order.find(order.id)) do
-            holding << true
+            holding << backend_pid
             Timeout.timeout(10) { release.pop }
             Payment.find(payment.id).lock!
           end
         end
       end
-      Timeout.timeout(10) { holding.pop }
+      lifecycle_pid = Timeout.timeout(10) { holding.pop }
 
       failing = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
+          failing_pid << backend_pid
           Commerce::ProviderCancelFollowUp.failed!(Payment.find(payment.id), Stripe::RateLimitError.new("slow"), attempt: 0)
         end
       end
-      sleep 0.3
-      expect(failing).to be_alive # waiting on the order, holding no payment lock
+      # failed! is waiting in PostgreSQL on the lifecycle's order lock, holding no payment lock.
+      wait_until_blocked_by(Timeout.timeout(5) { failing_pid.pop }, lifecycle_pid)
       release << true
       Timeout.timeout(10) { [lifecycle.value, failing.value] }
 
@@ -505,8 +510,9 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       check = Commerce::ProviderCancelFollowUp.check(Payment.find(payment.id), at: Time.current)
       paused = Queue.new
       resume = Queue.new
+      taker_pid = Queue.new
       allow(ReconciliationException).to receive(:create!).and_wrap_original do |original, *args, **kwargs|
-        paused << true
+        paused << backend_pid
         Timeout.timeout(10) { resume.pop }
         original.call(*args, **kwargs)
       end
@@ -517,17 +523,18 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
             attempt: check.attempt, lease: check.lease)
         end
       end
-      Timeout.timeout(10) { paused.pop }
+      failing_pid = Timeout.timeout(10) { paused.pop }
       # A newer run, as if the failing one had stalled past its retry time,
       # reads the row and tries to claim it while the failure is mid-way.
       seen = Payment.find(payment.id)
       taker = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
+          taker_pid << backend_pid
           Commerce::ProviderCancelFollowUp.check(seen, at: 1.hour.from_now)
         end
       end
-      sleep 0.3
-      expect(taker).to be_alive # waits for the failure's transaction
+      # The claim waits in PostgreSQL on the failure's transaction.
+      wait_until_blocked_by(Timeout.timeout(5) { taker_pid.pop }, failing_pid)
       resume << true
       failing.join(10)
 
@@ -717,6 +724,16 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       sleep 0.02 until ActiveRecord::Base.connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
     end
   end
+
+  # Waits until PostgreSQL reports `pid` waiting on a lock held by `blocker`.
+  def wait_until_blocked_by(pid, blocker)
+    Timeout.timeout(5) do
+      sleep 0.02 until ActiveRecord::Base.connection
+        .select_value("SELECT #{blocker.to_i} = ANY(pg_blocking_pids(#{pid.to_i}))")
+    end
+  end
+
+  def backend_pid = ActiveRecord::Base.connection.raw_connection.backend_pid
 
   # Statements this thread ran while holding only an order lock.
   def order_only_lock_statements
