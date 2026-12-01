@@ -4,19 +4,25 @@ module Admissions
   class DoorPayload
     VALUE_LIMIT = 80
 
-    def self.call(ticket, required_waivers: nil)
-      new(ticket, required_waivers: required_waivers).as_json
+    def self.call(ticket, required_waivers: nil, required_waivers_by_event: nil)
+      new(ticket, required_waivers: required_waivers, required_waivers_by_event: required_waivers_by_event).as_json
     end
 
-    def initialize(ticket, required_waivers: nil)
+    def initialize(ticket, required_waivers: nil, required_waivers_by_event: nil)
       @ticket = ticket
       @required_waivers = required_waivers
+      @required_waivers_by_event = required_waivers_by_event
     end
 
     def as_json
       type = @ticket.ticket_type
       attendee = @ticket.attendee_name.to_s.strip.presence || "Guest"
-      waiver_signed = Waivers::TicketStatus.for(@ticket, required_waivers: @required_waivers).waiver_signed?
+      waiver_signed = Waivers::TicketStatus.for(
+        @ticket,
+        required_waivers: @required_waivers,
+        required_waivers_by_event: @required_waivers_by_event,
+        include_active_link: false
+      ).waiver_signed?
       payload = {
         attendee_name: attendee,
         ticket_type_name: type.name,

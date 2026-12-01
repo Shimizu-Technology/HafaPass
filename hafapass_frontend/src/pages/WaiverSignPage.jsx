@@ -279,12 +279,14 @@ export default function WaiverSignPage() {
                   {data.event?.venue_name && (
                     <p className="text-sm text-neutral-600">{data.event.venue_name}</p>
                   )}
-                  <p className="mt-2 inline-flex rounded-full bg-neutral-100 px-3 py-1 text-xs font-medium text-neutral-800">
-                    {t('waivers.signPage.ticketLabel', {
-                      type: data.ticket?.ticket_type_name || '',
-                      code: data.ticket?.code || '',
-                    })}
-                  </p>
+                  {data.ticket?.code && (
+                    <p className="mt-2 inline-flex rounded-full bg-neutral-100 px-3 py-1 text-xs font-medium text-neutral-800">
+                      {t('waivers.signPage.ticketLabel', {
+                        type: data.ticket.ticket_type_name || '',
+                        code: data.ticket.code,
+                      })}
+                    </p>
+                  )}
                 </div>
               </div>
             </header>

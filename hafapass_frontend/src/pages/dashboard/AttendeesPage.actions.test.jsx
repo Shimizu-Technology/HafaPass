@@ -331,7 +331,7 @@ describe('sales list controls', () => {
         })
       }
       if (url.includes('/sales_exports')) return Promise.resolve({ data: { exports: [] } })
-      return Promise.resolve({ data: { ...baseEvent, permissions: { view_attendees: true, manage_attendees: true, scan: true } } })
+      return Promise.resolve({ data: { ...baseEvent, permissions: { view_attendees: true, manage_attendees: true, manage_events: true, scan: true } } })
     })
     apiClient.post.mockResolvedValue({ data: { message: 'Waiver link queued', recipient: 'tino@example.invalid' } })
 
@@ -360,4 +360,34 @@ describe('sales list controls', () => {
     expect(await screen.findByText(/Waiver link queued for tino@example.invalid/)).toBeInTheDocument()
   })
 
+  it('shows waiver status column to box office without CSV or PDF export actions', async () => {
+    apiClient.get.mockImplementation(url => {
+      if (url.includes('/attendees')) {
+        return Promise.resolve({
+          data: {
+            has_waivers: true,
+            attendees: [
+              { id: 101, attendee_name: 'Mina Cruz', attendee_email: 'mina@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'signed', waiver_acceptance_ids: [] },
+              { id: 103, attendee_name: 'Tino Sablan', attendee_email: 'tino@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'pending', waiver_acceptance_ids: [], waiver_link_recipient: 'tino@example.invalid' },
+            ],
+            meta: { total_pages: 1, total_count: 2 },
+          },
+        })
+      }
+      if (url.includes('/sales_exports')) return Promise.resolve({ data: { exports: [] } })
+      return Promise.resolve({ data: { ...baseEvent, permissions: { view_attendees: true, manage_attendees: true, manage_events: false, scan: true } } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard/events/37/attendees']}>
+        <Routes><Route path="/dashboard/events/:id/attendees" element={<AttendeesPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findAllByText('Mina Cruz')
+    expect(screen.getAllByText('Signed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Pending').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Export waivers (CSV)' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Waiver PDF/ })).not.toBeInTheDocument()
+  })
 })

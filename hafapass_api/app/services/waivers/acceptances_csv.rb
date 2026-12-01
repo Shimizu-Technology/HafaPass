@@ -20,6 +20,8 @@ module Waivers
       "Guardian signature",
       "Guardian relationship",
       "Signing method",
+      "Signing link ID",
+      "Signing link recipient",
       "Accepted at",
       "IP address",
       "User agent"
@@ -35,14 +37,17 @@ module Waivers
 
     def relation
       WaiverAcceptance
-        .joins(:order)
-        .where(orders: { event_id: @event.id })
+        .joins(:order, :event_waiver)
+        .where("orders.event_id = :event_id OR event_waivers.event_id = :event_id", event_id: @event.id)
         .includes(:event_waiver, :order, ticket: :ticket_type)
-        .order(:accepted_at, :id)
+        .order(:id)
     end
 
     def count
-      WaiverAcceptance.joins(:order).where(orders: { event_id: @event.id }).count
+      WaiverAcceptance
+        .joins(:order, :event_waiver)
+        .where("orders.event_id = :event_id OR event_waivers.event_id = :event_id", event_id: @event.id)
+        .count
     end
 
     def each_row
@@ -78,6 +83,8 @@ module Waivers
             acceptance.guardian_signed_name,
             acceptance.guardian_relationship,
             acceptance.signing_method,
+            acceptance.waiver_signing_link_id,
+            acceptance.signing_link_recipient_email,
             accepted_local,
             acceptance.ip_address,
             acceptance.user_agent

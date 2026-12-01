@@ -7,7 +7,7 @@ class Api::V1::Organizer::WaiverAcceptancesController < Api::V1::Organizer::Base
   before_action :set_event
 
   def export
-    return unless authorize_organization!(:view_attendees, event: @event)
+    return unless authorize_organization!(:manage_events, event: @event)
 
     csv = Waivers::AcceptancesCsv.new(@event)
     row_count = csv.count
@@ -29,11 +29,11 @@ class Api::V1::Organizer::WaiverAcceptancesController < Api::V1::Organizer::Base
   end
 
   def pdf
-    return unless authorize_organization!(:view_attendees, event: @event)
+    return unless authorize_organization!(:manage_events, event: @event)
 
     acceptance = WaiverAcceptance
-      .joins(:order)
-      .where(orders: { event_id: @event.id })
+      .joins(:order, :event_waiver)
+      .where("orders.event_id = :event_id OR event_waivers.event_id = :event_id", event_id: @event.id)
       .includes(:event_waiver, :order, ticket: :ticket_type)
       .find_by(id: params[:id])
     return render json: { error: "Signed waiver not found" }, status: :not_found unless acceptance

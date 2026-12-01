@@ -570,15 +570,23 @@ module Api
           pagy, records = paginate(query.relation, items: params.fetch(:per_page, 25).to_i.clamp(1, 100))
           can_view_finance = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
             permission: :view_finance, event: @event)
+          can_manage_events = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+            permission: :manage_events, event: @event)
           records = records.includes(*attendee_preloads(query.view)).to_a
           answers = EventReportRegistrations::Inline.new(records) if @can_view_attendees
-          required_waivers = @can_view_attendees ? @event.event_waivers.published.where(required: true).to_a : []
-          has_any_waivers = @can_view_attendees && (@event.event_waivers.exists? || WaiverAcceptance.joins(:order).where(orders: { event_id: @event.id }).exists?)
+          required_waivers_by_event = @can_view_attendees ? Waivers::TicketStatus.required_waivers_by_event_for_event(@event) : {}
+          has_any_waivers = @can_view_attendees && (
+            required_waivers_by_event.any? ||
+            @event.event_waivers.exists? ||
+            WaiverAcceptance.joins(:order, :event_waiver)
+              .where("orders.event_id = :event_id OR event_waivers.event_id = :event_id", event_id: @event.id).exists?
+          )
           rows = records.map do |record|
             if record.is_a?(Order)
               attendee_order_row(record, can_view_finance, answers)
             else
-              attendee_ticket_row(record, answers, required_waivers: required_waivers)
+              attendee_ticket_row(record, answers, required_waivers_by_event: required_waivers_by_event,
+                can_export_waivers: can_manage_events)
             end
           end
           payload = { attendees: rows, meta: pagination_meta(pagy), has_waivers: has_any_waivers }
@@ -669,7 +677,10 @@ module Api
             [:order_items, { tickets: :ticket_type }]
           else
             [:ticket_type, { order: [:payments, *(@can_view_attendees ? [:waiver_acceptances] : [])] },
-              *(@can_view_attendees ? [:pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links] : [])]
+              *(@can_view_attendees ? [
+                :pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links,
+                { parent_ticket: [:waiver_acceptances, :waiver_signing_links] }
+              ] : [])]
           end
         end
 
@@ -693,21 +704,25 @@ module Api
           row
         end
 
-        def attendee_ticket_row(ticket, answers, required_waivers: [])
+        def attendee_ticket_row(ticket, answers, required_waivers_by_event: {}, can_export_waivers: false)
           order = ticket.order
           sales_status = OrganizerTicketSalesStatus.for(ticket, event_cancelled: @event.cancelled?)
           row = { id: ticket.id, ticket_type: ticket.ticket_type.name, status: ticket.status, sales_status: sales_status,
             sales_status_label: OrganizerTicketSalesStatus.label(sales_status), order_id: order.id, order_number: order.reference,
             purchase_date: order.completed_at || order.created_at, channel: FinanceExports.channel(order), test_payment: order.test_payment? }
           if @can_view_attendees
-            waiver_info = Waivers::TicketStatus.for(ticket, required_waivers: required_waivers)
+            waiver_info = Waivers::TicketStatus.for(
+              ticket,
+              required_waivers_by_event: required_waivers_by_event,
+              include_active_link: true
+            )
             row.merge!(attendee_name: ticket.attendee_name, attendee_email: ticket.holder_email.presence || ticket.attendee_email,
               buyer_name: order.buyer_name, checked_in_at: ticket.checked_in_at,
               pricing_tier: ticket.order_item&.tier_name.presence || ticket.pricing_tier&.name,
               order_status_label: OrganizerTicketSalesStatus.label(order.status),
               registration_answers: answers.for_ticket(ticket),
               waiver_status: waiver_info.status,
-              waiver_acceptance_ids: waiver_info.acceptances.map(&:id),
+              waiver_acceptance_ids: can_export_waivers ? waiver_info.acceptances.map(&:id) : [],
               waiver_signed_at: waiver_info.acceptances.filter_map(&:accepted_at).max,
               waiver_link_recipient: waiver_info.active_link&.recipient_email || ticket.attendee_email.presence || order.buyer_email)
           end

@@ -2801,7 +2801,9 @@
     },
     "scanner": {
       "waiverMissingVerify": { "context": "Amber door scanner warning banner shown when a scanned ticket is missing a required waiver." },
-      "waiverMissingDetail": { "context": "Secondary detail under the amber door scanner warning for a missing waiver." }
+      "waiverMissingDetail": { "context": "Secondary detail under the amber door scanner warning for a missing waiver." },
+      "waiverUnverified": { "context": "Amber flag shown in door history when an offline scanner admitted a ticket without verifying a missing waiver." },
+      "waiverVerifiedAtDoor": { "context": "Badge shown in door history when door staff confirmed a ticket with a missing waiver." }
     },
     "organizer": {
       "columnHeader": { "context": "Table column header for waiver status on the organizer Attendees page." },

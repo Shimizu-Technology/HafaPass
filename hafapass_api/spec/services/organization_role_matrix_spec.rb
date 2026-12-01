@@ -33,7 +33,8 @@ RSpec.describe OrganizationRoleMatrix do
     expect(described_class.data[:rows].map { |row| row[:label] }).to eq([
       "See events", "Create, edit & publish events", "Edit event page content only",
       "Cancel an event (with refunds)", "Copy/repeat events", "Ticket types & prices", "Seating",
-      "See attendee names & emails", "Guest list, waitlist & resend tickets", "Door sales", "Scan tickets",
+      "See attendee names & emails", "Guest list, waitlist & resend tickets",
+      "Export signed waivers (CSV & PDF)", "Door sales", "Scan tickets",
       "Override re-entry blocks", "Undo a check-in", "Issue refunds", "Finance reports & sales exports",
       "Finalize settlements", "Request payouts", "Payout & W-9 details", "Promo codes, promoters & buyer emails",
       "Invite/remove team members & change roles", "Assign staff to events",
@@ -51,6 +52,7 @@ RSpec.describe OrganizationRoleMatrix do
     expect(values("contacts")).to include("finance" => "Refunds & finance exports", "marketer" => "No",
       "scanner" => "Names only · assigned events")
     expect(values("reports")).to include("box_office" => "Attendee exports only · assigned events", "scanner" => "No")
+    expect(values("waiver_exports")).to include("owner" => "Yes", "manager" => "Yes", "finance" => "No", "marketer" => "No", "box_office" => "No", "scanner" => "No")
     expect(values("content")).to include("marketer" => "Yes")
     expect(values("manage_events")).to include("marketer" => "No")
     expect(values("scan")).to include("scanner" => "Assigned events")

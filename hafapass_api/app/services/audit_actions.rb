@@ -896,7 +896,7 @@ class AuditActions
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_waiver_id ticket_id version accepted_at signing_method is_minor], actions: {
+      snapshots: %w[event_waiver_id ticket_id waiver_signing_link_id version accepted_at signing_method is_minor], actions: {
         "waiver.accepted" => "Accepted an event waiver."
       }
 
@@ -904,6 +904,12 @@ class AuditActions
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[ticket_id message_delivery_id], actions: {
         "waiver.link_resent" => "Resent a waiver signing link."
+      }
+
+    define registry, area: "privacy", audience: %w[admin_only],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[reason retention_period waiver_acceptance_count waiver_acceptance_ids], actions: {
+        "waiver.erasure_exemption_applied" => "Retained signed waiver records during privacy erasure under legal-claims exemption."
       }
 
     define registry, area: "exports", audience: %w[org_owner org_manager],

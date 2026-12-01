@@ -87,9 +87,9 @@ describe('WaiverSignPage', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('checkbox', { name: /under 18/i }))
     await user.type(screen.getByLabelText(/Minor's age/i), '15')
-    await user.type(screen.getByLabelText(/Parent or guardian full name/i), 'Elena Cruz')
+    await user.type(screen.getByLabelText(/Parent or guardian name/i), 'Elena Cruz')
     await user.type(screen.getByLabelText(/Relationship to participant/i), 'Mother')
-    await user.type(screen.getByLabelText(/Parent or guardian typed signature/i), 'Elena Cruz')
+    await user.type(screen.getByLabelText(/Parent or guardian signature/i), 'Elena Cruz')
     await user.click(screen.getByRole('button', { name: 'Sign waiver' }))
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/waiver_signing_links/sign', {
@@ -114,7 +114,7 @@ describe('WaiverSignPage', () => {
   })
 
   it('shows unavailable notice when the waiver link is revoked or cancelled', async () => {
-    apiClient.post.mockResolvedValueOnce({ data: { ...pendingResponse, status: 'revoked' } })
+    apiClient.post.mockResolvedValueOnce({ data: { status: 'revoked', all_signed: false, event: pendingResponse.event } })
     render(
       <MemoryRouter initialEntries={['/waivers/sign#token=revoked-token']}>
         <Routes>
@@ -125,5 +125,19 @@ describe('WaiverSignPage', () => {
 
     expect(await screen.findByText('Waiver link unavailable')).toBeInTheDocument()
     expect(screen.getByText(/no longer valid/i)).toBeInTheDocument()
+  })
+
+  it('renders clean confirmation on already-signed lookup with no participant details returned', async () => {
+    apiClient.post.mockResolvedValueOnce({ data: { status: 'signed', all_signed: true, event: pendingResponse.event } })
+    render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=used-token']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Waiver signed')).toBeInTheDocument()
+    expect(screen.queryByText(/Junior Cruz/)).not.toBeInTheDocument()
   })
 })

@@ -137,7 +137,15 @@ RSpec.describe "Api::V1::Organizer::EventWaivers", type: :request do
       Commerce::OrderCreator.call(
         event: event,
         line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
-        waiver_acceptances: [{ event_waiver_id: waiver.id, version: waiver.version }],
+        waiver_acceptances: [{
+          event_waiver_id: waiver.id,
+          version: waiver.version,
+          ticket_type_id: ticket_type.id,
+          index: 0,
+          mode: "sign_now",
+          participant_name: "Buyer",
+          signed_name: "Buyer"
+        }],
         buyer_email: "buyer@example.com",
         buyer_name: "Buyer",
         payment_required: false

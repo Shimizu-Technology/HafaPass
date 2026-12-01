@@ -2499,7 +2499,20 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
               const ticketCode = action.attendee?.code || `HP-T${action.ticket_id}`
               return (
                 <div key={action.action_uuid} className="flex items-center justify-between gap-2 rounded-lg bg-neutral-50 p-2 text-xs">
-                  <span className="min-w-0 break-words"><span className="block">{action.attendee?.attendee_name || 'Attendee'}</span><span className="block font-semibold text-neutral-600">{ticketCode}</span></span>
+                  <span className="min-w-0 break-words">
+                    <span className="block">{action.attendee?.attendee_name || 'Attendee'}</span>
+                    <span className="block font-semibold text-neutral-600">{ticketCode}</span>
+                    {action.details?.waiver_unverified && (
+                      <span className="mt-1 inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                        {t('waivers.scanner.waiverUnverified')}
+                      </span>
+                    )}
+                    {action.details?.waiver_verified_at_door && (
+                      <span className="mt-1 inline-flex rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900">
+                        {t('waivers.scanner.waiverVerifiedAtDoor')}
+                      </span>
+                    )}
+                  </span>
                   <button aria-label={`${action.reversed ? 'Reversed' : 'Undo'} admission for ${ticketCode}`} disabled={action.reversed} onClick={() => reverseAdmission(action)} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-3 font-semibold text-amber-700 disabled:cursor-default disabled:text-neutral-500"><RotateCcw className="h-3.5 w-3.5" /> {action.reversed ? 'Reversed' : 'Undo'}</button>
                 </div>
               )

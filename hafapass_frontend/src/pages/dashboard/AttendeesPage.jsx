@@ -391,10 +391,11 @@ function AttendeesPageSession({ id, identity }) {
   const canCheckIn = attendee => filter('view') !== 'orders' && permissions.scan === true && event?.status === 'published' && attendee.status === 'issued' && (!attendee.sales_status || attendee.sales_status === 'issued')
   const canResend = attendee => filter('view') !== 'orders' && permissions.manage_attendees === true && RESENDABLE_STATUSES.has(attendee.status) && !['refunded', 'cancelled'].includes(attendee.sales_status)
   const canResendWaiver = attendee => canResend(attendee) && attendee.waiver_status === 'pending'
-  const canDownloadWaiverPdf = attendee => filter('view') !== 'orders' && permissions.view_attendees === true && ['signed', 'guardian_signed'].includes(attendee.waiver_status) && attendee.waiver_acceptance_ids?.length > 0
+  const canExportWaivers = permissions.manage_events === true
+  const canDownloadWaiverPdf = attendee => filter('view') !== 'orders' && canExportWaivers && ['signed', 'guardian_signed'].includes(attendee.waiver_status) && attendee.waiver_acceptance_ids?.length > 0
   const showAnswers = permissions.view_attendees === true && attendees.some(row => row.registration_answers?.length)
   const showWaivers = filter('view') !== 'orders' && permissions.view_attendees === true && (hasWaivers || attendees.some(row => row.waiver_status && row.waiver_status !== 'not_required'))
-  const showActions = filter('view') !== 'orders' && (permissions.scan === true || permissions.manage_attendees === true || (showWaivers && permissions.view_attendees === true))
+  const showActions = filter('view') !== 'orders' && (permissions.scan === true || permissions.manage_attendees === true || (showWaivers && canExportWaivers))
   const waiverBadge = status => {
     if (status === 'signed') return <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">{t('waivers.organizer.statusSigned')}</span>
     if (status === 'guardian_signed') return <span className="inline-flex items-center rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-900">{t('waivers.organizer.statusGuardianSigned')}</span>
@@ -455,7 +456,7 @@ function AttendeesPageSession({ id, identity }) {
         {event && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setFiltersOpen(true)} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><SlidersHorizontal className="h-4 w-4" /> Filters & sort</button>
           {canExport && <button type="button" onClick={() => setExportOpen(true)} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><Download className="h-4 w-4" /> Export this list</button>}
-          {permissions.view_attendees === true && hasWaivers && <button type="button" disabled={exporting} onClick={downloadWaiversCsv} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><FileSignature className="h-4 w-4" /> {t('waivers.organizer.exportCsv')}</button>}
+          {canExportWaivers && hasWaivers && <button type="button" disabled={exporting} onClick={downloadWaiversCsv} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><FileSignature className="h-4 w-4" /> {t('waivers.organizer.exportCsv')}</button>}
           {permissions.view_attendees === true && <button type="button" onClick={async () => { try { const response = await requestOutsideList(config => apiClient.get(`/organizer/events/${id}/sales_exports/door_list?${activeQuery()}`, { responseType: 'blob', ...config })); saveBlob(response.data, `${event?.slug || `event-${id}`}-door-list.pdf`) } catch (error) { if (current()) setExportError(await exportFailureMessage(error, 'Unable to prepare the door list.')) } }} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><Printer className="h-4 w-4" /> Print door list</button>}
         </div>}
       </div>

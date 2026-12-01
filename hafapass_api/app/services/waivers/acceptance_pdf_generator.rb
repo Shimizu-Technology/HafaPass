@@ -93,6 +93,8 @@ module Waivers
       end
       lines << "Signed at: #{accepted_local.strftime('%Y-%m-%d %-I:%M:%S %p %Z')} (#{@acceptance.accepted_at.utc.iso8601})"
       lines << "Signing method: #{method_label(@acceptance.signing_method)}"
+      lines << "Signing link ID: #{@acceptance.waiver_signing_link_id}" if @acceptance.waiver_signing_link_id.present?
+      lines << "Signing link recipient: #{@acceptance.signing_link_recipient_email}" if @acceptance.signing_link_recipient_email.present?
       lines << "IP address: #{@acceptance.ip_address}" if @acceptance.ip_address.present?
       lines << "User agent: #{@acceptance.user_agent}" if @acceptance.user_agent.present?
       lines

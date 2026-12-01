@@ -50,11 +50,13 @@ RSpec.describe "Admissions waiver scanner flag", type: :request, post_rollout_sc
     expect(tickets_v2[unsigned_ticket.id]["waiver_signed"]).to be(true)
   end
 
-  it "flags an unsigned waiver as amber verification_required (not rejected) online and offline, and admits on confirm" do
+  it "flags an unsigned waiver online as amber verification_required, accepts & flags unconfirmed offline admits as waiver_unverified, and records waiver_verified_at_door when confirmed" do
+    second_unsigned = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Second Unsigned")
     get "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device.id}/manifest", headers: headers
     expect(response).to have_http_status(:ok)
     manifest_version = response.parsed_body.dig("payload", "version")
     cred_hash = Digest::SHA256.hexdigest(unsigned_ticket.scan_credential)
+    second_cred_hash = Digest::SHA256.hexdigest(second_unsigned.scan_credential)
 
     # Online preview flags verification_required with waiver_signed: false
     post "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device.id}/scan",
@@ -65,42 +67,57 @@ RSpec.describe "Admissions waiver scanner flag", type: :request, post_rollout_sc
     expect(response.parsed_body["verification_required"]).to be(true)
     expect(response.parsed_body.dig("ticket", "waiver_signed")).to be(false)
 
-    # Unconfirmed offline sync requires verification
-    unconfirmed = Admissions::Reconciler.call(
-      device: device.reload,
-      actor: owner,
-      actions: [{
-        action_uuid: SecureRandom.uuid,
-        sequence: 1,
-        manifest_version: manifest_version,
-        occurred_at: Time.current.iso8601(6),
-        kind: "admit",
-        source: "offline",
-        ticket_id: unsigned_ticket.id,
-        credential_hash: cred_hash,
-        confirmed: false
-      }]
-    )
-    expect(unconfirmed.sole.action.result).to eq("rejected")
-    expect(unconfirmed.sole.action.reason_code).to eq("verification_required")
-
-    # Confirmed offline sync admits cleanly (amber verify, not a hard rejection)
-    confirmed = Admissions::Reconciler.call(
-      device: device.reload,
-      actor: owner,
-      actions: [{
-        action_uuid: SecureRandom.uuid,
-        sequence: 2,
-        manifest_version: manifest_version,
-        occurred_at: Time.current.iso8601(6),
-        kind: "admit",
-        source: "offline",
-        ticket_id: unsigned_ticket.id,
-        credential_hash: cred_hash,
-        confirmed: true
-      }]
-    )
-    expect(confirmed.sole.action.result).to eq("accepted")
+    # Unconfirmed offline sync (old cached scanner) is ACCEPTED and flagged waiver_unverified (not rejected)
+    post "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device.id}/sync",
+      params: {
+        actions: [{
+          action_uuid: SecureRandom.uuid,
+          sequence: 1,
+          manifest_version: manifest_version,
+          occurred_at: Time.current.iso8601(6),
+          kind: "admit",
+          source: "offline",
+          ticket_id: unsigned_ticket.id,
+          credential_hash: cred_hash,
+          confirmed: false
+        }]
+      },
+      headers: headers,
+      as: :json
+    expect(response).to have_http_status(:ok)
+    unverified_result = response.parsed_body.fetch("results").sole
+    expect(unverified_result["result"]).to eq("accepted")
+    expect(unverified_result.dig("details", "waiver_unverified")).to be(true)
     expect(unsigned_ticket.reload).to be_checked_in
+
+    # Confirmed offline sync (new scanner after amber verify prompt) records waiver_verified_at_door
+    post "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device.id}/sync",
+      params: {
+        actions: [{
+          action_uuid: SecureRandom.uuid,
+          sequence: 2,
+          manifest_version: manifest_version,
+          occurred_at: Time.current.iso8601(6),
+          kind: "admit",
+          source: "offline",
+          ticket_id: second_unsigned.id,
+          credential_hash: second_cred_hash,
+          confirmed: true
+        }]
+      },
+      headers: headers,
+      as: :json
+    expect(response).to have_http_status(:ok)
+    verified_result = response.parsed_body.fetch("results").sole
+    expect(verified_result["result"]).to eq("accepted")
+    expect(verified_result.dig("details", "waiver_verified_at_door")).to be(true)
+    expect(second_unsigned.reload).to be_checked_in
+
+    # Both flags surface in manager/door history
+    get "/api/v1/organizer/events/#{event.id}/admissions", headers: headers
+    expect(response).to have_http_status(:ok)
+    actions_by_ticket = response.parsed_body.fetch("recent_actions").index_by { |a| a["ticket_id"] }
+    expect(actions_by_ticket.fetch(unsigned_ticket.id).dig("details", "waiver_unverified")).to be(true)
+    expect(actions_by_ticket.fetch(second_unsigned.id).dig("details", "waiver_verified_at_door")).to be(true)
   end
 end

@@ -46,7 +46,15 @@ RSpec.describe "Buyer operations during an audit storage outage", type: :request
     ticket_type
     buyer
     fail_audit_writes!
-    result = checkout(waiver_acceptances: [{ event_waiver_id: waiver.id, version: waiver.version }])
+    result = checkout(waiver_acceptances: [{
+      event_waiver_id: waiver.id,
+      version: waiver.version,
+      ticket_type_id: ticket_type.id,
+      index: 0,
+      mode: "sign_now",
+      participant_name: "Buyer",
+      signed_name: "Buyer"
+    }])
     expect(result.order.reload).to be_completed
     expect(result.order.tickets.count).to eq(1)
     expect(result.order.waiver_acceptances.sole).to have_attributes(version: waiver.version, content_digest: waiver.content_digest)

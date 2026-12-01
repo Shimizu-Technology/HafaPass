@@ -88,13 +88,19 @@ module Admissions
 
     def manifest_tickets
       re_entry_enabled = event.re_entry_enabled?
-      required_waivers = event.event_waivers.published.where(required: true).to_a
-      preloads = [
-        :ticket_type, :inventory_retention, :pending_refund_tickets, :waiver_acceptances,
-        { parent_ticket: [:pending_refund_tickets, :inventory_retention, :waiver_acceptances] },
-        { order: [:disputes, :refunds, :payments, :waiver_acceptances, { registration_responses: :registration_question }] },
-        { event_seat: { venue_seat: { seating_row: :seating_section } } }
-      ]
+      required_waivers_by_event = Waivers::TicketStatus.required_waivers_by_event_for_event(event)
+      has_required_waivers = required_waivers_by_event.any?
+      parent_preloads = [:pending_refund_tickets, :inventory_retention]
+      order_preloads = [:disputes, :refunds, :payments, { registration_responses: :registration_question }]
+      preloads = [:ticket_type, :inventory_retention, :pending_refund_tickets]
+      if has_required_waivers
+        preloads << :waiver_acceptances
+        parent_preloads += [:waiver_acceptances, { order: :waiver_acceptances }]
+        order_preloads << :waiver_acceptances
+      end
+      preloads << { parent_ticket: parent_preloads }
+      preloads << { order: order_preloads }
+      preloads << { event_seat: { venue_seat: { seating_row: :seating_section } } }
       preloads << :last_entry_device if re_entry_enabled
 
       event.tickets.scannable.preload(*preloads).order(:id).map do |ticket|
@@ -120,7 +126,7 @@ module Admissions
             re_entry_conflict_flagged: ticket.re_entry_conflict_flagged
           )
         end
-        entry.merge(DoorPayload.call(ticket, required_waivers: required_waivers))
+        entry.merge(DoorPayload.call(ticket, required_waivers_by_event: required_waivers_by_event))
       end
     end
 
