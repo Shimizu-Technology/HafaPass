@@ -1876,5 +1876,42 @@
     "busyTryAgain": {
       "context": "Automatic retries have stopped. Staff can retry the same saved Box office sale."
     }
+  },
+  "boxOfficeReceipt": {
+    "admitted": {
+      "context": "Badge on a box office receipt showing that the walk-up buyer's tickets were already checked in at the time of sale."
+    },
+    "admittedPartial": {
+      "context": "Badge when only some tickets on a box office order have been checked in."
+    },
+    "tenderSummary": {
+      "context": "Shows cash received from the buyer and change to hand back on a freshly completed cash sale."
+    }
+  },
+  "boxOfficeCashTable": {
+    "locationLabel": {
+      "context": "Label for selecting which physical cash-table or retail outlet location (for example Door or Deal Depot) a staff member is selling from."
+    },
+    "tenderTitle": {
+      "context": "Section heading for quick cash tender buttons (Exact, $20, $50, $100, custom amount) to calculate change due."
+    },
+    "changeDue": {
+      "context": "Amount of cash change the volunteer should hand back to the buyer."
+    },
+    "amountShort": {
+      "context": "Amount of cash still owed when the cash tendered is less than the order total."
+    },
+    "admitNowLabel": {
+      "context": "Toggle on a door cash sale that sells and checks in the walk-up tickets in one step."
+    },
+    "recentSalesTitle": {
+      "context": "List of recent box office orders so any authorized door staff member can reopen or resend a receipt during shift handoff."
+    },
+    "recoverTitle": {
+      "context": "Tool to look up whether an interrupted box office sale completed on the server using its idempotency reference key."
+    },
+    "drawerTitle": {
+      "context": "Cash and card drawer reconciliation report grouped by seller and sales location."
+    }
   }
 }

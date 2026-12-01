@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { CheckCircle2, Mail, Printer, QrCode, X } from 'lucide-react'
 import QRCode from '../../components/QRCode'
 import { eventTimeZone, formatEventDateTime } from '../../utils/eventTime'
+import { formatMoneyCents } from '../../utils/money'
 import './boxOfficePrint.css'
 
 const emailInProgress = ['queued', 'sent', 'delivered', 'delayed']
@@ -77,9 +78,25 @@ export default function BoxOfficeReceipt({ eventId, order, requestApi, current, 
 
   return (
     <section className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:p-5" aria-labelledby="box-office-receipt-title">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <CheckCircle2 aria-hidden="true" className="h-5 w-5 shrink-0 text-emerald-700" />
         <h3 ref={heading} tabIndex={-1} data-route-focus id="box-office-receipt-title" className="font-semibold text-emerald-950">{headingText}</h3>
+        {receipt?.admitted && (
+          <span
+            data-testid="receipt-admitted-badge"
+            className="inline-flex items-center rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white"
+          >
+            {t('boxOfficeReceipt.admitted')}
+          </span>
+        )}
+        {receipt && !receipt.admitted && receipt.admitted_count > 0 && (
+          <span
+            data-testid="receipt-admitted-badge"
+            className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-900"
+          >
+            {t('boxOfficeReceipt.admittedPartial', { admitted: receipt.admitted_count, total: tickets.length })}
+          </span>
+        )}
       </div>
       {loadError && <div className="mt-3">
         <p role="alert" className="text-sm text-red-800">{t('boxOfficeReceipt.loadError')}</p>
@@ -88,8 +105,18 @@ export default function BoxOfficeReceipt({ eventId, order, requestApi, current, 
       {!loadError && !receipt && <p role="status" className="mt-2 text-sm">{t('boxOfficeReceipt.loading')}</p>}
       {receipt && <>
         <p className="mt-1 break-words text-sm text-emerald-950">
-          {receipt.reference} · ${(receipt.total_cents / 100).toFixed(2)}
+          {[receipt.reference, `$${(receipt.total_cents / 100).toFixed(2)}`, receipt.sales_location, receipt.seller_name]
+            .filter(Boolean)
+            .join(' · ')}
         </p>
+        {order.tenderSummary && (
+          <p className="mt-1 text-sm font-semibold text-emerald-900" data-testid="receipt-tender-summary">
+            {t('boxOfficeReceipt.tenderSummary', {
+              tendered: formatMoneyCents(order.tenderSummary.tenderedCents),
+              change: formatMoneyCents(order.tenderSummary.changeDueCents),
+            })}
+          </p>
+        )}
         {tickets.length === 0 && <p className="mt-3 text-sm">{t('boxOfficeReceipt.noTickets')}</p>}
         <div className="mt-4 grid gap-2 sm:flex sm:flex-wrap">
           {tickets.length > 0 && <>
@@ -167,6 +194,11 @@ function TicketDetails({ ticket, receipt, t }) {
       <p>{formatEventDateTime(event.starts_at, eventTimeZone(event.timezone), { locale: 'en-US' })}</p>
       <p>{[event.venue_name, event.venue_address].filter(Boolean).join(' · ')}</p>
       <p className="font-semibold">{[ticket.tier, ticket.seat].filter(Boolean).join(' · ')}</p>
+      {ticket.admitted && (
+        <p className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-900">
+          {t('boxOfficeReceipt.admitted')}
+        </p>
+      )}
       {ticket.attendee_name && <p>{ticket.attendee_name}</p>}
       <div className="flex justify-center py-3"><QRCode value={ticket.scan_credential} size={256} className="h-auto max-w-full" /></div>
       <p className="text-sm">{t('boxOfficeReceipt.ticketReference', { reference: receipt.reference, id: ticket.id })}</p>

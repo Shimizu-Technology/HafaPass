@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, Clock, Download, Landmark, Loader2, Printer, ShieldCheck } from 'lucide-react'
 import apiClient from '../../api/client'
 import { BackLink, PageHeader, WorkspacePage } from '../../components/WorkspacePage'
@@ -31,6 +32,7 @@ export default function PayoutStatementPage() {
 }
 
 function PayoutStatementSession({ eventId, path, identity }) {
+  const { t } = useTranslation()
   const [searchParams] = useSearchParams()
   const payoutId = searchParams.get('payout') || ''
   const { current, beginRequest } = useOrganizerRequests(identity, path)
@@ -143,6 +145,31 @@ function PayoutStatementSession({ eventId, path, identity }) {
         )}
       </section>
 
+      {data.box_office_breakdown?.totals?.orders_count > 0 && (
+        <section aria-labelledby="box-office-breakdown" className="mt-6 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6" data-testid="statement-box-office-breakdown">
+          <h2 id="box-office-breakdown" className="text-base font-semibold text-neutral-950">{t('boxOfficeCashTable.statementBreakdownTitle')}</h2>
+          <p className="mt-1 text-xs text-neutral-600">{t('boxOfficeCashTable.statementBreakdownHelp')}</p>
+          <div className="mt-4 space-y-4">
+            <StatementBreakdownTable
+              title={t('boxOfficeCashTable.bySeller')}
+              firstCol={t('boxOfficeCashTable.seller')}
+              rows={data.box_office_breakdown.by_seller.map(row => ({ key: `${row.seller_id ?? 'none'}-${row.seller_name}`, label: row.seller_name, ...row }))}
+              totals={data.box_office_breakdown.totals}
+              money={money}
+              t={t}
+            />
+            <StatementBreakdownTable
+              title={t('boxOfficeCashTable.byLocation')}
+              firstCol={t('boxOfficeCashTable.location')}
+              rows={data.box_office_breakdown.by_location.map(row => ({ key: row.location, label: row.location, ...row }))}
+              totals={data.box_office_breakdown.totals}
+              money={money}
+              t={t}
+            />
+          </div>
+        </section>
+      )}
+
       <section aria-labelledby="statement-lines" className="mt-6 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6">
         <h2 id="statement-lines" className="text-base font-semibold text-neutral-950">How your payout adds up</h2>
         {data.sections.map(section => (
@@ -227,5 +254,49 @@ function PayoutReceipt({ payout, money }) {
       </dl>
       {version && <p className="mt-3 text-sm text-neutral-700">Paid from statement version {version.version}: net proceeds {money(version.net_proceeds_cents)}, reserve held {money(version.reserve_held_cents)}, earlier transfers {money(version.previously_sent_cents)}.</p>}
     </section>
+  )
+}
+
+function StatementBreakdownTable({ title, firstCol, rows, totals, money, t }) {
+  return (
+    <div className="break-inside-avoid">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">{title}</h3>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full min-w-[420px] text-sm">
+          <thead>
+            <tr className="text-left text-xs text-neutral-600">
+              <th scope="col" className="pb-2 pr-3 font-medium">{firstCol}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.orders')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.tickets')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.cash')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.card')}</th>
+              <th scope="col" className="pb-2 pl-2 text-right font-medium">{t('boxOfficeCashTable.total')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-neutral-100">
+            {rows.map(row => (
+              <tr key={row.key}>
+                <td className="py-2 pr-3 break-words [overflow-wrap:anywhere]">{row.label}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{row.orders_count}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{row.tickets_count}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{money(row.cash_cents)}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{money(row.card_cents)}</td>
+                <td className="py-2 pl-2 text-right font-medium tabular-nums">{money(row.total_cents)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-neutral-200 font-semibold text-neutral-950">
+              <td className="pt-2 pr-3">{t('boxOfficeCashTable.total')}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{totals.orders_count}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{totals.tickets_count}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.cash_cents)}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.card_cents)}</td>
+              <td className="pt-2 pl-2 text-right tabular-nums">{money(totals.total_cents)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
   )
 }

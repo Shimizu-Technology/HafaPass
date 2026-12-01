@@ -132,7 +132,7 @@ for (const width of [390, 1280]) {
     expect(fixture.attempts).toHaveLength(2)
     expect(fixture.attempts[0]).toEqual(fixture.attempts[1])
     expect(fixture.attempts[0].body).toEqual({ payment_method: 'door_card_link', buyer_email: 'player@example.test',
-      expected_total_cents: 1323, line_items: [{ ticket_type_id: 8, quantity: 1 }] })
+      expected_total_cents: 1323, sales_location: 'Door', line_items: [{ ticket_type_id: 8, quantity: 1 }] })
     await page.reload()
     await expect(waiting).toBeVisible()
     await expect(page.getByRole('img', { name: 'Stripe payment QR' })).toBeVisible()
