@@ -266,6 +266,8 @@ Public checkout limits how many tickets one network can hold or take free per ev
 
 Hold expiry (`ExpireInventoryHoldsJob`, every minute) checks Stripe before releasing an order with a payment, with a 5-second limit per check. After 45 seconds of work in one run it leaves the remaining orders for the next run and logs `order_expiry_budget_exhausted`. Holds stop counting against inventory when they expire whether or not the job has reached them yet.
 
+A released order's PaymentIntent cancel that failed (a Stripe 429 or timeout) or never ran is retried by `ProviderCancelFollowUpJob`, its own every-minute job with its own 40-second budget, so an expiry backlog never delays it. It runs at most `PROVIDER_CANCEL_FOLLOW_UP_CONCURRENCY` payments at once (default and maximum 4, about 15 Stripe requests a second); lower it for test-mode load runs, where Stripe allows about 25 requests a second in total. A run that stops at its budget logs `provider_cancel_follow_up_budget_exhausted`; the rest run next minute.
+
 ## Launch alert rules and morning brief
 
 Configure these rules on the production Sentry projects. Verify routing using

@@ -1,0 +1,75 @@
+# frozen_string_literal: true
+
+# Retries PaymentIntent cancels that failed or never ran after an order was
+# released (Commerce::ProviderCancelFollowUp). It runs every minute as its own
+# recurring job with its own budget, so a backlog of lapsed orders in
+# ExpireInventoryHoldsJob can never starve it: a released buyer whose payment
+# Stripe still holds is cancelled, or refunded if it captured, on schedule.
+#
+# Each payment is claimed with a compare-and-set lease before any Stripe call,
+# so overlapping runs (a slow run and the next minute's) never work the same
+# payment, and a stale run's writes are no-ops.
+class ProviderCancelFollowUpJob < ApplicationJob
+  include ParallelProviderCalls
+
+  queue_as :default
+
+  # Stop starting new batches after this long. A started batch ends within its
+  # provider timeouts (5 s lookups, 10 s cancels), well inside the 2 minute
+  # ProviderCancelFollowUp::LEASE.
+  RUN_BUDGET = 40.seconds
+  # Due payments considered per run. Normally none are due.
+  LIMIT = 200
+
+  # Payments whose Stripe calls run at once: each makes up to two calls of
+  # about 250-300 ms, so four threads stay near 15 requests a second. Stripe
+  # allows about 25 a second per endpoint (test mode: about 25 in total, shared
+  # with ExpireInventoryHoldsJob), so this is capped at four; set
+  # PROVIDER_CANCEL_FOLLOW_UP_CONCURRENCY lower for test-mode load runs.
+  DEFAULT_PROVIDER_CONCURRENCY = 4
+  MAX_PROVIDER_CONCURRENCY = 4
+
+  def self.provider_concurrency
+    value = ENV.fetch("PROVIDER_CANCEL_FOLLOW_UP_CONCURRENCY", DEFAULT_PROVIDER_CONCURRENCY.to_s)
+    value.match?(/\A[1-9]\d*\z/) ? [value.to_i, MAX_PROVIDER_CONCURRENCY].min : DEFAULT_PROVIDER_CONCURRENCY
+  end
+
+  # Three steps per batch: claim and look up in parallel, settle on this
+  # thread (a succeeded payment is completed under the usual event -> order
+  # locks, then refunded), cancel in parallel.
+  def perform(now = Time.current, budget: RUN_BUDGET, concurrency: self.class.provider_concurrency)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    payments = Commerce::ProviderCancelFollowUp.due(at: now).limit(LIMIT).to_a
+    payments.each_slice(concurrency).with_index do |batch, index|
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= budget.to_f
+        Rails.logger.warn({ event: "provider_cancel_follow_up_budget_exhausted",
+          deferred_payments: payments.size - (index * concurrency), budget_seconds: budget.to_f }.to_json)
+        break
+      end
+
+      follow_up_batch(batch, now)
+    end
+  end
+
+  private
+
+  def follow_up_batch(payments, now)
+    checks = in_parallel(payments) { |payment| Commerce::ProviderCancelFollowUp.check(payment, at: now) }
+    to_cancel = []
+    payments.zip(checks).each do |payment, (check, error)|
+      raise error if error
+      next unless check
+
+      to_cancel << check if Commerce::ProviderCancelFollowUp.settle!(check)
+    rescue StandardError => e
+      report_failure(payment, e)
+    end
+    in_parallel(to_cancel) { |check| Commerce::ProviderCancelFollowUp.cancel!(check) }
+      .each_with_index { |(_, error), index| report_failure(to_cancel[index].payment, error) if error }
+  end
+
+  def report_failure(payment, error)
+    Sentry.capture_exception(error)
+    Rails.logger.error({ event: "provider_cancel_follow_up_error", payment_id: payment.id, error_class: error.class.name }.to_json)
+  end
+end

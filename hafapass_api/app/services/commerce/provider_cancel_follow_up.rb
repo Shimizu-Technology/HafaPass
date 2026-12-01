@@ -6,7 +6,7 @@ module Commerce
   # Finishes a released order's PaymentIntent cancel that failed (a Stripe
   # 429, a timeout) or never ran (the process stopped between the release's
   # commit and the cancel). The release stamps payments.provider_cancel_due_at
-  # in its own UPDATE; a successful cancel clears it. ExpireInventoryHoldsJob
+  # in its own UPDATE; a successful cancel clears it. ProviderCancelFollowUpJob
   # retries every due payment, with backoff, until Stripe reports the intent
   # cancelled or succeeded:
   #
@@ -21,6 +21,16 @@ module Commerce
   # Each step asks Stripe first, so a cancel is never sent for an intent seen
   # succeeded. Stripe also refuses to cancel a succeeded intent; that refusal
   # is just another failure, and the next attempt finds the success.
+  #
+  # Leases: a run claims a payment by moving its stamp to a lease time and
+  # bumping provider_cancel_attempts in one compare-and-set. The pair
+  # (stamp, attempts) is the lease. Every later write by that run (settled,
+  # failed) is conditional on the row still holding exactly that pair, so a
+  # run whose lease expired and was taken over can never restore a stamp,
+  # lower the attempt count or open an exception after the new owner
+  # settled the payment: its writes match no row. The release's own first
+  # cancel (attempt 0, no lease) writes only while no run has claimed the
+  # payment (provider_cancel_attempts = 0).
   class ProviderCancelFollowUp
     # The release's own post-commit cancel normally clears the stamp within a
     # second; the follow-up only acts on payments still stamped after this.
@@ -36,8 +46,18 @@ module Commerce
     CANCEL_FAILED_CODE = "provider_payment_cancel_failed"
     PROVIDER_ERRORS = [Stripe::StripeError, StripeService::PaymentError, IOError, Timeout::Error].freeze
 
+    # The claim a run holds on a payment: the stamp it wrote and the attempt
+    # number it set.
+    Lease = Data.define(:due_at, :attempt) do
+      def scope(payment_id)
+        Payment.where(id: payment_id, provider_cancel_due_at: due_at, provider_cancel_attempts: attempt)
+      end
+    end
+
     # One payment's state between the steps. error is the lookup failure.
-    Check = Data.define(:payment, :attempt, :intent, :error)
+    Check = Data.define(:payment, :lease, :intent, :error) do
+      def attempt = lease.attempt
+    end
 
     class << self
       def eligible?(payment)
@@ -50,11 +70,13 @@ module Commerce
       end
 
       # Step 1. Thread safe, no locks held across the network call. Returns
-      # nil when another run claimed the payment first.
+      # nil when another run claimed the payment first. The lease runs from
+      # now even when `at` is older (a job that waited in the queue).
       def check(payment, at: Time.current)
-        attempt = payment.provider_cancel_attempts + 1
-        claimed = Payment.where(id: payment.id, provider_cancel_due_at: payment.provider_cancel_due_at)
-          .update_all(provider_cancel_due_at: at + LEASE, provider_cancel_attempts: attempt)
+        lease = Lease.new(due_at: ([at, Time.current].max + LEASE).floor(6), attempt: payment.provider_cancel_attempts + 1)
+        claimed = Payment.where(id: payment.id, provider_cancel_due_at: payment.provider_cancel_due_at,
+          provider_cancel_attempts: payment.provider_cancel_attempts)
+          .update_all(provider_cancel_due_at: lease.due_at, provider_cancel_attempts: lease.attempt)
         return if claimed.zero?
 
         intent = Timeout.timeout(OrderLifecycle::PROVIDER_CHECK_TIMEOUT) { StripeService.retrieve_payment_intent(payment) }
@@ -62,20 +84,21 @@ module Commerce
           raise StripeService::PaymentError, "Provider returned a different payment intent"
         end
 
-        Check.new(payment: payment, attempt: attempt, intent: intent, error: nil)
+        Check.new(payment: payment, lease: lease, intent: intent, error: nil)
       rescue *PROVIDER_ERRORS => e
-        Check.new(payment: payment, attempt: attempt, intent: nil, error: e)
+        Check.new(payment: payment, lease: lease, intent: nil, error: e)
       end
 
       # Step 2, on the job's own thread: a succeeded intent is completed under
       # the usual event -> order locks. Returns true when the intent still has
-      # to be cancelled (step 3).
+      # to be cancelled (step 3). Does nothing once the lease is lost.
       def settle!(check)
         payment = check.payment
         if check.error
-          failed!(payment, check.error, attempt: check.attempt)
+          failed!(payment, check.error, attempt: check.attempt, lease: check.lease)
           return false
         end
+        return stale(payment, check.attempt, "settle") unless check.lease.scope(payment.id).exists?
 
         intent = check.intent
         case intent.status.to_s
@@ -83,12 +106,10 @@ module Commerce
           OrderLifecycle.complete!(Order.find(payment.order_id), payment: Payment.find(payment.id),
             provider_amount_cents: intent.amount_received, provider_currency: intent.currency, late_completion: true,
             provider_lookup: { provider_object_id: intent.id, livemode: intent.livemode })
-          settled!(payment)
-          log(payment, check.attempt, "succeeded")
+          log(payment, check.attempt, "succeeded") if settled!(payment, lease: check.lease)
           false
         when "canceled"
-          settled!(payment, resolve: true)
-          log(payment, check.attempt, "cancelled")
+          log(payment, check.attempt, "cancelled") if settled!(payment, resolve: true, lease: check.lease)
           false
         else
           true
@@ -98,28 +119,38 @@ module Commerce
       # Step 3. Thread safe, network only.
       def cancel!(check)
         payment = check.payment
+        return stale(payment, check.attempt, "cancel") unless check.lease.scope(payment.id).exists?
+
         Timeout.timeout(OrderLifecycle::EXPIRY_PROVIDER_CANCEL_TIMEOUT) do
           StripeService.cancel_payment_intent(payment.provider_payment_id,
             idempotency_key: "cancel:payment:#{payment.id}:retry:#{check.attempt}", payment: payment)
         end
-        settled!(payment, resolve: true)
-        log(payment, check.attempt, "cancelled")
+        log(payment, check.attempt, "cancelled") if settled!(payment, resolve: true, lease: check.lease)
       rescue *PROVIDER_ERRORS => e
-        failed!(payment, e, attempt: check.attempt)
+        failed!(payment, e, attempt: check.attempt, lease: check.lease)
       end
 
       # The intent is cancelled or its success recorded: nothing left to do.
-      def settled!(payment, resolve: false)
-        Payment.where(id: payment.id).where.not(provider_cancel_due_at: nil).update_all(provider_cancel_due_at: nil)
+      # Returns false, writing nothing, when the caller no longer owns the
+      # payment (see Leases above).
+      def settled!(payment, resolve: false, lease: nil)
+        cleared = owned(payment, lease).where.not(provider_cancel_due_at: nil).update_all(provider_cancel_due_at: nil)
+        return stale(payment, lease&.attempt || 0, "settled") if cleared.zero?
+
         resolve_cancel_failures!(payment) if resolve
+        true
       end
 
       # Schedules the next attempt. The first failure for a payment opens one
       # provider_payment_cancel_failed exception (finance can see an intent
       # that may still be live) and reports to Sentry; retries only log.
-      def failed!(payment, error, attempt:)
+      # Writes nothing when the caller no longer owns the payment.
+      def failed!(payment, error, attempt:, lease: nil)
         next_at = Time.current + backoff(attempt) if eligible?(payment)
-        Payment.where(id: payment.id).update_all(provider_cancel_due_at: next_at, provider_cancel_attempts: attempt) if next_at
+        if next_at && owned(payment, lease).update_all(provider_cancel_due_at: next_at, provider_cancel_attempts: attempt).zero?
+          return stale(payment, attempt, "failed")
+        end
+
         opened = false
         unless ReconciliationException.open.exists?(payment_id: payment.id, code: CANCEL_FAILED_CODE)
           ReconciliationException.create!(order_id: payment.order_id, payment: payment, code: CANCEL_FAILED_CODE,
@@ -136,6 +167,18 @@ module Commerce
       end
 
       private
+
+      # The row as this caller last left it: its lease, or for the release's
+      # own first cancel, not yet claimed by any run.
+      def owned(payment, lease)
+        lease ? lease.scope(payment.id) : Payment.where(id: payment.id, provider_cancel_attempts: 0)
+      end
+
+      def stale(payment, attempt, step)
+        Rails.logger.info({ event: "provider_cancel_follow_up_stale", payment_id: payment.id, attempt: attempt,
+          step: step }.to_json)
+        false
+      end
 
       def resolve_cancel_failures!(payment)
         ReconciliationException.open.where(payment_id: payment.id, code: CANCEL_FAILED_CODE).find_each do |issue|

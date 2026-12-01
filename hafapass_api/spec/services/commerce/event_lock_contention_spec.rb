@@ -451,7 +451,7 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       expect(payment.provider_cancel_due_at).to be_present
 
       # The follow-up rechecks, finds the success and stops; it never cancels.
-      ExpireInventoryHoldsJob.perform_now(payment.provider_cancel_due_at + 1.second)
+      ProviderCancelFollowUpJob.perform_now(payment.provider_cancel_due_at + 1.second)
 
       expect(payment.reload.provider_cancel_due_at).to be_nil
       expect(cancelled_ids).to be_empty

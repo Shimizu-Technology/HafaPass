@@ -25,7 +25,8 @@ module Operations
     def self.scheduler
       actors = processes.where(kind: %w[Dispatcher Scheduler]).group(:kind).count
       ready = actors.fetch("Dispatcher", 0).positive? && actors.fetch("Scheduler", 0).positive?
-      required = %w[inventory_expiry seat_expiry runtime_recovery stripe_fee_recovery marketplace_retention runtime_retention]
+      required = %w[inventory_expiry provider_cancel_follow_up seat_expiry runtime_recovery stripe_fee_recovery
+        marketplace_retention runtime_retention]
       configured = SolidQueue::RecurringTask.static.where(key: required).count == required.length
       recent = %w[inventory_expiry seat_expiry runtime_recovery].all? { |key| successful_since?(key, 3.minutes.ago) } &&
         successful_since?("stripe_fee_recovery", 7.minutes.ago)

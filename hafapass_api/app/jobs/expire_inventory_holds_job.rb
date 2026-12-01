@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class ExpireInventoryHoldsJob < ApplicationJob
+  include ParallelProviderCalls
+
   queue_as :default
 
   # Runs every minute. Expiring an order can call Stripe (check whether the
@@ -19,8 +21,9 @@ class ExpireInventoryHoldsJob < ApplicationJob
   # thread, in the same lock order as before, so the extra threads only run
   # short reads and single-row payment bookkeeping (the cancel follow-up
   # columns, an exception when a cancel fails), never a lock above the
-  # payment. Stripe test mode allows about
-  # 25 requests a second in total, so keep this low on test-mode load runs.
+  # payment. Stripe test mode allows about 25 requests a second in total
+  # (shared with ProviderCancelFollowUpJob), so keep this low on test-mode
+  # load runs.
   DEFAULT_PROVIDER_CONCURRENCY = 4
   MAX_PROVIDER_CONCURRENCY = 16
 
@@ -29,19 +32,16 @@ class ExpireInventoryHoldsJob < ApplicationJob
     value.match?(/\A[1-9]\d*\z/) ? [value.to_i, MAX_PROVIDER_CONCURRENCY].min : DEFAULT_PROVIDER_CONCURRENCY
   end
 
-  # Payments whose PaymentIntent cancel is retried per run
-  # (Commerce::ProviderCancelFollowUp). Normally none: only a cancel that
-  # failed, or never ran because a process stopped after its release.
-  FOLLOW_UP_LIMIT = 100
-
   # The budget is checked before each batch. A batch already started is
   # bounded by its provider timeouts: lookups run in parallel and each stops
   # at OrderLifecycle::PROVIDER_CHECK_TIMEOUT (5 s), the releases are short
   # database transactions, and the cancels run in parallel and each stops at
   # EXPIRY_PROVIDER_CANCEL_TIMEOUT (10 s; a timed-out cancel is retried by
-  # the follow-up). So a run ends within about budget + 15 s, and an
-  # overlapping next run is safe (only a locked recheck that still sees the
-  # order pending releases it; the follow-up claims each payment).
+  # ProviderCancelFollowUpJob). So a run ends within about budget + 15 s,
+  # and an overlapping next run is safe (only a locked recheck that still
+  # sees the order pending releases it). Cancels that failed or never ran are
+  # retried by ProviderCancelFollowUpJob, which has its own budget, so this
+  # job's backlog never delays them.
   def perform(now = Time.current, budget: RUN_BUDGET, concurrency: self.class.provider_concurrency)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     over_budget = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= budget.to_f }
@@ -65,7 +65,6 @@ class ExpireInventoryHoldsJob < ApplicationJob
     if @lookups_deferred.positive?
       Rails.logger.warn({ event: "order_expiry_lookups_deferred", deferred_orders: @lookups_deferred }.to_json)
     end
-    follow_up_cancels(now, concurrency, over_budget)
     WaitlistOffer.where(status: :offered, expires_at: ..now).find_each { |offer| offer.expire!(at: now) }
     TicketTransfer.pending.where(expires_at: ..now).find_each do |transfer|
       TicketTransfers::Manager.expire!(transfer, at: now)
@@ -102,62 +101,6 @@ class ExpireInventoryHoldsJob < ApplicationJob
     end.each_with_index do |(_, error), index|
       report_failure(cancellations[index].first, error) if error
     end
-  end
-
-  # Retries cancels that failed or never ran, in the same three steps: claim
-  # and look up in parallel, settle on this thread (a succeeded payment is
-  # completed under the usual locks, then refunded), cancel in parallel.
-  def follow_up_cancels(now, concurrency, over_budget)
-    Commerce::ProviderCancelFollowUp.due(at: now).limit(FOLLOW_UP_LIMIT).to_a.each_slice(concurrency) do |payments|
-      break if over_budget.call
-
-      checks = in_parallel(payments) { |payment| Commerce::ProviderCancelFollowUp.check(payment, at: now) }
-      to_cancel = []
-      payments.zip(checks).each do |payment, (check, error)|
-        raise error if error
-        next unless check
-
-        to_cancel << check if Commerce::ProviderCancelFollowUp.settle!(check)
-      rescue StandardError => e
-        report_follow_up_failure(payment, e)
-      end
-      in_parallel(to_cancel) { |check| Commerce::ProviderCancelFollowUp.cancel!(check) }
-        .each_with_index { |(_, error), index| report_follow_up_failure(to_cancel[index].payment, error) if error }
-    end
-  end
-
-  # Returns [value, error] per item, in order. One item runs inline. Worker
-  # threads carry the job's Sentry scope (job tags) and AuditContext, which
-  # are per thread; the executor resets AuditContext, so it is set inside.
-  def in_parallel(items)
-    return items.map { |item| capture { yield(item) } } if items.size <= 1
-
-    sentry_scope = Sentry.get_current_scope&.dup
-    audit_context = AuditContext.attributes
-    threads = items.map do |item|
-      Thread.new do
-        capture do
-          Sentry.with_scope do |scope|
-            scope&.update_from_scope(sentry_scope) if sentry_scope
-            Rails.application.executor.wrap { AuditContext.set(audit_context) { yield(item) } }
-          end
-        end
-      ensure
-        ActiveRecord::Base.connection_pool.release_connection
-      end
-    end
-    ActiveSupport::Dependencies.interlock.permit_concurrent_loads { threads.map(&:value) }
-  end
-
-  def capture
-    [yield, nil]
-  rescue StandardError => e
-    [nil, e]
-  end
-
-  def report_follow_up_failure(payment, error)
-    Sentry.capture_exception(error)
-    Rails.logger.error({ event: "provider_cancel_follow_up_error", payment_id: payment.id, error_class: error.class.name }.to_json)
   end
 
   def report_failure(order, error)

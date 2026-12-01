@@ -190,6 +190,7 @@ RSpec.describe ExpireInventoryHoldsJob do
     let(:cancel_errors) { {} }
     let(:cancel_calls) { [] }
     let(:succeeds_before_cancel) { [] }
+    let(:cancel_hooks) { [] }
     let(:rate_limited) { Stripe::RateLimitError.new("Too many requests", http_status: 429) }
 
     before do
@@ -208,6 +209,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       end
       allow(StripeService).to receive(:cancel_payment_intent) do |id, idempotency_key:, **|
         cancel_calls << [id, idempotency_key]
+        cancel_hooks.shift&.call
         statuses[id] = "succeeded" if succeeds_before_cancel.include?(id)
         raise cancel_errors[id] if cancel_errors[id]
         # Stripe refuses to cancel a succeeded intent.
@@ -279,7 +281,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       lookup_errors.clear
       cancel_errors.clear
       statuses[intent_id(order)] = "succeeded"
-      described_class.perform_now(3.hours.from_now)
+      ProviderCancelFollowUpJob.perform_now(3.hours.from_now)
 
       expect(payment.reload).to be_succeeded
       expect(payment.provider_cancel_due_at).to be_nil
@@ -304,11 +306,11 @@ RSpec.describe ExpireInventoryHoldsJob do
       expect(Sentry).to have_received(:capture_exception).with(rate_limited).once
 
       # Not due yet: nothing is sent.
-      described_class.perform_now(Time.current)
+      ProviderCancelFollowUpJob.perform_now(Time.current)
       expect(cancel_calls.size).to eq(1)
 
       # Due and still limited: one more attempt, a longer wait, no second exception.
-      described_class.perform_now(first_due + 1.second)
+      ProviderCancelFollowUpJob.perform_now(first_due + 1.second)
       expect(cancel_calls.size).to eq(2)
       expect(payment.reload.provider_cancel_attempts).to eq(1)
       expect(payment.provider_cancel_due_at).to be > first_due
@@ -316,7 +318,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       expect(Sentry).to have_received(:capture_exception).once
 
       cancel_errors.clear
-      described_class.perform_now(payment.provider_cancel_due_at + 1.second)
+      ProviderCancelFollowUpJob.perform_now(payment.provider_cancel_due_at + 1.second)
 
       expect(cancel_calls.map(&:last)).to eq(["cancel:payment:#{payment.id}", "cancel:payment:#{payment.id}:retry:1",
         "cancel:payment:#{payment.id}:retry:2"])
@@ -325,7 +327,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       expect(issue.reload).to be_resolved
       expect(AuditLog.where(action: "reconciliation_exception.resolved", auditable: issue).count).to eq(1)
 
-      described_class.perform_now(1.day.from_now)
+      ProviderCancelFollowUpJob.perform_now(1.day.from_now)
       expect(cancel_calls.size).to eq(3)
     end
 
@@ -340,7 +342,7 @@ RSpec.describe ExpireInventoryHoldsJob do
       expect(order.reload).to be_expired
       expect(payment.reload.provider_cancel_due_at).to be_present
 
-      described_class.perform_now(payment.provider_cancel_due_at + 1.second)
+      ProviderCancelFollowUpJob.perform_now(payment.provider_cancel_due_at + 1.second)
 
       expect(payment.reload).to be_succeeded
       expect(payment.provider_cancel_due_at).to be_nil
@@ -364,10 +366,10 @@ RSpec.describe ExpireInventoryHoldsJob do
         .to be_within(5.seconds).of(Time.current + Commerce::ProviderCancelFollowUp::FIRST_RETRY_AFTER)
 
       # Within the grace period the release's own cancel still owns it.
-      described_class.perform_now(Time.current)
+      ProviderCancelFollowUpJob.perform_now(Time.current)
       expect(cancel_calls).to be_empty
 
-      described_class.perform_now(payment.provider_cancel_due_at + 1.second)
+      ProviderCancelFollowUpJob.perform_now(payment.provider_cancel_due_at + 1.second)
 
       expect(cancel_calls).to eq([[intent_id(order), "cancel:payment:#{payment.id}:retry:1"]])
       expect(payment.reload.provider_cancel_due_at).to be_nil
@@ -380,10 +382,95 @@ RSpec.describe ExpireInventoryHoldsJob do
       statuses[intent_id(order)] = "canceled"
       payment = order.payments.last.reload
 
-      described_class.perform_now(payment.provider_cancel_due_at + 1.second)
+      ProviderCancelFollowUpJob.perform_now(payment.provider_cancel_due_at + 1.second)
 
       expect(cancel_calls).to be_empty
       expect(payment.reload.provider_cancel_due_at).to be_nil
+    end
+
+    it "retries a due cancel even when the expiry backlog uses the whole expiry budget" do
+      released = lapsed_order(0)
+      cancel_errors[intent_id(released)] = rate_limited
+      described_class.perform_now(Time.current)
+      payment = released.payments.last.reload
+      due_at = payment.provider_cancel_due_at
+      cancel_errors.clear
+      backlog = 3.times.map { |index| lapsed_order(index + 1) }
+      run_at = due_at + 1.second
+
+      # The backlog spends the whole expiry budget, and expiry never runs follow-ups.
+      described_class.perform_now(run_at, budget: 0)
+      expect(backlog.map { |order| order.reload.status }).to all(eq("pending"))
+      expect(payment.reload.provider_cancel_due_at).to eq(due_at)
+      expect(cancel_calls.size).to eq(1)
+
+      ProviderCancelFollowUpJob.perform_now(run_at)
+
+      expect(cancel_calls.map(&:first)).to eq([intent_id(released), intent_id(released)])
+      expect(payment.reload.provider_cancel_due_at).to be_nil
+      expect(released.reconciliation_exceptions.sole).to be_resolved
+      expect(backlog.map { |order| order.reload.status }).to all(eq("pending"))
+    end
+
+    it "ignores a stale run's failure after another run took over its lease and Stripe confirmed the cancel" do
+      order = lapsed_order(0)
+      cancel_errors[intent_id(order)] = rate_limited
+      described_class.perform_now(Time.current)
+      payment = order.payments.last.reload
+      issue = order.reconciliation_exceptions.sole
+      follow_up = Commerce::ProviderCancelFollowUp
+
+      # Run A claims the payment and sends its cancel.
+      stale = follow_up.check(payment, at: payment.provider_cancel_due_at + 1.second)
+      expect(follow_up.settle!(stale)).to be(true)
+      cancel_errors.clear
+      cancel_hooks << lambda do
+        # A's request outlives its lease. Run B takes the payment over and
+        # Stripe confirms B's cancel.
+        current = follow_up.check(Payment.find(payment.id), at: stale.lease.due_at + 1.second)
+        expect(current.attempt).to eq(2)
+        expect(follow_up.settle!(current)).to be(true)
+        follow_up.cancel!(current)
+        expect(payment.reload).to have_attributes(provider_cancel_due_at: nil, provider_cancel_attempts: 2)
+        expect(issue.reload).to be_resolved
+        # Then A's own request fails.
+        cancel_errors[intent_id(order)] = rate_limited
+      end
+
+      follow_up.cancel!(stale)
+
+      expect(cancel_calls.size).to eq(3)
+      expect(payment.reload).to have_attributes(provider_cancel_due_at: nil, provider_cancel_attempts: 2)
+      expect(issue.reload).to be_resolved
+      expect(order.reconciliation_exceptions.open).not_to exist
+      expect(Sentry).to have_received(:capture_exception).once # the release's own failed cancel
+      # Every later step of the stale run is a no-op too.
+      expect(follow_up.settle!(stale)).to be(false)
+      follow_up.cancel!(stale)
+      expect(follow_up.settled!(payment, resolve: true, lease: stale.lease)).to be(false)
+      expect(cancel_calls.size).to eq(3)
+    end
+
+    it "keeps the new owner's retry when a stale run later sees the intent cancelled" do
+      order = lapsed_order(0)
+      cancel_errors[intent_id(order)] = rate_limited
+      described_class.perform_now(Time.current)
+      payment = order.payments.last.reload
+      follow_up = Commerce::ProviderCancelFollowUp
+
+      stale = follow_up.check(payment, at: payment.provider_cancel_due_at + 1.second)
+      current = follow_up.check(payment.reload, at: stale.lease.due_at + 1.second)
+      expect(follow_up.settle!(current)).to be(true)
+      follow_up.cancel!(current) # still rate limited: B schedules its next attempt
+      rescheduled = payment.reload.provider_cancel_due_at
+      expect(rescheduled).to be > stale.lease.due_at
+
+      seen_cancelled = stale.with(intent: OpenStruct.new(id: intent_id(order), status: "canceled", livemode: false))
+      expect(follow_up.settle!(seen_cancelled)).to be(false)
+      follow_up.failed!(payment, rate_limited, attempt: stale.attempt, lease: stale.lease)
+
+      expect(payment.reload).to have_attributes(provider_cancel_due_at: rescheduled, provider_cancel_attempts: 2)
+      expect(order.reconciliation_exceptions.sole).to have_attributes(status: "open")
     end
   end
 

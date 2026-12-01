@@ -2,6 +2,9 @@ default: &default
   inventory_expiry:
     class: ExpireInventoryHoldsJob
     schedule: every minute
+  provider_cancel_follow_up:
+    class: ProviderCancelFollowUpJob
+    schedule: every minute
   seat_expiry:
     class: ExpireSeatHoldsJob
     schedule: every minute
