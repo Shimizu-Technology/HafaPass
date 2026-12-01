@@ -659,8 +659,10 @@ module Commerce
           expires_at: nil
         )
         if order.online_door_card?
-          order.payments.where.not(stripe_checkout_session_id: nil).each do |payment|
-            ExpireDoorCheckoutSessionJob.perform_later(payment.id)
+          order.payments.each do |payment|
+            if OnlineDoorSale.setup_attempted?(payment) || payment.provider_payment_id.present?
+              ExpireDoorCheckoutSessionJob.perform_later(payment.id)
+            end
           end
         end
         AuditLogger.record!(action: "order.#{expired ? 'expired' : 'cancelled'}", auditable: order,

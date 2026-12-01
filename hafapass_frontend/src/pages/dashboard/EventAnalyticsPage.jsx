@@ -11,6 +11,7 @@ import TestPaymentBadge from '../../components/TestPaymentBadge'
 import FeeTermsNote from '../../components/FeeTermsNote'
 import usePlatformFeeTerms from '../../hooks/usePlatformFeeTerms'
 import EventSalesInsights from './EventSalesInsights'
+import DrawerReportSection from '../../components/boxOffice/DrawerReportSection'
 import { saveBlob } from '../../utils/download'
 
 function formatCents(cents) {
@@ -338,6 +339,16 @@ function EventAnalyticsPageSession({ id, identity }) {
      </div>
     </section>
    )}
+
+   <div className="mb-8">
+    <DrawerReportSection
+     eventId={id}
+     eventSlug={event?.slug}
+     eventTimezone={event?.timezone}
+     requestApi={requestApi}
+     current={current}
+    />
+   </div>
 
    <EventSalesInsights stats={stats} currency={currency} />
 

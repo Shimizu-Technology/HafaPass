@@ -225,17 +225,21 @@ Copa spectator prices:
 
 ---
 
-### Step 2A: Cash sale (Show QR, Print, or Email)
+### Step 2A: Cash sale (Quick tender, Sell & admit, Show QR / Print / Email)
 
-1. **Collect and count the cash first.** Never tap Process sale before cash is in your hand.
+1. **Pick your sales location** at the top of Box office (for example, **Door** or **Deal Depot**). Your phone remembers it for the rest of your shift.
 2. Make sure **Cash** is selected under **Payment method**.
-3. Tap **Process sale · $XX.XX (N tickets)**.
-4. On the green **Sale complete!** card, give the buyer their tickets using one of three buttons:
+3. **Take and count the buyer's cash**, then enter the amount under **Cash tendered** (`Exact`, `$20`, `$50`, `$100`, or **Custom amount**) to see **Change due** (or **Amount short**) in large print — no mental math. *(Keep the buyer's bills in view on the counter until the sale confirms.)*
+4. Leave **Sell and admit now** turned **ON** at admitting door tables during event hours for single-night walk-ups so their tickets are checked in right away and they do not need to stop at a scanner lane. *(It turns OFF automatically at off-site presale outlets like Deal Depot, before doors open, for multi-night passes, and for tickets that require door verification — those tickets stay issued for scanning at entry. Turn it OFF manually if someone at the door is buying tickets for a friend arriving later.)*
+5. Tap **Process sale · $XX.XX (N tickets)** and **wait for the green `Sale complete!` confirmation card to appear on screen before giving change and handing over tickets or a wristband.** If the sale fails (for example, tickets sold out or the price changed), **return the buyer's cash** before starting over.
+6. Put the buyer's cash in the cash box, give their change, and finish entry: when **Sell and admit now** was ON, the green card shows the **Admitted** badge — wave the walk-up group straight in (or stamp their wrist if using Option B hand stamps). When **Sell and admit now** was OFF, give the buyer every issued QR ticket before they leave. Use one of the options below. You can also use these options if an admitted buyer asks for a copy:
    - **Show QR:** Opens a full-screen QR for each ticket (`Ticket 1 of N`) so the buyer can take a photo. Tap **Next ticket** for multi-ticket orders.
    - **Print tickets:** Prints **one QR ticket per page** from the browser.
-   - **Email tickets:** Type or confirm the buyer's email and tap **Send tickets**.
+   - **Email tickets:** Type or confirm the buyer's email and tap **Send tickets**. *(Adding an email to a walk-in order that has none requires the original seller or a Door lead/manager; any box-office volunteer can reopen a receipt, show QR, print, or resend to an email already on the order.)*
 
-> **Reloaded the page by mistake?** Reloading Box office in the **same browser tab** restores the last completed cash sale so you can still show, print, or email those tickets.
+> **Signal dropped or tab closed mid-sale? How a second staffer recovers it:**
+> - **Same phone/tab:** Tap **Check server status** on the amber banner (or **Retry saved sale**). An unresolved Clover sale stays locked and shows a warning. Keep the saved sale and ask the Door lead to verify the terminal before taking another payment. An unresolved Stripe sale can reopen its saved checkout for the original seller or a manager.
+> - **Tab closed or shift handoff to another volunteer:** Any authorized Box office volunteer (or Door lead) can open **Recent sales** on their own phone to see the newest door orders (with seller, location, and status; owners/managers also see other sellers' amounts) and tap **Open receipt** to show QR, print, or resend an existing email. If you noted the `box-office-…` reference key from an interrupted screen, enter it under **Recover a lost sale** and tap **Check sale** to confirm its server state before ringing up another order. If it says **Check payment status — don't charge again**, ask the original seller or Door lead/manager to verify the Stripe or terminal status before charging again.
 
 ![Green Sale complete card showing order reference, $25.00 total, and Show QR, Print tickets, and Email tickets buttons. Demo data, all names fictional.](img/13-box-office-cash-complete-390.png)  
 *Completed cash sale with **Show QR**, **Print tickets**, and **Email tickets**. Demo data · all names fictional.*

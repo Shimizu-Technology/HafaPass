@@ -62,7 +62,7 @@ async function prepare(page, { enabled = true, loseResponse = false, busy = fals
     const orderId = Number(url.pathname.split('/').at(-1))
     if (route.request().method() === 'GET' && settled.has(orderId)) return route.fulfill({ json: settled.get(orderId) })
     if (route.request().method() === 'DELETE') {
-      sale = { ...sale, status: 'cancelled', pending: false, checkout_url: null }
+      sale = { ...sale, status: 'cancelled', pending: false, checkout_url: null, terminal_state: 'failed' }
     }
     const checked = url.searchParams.get('check_provider') === '1'
     if (checked && providerPaid) return route.fulfill({ json: {
@@ -103,6 +103,29 @@ async function openCheckout(page, mode, email = false, beforePrepare = null) {
   await page.getByRole('button', { name: 'Prepare Stripe checkout' }).click()
 }
 
+test('an expired checkout keeps the saved key until an explicit check confirms it was unpaid', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fixture = await prepare(page)
+  await openCheckout(page, 'Pay on buyer’s phone')
+  const check = page.getByRole('button', { name: 'Check payment' })
+  await expect(check).toBeVisible()
+  fixture.update({ status: 'expired', pending: false, checkout_url: null, terminal_state: null })
+  await check.click()
+  const next = page.getByRole('button', { name: 'Next sale' })
+  await expect(page.getByText(/Payment status unknown/)).toBeVisible()
+  await expect(next).toBeDisabled()
+
+  await page.reload()
+  await expect(next).toBeDisabled()
+  expect(fixture.attempts).toHaveLength(1)
+  fixture.update({ terminal_state: 'failed' })
+  await check.click()
+  await expect(next).toBeEnabled()
+  await next.click()
+  await expect(page.getByRole('button', { name: 'Cash', exact: true })).toBeVisible()
+  expect(fixture.attempts).toHaveLength(1)
+})
+
 for (const width of [390, 1280]) {
   test(`online door card reuses checkout and exposes only confirmed admissions at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
@@ -132,7 +155,7 @@ for (const width of [390, 1280]) {
     expect(fixture.attempts).toHaveLength(2)
     expect(fixture.attempts[0]).toEqual(fixture.attempts[1])
     expect(fixture.attempts[0].body).toEqual({ payment_method: 'door_card_link', buyer_email: 'player@example.test',
-      expected_total_cents: 1323, line_items: [{ ticket_type_id: 8, quantity: 1 }] })
+      expected_total_cents: 1323, sales_location: 'Door', line_items: [{ ticket_type_id: 8, quantity: 1 }] })
     await page.reload()
     await expect(waiting).toBeVisible()
     await expect(page.getByRole('img', { name: 'Stripe payment QR' })).toBeVisible()

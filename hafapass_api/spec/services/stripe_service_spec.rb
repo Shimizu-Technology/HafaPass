@@ -110,6 +110,30 @@ RSpec.describe StripeService do
     expect(requests.first).to eq(requests.last)
   end
 
+  it "matches a lost Checkout Session by both door payment metadata and order reference" do
+    SiteSetting.instance.update!(payment_mode: "test")
+    allow(ENV).to receive(:[]).with("STRIPE_TEST_SECRET_KEY").and_return("rk_test_door_lookup")
+    order = create(:order, source: "box_office", payment_method: "door_card_keyed", checkout_key_digest: "a" * 64)
+    payment = create(:payment, order: order, provider: "stripe", provider_environment: "test",
+      provider_platform_account_id: "acct_testplatform", provider_payment_id: nil)
+    sessions = double("checkout sessions API")
+    api = double("v1", accounts: accounts_api, checkout: double("checkout", sessions: sessions))
+    allow(Stripe::StripeClient).to receive(:new).with("rk_test_door_lookup")
+      .and_return(instance_double(Stripe::StripeClient, v1: api))
+    metadata = { "hafapass_door_checkout" => order.checkout_key_digest, "hafapass_door_payment" => payment.id.to_s }
+    other = OpenStruct.new(client_reference_id: order.reference, metadata: metadata.merge("hafapass_door_checkout" => "b" * 64))
+    exact = OpenStruct.new(client_reference_id: order.reference, metadata: metadata)
+    list = double("session list")
+    expect(sessions).to receive(:list).with(hash_including(created: hash_including(:gte, :lte), limit: 100), {}).and_return(list)
+    expect(list).to receive(:auto_paging_each).and_yield(other).and_yield(exact)
+    expect(described_class.find_door_checkout_session(payment)).to eq(exact)
+
+    payment.update!(provider_payment_id: "pi_saved")
+    expect(sessions).to receive(:list).with({ payment_intent: "pi_saved", limit: 100 }, {}).and_return(list)
+    expect(list).to receive(:auto_paging_each).and_yield(exact).and_yield(exact)
+    expect { described_class.find_door_checkout_session(payment) }.to raise_error(StripeService::PaymentError, /Multiple/)
+  end
+
   it "refuses legacy live mode when current provider evidence is not approved" do
     settings = instance_double(
       SiteSetting,

@@ -859,11 +859,17 @@ class AuditActions
 
     define registry, area: "door", audience: %w[org_owner org_manager org_finance],
       tenant: true, event_required: true,
-      snapshots: %w[order_id amount_cents currency ticket_count], metadata: %w[source_event_id event_state_change_id ticket_count],
-      variants: { org_manager: { snapshots: %w[ticket_count], metadata: %w[event_title ticket_count], templates: {
+      snapshots: %w[order_id amount_cents currency ticket_count], metadata: %w[source_event_id event_state_change_id ticket_count sales_location admitted_count],
+      variants: { org_manager: { snapshots: %w[ticket_count], metadata: %w[event_title ticket_count sales_location admitted_count], templates: {
         "box_office.cash_sale_created" => "%{actor} recorded a door sale%{tickets} for %{event}."
       } } }, actions: {
         "box_office.cash_sale_created" => "Recorded a box office cash sale."
+      }
+
+    define registry, area: "exports", audience: %w[org_owner org_manager org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[scope row_count], actions: {
+        "box_office.drawer_report_exported" => "Exported a box office drawer report."
       }
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],

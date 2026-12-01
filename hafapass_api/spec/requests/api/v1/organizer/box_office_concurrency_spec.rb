@@ -80,9 +80,87 @@ RSpec.describe "Overlapping terminal requests", :non_transactional, type: :reque
     original&.kill if original&.alive?
   end
 
+  { "cash" => "door_cash", "clover" => "door_card" }.each do |channel, payment_method|
+    it "fences a stalled #{channel} request when its retry rejects a removed location" do
+      event = create(:event, :published, box_office_locations: ["Door", "North Counter"])
+      user = event.organizer_profile.user
+      create(:card_present_account, :verified, organization: event.organization) if channel == "clover"
+      ticket_type = create(:ticket_type, event: event, price_cents: 1000)
+      payload = { line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }], payment_method: payment_method,
+        sales_location: "North Counter" }
+      key = "box-office-removed-location-#{channel}"
+      headers = auth_headers(user).merge("Idempotency-Key" => key)
+      path = "/api/v1/organizer/events/#{event.id}/box_office"
+      entered = Queue.new
+      resume = Queue.new
+      responses = Queue.new
+      gateway = instance_double(CardPresentGateway)
+      allow(CardPresentGateway).to receive(:new).and_return(gateway)
+      expect(gateway).not_to receive(:charge)
+
+      # Cash has not taken its event lock. Clover has already accepted the
+      # location but has not taken the journal lock inside OrderCreator yet.
+      target, method = channel == "cash" ? [Passes::Locking, :with_lock_retry] : [Commerce::OrderCreator, :call]
+      allow(target).to receive(method).and_wrap_original do |original_method, *args, **kwargs, &block|
+        if Thread.current[:stall_box_office_reservation]
+          Thread.current[:stall_box_office_reservation] = false
+          entered << ActiveRecord::Base.connection.raw_connection.backend_pid
+          resume.pop
+        end
+        original_method.call(*args, **kwargs, &block)
+      end
+      original = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Thread.current[:stall_box_office_reservation] = true
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.post(path, params: payload, headers: headers)
+          responses << session.response
+        rescue StandardError => error
+          responses << error
+        end
+      end
+
+      original_backend = Timeout.timeout(30) { entered.pop }
+      expect(original_backend).not_to eq(ActiveRecord::Base.connection.raw_connection.backend_pid)
+      attempt = CheckoutAttempt.find_by!(checkout_key_digest: Digest::SHA256.hexdigest("box-office-#{channel}/#{key}"))
+
+      post path, params: payload, headers: headers
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("reconciliation_required" => true)
+      expect(response.parsed_body["terminal_state"]).to be_nil
+
+      attempt.update!(lease_expires_at: 1.second.ago)
+      event.update!(box_office_locations: ["Door"])
+      post path, params: payload, headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("terminal_state" => "failed")
+      expect(attempt.reload).to be_status_rejected
+
+      # Restoring the location makes the original parameters valid again,
+      # but neither the stale owner nor another retry can spend this key.
+      event.update!(box_office_locations: ["Door", "North Counter"])
+      resume << true
+      Timeout.timeout(15) { original.join }
+      original_response = responses.pop
+      raise original_response if original_response.is_a?(Exception)
+
+      expect(original_response.status).to eq(409)
+      expect(original_response.parsed_body).to include("terminal_state" => "failed")
+      post path, params: payload, headers: headers
+      expect(response.parsed_body).to include("terminal_state" => "failed")
+      expect(event.orders).to be_empty
+      expect(CardPresentPaymentAttempt.where(event: event)).to be_empty
+      expect(ticket_type.reload.quantity_sold).to eq(0)
+    ensure
+      resume << true if resume
+      original&.join(2)
+      original&.kill if original&.alive?
+    end
+  end
+
   def clean_test_data
     raise "Isolated test database required" unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
 
-    ActiveRecord::Base.connection.execute("TRUNCATE TABLE audit_logs, audit_write_failures, users, organizer_profiles, events, site_settings RESTART IDENTITY CASCADE")
+    ActiveRecord::Base.connection.execute("TRUNCATE TABLE audit_logs, audit_write_failures, users, organizer_profiles, events, site_settings, checkout_attempts RESTART IDENTITY CASCADE")
   end
 end

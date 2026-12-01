@@ -55,6 +55,25 @@ describe('published event content and schedule edits', () => {
     expect(banner.compareDocumentPosition(screen.getByRole('heading', { name: 'Event details' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('omits unchanged box office locations from other edits and sends explicit admission flag changes', async () => {
+    const locations = [{ name: 'Door', admits_at_door: true }]
+    apiClient.get.mockResolvedValue({ data: { ...event, box_office_locations: locations } })
+    apiClient.put.mockResolvedValueOnce({
+      data: { ...event, title: 'Published Workshop Updated', box_office_locations: locations },
+    })
+
+    const user = userEvent.setup()
+    mount()
+    await user.type(await screen.findByLabelText(/Event title/), ' Updated')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByText('Event updated successfully.')).toBeInTheDocument()
+    expect(apiClient.put.mock.calls[0][1]).not.toHaveProperty('box_office_locations')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Door admits at door' }))
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(apiClient.put.mock.calls[1][1].box_office_locations).toEqual([{ name: 'Door', admits_at_door: false }])
+  })
+
   it('shows specific page design validation feedback from the API', async () => {
     apiClient.put.mockRejectedValueOnce({ response: { data: { errors: [
       'Page customization gallery photo 2 needs alt text (up to 200 characters)',

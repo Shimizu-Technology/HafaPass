@@ -349,14 +349,9 @@ class StripeWebhookProcessor
     session_id = value(object, :id)
     return unless session_id.to_s.match?(/\Acs_#{payment.provider_environment}_[a-zA-Z0-9]+\z/)
 
-    verified = payment.with_lock do
-      if payment.stripe_checkout_session_id.nil?
-        # Stripe can expire a Session before the creating request saved its
-        # response. The signed metadata matches this exact local reservation.
-        payment.update!(stripe_checkout_session_id: session_id)
-      end
-      payment.stripe_checkout_session_id == session_id
-    end
+    return if value(object, :payment_status) == "paid"
+
+    verified = Commerce::OnlineDoorSale.record_session_closed!(payment, session_id: session_id)
     unless verified
       ReconciliationException.create!(order: payment.order, payment: payment, webhook_event: receipt, code: "payment_context_mismatch")
       return

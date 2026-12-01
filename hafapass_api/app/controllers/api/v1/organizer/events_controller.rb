@@ -679,7 +679,7 @@ module Api
         end
 
         def event_params
-          params.permit(
+          permitted = params.permit(
             :title, :slug, :description, :short_description, :cover_image_url,
             :venue_id, :venue_name, :venue_address, :venue_city,
             :starts_at, :ends_at, :doors_open_at, :timezone,
@@ -691,6 +691,24 @@ module Api
             localized_content: AppLocale::ORGANIZER_CONTENT_LOCALES.index_with { Event::CONTENT_FIELDS },
             page_customization: {}
           )
+          if params.key?(:box_office_locations)
+            raw_locations = params[:box_office_locations]
+            permitted[:box_office_locations] = if raw_locations.is_a?(Array)
+              raw_locations.map do |entry|
+                if entry.is_a?(ActionController::Parameters) || entry.is_a?(Hash)
+                  entry_hash = entry.is_a?(ActionController::Parameters) ? entry.permit(:name, :admits_at_door).to_h : entry.slice("name", :name, "admits_at_door", :admits_at_door)
+                  entry_hash.stringify_keys
+                else
+                  entry
+                end
+              end
+            elsif raw_locations.is_a?(ActionController::Parameters)
+              {} # Preserve the invalid object shape for model validation.
+            else
+              raw_locations
+            end
+          end
+          permitted
         end
 
         def parsed_event_params
@@ -826,6 +844,16 @@ module Api
             re_entry_rollover_hour: event.re_entry_rollover_hour,
             assigned_seating: event.assigned_seating?,
             online_door_card_enabled: event.online_door_card_enabled? && !event.live_money_proof_candidate?,
+            box_office_locations: event.effective_box_office_locations,
+            box_office_admit_window: event.admit_now_window&.then { |window|
+              now = Time.current
+              {
+                opens_at: window[:opens_at].iso8601,
+                closes_at: window[:closes_at].iso8601,
+                server_now: now.iso8601(3),
+                open: event.admit_now_open?(at: now)
+              }
+            },
             policy_hold: event.policy_hold_summary,
             sales_status: event.sales_status(context: (@sales_context ||= Event.sales_context)),
             supported_locales: event.supported_locales,

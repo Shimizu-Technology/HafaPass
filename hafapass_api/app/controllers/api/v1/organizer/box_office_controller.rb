@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module Api
   module V1
     module Organizer
       class BoxOfficeController < BaseController
+        include SpreadsheetExport
+
         before_action :set_event
 
         # POST /api/v1/organizer/events/:event_id/box_office
@@ -39,31 +43,43 @@ module Api
           result = Commerce::CashSaleCreator.call(
             event: @event,
             user: current_user,
-            parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token, :expected_total_cents,
+            parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token,
+              :expected_total_cents, :admit_now, :sales_location,
               line_items: [:ticket_type_id, :quantity], registration_answers: {}),
-            idempotency_key: request.headers["Idempotency-Key"]
+            idempotency_key: request.headers["Idempotency-Key"],
+            request: request
           )
 
           render json: order_json(result.order), status: result.replayed ? :ok : :created
+        rescue CheckoutAttempt::Conflict => e
+          payload = { error: e.message, reconciliation_required: e.recovery_required }
+          payload[:terminal_state] = "failed" unless e.recovery_required
+          render json: payload, status: :conflict
         rescue Commerce::CashSaleCreator::Conflict => e
           render json: { error: e.message }, status: :conflict
         rescue Commerce::CheckoutLock::Busy
           response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
           render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
-          render json: { error: e.message, code: "price_changed" }, status: :conflict
+          payload = { error: e.message, code: "price_changed", reconciliation_required: !e.terminal_failure }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
-          render json: { error: e.message }, status: :unprocessable_entity
+          payload = { error: e.message, reconciliation_required: !e.terminal_failure }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :unprocessable_entity
         rescue CardPresentPayments::Processor::ProcessingError => e
           attempt = e.attempt
-          reconciliation_required = attempt && (attempt.status_initiated? || attempt.status_result_unknown?)
+          reconciliation_required = attempt && card_attempt_requires_reconciliation?(attempt)
           status = reconciliation_required ? :bad_gateway : :unprocessable_entity
-          render json: {
+          payload = {
             error: e.message,
             payment_status: attempt&.status,
             order_id: attempt&.order_id,
             reconciliation_required: reconciliation_required || false
-          }, status: status
+          }
+          payload[:terminal_state] = "failed" if attempt&.status_failed? && !reconciliation_required
+          render json: payload, status: status
         end
 
         # GET /api/v1/organizer/events/:event_id/box_office/summary
@@ -82,18 +98,207 @@ module Api
           }
         end
 
+        # GET /api/v1/organizer/events/:event_id/box_office/recover
+        # Server-side lost-response lookup by idempotency key for this event,
+        # usable by any box-office-authorized staff member even after a tab closes.
+        # Returns an explicit recovery state plus the filtered BoxOfficeReceipt
+        # (never raw ticket credentials or display credentials).
+        def recover
+          response.headers["Cache-Control"] = "private, no-store"
+          key = (request.headers["Idempotency-Key"].presence || params[:idempotency_key].presence).to_s.strip
+          if key.blank?
+            return render json: { error: "idempotency_key is required" }, status: :unprocessable_entity
+          end
+          if key.bytesize > 255
+            return render json: { error: "Idempotency-Key is too long" }, status: :unprocessable_entity
+          end
+
+          order, card_attempt, checkout_attempt = find_recoverable_order(key)
+          unless order
+            state = if checkout_attempt&.status_rejected?
+              "failed"
+            elsif checkout_attempt
+              "outcome_unknown"
+            else
+              "not_found"
+            end
+            return render json: {
+              found: checkout_attempt.present?,
+              state: state,
+              reason: (state == "outcome_unknown" ? "in_progress" : nil),
+              order_id: nil,
+              reference: nil,
+              status: nil,
+              payment_method: nil,
+              sales_location: nil,
+              card_sale_accessible: false,
+              card_present_payment: nil,
+              receipt: nil
+            }
+          end
+
+          state = recovery_state_for(order, card_attempt)
+          render json: {
+            found: true,
+            state: state,
+            order_id: order.id,
+            reference: order.reference,
+            status: order.status,
+            payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
+            card_sale_accessible: card_sale_accessible?(order),
+            card_present_payment: card_attempt && {
+              status: card_attempt.status,
+              provider: card_attempt.provider,
+              reconciliation_required: card_attempt_requires_reconciliation?(card_attempt, order: order)
+            },
+            receipt: state == "completed" ? Commerce::BoxOfficeReceipt.new(order).as_json(
+              include_amount: can_view_order_amount?(order),
+              can_set_email: can_set_walkin_email?(order)
+            ) : nil
+          }
+        end
+
+        # GET /api/v1/organizer/events/:event_id/box_office/drawer_report
+        def drawer_report
+          response.headers["Cache-Control"] = "private, no-store"
+          report = build_drawer_report.call
+          render json: report
+        rescue Commerce::DrawerReport::InvalidFilter => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/organizer/events/:event_id/box_office/drawer_report_export
+        def drawer_report_export
+          response.headers["Cache-Control"] = "private, no-store"
+          builder = build_drawer_report
+          rows = builder.csv_rows
+          scope = can_view_all_drawers? ? "all" : "own"
+          AuditLogger.record!(
+            action: "box_office.drawer_report_exported",
+            auditable: @event,
+            actor: current_user,
+            organization: current_organization,
+            event: @event,
+            metadata: { scope: scope, row_count: rows.size },
+            request: request
+          )
+          stream_csv(
+            filename: "#{@event.slug.presence || "event-#{@event.id}"}-drawer-report-#{Date.current.iso8601}.csv",
+            header: Commerce::DrawerReport::CSV_HEADER,
+            rows: rows
+          )
+        rescue Commerce::DrawerReport::InvalidFilter => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
         private
+
+        def build_drawer_report
+          can_all = can_view_all_drawers?
+          Commerce::DrawerReport.new(
+            event: @event,
+            from: params[:from],
+            to: params[:to],
+            seller_id: can_all ? params[:seller_id] : current_user.id,
+            location: params[:location],
+            scope: can_all ? "all" : "own"
+          )
+        end
+
+        def can_view_all_drawers?
+          OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :view_finance,
+            event: @event
+          )
+        end
+
+        def find_recoverable_order(key)
+          cash_order = @event.orders.where(source: "box_office").find_by(cash_sale_key: key)
+          return [cash_order, nil] if cash_order
+
+          card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
+          return [card_attempt.order, card_attempt] if card_attempt&.order&.source == "box_office"
+
+          digests = %w[box-office-cash box-office-clover online-door].map { |namespace| Digest::SHA256.hexdigest("#{namespace}/#{key}") }
+          attempts = CheckoutAttempt.includes(:order).where(checkout_key_digest: digests).to_a
+          orders = @event.orders.where(source: "box_office")
+          order = attempts.filter_map(&:order).find { |candidate| candidate.event_id == @event.id && candidate.source == "box_office" }
+          order ||= orders.find_by(checkout_key_digest: digests.last)
+          if order
+            # The terminal attempt may have committed since the initial lookup.
+            card_attempt = order.card_present_payment_attempts.find_by(idempotency_key: key) if order.payment_method == "door_card"
+            return [order, card_attempt]
+          end
+
+          unattached = attempts.select { |attempt| attempt.order_id.nil? }
+          [nil, nil, unattached.find(&:status_processing?) || unattached.first]
+        end
+
+        def recovery_state_for(order, card_attempt)
+          return "outcome_unknown" if order.never_fulfilled?
+
+          if card_attempt
+            return "outcome_unknown" if card_attempt.status_initiated? || card_attempt.status_result_unknown?
+            return "completed" if order.completed? || order.partially_refunded? || order.refunded?
+            return "outcome_unknown" if card_attempt.status_succeeded?
+            return "failed" if card_attempt.status_failed?
+
+            return "pending_payment"
+          end
+
+          return "completed" if order.completed? || order.partially_refunded? || order.refunded?
+
+          return "outcome_unknown" if order.payment_method == "door_card"
+
+          if order.online_door_card?
+            return "outcome_unknown" if order.payments.any? { |p| p.succeeded? || p.partially_refunded? || p.refunded? }
+            return "pending_payment" if order.pending?
+            return "failed" if Commerce::OnlineDoorSale.provider_closed?(order)
+
+            return "outcome_unknown"
+          end
+
+          return "pending_payment" if order.pending?
+
+          "failed"
+        end
+
+        def card_attempt_requires_reconciliation?(attempt, order: attempt.order)
+          attempt.status_initiated? || attempt.status_result_unknown? ||
+            (attempt.status_succeeded? && (order.never_fulfilled? || !(order.completed? || order.partially_refunded? || order.refunded?)))
+        end
+
+        def can_view_order_amount?(order)
+          order.sold_by_id == current_user.id || can_view_all_drawers?
+        end
+
+        def can_set_walkin_email?(order)
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :manage_staff,
+            event: @event
+          )
+        end
+
+        def card_sale_accessible?(order)
+          return false unless order.online_door_card?
+
+          order.sold_by_id == current_user.id || OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :manage_staff,
+            event: @event
+          )
+        end
 
         def create_card_sale!(line_items:, buyer_name:, buyer_email:)
           idempotency_key = request.headers["Idempotency-Key"].to_s
           if idempotency_key.blank?
             render json: { error: "Idempotency-Key is required for card-present sales" }, status: :unprocessable_entity
-            return
-          end
-
-          account = current_organization.card_present_account
-          unless account&.payment_ready? && CardPresentGateway.configured_for?(account)
-            render json: { error: "A verified Guam card-present account is required" }, status: :unprocessable_entity
             return
           end
 
@@ -111,37 +316,77 @@ module Api
               idempotency_key: idempotency_key,
               request: request
             )
-            render json: order_json(attempt.order.reload), status: :ok
+            reloaded_order = attempt.order.reload
+            if card_attempt_requires_reconciliation?(attempt, order: reloaded_order)
+              render json: {
+                error: "Card payment succeeded on the terminal but tickets were not issued. Do not charge again — ask a manager to reconcile this order.",
+                payment_status: attempt.status,
+                order_id: reloaded_order.id,
+                reconciliation_required: true
+              }, status: :bad_gateway
+              return
+            end
+            render json: order_json(reloaded_order), status: :ok
             return
           end
 
-          result = Commerce::OrderCreator.call(
-            event: @event,
-            line_items: line_items,
-            buyer_email: buyer_email,
-            buyer_name: buyer_name,
-            buyer_phone: params[:buyer_phone],
-            user: nil,
-            sold_by: current_user,
-            payment_required: true,
-            payment_provider: account.provider,
-            service_fee: false,
-            source: "box_office",
-            payment_method: "door_card",
-            seat_hold_token: params[:seat_hold_token],
-            expected_total_cents: params[:expected_total_cents],
-            # Optional for staff; any answers given are validated and kept.
-            registration_answers: params[:registration_answers]
-          )
+          key_digest = Digest::SHA256.hexdigest("box-office-clover/#{idempotency_key}")
+          sale_parameters = params.permit(:buyer_name, :buyer_email, :buyer_phone, :seat_hold_token,
+            :expected_total_cents, :sales_location, line_items: [:ticket_type_id, :quantity], registration_answers: {}).to_h
+          request_digest = CheckoutAttempt.fingerprint(event_id: @event.id, seller_id: current_user.id, parameters: sale_parameters)
+          claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: request_digest)
+
+          account = current_organization.card_present_account
+          unless account&.payment_ready? && CardPresentGateway.configured_for?(account)
+            raise Commerce::OrderCreator::CheckoutError, "A verified Guam card-present account is required"
+          end
+
+          order = claim.attempt.order
+          replayed = order.present?
+          if replayed
+            payment = order.payments.sole
+          else
+            resolved_location = @event.resolve_box_office_location(params[:sales_location])
+            if resolved_location.nil?
+              raise Commerce::OrderCreator::CheckoutError, "Unknown sales location for this event."
+            end
+
+            result = Commerce::OrderCreator.call(
+              event: @event,
+              line_items: line_items,
+              buyer_email: buyer_email,
+              buyer_name: buyer_name,
+              buyer_phone: params[:buyer_phone],
+              user: nil,
+              sold_by: current_user,
+              payment_required: true,
+              payment_provider: account.provider,
+              service_fee: false,
+              source: "box_office",
+              payment_method: "door_card",
+              sales_location: resolved_location,
+              seat_hold_token: params[:seat_hold_token],
+              expected_total_cents: params[:expected_total_cents],
+              # Optional for staff; any answers given are validated and kept.
+              registration_answers: params[:registration_answers],
+              checkout_attempt: claim.attempt, checkout_key_digest: key_digest,
+              checkout_request_digest: request_digest, checkout_lease_token: claim.lease_token
+            )
+            order = result.order
+            payment = result.payment
+          end
           attempt = CardPresentPayments::Processor.call(
-            order: result.order,
-            payment: result.payment,
+            order: order,
+            payment: payment,
             account: account,
             user: current_user,
             idempotency_key: idempotency_key,
             request: request
           )
-          render json: order_json(attempt.order.reload), status: :created
+          render json: order_json(attempt.order.reload), status: replayed ? :ok : :created
+        rescue Commerce::OrderCreator::CheckoutError => e
+          e.terminal_failure = claim&.attempt&.reject!(claim.lease_token)
+          raise
         end
 
         def matching_existing_sale?(attempt, line_items, seat_hold_token)
@@ -162,12 +407,26 @@ module Api
 
         def set_event
           @event = find_organization_event(params[:event_id])
-          authorize_organization!(:box_office, event: @event) if @event
+          return unless @event
+
+          if %w[drawer_report drawer_report_export].include?(action_name)
+            allowed = can_view_all_drawers? || OrganizationAuthorization.allowed?(
+              user: current_user,
+              organization: current_organization,
+              permission: :box_office,
+              event: @event
+            )
+            render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
+          else
+            authorize_organization!(:box_office, event: @event)
+          end
         end
 
         def order_json(order)
+          receipt = Commerce::BoxOfficeReceipt.new(order).as_json
           {
             id: order.id,
+            reference: order.reference,
             event_id: order.event_id,
             status: order.status,
             total_cents: order.total_cents,
@@ -175,23 +434,28 @@ module Api
             buyer_email: order.buyer_email,
             source: order.source,
             payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
+            seller_name: receipt[:seller_name],
+            admitted: receipt[:admitted],
+            admitted_count: receipt[:admitted_count],
             completed_at: order.completed_at,
             test_payment: order.test_payment?,
-            receipt: Commerce::BoxOfficeReceipt.new(order).as_json,
+            receipt: receipt,
             card_present_payment: order.card_present_payment_attempts.order(:id).last&.then { |attempt|
               {
                 status: attempt.status,
                 provider: attempt.provider,
-                reconciliation_required: attempt.status_initiated? || attempt.status_result_unknown?
+                reconciliation_required: card_attempt_requires_reconciliation?(attempt, order: order)
               }
             },
             tickets: order.tickets.includes(:ticket_type,
-              event_seat: { venue_seat: { seating_row: :seating_section } }).map { |t|
+              event_seat: { venue_seat: { seating_row: :seating_section } }).order(:id).map { |t|
               {
                 id: t.id,
                 scan_credential: t.scan_credential,
                 display_credential: t.display_credential,
                 status: t.status,
+                checked_in_at: t.checked_in_at,
                 attendee_name: t.attendee_name,
                 seat: t.event_seat && { id: t.event_seat_id, display_label: t.seat_label },
                 ticket_type: { id: t.ticket_type.id, name: t.ticket_type.name, price_cents: t.ticket_type.price_cents }

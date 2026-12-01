@@ -31,25 +31,28 @@ class PayoutStatement
   end
 
   def call
-    {
-      event: event_json,
-      organization: { id: event.organization_id, name: event.organization.name },
-      currency: event.organization.currency.upcase,
-      generated_at: at,
-      status: status,
-      status_label: status_label,
-      schedule: schedule_json,
-      sales_by_ticket: sales_by_ticket,
-      sections: sections,
-      totals: totals,
-      closing: closing,
-      reconciles: difference_cents.zero? && contradictions.empty?,
-      difference_cents: difference_cents,
-      contradictions: contradictions,
-      notes: notes,
-      transfers: transfers,
-      payout: payout && payout_json(payout).merge(version: version_json(payout.settlement))
-    }
+    with_consistent_snapshot do
+      {
+        event: event_json,
+        organization: { id: event.organization_id, name: event.organization.name },
+        currency: event.organization.currency.upcase,
+        generated_at: at,
+        status: status,
+        status_label: status_label,
+        schedule: schedule_json,
+        sales_by_ticket: sales_by_ticket,
+        box_office_breakdown: box_office_breakdown,
+        sections: sections,
+        totals: totals,
+        closing: closing,
+        reconciles: difference_cents.zero? && contradictions.empty?,
+        difference_cents: difference_cents,
+        contradictions: contradictions,
+        notes: notes,
+        transfers: transfers,
+        payout: payout && payout_json(payout).merge(version: version_json(payout.settlement))
+      }
+    end
   end
 
   # Spreadsheet rows: section, line, amount in cents (nil for text), note.
@@ -63,6 +66,16 @@ class PayoutStatement
     ]
     data[:sales_by_ticket].each do |row|
       rows << ["Ticket sales", "#{row[:name]} (#{row[:quantity]} sold)", row[:gross_cents], nil]
+    end
+    if data[:box_office_breakdown][:totals][:orders_count].positive?
+      data[:box_office_breakdown][:by_seller].each do |row|
+        note = "#{row[:orders_count]} orders, #{row[:tickets_count]} tickets · Cash #{money(row[:cash_cents])} · Card #{money(row[:card_cents])}"
+        rows << ["Box office by seller", row[:seller_name], row[:total_cents], note]
+      end
+      data[:box_office_breakdown][:by_location].each do |row|
+        note = "#{row[:orders_count]} orders, #{row[:tickets_count]} tickets · Cash #{money(row[:cash_cents])} · Card #{money(row[:card_cents])}"
+        rows << ["Box office by location", row[:location], row[:total_cents], note]
+      end
     end
     data[:sections].each do |section|
       section[:lines].each { |line| rows << [section[:title], line[:label], line[:amount_cents], line[:note]] }
@@ -176,6 +189,17 @@ class PayoutStatement
     return "Other" unless order_item
 
     [order_item.name, order_item.tier_name].compact_blank.uniq.join(" — ")
+  end
+
+  def box_office_breakdown
+    @box_office_breakdown ||= begin
+      report = Commerce::DrawerReport.call(event: event)
+      {
+        by_seller: report[:by_seller],
+        by_location: report[:by_location],
+        totals: report[:totals]
+      }
+    end
   end
 
   # --- Sections -----------------------------------------------------------
@@ -406,6 +430,45 @@ class PayoutStatement
     "Comes back to you#{release ? " on #{release.strftime("%b %-d, %Y")}" : ""}, less any later refunds or chargebacks."
   end
 
+  # Run the settlement calculator, drawer report, and reconciliation checks in
+  # one REPEATABLE READ read-only snapshot so live sales cannot commit between
+  # them and cause false mismatches.
+  def with_consistent_snapshot
+    if ActiveRecord::Base.connection.open_transactions.zero?
+      ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+        ActiveRecord::Base.connection.execute("SET TRANSACTION READ ONLY")
+        yield
+      end
+    else
+      yield
+    end
+  end
+
+  def non_box_office_cash_orders_absent?
+    return @non_box_office_cash_orders_absent if defined?(@non_box_office_cash_orders_absent)
+
+    non_bo_orders = event.orders.where(status: [:completed, :partially_refunded, :refunded])
+      .excluding_test_payments.where.not(source: "box_office")
+    @non_box_office_cash_orders_absent = non_bo_orders.where(payment_method: "door_cash").none? &&
+      Payment.where(order_id: non_bo_orders.select(:id), provider: "door_cash").none?
+  end
+
+  def calculator_box_office_proceeds_cents
+    bo_order_ids = Set.new(
+      event.orders.where(source: "box_office", status: [:completed, :partially_refunded, :refunded])
+        .excluding_test_payments.to_a.reject(&:never_fulfilled?).map(&:id)
+    )
+    bo_sales = sale_items.select { |item| bo_order_ids.include?(metadata(item)[:order_id]) }.sum { |item| item[:amount_cents] }
+    refund_ids = refund_items.filter_map { |item| metadata(item)[:refund_id] }.uniq
+    bo_refund_ids = if refund_ids.any? && bo_order_ids.any?
+      Set.new(Refund.where(id: refund_ids, order_id: bo_order_ids.to_a).pluck(:id))
+    else
+      Set.new
+    end
+    bo_refunds = refund_items.select { |item| bo_refund_ids.include?(metadata(item)[:refund_id]) }.sum { |item| item[:amount_cents] }
+    bo_sales + bo_refunds
+  end
+
   # Statements that add up can still say contradictory things. Each entry
   # names one; any entry makes reconciles false and the page warns.
   def contradictions
@@ -419,6 +482,28 @@ class PayoutStatement
       found << "reserve_status_without_reserve" if status == "reserve_held" && !totals[:reserve_held_cents].positive?
       owes = notes.any? { |note| note.include?("you owe") }
       found << "owe_note_mismatch" if owes != totals[:still_to_come_cents].negative?
+      bo_totals = box_office_breakdown[:totals]
+      if bo_totals[:orders_count].positive?
+        reconciled_fields = %i[cash_cents card_cents total_cents cash_proceeds_cents card_proceeds_cents organizer_proceeds_cents]
+        unless reconciled_fields.all? { |field|
+          box_office_breakdown[:by_seller].sum { |row| row[field] } == bo_totals[field] &&
+            box_office_breakdown[:by_location].sum { |row| row[field] } == bo_totals[field]
+        }
+          found << "box_office_breakdown_mismatch"
+        end
+        unless bo_totals[:cash_cents] + bo_totals[:card_cents] == bo_totals[:total_cents] &&
+            bo_totals[:cash_proceeds_cents] + bo_totals[:card_proceeds_cents] == bo_totals[:organizer_proceeds_cents]
+          found << "box_office_totals_mismatch"
+        end
+        if non_box_office_cash_orders_absent? && bo_totals[:cash_proceeds_cents] != door_cash_cents
+          found << "box_office_cash_proceeds_mismatch"
+        end
+        if bo_totals[:organizer_proceeds_cents] != calculator_box_office_proceeds_cents
+          found << "box_office_proceeds_mismatch"
+        end
+      elsif non_box_office_cash_orders_absent? && door_cash_cents.nonzero?
+        found << "box_office_cash_proceeds_mismatch"
+      end
       found
     end
   end

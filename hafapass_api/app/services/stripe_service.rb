@@ -98,6 +98,30 @@ class StripeService
       client.v1.checkout.sessions.retrieve(payment.stripe_checkout_session_id, {}, options)
     end
 
+    def find_door_checkout_session(payment)
+      client, options = operation_client(payment: payment, settings: SiteSetting.instance)
+      order = payment.order
+      # Stripe can filter by intent or creation time, but not by our metadata.
+      # Checkout's fixed expiry bounds the creation window even after local release.
+      filters = if payment.provider_payment_id.present?
+        { payment_intent: payment.provider_payment_id }
+      else
+        { created: { gte: (order.created_at - 5.minutes).to_i,
+                     lte: (order.created_at + Commerce::OrderCreator::ONLINE_DOOR_HOLD_DURATION + 5.minutes).to_i } }
+      end
+      found = nil
+      client.v1.checkout.sessions.list(filters.merge(limit: 100), options).auto_paging_each do |session|
+        next unless session.client_reference_id == order.reference &&
+          session.metadata&.[]("hafapass_door_payment") == payment.id.to_s &&
+          session.metadata&.[]("hafapass_door_checkout") == order.checkout_key_digest
+
+        raise PaymentError, "Multiple Stripe checkouts match the saved sale" if found
+
+        found = session
+      end
+      found
+    end
+
     def expire_door_checkout_session(payment:, session_id:)
       client, options = operation_client(payment: payment, settings: SiteSetting.instance)
       begin

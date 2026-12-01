@@ -25,7 +25,7 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
         recording = false
       elsif recording && !payload[:cached] && payload[:name] != "SCHEMA"
         statements << sql
-      elsif sql.match?(/FROM "events".*FOR NO KEY UPDATE/i)
+      elsif sql.match?(/FROM "events".*FOR (?:NO KEY )?UPDATE/i)
         recording = true
       end
     end
@@ -43,12 +43,19 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
       checkout_ip_digest: "c" * 64, enforce_buyer_limits: true)
   end
 
-  { free: 45, paid: 27, cash: 64, pass: 60 }.each do |kind, budget|
+  { free: 45, paid: 27, cash: 64, cash_admit_now: 90, pass: 60 }.each do |kind, budget|
     it "bounds the #{kind} checkout critical section" do
       SiteSetting.instance.update!(payment_mode: "simulate")
-      event = create(:event, :published, max_capacity: 200)
-      type = create(:ticket_type, price_cents: %i[paid cash].include?(kind) ? 2_500 : 0, event: event, is_pass: kind == :pass)
-      buyer = create(:user) if kind == :cash
+      event = create(:event, :published, max_capacity: 200,
+        starts_at: kind == :cash_admit_now ? 1.hour.ago : 3.days.from_now,
+        ends_at: kind == :cash_admit_now ? 4.hours.from_now : 3.days.from_now + 4.hours)
+      type = create(:ticket_type, price_cents: %i[paid cash cash_admit_now].include?(kind) ? 2_500 : 0, event: event, is_pass: kind == :pass)
+      buyer = if %i[cash cash_admit_now].include?(kind)
+        staff = create(:user)
+        create(:organization_membership, organization: event.organization, user: staff, role: :box_office)
+        create(:event_staff_assignment, event: event, user: staff, role: :box_office)
+        staff
+      end
       if kind == :pass
         2.times do |index|
           night = create(:event, :published, organization: event.organization, organizer_profile: event.organizer_profile,
@@ -66,12 +73,16 @@ RSpec.describe "Checkout event-lock statement budget", :non_transactional do
         if kind == :cash
           result = Commerce::CashSaleCreator.call(event: event, user: buyer, idempotency_key: "cash-budget",
             parameters: { line_items: [{ ticket_type_id: type.id, quantity: 1 }] })
+        elsif kind == :cash_admit_now
+          result = Commerce::CashSaleCreator.call(event: event, user: buyer, idempotency_key: "cash-admit-budget",
+            parameters: { line_items: [{ ticket_type_id: type.id, quantity: 1 }], admit_now: true, sales_location: "Door" })
         else
           result = checkout(event, type)
         end
       end
       warn "#{kind}: #{statements.length} statements" if ENV["REPORT_CHECKOUT_SQL"] == "1"
       expect(result.order.status).to eq(kind == :paid ? "pending" : "completed")
+      expect(result.order.tickets.sole).to be_checked_in if kind == :cash_admit_now
       expect(statements.length).to be_between(1, budget), "#{kind}: #{statements.length} SQL statements under the event lock (budget #{budget})"
     end
   end

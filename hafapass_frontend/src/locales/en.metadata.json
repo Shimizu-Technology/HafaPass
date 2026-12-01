@@ -1972,6 +1972,76 @@
     },
     "busyTryAgain": {
       "context": "Automatic retries have stopped. Staff can retry the same saved Box office sale."
+    },
+    "outcomeUnknown": {
+      "context": "Warns staff to keep the saved sale and avoid another charge when Stripe payment status is unresolved."
+    },
+    "expiredUnpaid": {
+      "context": "Shows after Stripe confirms the ticket reservation expired unpaid."
+    }
+  },
+  "boxOfficeReceipt": {
+    "admitted": {
+      "context": "Badge on a box office receipt showing that the walk-up buyer's tickets were already checked in at the time of sale."
+    },
+    "admittedPartial": {
+      "context": "Badge when only some tickets on a box office order have been checked in."
+    },
+    "tenderSummary": {
+      "context": "Shows cash received from the buyer and change to hand back on a freshly completed cash sale."
+    }
+  },
+  "boxOfficeCashTable": {
+    "locationLabel": {
+      "context": "Label for selecting which physical cash-table or retail outlet location (for example Door or Deal Depot) a staff member is selling from."
+    },
+    "tenderTitle": {
+      "context": "Section heading for quick cash tender buttons (Exact, $20, $50, $100, custom amount) to calculate change due."
+    },
+    "changeDue": {
+      "context": "Amount of cash change the volunteer should hand back to the buyer."
+    },
+    "amountShort": {
+      "context": "Amount of cash still owed when the cash tendered is less than the order total."
+    },
+    "admitNowLabel": {
+      "context": "Toggle on a door cash sale that sells and checks in the walk-up tickets in one step."
+    },
+    "admitNowLocationDisabled": {
+      "context": "Explanation that sell-and-admit is disabled at an off-site retail presale location such as Deal Depot so tickets remain issued until event day."
+    },
+    "admitNowWindowClosedWithTime": {
+      "context": "Explanation that sell-and-admit is disabled before the event's door admission window opens, showing the local opening time and named timezone."
+    },
+    "admitNowVerifyDisabled": {
+      "context": "Explanation that sell-and-admit is disabled for ticket types configured to require manual verification on the door scanner."
+    },
+    "admitsAtDoorLabel": {
+      "context": "Checkbox label on an event sales location setting whether sales made at that table can admit buyers at the door."
+    },
+    "shiftTimezoneNote": {
+      "context": "Helper text telling staff which named event timezone (for example Pacific/Guam) applies to shift start and end filter inputs and that the interval is [start, end)."
+    },
+    "recentSalesTitle": {
+      "context": "List of recent box office orders so any authorized door staff member can reopen or resend a receipt during shift handoff."
+    },
+    "recoverTitle": {
+      "context": "Tool to look up whether an interrupted box office sale completed on the server using its idempotency reference key."
+    },
+    "recoverInProgress": {
+      "context": "Recovery warning for an interrupted box office sale the server is still processing. Staff must check again before collecting another payment."
+    },
+    "recoverPendingPaymentNoCardAccess": {
+      "context": "Warning shown to a box office seller who does not have permission to open another seller's pending Stripe checkout, telling them not to charge again and to ask a manager or the original seller."
+    },
+    "recoverOutcomeUnknownNoCardAccess": {
+      "context": "Error warning shown to a box office seller without access to another seller's unresolved Stripe checkout, instructing them to check payment status with a manager and not charge again."
+    },
+    "serverStatusOutcomeUnknownNoCardAccess": {
+      "context": "Banner notice when checking server status on an unresolved Stripe sale that only the original seller or a manager can inspect."
+    },
+    "drawerTitle": {
+      "context": "Cash and card drawer reconciliation report grouped by seller and sales location."
     }
   },
   "checkoutWaitingRoom": {

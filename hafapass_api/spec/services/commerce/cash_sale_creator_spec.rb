@@ -81,4 +81,66 @@ RSpec.describe Commerce::CashSaleCreator do
     expect(Sentry).to have_received(:capture_exception).with(an_instance_of(AuditLogger::WriteError),
       extra: hash_including(action: "box_office.cash_sale_created"))
   end
+
+  it "preserves the legacy request digest across deploy for retries with neither admit_now nor sales_location" do
+    canonical = lambda do |value|
+      case value
+      when Hash then value.keys.sort.to_h { |name| [name, canonical.call(value[name])] }
+      when Array then value.map { |entry| canonical.call(entry) }
+      else value
+      end
+    end
+    legacy_requested = {
+      "line_items" => [{ "ticket_type_id" => ticket_type.id, "quantity" => 1 }],
+      "payment_method" => "door_cash",
+      "seat_hold_digest" => Digest::SHA256.hexdigest("")
+    }
+    legacy_digest = Digest::SHA256.hexdigest(JSON.generate(canonical.call(
+      "event_id" => event.id,
+      "organization_id" => event.organization_id,
+      "user_id" => user.id,
+      "request" => legacy_requested
+    )))
+
+    first = sell
+    expect(first.order.cash_sale_request_digest).to eq(legacy_digest)
+
+    # Simulate a pre-deploy saved order with the legacy digest and retry unchanged
+    first.order.update_column(:cash_sale_request_digest, legacy_digest)
+    replayed = sell
+    expect(replayed.replayed).to be(true)
+    expect(replayed.order.id).to eq(first.order.id)
+
+    # Changing sales_location or admit_now on the same key still conflicts (409)
+    expect {
+      sell(parameters: parameters.merge(sales_location: "Door"))
+    }.to raise_error(described_class::Conflict)
+    expect {
+      sell(parameters: parameters.merge(admit_now: true))
+    }.to raise_error(described_class::Conflict)
+  end
+
+  it "replays an existing cash sale before new-sale location and admission-window validations" do
+    event.update!(
+      doors_open_at: 2.hours.ago,
+      starts_at: 1.hour.ago,
+      ends_at: 4.hours.from_now,
+      box_office_locations: [{ "name" => "Door", "admits_at_door" => true }]
+    )
+    admit_params = parameters.merge(sales_location: "Door", admit_now: true)
+    first = sell(parameters: admit_params)
+    expect(first.replayed).to be(false)
+
+    # Remove the original location and close the admission window after the sale succeeded
+    event.update!(
+      doors_open_at: 8.hours.ago,
+      starts_at: 7.hours.ago,
+      ends_at: 1.hour.ago,
+      box_office_locations: [{ "name" => "Deal Depot", "admits_at_door" => false }]
+    )
+
+    replayed = sell(parameters: admit_params)
+    expect(replayed.replayed).to be(true)
+    expect(replayed.order.id).to eq(first.order.id)
+  end
 end

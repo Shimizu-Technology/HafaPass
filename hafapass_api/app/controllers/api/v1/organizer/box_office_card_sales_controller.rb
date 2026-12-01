@@ -14,14 +14,15 @@ module Api
           paid = orders.where(status: [:completed, :partially_refunded], completed_at: 24.hours.ago..)
             .order(completed_at: :desc, id: :desc).limit(10)
           render json: { orders: (pending.to_a + paid.to_a).map { |order|
-            order.as_json(only: [:id, :reference, :buyer_name, :payment_method, :total_cents])
+            order.as_json(only: [:id, :reference, :buyer_name, :payment_method, :total_cents, :sales_location])
               .merge(status: order.pending? ? "waiting" : "paid")
           } }
         end
 
         def create
           order = Commerce::OnlineDoorSale.call(event: @event, user: current_user,
-            parameters: params.permit(:payment_method, :buyer_name, :buyer_email, :buyer_phone, :seat_hold_token, :expected_total_cents,
+            parameters: params.permit(:payment_method, :buyer_name, :buyer_email, :buyer_phone, :seat_hold_token,
+              :expected_total_cents, :sales_location,
               line_items: [:ticket_type_id, :quantity], registration_answers: {}),
             idempotency_key: request.headers["Idempotency-Key"])
           render json: sale_json(order)
@@ -31,18 +32,26 @@ module Api
           response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
           render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
-          render json: { error: e.message, code: "price_changed", reconciliation_required: false }, status: :conflict
+          payload = { error: e.message, code: "price_changed", reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :conflict
         rescue CheckoutAttempt::Conflict => e
-          render json: { error: e.message, reconciliation_required: e.recovery_required }, status: :conflict
+          payload = { error: e.message, reconciliation_required: e.recovery_required }
+          payload[:terminal_state] = "failed" unless e.recovery_required
+          render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
-          render json: { error: e.message, reconciliation_required: false }, status: :unprocessable_content
+          payload = { error: e.message, reconciliation_required: false }
+          payload[:terminal_state] = "failed" if e.terminal_failure
+          render json: payload, status: :unprocessable_content
         rescue StripeService::PaymentError
           render_unavailable(Commerce::OnlineDoorSale::Unavailable.new("Stripe payments are unavailable."))
         end
 
         def show
           order = accessible_order
-          check_provider = params[:check_provider] == "1"
+          payment = order.payments.sole
+          check_provider = params[:check_provider] == "1" && terminal_state(order, payment: payment).nil? &&
+            (Commerce::OnlineDoorSale.setup_attempted?(payment) || payment.provider_payment_id.present?)
           provider_paid = check_provider && Commerce::OnlineDoorSale.provider_paid?(order)
           render json: sale_json(check_provider ? order.reload : order, provider_paid: provider_paid, checked: check_provider)
         end
@@ -111,24 +120,33 @@ module Api
         def sale_json(order, provider_paid: false, checked: false)
           payment = order.payments.sole
           state = sale_state(order, payment)
-          state = "confirming" if provider_paid && %w[waiting failed expired].include?(state)
+          state = "confirming" if provider_paid && %w[waiting failed expired cancelled].include?(state)
           paid = state == "paid" && tickets_available?(order)
           {
             id: order.id,
             reference: order.reference,
             status: state,
             payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
             total_cents: order.total_cents,
             expires_at: order.expires_at,
             checkout_url: %w[waiting failed].include?(state) && order.pending? ? payment.stripe_checkout_url : nil,
             pending: state != "confirming" && order.pending? && order.expires_at&.future?,
             payment_checked: checked,
+            terminal_state: terminal_state(order, payment: payment),
             can_retry_setup: state == "waiting" && @event.online_door_card_enabled? && payment.stripe_checkout_session_id.nil?,
             can_email_tickets: paid && Commerce::OnlineDoorSale.buyer_email(order).present?,
             can_email_link: order.payment_method == "door_card_link" && Commerce::OnlineDoorSale.buyer_email(order).present?,
             link_email_status: order.message_deliveries.find_by(template: "door_payment_link")&.status,
             tickets: paid ? ticket_json(order) : []
           }
+        end
+
+        def terminal_state(order, payment: order.payments.sole)
+          return "completed" if order.completed? || order.partially_refunded? || order.refunded? || payment.refunded?
+          return if order.pending? || order.never_fulfilled? || payment.succeeded? || payment.partially_refunded?
+
+          "failed" if Commerce::OnlineDoorSale.provider_closed?(order)
         end
 
         def sale_state(order, payment)
@@ -153,7 +171,9 @@ module Api
         end
 
         def render_unavailable(error)
-          render json: { error: error.message, reconciliation_required: false }, status: :unprocessable_content
+          payload = { error: error.message, reconciliation_required: false }
+          payload[:terminal_state] = "failed" if error.respond_to?(:terminal_failure) && error.terminal_failure
+          render json: payload, status: :unprocessable_content
         end
 
         def render_uncertain(error)
