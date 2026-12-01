@@ -51,6 +51,7 @@ export function sanitizePathForAnalytics(pathname) {
     .replace(/(\/ticket-transfers\/)(?!accept(?:\/|$))[^/]+/gi, '$1[redacted]')
     .replace(/(\/organization-invitations\/)(?!accept(?:\/|$))[^/]+/gi, '$1[redacted]')
     .replace(/(\/platform-invitations\/)(?!accept(?:\/|$))[^/]+/gi, '$1[redacted]')
+    .replace(/(\/scanner-invites\/)(?!join(?:\/|$))[^/]+/gi, '$1[redacted]')
 }
 
 export function sanitizeUrlForAnalytics(

@@ -87,6 +87,12 @@
     Referrer-Policy = "no-referrer"
 
 [[headers]]
+  for = "/scanner-invites/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
   for = "/platform-invitations/*"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"

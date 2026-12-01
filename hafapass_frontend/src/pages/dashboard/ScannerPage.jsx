@@ -10,6 +10,7 @@ import {
   RotateCcw, Search, ShieldCheck, Smartphone, StopCircle, Users, Volume2, VolumeX, XCircle,
 } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { WORKSPACE_WIDTHS } from '../../utils/workspace'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../../api/client'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventTime'
@@ -393,8 +394,11 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const bindingRevision = useSyncExternalStore(subscribeScannerBinding, scannerBindingRevision)
   const bindingOwnerRef = useRef(currentScannerOwner())
   const withdrawalRef = useRef(scannerWithdrawalRevision())
+  const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
+  const [joinBannerDismissed, setJoinBannerDismissed] = useState(false)
+  const joinInviteBanner = !joinBannerDismissed ? location.state?.joinedViaScannerInvite : null
   const requestedEventId = searchParams.get('event')
   // Attendees page "Check in" hands over a ticket number (HP-T123). The scanner
   // only runs the lookup; staff still press Admit so the admission goes through
@@ -1879,6 +1883,20 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </div>
         {selectedEvent && <p className="mt-2 hidden break-words text-base font-semibold text-neutral-900 sm:block">{selectedEvent.title}</p>}
       </div>
+      {joinInviteBanner && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 sm:col-span-2 sm:row-start-3 sm:mt-3">
+          <p className="flex items-center gap-2 font-medium">
+            <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-700" />
+            {t(joinInviteBanner.alreadyJoined ? 'scannerInvites.joinAlreadyBanner' : 'scannerInvites.joinSuccessBanner', {
+              event: joinInviteBanner.eventTitle || selectedEvent?.title || '',
+              time: joinInviteBanner.expiresAt ? formatEventDateTime(joinInviteBanner.expiresAt, joinInviteBanner.timezone || eventTimezone) : '',
+            })}
+          </p>
+          <button type="button" onClick={() => setJoinBannerDismissed(true)} className="min-h-11 px-2 text-xs font-semibold text-emerald-900 underline">
+            {t('scannerInvites.dismiss')}
+          </button>
+        </div>
+      )}
       <div className={`${isExitScanMode ? 'order-2 sm:order-none ' : ''}sm:col-start-2 sm:row-start-2`}>
         {!offlineOnly && eventListLoading && <p role="status" className="mb-2 text-sm">Loading events…</p>}
         {!offlineOnly && eventListError && <p role="alert" className="mb-2 text-sm text-red-800">{eventListError} <button type="button" className="min-h-11 underline" onClick={() => setEventListRetry(value => value + 1)}>Retry event search</button></p>}

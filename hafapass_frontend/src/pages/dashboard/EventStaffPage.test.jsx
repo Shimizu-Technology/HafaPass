@@ -98,4 +98,23 @@ describe('EventStaffPage one-step invitations', () => {
     expect(screen.getByText(/Scanner phones that are offline keep working/)).toBeInTheDocument()
   })
 
+  it('lets a scanner lead manage volunteer scanner links without exposing full event team controls', async () => {
+    apiClient.get.mockImplementation(url => {
+      if (url.endsWith('/scanner_invite_links')) {
+        return Promise.resolve({
+          data: {
+            links: [],
+            default_expires_at: '2027-01-30T10:00:00Z',
+            max_expires_at: '2027-02-02T10:00:00Z',
+          },
+        })
+      }
+      return Promise.resolve({ data: { ...event, permissions: { scan: true, manage_scanner_invites: true } } })
+    })
+    show()
+    expect(await screen.findByRole('heading', { name: 'Volunteer scanner link' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Invite door staff by email' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Current assignments' })).not.toBeInTheDocument()
+  })
+
 })

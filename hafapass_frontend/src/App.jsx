@@ -35,6 +35,7 @@ const ActivityPage = lazy(() => import('./pages/dashboard/ActivityPage'))
 const FinancesPage = lazy(() => import('./pages/dashboard/FinancesPage'))
 const InvitationAcceptPage = lazy(() => import('./pages/dashboard/InvitationAcceptPage'))
 const PlatformInvitationAcceptPage = lazy(() => import('./pages/PlatformInvitationAcceptPage'))
+const ScannerInviteJoinPage = lazy(() => import('./pages/dashboard/ScannerInviteJoinPage'))
 const EventStaffPage = lazy(() => import('./pages/dashboard/EventStaffPage'))
 const PromoCodesPage = lazy(() => import('./pages/dashboard/PromoCodesPage'))
 const GuestListPage = lazy(() => import('./pages/dashboard/GuestListPage'))
@@ -137,6 +138,7 @@ function App() {
           <Route path="/dashboard/events/:id/team" element={<ProtectedRoute><EventStaffPage /></ProtectedRoute>} />
           <Route path="/organization-invitations/accept" element={<ProtectedRoute><InvitationAcceptPage /></ProtectedRoute>} />
           <Route path="/platform-invitations/accept" element={<ProtectedRoute><PlatformInvitationAcceptPage /></ProtectedRoute>} />
+          <Route path="/scanner-invites/join" element={<ProtectedRoute><ScannerInviteJoinPage /></ProtectedRoute>} />
           {/* Admin routes */}
           <Route path="/admin" element={<AdminRoute><AdminDashboardPage /></AdminRoute>} />
           <Route path="/admin/events" element={<AdminRoute><AdminEventsPage /></AdminRoute>} />

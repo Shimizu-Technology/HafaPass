@@ -4,6 +4,7 @@ export function monitoringPath(url) {
     .replace(/(\/tickets\/)[^/]+/gi, '$1:id')
     .replace(/(\/ticket-transfers\/)(?!accept(?:\/|$))[^/]+/gi, '$1:id')
     .replace(/(\/organization-invitations\/)(?!accept(?:\/|$))[^/]+/gi, '$1:id')
+    .replace(/(\/scanner-invites\/)(?!join(?:\/|$))[^/]+/gi, '$1:id')
     .replace(/\/[0-9a-f-]{8,}/gi, '/:id')
     .replace(/\/\d+/g, '/:id')
 }
