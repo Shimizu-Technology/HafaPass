@@ -54,6 +54,10 @@ module Api
           json[:can_manage_event_updates] = OrganizationAuthorization.manage_event_updates?(
             user: current_user, organization: current_organization
           )
+          json[:checkout_waiting_room_enabled] = @event.checkout_waiting_room_enabled?
+          if @event.checkout_waiting_room_enabled?
+            json[:checkout_waiting_room_rate] = CheckoutWaitingRoom.find_by(event: @event)&.admissions_per_second
+          end
           if json[:permissions][:manage_inventory]
             json[:scanner_questions] = @event.registration_questions.where(show_on_scanner: true).order(:position, :id).map do |question|
               question.as_json(only: %i[id prompt kind scope position options ticket_type_ids validation_rules show_on_scanner])

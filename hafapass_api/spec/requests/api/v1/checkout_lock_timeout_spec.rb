@@ -90,8 +90,19 @@ RSpec.describe "Checkout lock timeout", :non_transactional, type: :request do
       expect(CheckoutAttempt.sole).to have_attributes(order_id: nil, lease_expires_at: be <= Time.current, status: "processing")
     end
 
-    post path, params: payload, headers: headers, as: :json
+    statements = []
+    recorder = ->(*args) { statements << args.last[:sql] }
+    ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
+      post path, params: payload, headers: headers, as: :json
+    end
     expect(response).to have_http_status(:ok), response.body
+    org_lock = statements.index { |sql| sql.match?(/FROM "organizations".*FOR NO KEY UPDATE/i) }
+    event_lock = statements.index { |sql| sql.match?(/FROM "events".*FOR NO KEY UPDATE/i) }
+    timeouts = statements.each_index.select { |index| statements[index] == "SET LOCAL lock_timeout = '50ms'" }
+    expect(timeouts).to have_attributes(size: 2)
+    expect(timeouts.first).to be < org_lock
+    expect(org_lock).to be < timeouts.last
+    expect(timeouts.last).to be < event_lock
     order = event.orders.sole
     expect(order.inventory_holds.current.sum(:quantity)).to eq(1)
     expect(order.payments.sole.stripe_checkout_session_id).to eq("cs_test_CheckoutLock")

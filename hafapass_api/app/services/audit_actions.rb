@@ -191,6 +191,12 @@ class AuditActions
         "seating.organizer_sales_resumed" => "Resumed assigned-seat sales for the organizer."
       }
 
+    define registry, area: "events", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[enabled admissions_per_second], metadata: %w[], actions: {
+        "event.checkout_waiting_room_updated" => "Updated the checkout waiting room."
+      }
+
     define registry, area: "events", audience: %w[admin_only],
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[], actions: {

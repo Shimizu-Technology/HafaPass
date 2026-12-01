@@ -145,6 +145,13 @@
         "lease_token_digest"
       ]
     },
+    "checkout_waiting_rooms": {
+      "category": "event operations",
+      "period": "event_lifecycle",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "communication_campaigns": {
       "category": "marketing consent",
       "period": "account_lifetime",
@@ -1510,6 +1517,33 @@
       "created_at": "system",
       "updated_at": "system"
     },
+    "checkout_waiting_room_entries": {
+      "id": "system",
+      "checkout_waiting_room_id": "system",
+      "order_id": "system",
+      "generation": "system",
+      "visitor_digest": "pii",
+      "ip_digest": "pii",
+      "last_seen_at": "system",
+      "admitted_at": "system",
+      "expires_at": "system",
+      "retired_at": "system",
+      "consumed_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "checkout_waiting_rooms": {
+      "id": "system",
+      "event_id": "system",
+      "admissions_per_second": "non-personal",
+      "generation": "system",
+      "next_admission_at": "system",
+      "enabled_at": "system",
+      "head_entry_id": "system",
+      "sales_open_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "communication_campaigns": {
       "id": "system",
       "body": "pii",
@@ -1804,6 +1838,7 @@
       "version": "system"
     },
     "events": {
+      "checkout_waiting_room_enabled": "non-personal",
       "id": "system",
       "online_door_card_enabled": "system",
       "preview_token_digest": "pii",

@@ -30,7 +30,8 @@ const freeEventSlug = (__ENV.EVENT_SLUG || '').trim()
 const freeTicketTypeId = Number(__ENV.TICKET_TYPE_ID || 0)
 const freeVus = Number(__ENV.FREE_VUS || 150)
 const freeIterations = Number(__ENV.FREE_ITERATIONS || 1)
-const retryBusy = __ENV.RETRY_CHECKOUT_BUSY === 'true'
+const queueEnabled = __ENV.REHEARSE_WAITING_ROOM === 'true'
+const retryBusy = queueEnabled || __ENV.RETRY_CHECKOUT_BUSY === 'true'
 const freeMaxDuration = __ENV.FREE_MAX_DURATION || '3m'
 
 // PROFILE shapes the arrival pattern (SCENARIO still chooses what each buyer does):
@@ -62,6 +63,9 @@ const runId = `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffff).to
 const eventsIndexLatency = new Trend('rush_events_index_latency', true)
 const distLinkLatency = new Trend('rush_dist_link_latency', true)
 const eventShowLatency = new Trend('rush_event_show_latency', true)
+const waitingRoomJoinLatency = new Trend('rush_waiting_room_join_latency', true)
+const waitingRoomPollLatency = new Trend('rush_waiting_room_poll_latency', true)
+const waitingRoomLatency = new Trend('rush_waiting_room_latency', true)
 const freeOrderLatency = new Trend('rush_free_order_latency', true)
 const paidHoldLatency = new Trend('rush_paid_hold_latency', true)
 const paymentResumeLatency = new Trend('rush_payment_resume_latency', true)
@@ -110,6 +114,7 @@ function rampScenario(exec, startTime) {
       { target: 0, duration: rampDown },
     ],
     startTime,
+    ...(queueEnabled && exec === 'freeSaturation' ? { gracefulStop: '3m' } : {}),
   }
 }
 
@@ -284,6 +289,8 @@ export function setup() {
     }
   }
 
+  if (queueEnabled && scenarioMode !== 'free_saturation') fail('REHEARSE_WAITING_ROOM requires free_saturation.')
+
   let freeEvent = null
   let resolvedOrgSlug = orgSlug
   if (runFree) {
@@ -291,6 +298,7 @@ export function setup() {
       fail('EVENT_SLUG and TICKET_TYPE_ID are required for free_saturation.')
     }
     freeEvent = validateLoadFixtureEvent(freeEventSlug, 'Free saturation')
+    if (queueEnabled && freeEvent.checkout_waiting_room_enabled !== true) fail('The isolated free event must have the checkout waiting room enabled.')
     const freeTicket = (freeEvent.ticket_types || []).find(item => Number(item.id) === freeTicketTypeId)
     if (!freeTicket) fail(`TICKET_TYPE_ID ${freeTicketTypeId} does not belong to event "${freeEventSlug}".`)
     if (Number(freeTicket.price_cents) !== 0 || Number(freeTicket.current_price_cents) !== 0) {
@@ -340,6 +348,34 @@ function isCheckoutBusy(response) {
   try { return response.json('code') === 'checkout_busy' } catch (_) { return false }
 }
 
+function waitForAdmission(slug) {
+  const url = `${baseUrl}/api/v1/events/${encodeURIComponent(slug)}/waiting_room`
+  const visitorId = buildCheckoutKey('queue')
+  // Spread this run's synthetic identities across the production IP buckets.
+  const bucketedVisitorId = (__VU % 16).toString(16) + visitorId.slice(1)
+  const params = {
+    headers: buildRequestHeaders({ 'X-Waiting-Room-Id': bucketedVisitorId }),
+    tags: { operation: 'waiting_room' },
+  }
+  const began = Date.now()
+  const deadline = began + 150_000
+  let response = http.post(url, null, params)
+  waitingRoomJoinLatency.add(response.timings.duration)
+  while (recordHttpStatus(response, [200])) {
+    const state = response.json()
+    if (state.status === 'admitted' && state.admission_token) {
+      waitingRoomLatency.add(Date.now() - began)
+      return state.admission_token
+    }
+    if (state.status !== 'waiting' || Date.now() >= deadline) break
+    sleep(state.poll_after || 2 + Math.random())
+    response = http.get(url, params)
+    waitingRoomPollLatency.add(response.timings.duration)
+  }
+  unexpectedErrors.add(true)
+  return null
+}
+
 export function freeSaturation(data) {
   const headers = buildRequestHeaders({ Accept: 'application/json' })
 
@@ -377,6 +413,8 @@ export function freeSaturation(data) {
   check(showRes, { 'event show returns 200': () => showOk })
 
   // 4. Submit free championship-rush order (201 created or clean 422 sold-out)
+  const admissionToken = queueEnabled ? waitForAdmission(data.freeEventSlug) : null
+  if (queueEnabled && !admissionToken) return
   const suffix = `free-${runId}-${__VU}-${__ITER}`
   const orderPayload = JSON.stringify({
     event_id: data.freeEventId,
@@ -385,6 +423,7 @@ export function freeSaturation(data) {
     line_items: [{ ticket_type_id: freeTicketTypeId, quantity: 1 }],
     expected_total_cents: 0,
     ...(retryBusy ? { checkout_key: buildCheckoutKey('free') } : {}),
+    ...(admissionToken ? { waiting_room_token: admissionToken } : {}),
     terms_accepted: true,
     terms_version: data.buyerTermsVersion,
   })
@@ -535,6 +574,11 @@ export function handleSummary(data) {
       distribution_link: metricLatency(data, 'rush_dist_link_latency'),
       event_show: metricLatency(data, 'rush_event_show_latency'),
       free_order: metricLatency(data, 'rush_free_order_latency'),
+      ...(queueEnabled ? {
+        waiting_room: metricLatency(data, 'rush_waiting_room_latency'),
+        waiting_room_join: metricLatency(data, 'rush_waiting_room_join_latency'),
+        waiting_room_poll: metricLatency(data, 'rush_waiting_room_poll_latency'),
+      } : {}),
       paid_hold: metricLatency(data, 'rush_paid_hold_latency'),
       payment_resume: metricLatency(data, 'rush_payment_resume_latency'),
     },

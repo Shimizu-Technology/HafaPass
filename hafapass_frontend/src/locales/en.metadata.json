@@ -1973,5 +1973,91 @@
     "busyTryAgain": {
       "context": "Automatic retries have stopped. Staff can retry the same saved Box office sale."
     }
+  },
+  "checkoutWaitingRoom": {
+    "title": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "inLine": {
+      "context": "Waiting-room status for a buyer whose queue position is not available."
+    },
+    "placeLost": {
+      "context": "Shown when a buyer's place in the checkout line or admission has expired."
+    },
+    "rejoin": {
+      "context": "Button to join the back of the checkout line after the prior place expires."
+    },
+    "networkLimit": {
+      "context": "Shown on an HTTP 429 when too many buyers or requests share one network address."
+    },
+    "join": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "salesOpenAt": {
+      "context": "The local Guam date and time when ticket sales open."
+    },
+    "enablingEffect": {
+      "context": "Explains what happens to active checkouts when an admin enables the waiting room."
+    },
+    "joining": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "position": {
+      "context": "The buyer’s current FIFO position in the online checkout queue. Keep the position interpolation."
+    },
+    "description": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "pollError": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "tryAgain": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "enable": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "rate": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "waiting": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "admitted": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "completed": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "close": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "save": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "saved": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "saving": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "loading": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "loadError": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "saveError": {
+      "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
+    },
+    "organizerStatus_one": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "organizerStatus_other": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    },
+    "organizerActive": {
+      "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    }
   }
 }

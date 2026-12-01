@@ -29,6 +29,8 @@
 
 en:
   hello: "Hello world"
+  checkout_waiting_room:
+    admission_required: "Enter the waiting room to continue checkout"
   activerecord:
     attributes:
       event:

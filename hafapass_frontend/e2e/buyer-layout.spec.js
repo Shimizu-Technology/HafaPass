@@ -179,3 +179,61 @@ test('busy checkout announces the retry and submits the same selection and key',
   expect(requests[0].checkout_key).toMatch(/^[a-f0-9]{64}$/)
   expect(requests[1]).toEqual(requests[0])
 })
+
+test('waiting room keeps the buyer’s place on refresh and sends admission with the original selection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await prepare(page)
+  const queuedEvent = { ...event, checkout_waiting_room_enabled: true }
+  await page.route('**/api/v1/events/guam-community-night', route => json(route, queuedEvent))
+  const visits = []
+  let joined = false
+  const opensAt = '2099-01-04T00:00:00Z'
+  let admitted = false
+  await page.route('**/api/v1/events/guam-community-night/waiting_room', route => {
+    const visitor = route.request().headers()['x-waiting-room-id']
+    const method = route.request().method()
+    visits.push({ method, visitor })
+    if (method === 'POST') joined = true
+    if (!joined) return json(route, { status: 'rejoin', place_lost: false })
+    if (admitted) return json(route, { status: 'admitted', slug: event.slug,
+      admission_token: 'qa-signed-admission', expires_at: new Date(Date.now() + 900_000).toISOString() })
+    return json(route, { status: 'waiting', slug: event.slug, title: event.title, position: 4, sales_open_at: opensAt, poll_after: 15 })
+  })
+  let request
+  const completed = {
+    id: 102, reference: 'QA-QUEUE-102', status: 'completed', event, guest_access_token: 'qa-guest-order',
+    buyer_email: 'buyer@example.invalid', buyer_name: 'Queue Buyer',
+    subtotal_cents: 1250, service_fee_cents: 0, discount_cents: 0, total_cents: 1250, tickets: [], order_items: [],
+  }
+  await page.route('**/api/v1/orders/102', route => json(route, completed))
+  await page.route('**/api/v1/orders', route => {
+    request = route.request().postDataJSON()
+    return json(route, completed, 201)
+  })
+
+  await page.goto('/events/guam-community-night')
+  await page.getByRole('button', { name: 'Increase quantity for General admission with dinner and entertainment' }).click()
+  await page.getByRole('button', { name: /Checkout/ }).click()
+  await expect(page.getByRole('heading', { name: 'Checkout waiting room' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'number 4 in line' })).toBeVisible()
+  await expect(page.getByText(/Sales open at.*10:00 AM.*Guam time/)).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('status').filter({ hasText: 'number 4 in line' })).toBeVisible()
+  expect(visits.slice(0, 2).map(visit => visit.method)).toEqual(['GET', 'POST'])
+  expect(visits.filter(visit => visit.method === 'POST')).toHaveLength(1)
+  expect(visits[0].visitor).toMatch(/^[0-9a-f]{64}$/)
+  expect(new Set(visits.map(visit => visit.visitor)).size).toBe(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+
+  admitted = true
+  await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+  await expect(page).toHaveURL(/\/checkout\/guam-community-night$/)
+  await expect(page.getByText('General admission with dinner and entertainment', { exact: true })).toBeVisible()
+  await page.getByLabel('Full name').fill('Queue Buyer')
+  await page.getByLabel('Email address').fill('buyer@example.invalid')
+  await page.locator('input#termsAccepted:visible').check()
+  await page.getByRole('button', { name: /Place order/ }).click()
+  await expect(page.getByRole('heading', { name: 'Your order is confirmed' })).toBeVisible()
+  expect(request.waiting_room_token).toBe('qa-signed-admission')
+  expect(request.line_items).toEqual([{ ticket_type_id: 10, quantity: 1 }])
+})
