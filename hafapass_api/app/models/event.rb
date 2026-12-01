@@ -193,6 +193,7 @@ class Event < ApplicationRecord
       .where(policy_hold_at: nil)
       .where(sales_suspended_at: nil, organizer_sales_suspended_at: nil)
       .joins(:ticket_types)
+      .where(ticket_types: { visibility: "public" })
       .where(<<~SQL.squish, at: at, ineligible_statuses: ineligible_statuses)
         (
           (
@@ -725,7 +726,7 @@ class Event < ApplicationRecord
     return false unless sales_open?(at: at)
     return false unless remaining_capacity(at: at).positive?
 
-    ticket_types.any? { |ticket_type| ticket_type.on_sale?(at: at) && ticket_type.available_quantity.positive? }
+    ticket_types.any? { |ticket_type| ticket_type.publicly_listed? && ticket_type.on_sale?(at: at) && ticket_type.available_quantity.positive? }
   end
 
   def remaining_capacity(at: Time.current)
@@ -1037,7 +1038,8 @@ class Event < ApplicationRecord
   # Check if tickets are available and notify next waitlisted people
   def notify_waitlist_if_available
     return unless WaitlistDelivery.address_ready?(self)
-    ticket_types.each do |tt|
+    # Hidden types sell only with an access code, so the waitlist never alerts for them.
+    ticket_types.select(&:publicly_listed?).each do |tt|
       next unless tt.available_quantity > 0
 
       entries = waitlist_entries

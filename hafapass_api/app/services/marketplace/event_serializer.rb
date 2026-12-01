@@ -53,10 +53,13 @@ module Marketplace
       @fee_terms ||= Commerce::ServiceFee.terms
     end
 
+    # Hidden and switched-off ticket types never appear on public cards.
     def ordered_ticket_types
-      return event.ticket_types.sort_by { |type| [type.sort_order || 0, type.id] } if event.ticket_types.loaded?
+      if event.ticket_types.loaded?
+        return event.ticket_types.select(&:publicly_listed?).sort_by { |type| [type.sort_order || 0, type.id] }
+      end
 
-      event.ticket_types.order(:sort_order, :id)
+      event.ticket_types.publicly_listed.order(:sort_order, :id)
     end
 
     def ticket_type_json(type)

@@ -320,7 +320,18 @@ class Rack::Attack
 
   # Throttle promo code validation (30 per minute per IP)
   throttle("promo/ip", limit: 30, period: 1.minute) do |req|
-    req.ip if req.path.start_with?("/api/v1/promo_codes/validate") && req.post?
+    req.ip if req.post? &&
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+promo_codes/+validate(?:\.[a-z0-9]+)?/*\z})
+  end
+
+  # An event page opened with ?code= reveals hidden ticket types for a valid
+  # access code, so guessing codes is limited like validation. Matches
+  # repeated slashes before Rails normalizes the path.
+  throttle("event-code/ip", limit: 30, period: 1.minute) do |req|
+    req.ip if (req.get? || req.head?) && req.GET.key?("code") &&
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+(?:\.[a-z0-9]+)?/*\z})
+  rescue Rack::QueryParser::ParameterTypeError, Rack::QueryParser::InvalidParameterError
+    nil
   end
 
   # ─── Upload Presign Throttles ─────────────────────────────────────────────

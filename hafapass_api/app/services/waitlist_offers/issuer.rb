@@ -74,7 +74,8 @@ module WaitlistOffers
         return explicit
       end
 
-      candidates = entry.event.ticket_types.order(:id).select { |candidate| candidate.available_quantity.positive? }
+      # An offer is a purchase right, so a hidden type is offered only when staff pick it.
+      candidates = entry.event.ticket_types.publicly_listed.order(:id).select { |candidate| candidate.available_quantity.positive? }
       raise OfferError, "No inventory is available for this waitlist entry" if candidates.empty?
 
       selected = candidates.find { |candidate| candidate.on_sale?(at: at) }

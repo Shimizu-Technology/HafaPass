@@ -217,7 +217,12 @@ Rails.application.routes.draw do
               patch :move, on: :member
             end
           end
-          resources :promo_codes, only: [:index, :show, :create, :update, :destroy]
+          resources :promo_codes, only: [:index, :show, :create, :update, :destroy] do
+            collection do
+              post :bulk
+              get :export
+            end
+          end
           resources :staff_assignments, only: [:index, :create, :update, :destroy],
                     controller: "event_staff_assignments"
           post "staff_invitations/:membership_id/resend", to: "event_staff_assignments#resend_invitation"

@@ -8,7 +8,7 @@ class TicketType < ApplicationRecord
 
   audits_operations :ticket_type,
     fields: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
-      attendee_info_mode door_check_mode scanner_show_buyer],
+      attendee_info_mode door_check_mode scanner_show_buyer visibility],
     observe: %w[name description door_alert_label door_instructions]
 
   include Translatable
@@ -26,6 +26,7 @@ class TicketType < ApplicationRecord
   has_many :seat_holds, through: :event_seats
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
+  has_many :promo_code_ticket_types, dependent: :destroy
 
   # A blank per-order limit means this many for public online checkout; staff
   # sales (box office, guest list) treat blank as unlimited. See OrderCreator.
@@ -34,6 +35,10 @@ class TicketType < ApplicationRecord
   # name on every ticket.
   ATTENDEE_INFO_MODES = %w[none name_only name_and_email].freeze
   DOOR_CHECK_MODES = %w[instant verify].freeze
+  # "public" is listed and sold to everyone. "hidden" is sold online only to a
+  # buyer with an access code that unlocks it (staff sales still see it).
+  # "off" is not sold anywhere until it is switched back on.
+  VISIBILITIES = %w[public hidden off].freeze
   MINIMUM_CARD_TOTAL_MESSAGE = "Ticket price must leave the buyer paying at least $0.50 per ticket including fees " \
     "(the smallest card payment). Set it to $0.00 for a free ticket, raise the price, or have buyers pay the fees."
 
@@ -46,6 +51,9 @@ class TicketType < ApplicationRecord
   validates :door_allocation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
+  validates :visibility, inclusion: { in: VISIBILITIES }
+
+  scope :publicly_listed, -> { where(visibility: "public") }
   validates :door_alert_label, length: { maximum: 120 }, allow_nil: true
   validates :door_instructions, length: { maximum: 400 }, allow_nil: true
   validates :scanner_show_buyer, inclusion: { in: [true, false] }
@@ -152,8 +160,21 @@ class TicketType < ApplicationRecord
     [available, [door_allocation - door_sold_quantity - door_held_quantity, 0].max].min
   end
 
+  def publicly_listed?
+    visibility == "public"
+  end
+
+  def hidden?
+    visibility == "hidden"
+  end
+
+  def switched_off?
+    visibility == "off"
+  end
+
   def on_sale?(at: Time.current)
-    (sales_start_at.nil? || sales_start_at <= at) &&
+    !switched_off? &&
+      (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
   end
 

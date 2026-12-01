@@ -709,7 +709,7 @@ class AuditActions
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
-        attendee_info_mode door_check_mode scanner_show_buyer], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
+        attendee_info_mode door_check_mode scanner_show_buyer visibility], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "ticket_type.created" => "Created a ticket type.",
         "ticket_type.updated" => "Updated a ticket type.",
         "ticket_type.deleted" => "Deleted a ticket type."
@@ -731,10 +731,12 @@ class AuditActions
 
     define registry, area: "promotions", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_id discount_type discount_value max_uses active starts_at expires_at], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
+      snapshots: %w[event_id kind discount_type discount_value discount_scope max_uses usage_unit max_per_buyer active starts_at expires_at batch_id],
+      metadata: %w[source_event_id event_state_change_id ticket_count ticket_type_ids code_count], actions: {
         "promo_code.created" => "Created a promo code.",
         "promo_code.updated" => "Updated a promo code.",
-        "promo_code.deleted" => "Deleted a promo code."
+        "promo_code.deleted" => "Deleted a promo code.",
+        "promo_code.bulk_generated" => "Generated a batch of single-use codes."
       }
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],

@@ -833,12 +833,13 @@ module Commerce
         return unless redemption&.reserved?
 
         promo = redemption.promo_code
+        # docs/LOCKING.md rank 6: after the order's inventory rows.
         promo.lock!
         if late && promo.max_uses
           others = promo.promo_redemptions.where.not(id: redemption.id)
-          used = others.finalized.count + others.reserved.joins(:order)
-            .where(orders: { status: Order.statuses[:pending] }).where("orders.expires_at > ?", Time.current).count
-          if used >= promo.max_uses
+          used = others.finalized.sum(:units) + others.reserved.joins(:order)
+            .where(orders: { status: Order.statuses[:pending] }).where("orders.expires_at > ?", Time.current).sum(:units)
+          if used + redemption.units > promo.max_uses
             AuditLogger.record!(action: "promo_code.over_redeemed", auditable: promo,
               organization: order.event.organization, event: order.event, outcome: "succeeded",
               deduplication_key: "promo_code:#{promo.id}:over_redeemed:order:#{order.id}",
@@ -846,7 +847,7 @@ module Commerce
                 note: "Payment finished after the hold expired; the buyer paid the discounted price, so the order was completed" })
           end
         end
-        promo.increment!(:current_uses)
+        promo.increment!(:current_uses, redemption.units)
         redemption.update!(status: :finalized, finalized_at: Time.current)
       end
 
