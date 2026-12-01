@@ -5,9 +5,13 @@ require "timeout"
 module Commerce
   class OrderLifecycle
     class InvalidTransition < StandardError; end
+    # Raised when code holding only an order row (with_order_only_lock!) tries
+    # to take the event context, which docs/LOCKING.md ranks above the order.
+    class LockOrderViolation < StandardError; end
     # Expiry asks Stripe whether a lapsed order's payment already succeeded.
     # Keep it short: the expiry job works through many orders per minute.
     PROVIDER_CHECK_TIMEOUT = 5.seconds
+    ORDER_ONLY_LOCK_DEPTH = :commerce_order_only_lock_depth
 
     class << self
       # Match completion/failure's event -> order order before inspecting a
@@ -20,6 +24,24 @@ module Commerce
             yield
           end
         end
+      end
+
+      # The order row alone (rank 3), without the event context (rank 2). For
+      # work that reads the reservation and records payment bookkeeping but
+      # changes no inventory: it then never queues behind the event's
+      # checkouts. The block must not complete, fail, cancel or expire the
+      # order. Those take the event lock first, and taking it after the order
+      # would invert the lock order, so lock_event_context! raises
+      # LockOrderViolation inside this block.
+      def with_order_only_lock!(order)
+        state = ActiveSupport::IsolatedExecutionState
+        state[ORDER_ONLY_LOCK_DEPTH] = state[ORDER_ONLY_LOCK_DEPTH].to_i + 1
+        Order.transaction do
+          order.lock!
+          yield
+        end
+      ensure
+        state[ORDER_ONLY_LOCK_DEPTH] -= 1
       end
 
       # late_completion: the caller confirmed with the provider that this
@@ -242,16 +264,40 @@ module Commerce
       end
 
       def expire!(order, at: Time.current, provider_expired: false)
-        # Ask the provider before releasing: a payment that already succeeded
-        # (for example, its webhook is delayed) must be fulfilled or refunded,
-        # never cancelled underneath the buyer.
-        if !order.online_door_card? && (late = succeeded_provider_payment(order, at: at))
-          payment, intent = late
+        provider_check = expiry_provider_check(order, at: at)
+        expired_now, payments_to_cancel = expire_after_provider_check!(order, provider_check, at: at,
+          provider_expired: provider_expired)
+        cancel_provider_payments!(order, payments_to_cancel)
+        expired_now
+      end
+
+      # Expiry in three steps, for ExpireInventoryHoldsJob to run the two
+      # network steps for several orders at once. expire! is exactly
+      # expiry_provider_check, then expire_after_provider_check!, then
+      # cancel_expired_provider_payments!.
+      #
+      # Step 1, network only, no locks. Ask the provider before releasing: a
+      # payment that already succeeded (for example, its webhook is delayed)
+      # must be fulfilled or refunded, never cancelled underneath the buyer.
+      # Returns [payment, intent] for a succeeded payment, otherwise nil.
+      def expiry_provider_check(order, at:)
+        return if order.online_door_card?
+
+        succeeded_provider_payment(order, at: at)
+      end
+
+      # Step 2, database only (event -> order -> holds -> payments, as before).
+      # provider_check is step 1's result for this order. Returns
+      # [expired_now, payments_to_cancel]; the caller cancels those at the
+      # provider after this commits (step 3).
+      def expire_after_provider_check!(order, provider_check, at:, provider_expired: false)
+        if provider_check
+          payment, intent = provider_check
           complete!(order, payment: payment, provider_amount_cents: intent.amount_received,
             provider_currency: intent.currency, late_completion: true,
             provider_lookup: { provider_object_id: intent.id, livemode: intent.livemode })
           order.reload
-          return order.expired? unless order.pending?
+          return [order.expired?, []] unless order.pending?
         end
         payments_to_cancel = []
         expired_now = false
@@ -261,7 +307,7 @@ module Commerce
           Order.transaction do
             lock_event_context!(order)
             order.lock!
-            return false unless order.pending? && order.expires_at.present? && (provider_expired || order.expires_at <= at)
+            return [false, []] unless order.pending? && order.expires_at.present? && (provider_expired || order.expires_at <= at)
 
             holds, catalog_holds = lock_order_holds!(order)
             payments_to_cancel = order.payments.pending.where(provider: "stripe").order(:id).lock.to_a
@@ -271,8 +317,12 @@ module Commerce
             expired_now = true
           end
         end
-        cancel_provider_payments!(order, payments_to_cancel)
-        expired_now
+        [expired_now, payments_to_cancel]
+      end
+
+      # Step 3, network only, no locks.
+      def cancel_expired_provider_payments!(order, payments)
+        cancel_provider_payments!(order, payments)
       end
 
       # A capture an older release acknowledged on a sold order without
@@ -369,6 +419,10 @@ module Commerce
       end
 
       def lock_event_context!(order)
+        if ActiveSupport::IsolatedExecutionState[ORDER_ONLY_LOCK_DEPTH].to_i.positive?
+          raise LockOrderViolation, "Event context requested while holding only an order lock"
+        end
+
         order.event.organization.lock! if order.waitlist_offer&.claimed?
         Passes::Locking.lock_events_for_order!(order)
       end
