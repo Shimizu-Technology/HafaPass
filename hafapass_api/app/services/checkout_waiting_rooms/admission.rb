@@ -15,6 +15,7 @@ module CheckoutWaitingRooms
 
     def preflight!(event:, token:, key_digest: nil, request_digest: nil, seat_hold_token: nil, user: nil, line_items: nil, catalog_items: nil)
       return unless required?(event)
+      return if donation_only?(event: event, line_items: line_items, catalog_items: catalog_items, seat_hold_token: seat_hold_token)
 
       room = CheckoutWaitingRoom.find_by(event_id: event.id)
       return if available_entry(room, token)
@@ -35,12 +36,34 @@ module CheckoutWaitingRooms
     # consumes the token. A seat hold reserves seats, but leaves it available.
     def check!(event:, token:, consume: false, attempt: nil, seat_hold_token: nil, user: nil, line_items: nil, catalog_items: nil)
       return unless required?(event)
+      return if donation_only?(event: event, line_items: line_items, catalog_items: catalog_items, seat_hold_token: seat_hold_token)
 
       room = CheckoutWaitingRoom.find_by(event_id: event.id)
       return if grace?(room, event: event, attempt: attempt, seat_hold_token: seat_hold_token, user: user,
         line_items: line_items, catalog_items: catalog_items)
 
       available_entry(room, token, lock: consume) || raise(Required)
+    end
+
+    # Unlimited donation-only checkouts do not draw from ticket capacity or
+    # limited merch stock, so they bypass the ticket-on-sale waiting room even
+    # when the room is enabled for the event. Unknown or limited-stock items
+    # still require admission.
+    def donation_only?(event:, line_items:, catalog_items:, seat_hold_token: nil)
+      return false if seat_hold_token.present?
+      return false if line_items.is_a?(Array) && line_items.any?
+      return false unless catalog_items.is_a?(Array) && catalog_items.any?
+
+      ids = catalog_items.filter_map do |item|
+        next unless item.is_a?(Hash) || item.is_a?(ActionController::Parameters)
+
+        id = item[:catalog_item_id] || item["catalog_item_id"]
+        id.to_i if id.respond_to?(:to_i) && id.to_i.positive?
+      end
+      return false unless ids.size == catalog_items.size
+
+      items = event.catalog_items.where(active: true, id: ids).to_a
+      items.size == ids.uniq.size && items.all? { |item| item.donation? && item.inventory_quantity.nil? }
     end
 
     def available_entry(room, token, lock: false)

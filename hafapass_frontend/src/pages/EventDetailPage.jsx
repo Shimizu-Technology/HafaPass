@@ -10,6 +10,7 @@ import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
 import { isTimeoutError, slowConnectionMessage } from '../api/errors'
 import WhosGoing from '../components/WhosGoing'
 import TicketTypesSection from '../components/TicketTypesSection'
+import EventCatalogSection from '../components/EventCatalogSection'
 import SeatSelector from '../components/SeatSelector'
 import WaitlistForm from '../components/WaitlistForm'
 import SEO from '../components/SEO'
@@ -133,6 +134,7 @@ function EventDetailContent() {
   const [shareFallback, setShareFallback] = useState('')
   const [actionNotice, setActionNotice] = useState('')
   const [selection, setSelection] = useState({ lineItems: [], count: 0, totalCents: 0 })
+  const [catalogDraft, setCatalogDraft] = useState({})
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const resumedAction = useRef(false)
   const [waitlistOffer, setWaitlistOffer] = useState(null)
@@ -334,9 +336,36 @@ function EventDetailContent() {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
-    const state = { event, lineItems, waitlistOfferToken, waitlistOffer: offer, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    const hasCatalog = Object.keys(catalogDraft).length > 0
+    const state = {
+      event,
+      lineItems,
+      ...(hasCatalog ? { catalogSelections: catalogDraft } : {}),
+      waitlistOfferToken,
+      waitlistOffer: offer,
+      liveMoneyProof: isLiveMoneyProof,
+      browseFrom,
+    }
     if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
     else navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
+  }
+
+  const handleCatalogCheckout = (catalogSelections) => {
+    if (event?.private_preview) return
+    if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
+    const selectedEntries = Object.entries(catalogSelections || {}).filter(([, value]) => value?.quantity > 0)
+    if (selectedEntries.length === 0) return
+    const isDonationOnly = selectedEntries.every(([id]) => {
+      const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
+      return item?.kind === 'donation' && item.quantity_remaining == null
+    })
+    const refSearch = checkoutCarrySearch({ ref: searchParams.get('ref') || promoterRefFor(slug) })
+    const state = { event, lineItems: [], catalogSelections, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    if (event.checkout_waiting_room_enabled && !isDonationOnly && !getWaitingRoomAdmission(slug)) {
+      navigate(`${waitingRoomPath(slug)}${refSearch}`, { state })
+    } else {
+      navigate(`/checkout/${slug}${refSearch}`, { state })
+    }
   }
 
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
@@ -644,6 +673,13 @@ function EventDetailContent() {
                     primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
+                  )}
+                  {!closedStatus && !event.private_preview && event.catalog_purchasable === true && event.catalog_items?.length > 0 && (
+                    <EventCatalogSection
+                      items={event.catalog_items}
+                      onCheckout={handleCatalogCheckout}
+                      onDraftChange={setCatalogDraft}
+                    />
                   )}
                   {!closedStatus && codeRoute && !event.private_preview && <EventCodeEntry appliedCode={event.applied_code} throttled={codeThrottled}
                     failedCode={codeFailed ? codeParam : null} onRetry={() => setCodeAttempt(attempt => attempt + 1)}
