@@ -70,7 +70,7 @@ module Commerce
       waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
-      checkout_ip_digest: nil, enforce_buyer_limits: false, locale: AppLocale::DEFAULT)
+      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT)
       @event = event
       @line_items = line_items
       @buyer_email = buyer_email
@@ -120,6 +120,7 @@ module Commerce
       @enforce_buyer_limits = enforce_buyer_limits
       @cash_sale_key = cash_sale_key
       @cash_sale_request_digest = cash_sale_request_digest
+      @cash_sale_context_locked = cash_sale_context_locked
       # The buyer's language for receipts and ticket emails; staff-created orders stay English.
       @locale = AppLocale.normalize(locale) || AppLocale::DEFAULT
     end
@@ -135,6 +136,7 @@ module Commerce
       # Late arrivals after a sell-out are refused here, without queueing for
       # the event lock that every successful checkout needs.
       reject_exhausted_ticket_types!
+      prepare_registration_input unless @checkout_attempt&.order_id
 
       Passes::Locking.with_lock_retry do
         order = nil
@@ -142,35 +144,14 @@ module Commerce
         @inventory_exhausted = false
         @sales_snapshot = nil
         Order.transaction do
-        if @checkout_attempt
-          @checkout_attempt.lock!
-          unless @checkout_attempt.checkout_key_digest == @checkout_key_digest && @checkout_attempt.request_digest == @checkout_request_digest
-            raise CheckoutAttempt::Conflict, "Checkout recovery does not match this request"
-          end
-          @checkout_attempt.verify_owner!(@checkout_lease_token) unless @checkout_attempt.order_id
-        end
-        # Organization rank precedes event locks, matching EventLifecycle#call.
-        # Offer claims lock FOR UPDATE; other checkouts take FOR KEY SHARE, which
-        # audit_logs inserts require and which stays compatible with FOR NO KEY UPDATE.
-        organization_lock = if waitlist_offer_token.present?
-          "FOR UPDATE"
-        elsif online_door_card?
-          "FOR NO KEY UPDATE"
-        else
-          "FOR KEY SHARE"
-        end
-        event.organization.lock!(organization_lock)
-        # Serialize capacity decisions across this event and any pass-included
-        # night events in ascending event.id order (FOR NO KEY UPDATE).
-        Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
-        if @checkout_key_digest && (previous = @checkout_attempt&.order || Order.find_by(checkout_key_digest: @checkout_key_digest))
+        lock_checkout_context!
+        if (previous = @checkout_attempt&.order)
           unless previous.checkout_key_digest == @checkout_key_digest && previous.event_id == event.id && previous.checkout_request_digest == @checkout_request_digest &&
               previous.checkout_recovery_expires_at&.future?
             raise CheckoutError, "Checkout recovery does not match this request or has expired"
           end
           order = previous
           payment = previous.payments.order(:id).last
-          @checkout_attempt&.reserve!(previous)
           next
         end
         validate_launch_scope!
@@ -193,7 +174,8 @@ module Commerce
         enforce_event_capacity!(selections, offer: offer)
         validate_registration!(selections)
         promoter = locked_promoter
-        totals = calculate_totals(selections, catalog_selections)
+        settings = SiteSetting.instance
+        totals = calculate_totals(selections, catalog_selections, settings: settings)
         # Only buyer checkout can come from a stale cached page; server-side
         # callers such as guest list redemption never send a displayed total.
         if @client_quote_required && @expected_total_cents.blank? && FeeChange.where.not(activated_at: nil)
@@ -208,9 +190,9 @@ module Commerce
         # Free orders never contact a payment provider and must remain usable
         # even when paid checkout is unavailable.
         requires_payment = totals[:total_cents].positive? &&
-          (payment_required.nil? ? StripeService.payment_enabled? : payment_required)
+          (payment_required.nil? ? StripeService.payment_enabled?(settings: settings) : payment_required)
         validate_online_door_checkout!(totals, selections) if online_door_card?
-        validate_production_payment!(totals, requires_payment)
+        validate_production_payment!(totals, requires_payment, settings: settings)
         # Stripe's minimum only; cash and card-present terminals have none.
         if requires_payment && stripe_payment? && totals[:total_cents] < MINIMUM_CHARGE_CENTS
           raise CheckoutError, MINIMUM_CHARGE_MESSAGE
@@ -265,7 +247,7 @@ module Commerce
           )
         end
 
-        create_ledger!(order, selections, catalog_selections, totals, expires_at)
+        ticket_holds = create_ledger!(order, selections, catalog_selections, totals, expires_at)
         claim_seat_hold!(order)
         reserve_promo!(order, totals[:promo_code], totals[:discount_cents], expires_at)
         record_registration!(order)
@@ -273,10 +255,11 @@ module Commerce
         record_acquisition!(order)
         offer&.update!(order: order)
 
+        fresh_holds = ticket_holds if catalog_selections.empty? && offer.nil? && seat_hold_token.blank?
         if requires_payment && order.total_cents.positive?
           provider = payment_provider.presence || "stripe"
           # Read once so the environment and its platform account always agree.
-          payment_mode = SiteSetting.instance.payment_mode if provider == "stripe"
+          payment_mode = settings.payment_mode if provider == "stripe"
           payment = order.payments.create!(
             provider: provider,
             provider_environment: payment_mode,
@@ -301,9 +284,10 @@ module Commerce
             payment: payment,
             provider_amount_cents: payment.amount_cents,
             provider_currency: payment.currency,
-            event_context_locked: true
+            event_context_locked: true,
+            fresh_ticket_holds: fresh_holds
           )
-        elsif order.total_cents.positive? && !Rails.env.production? && SiteSetting.instance.simulate_mode?
+        elsif order.total_cents.positive? && !Rails.env.production? && settings.simulate_mode?
           payment = order.payments.create!(
             provider: "stripe",
             provider_environment: "simulate",
@@ -315,9 +299,9 @@ module Commerce
             status: :pending
           )
           OrderLifecycle.complete!(order, payment: payment, provider_amount_cents: payment.amount_cents,
-            provider_currency: payment.currency, event_context_locked: true)
+            provider_currency: payment.currency, event_context_locked: true, fresh_ticket_holds: fresh_holds)
         else
-          OrderLifecycle.complete!(order, event_context_locked: true)
+          OrderLifecycle.complete!(order, event_context_locked: true, fresh_ticket_holds: fresh_holds)
         end
         @checkout_attempt&.reserve!(order)
         end
@@ -336,6 +320,9 @@ module Commerce
       order.reload
       guest_access_token = GuestOrderAccess.issue!(order) if order.user_id.nil? && !order.online_door_card?
       Result.new(order: order, payment: payment&.reload, payment_intent: intent, guest_access_token: guest_access_token)
+    rescue CheckoutLock::Busy
+      @checkout_attempt&.release!(@checkout_lease_token)
+      raise
     rescue StripeService::PaymentError => e
       raise CheckoutError, e.message
     rescue ActiveRecord::RecordInvalid => e
@@ -349,6 +336,48 @@ module Commerce
     attr_reader :buyer_terms_version, :buyer_terms_digest, :buyer_terms_accepted_at
     attr_reader :catalog_items, :registration_answers, :waiver_acceptances, :referral_code, :attribution,
       :waitlist_offer_token, :seat_hold_token, :live_money_proof_authorization
+
+    def lock_checkout_context!
+      if @cash_sale_context_locked
+        unless source == "box_office" && payment_method == "door_cash" && Order.connection.transaction_open?
+          raise ArgumentError, "Cash sale context requires the caller's open transaction"
+        end
+
+        return
+      end
+
+      if @enforce_buyer_limits || online_door_card?
+        CheckoutLock.with_timeout { acquire_checkout_locks! }
+      else
+        acquire_checkout_locks!
+      end
+    end
+
+    def acquire_checkout_locks!
+      if @checkout_attempt
+        @checkout_attempt.lock!
+        unless @checkout_attempt.checkout_key_digest == @checkout_key_digest && @checkout_attempt.request_digest == @checkout_request_digest
+          raise CheckoutAttempt::Conflict, "Checkout recovery does not match this request"
+        end
+        return if @checkout_attempt.order_id
+
+        @checkout_attempt.verify_owner!(@checkout_lease_token)
+      end
+      # Organization rank precedes event locks, matching EventLifecycle#call.
+      # Offer claims lock FOR UPDATE; other checkouts take FOR KEY SHARE, which
+      # audit_logs inserts require and which stays compatible with FOR NO KEY UPDATE.
+      organization_lock = if waitlist_offer_token.present?
+        "FOR UPDATE"
+      elsif online_door_card?
+        "FOR NO KEY UPDATE"
+      else
+        "FOR KEY SHARE"
+      end
+      event.organization.lock!(organization_lock)
+      # Serialize capacity decisions across this event and any pass-included
+      # night events in ascending event.id order (FOR NO KEY UPDATE).
+      Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
+    end
 
     def validate_launch_scope!
       unless LaunchCapabilities.enabled?(:assigned_seating)
@@ -437,8 +466,12 @@ module Commerce
     # snapshot loaded after the locks equals re-reading them, in a handful of
     # queries instead of a dozen per check for a multi-night pass.
     def sales_open_under_lock?(at)
-      @sales_snapshot ||= Event.where(id: event.id)
-        .preload(:organizer_profile, ticket_types: { ticket_type_included_events: :included_event }).first!
+      unless @sales_snapshot
+        ticket_types = event.ticket_types.load
+        ActiveRecord::Associations::Preloader.new(records: ticket_types.select(&:pass?),
+          associations: { ticket_type_included_events: :included_event }).call
+        @sales_snapshot = event
+      end
       @sales_snapshot.sales_open?(at: at)
     end
 
@@ -468,7 +501,7 @@ module Commerce
       end
     end
 
-    def validate_production_payment!(totals, requires_payment)
+    def validate_production_payment!(totals, requires_payment, settings:)
       return unless Rails.env.production? && totals[:total_cents].positive?
       return if !requires_payment && source == "box_office" && payment_method == "door_cash"
 
@@ -476,14 +509,14 @@ module Commerce
         raise CheckoutError, "A recorded payment is required for paid tickets"
       end
       stripe = stripe_payment?
-      if stripe && SiteSetting.instance.simulate_mode?
+      if stripe && settings.simulate_mode?
         raise CheckoutError, "Paid tickets are not on sale yet: HåfaPass has not turned on payments"
       end
       # Production test mode is a QA tool: only platform admins buy paid
       # tickets with test cards, so no one else holds a test-paid ticket that
       # a door would admit. Free tickets stay open to everyone.
       payment_actor = online_door_card? ? @sold_by : user
-      raise CheckoutError, PAID_SALES_OPEN_SOON if stripe && SiteSetting.instance.test_mode? && !payment_actor&.admin?
+      raise CheckoutError, PAID_SALES_OPEN_SOON if stripe && settings.test_mode? && !payment_actor&.admin?
       unless event.organization.payout_ready?
         raise CheckoutError, "Paid tickets are not on sale until the organizer adds payout details"
       end
@@ -532,9 +565,11 @@ module Commerce
     end
 
     def normalized_quantities
+      return @normalized_quantities if @normalized_quantities
+
       raise CheckoutError, "line_items is required and must be a non-empty array" unless line_items.is_a?(Array) && line_items.any?
 
-      line_items.each_with_object(Hash.new(0)) do |item, quantities|
+      @normalized_quantities = line_items.each_with_object(Hash.new(0)) do |item, quantities|
         ticket_type_id = item[:ticket_type_id] || item["ticket_type_id"]
         quantity = (item[:quantity] || item["quantity"]).to_i
         raise CheckoutError, "Quantity must be greater than 0" unless quantity.positive?
@@ -592,7 +627,7 @@ module Commerce
           raise CheckoutError, "Your seat hold changed; retry checkout"
         end
         reserved_seat_quantity = seat_holds.length
-        available = ticket_type.available_quantity + reserved_seat_quantity +
+        available = ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity +
           (offer&.ticket_type_id == ticket_type.id ? offer.quantity : 0)
         if quantity > available
           raise CheckoutError, "Only #{available} tickets available for #{ticket_type.name}"
@@ -854,13 +889,12 @@ module Commerce
       end
     end
 
-    def calculate_totals(selections, catalog_selections)
+    def calculate_totals(selections, catalog_selections, settings:)
       ticket_subtotal_cents = selections.sum { |selection| selection[:unit_price_cents] * selection[:quantity] }
       catalog_subtotal_cents = catalog_selections.sum do |selection|
         selection[:unit_price_cents] * selection[:quantity]
       end
       subtotal_cents = ticket_subtotal_cents + catalog_subtotal_cents
-      settings = SiteSetting.instance
       # Commerce::ServiceFee prices each ticket exactly as public listings
       # advertise it: percent of the selected unit price (tier or seat price,
       # before any promo discount) rounded per ticket, plus the flat fee per
@@ -926,7 +960,7 @@ module Commerce
       buyer_fees = selections.map { |selection| selection[:fee_quote].buyer_fee_cents * selection[:quantity] }
       organizer_fees = selections.map { |selection| selection[:fee_quote].organizer_fee_cents * selection[:quantity] }
 
-      selections.each_with_index do |selection, index|
+      ticket_holds = selections.map.with_index do |selection, index|
         subtotal = ticket_subtotals[index]
         item = order.order_items.create!(
           ticket_type: selection[:ticket_type],
@@ -997,11 +1031,21 @@ module Commerce
           organizer_absorbed_cents: totals[:organizer_fee_cents]
         }
       )
+      ticket_holds
+    end
+
+    def prepare_registration_input
+      raise CheckoutError, "registration_answers must be an object" unless registration_answers.respond_to?(:key?)
+      raise CheckoutError, "waiver_acceptances must be an array" unless waiver_acceptances.is_a?(Array)
+      raise CheckoutError, "Each waiver acceptance must be an object" unless waiver_acceptances.all? { |value| value.respond_to?(:key?) }
+
+      @accepted_waivers = waiver_acceptances.index_by { |value| (value[:event_waiver_id] || value["event_waiver_id"]).to_i }
+    rescue CheckoutError => error
+      @registration_input_error = error
     end
 
     def validate_registration!(selections)
-      raise CheckoutError, "registration_answers must be an object" unless registration_answers.respond_to?(:key?)
-      raise CheckoutError, "waiver_acceptances must be an array" unless waiver_acceptances.is_a?(Array)
+      raise @registration_input_error if @registration_input_error
 
       questions = event.registration_questions.published.to_a
       cart_ticket_type_ids = selections.map { |selection| selection[:ticket_type].id }
@@ -1017,9 +1061,9 @@ module Commerce
       end
       @attendee_payloads = validated_attendee_payloads(selections, questions.select(&:scope_ticket?))
 
-      accepted = waiver_acceptances.index_by { |value| (value[:event_waiver_id] || value["event_waiver_id"]).to_i }
-      event.event_waivers.published.each do |waiver|
-        supplied = accepted[waiver.id]
+      @published_waivers = event.event_waivers.published.to_a
+      @published_waivers.each do |waiver|
+        supplied = @accepted_waivers[waiver.id]
         next if !waiver.required? && supplied.blank?
 
         version = supplied && (supplied[:version] || supplied["version"])
@@ -1045,9 +1089,8 @@ module Commerce
         )
       end
 
-      accepted = waiver_acceptances.index_by { |value| (value[:event_waiver_id] || value["event_waiver_id"]).to_i }
-      event.event_waivers.published.each do |waiver|
-        next unless accepted[waiver.id]
+      @published_waivers.each do |waiver|
+        next unless @accepted_waivers[waiver.id]
 
         order.waiver_acceptances.create!(
           event_waiver: waiver,
@@ -1194,7 +1237,8 @@ module Commerce
       end
       source_value, medium_value, campaign_value = acquisition_values(link, event_referral)
 
-      order.create_acquisition_attribution!(
+      record = AcquisitionAttribution.create!(
+        order: order,
         distribution_link: link,
         event_referral: event_referral,
         visitor_hash: visitor_hash,
@@ -1203,6 +1247,7 @@ module Commerce
         campaign: campaign_value,
         attributed_at: Time.current
       )
+      order.association(:acquisition_attribution).target = record
     end
 
     def acquisition_values(link, event_referral)

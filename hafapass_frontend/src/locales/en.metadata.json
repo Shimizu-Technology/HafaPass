@@ -680,6 +680,12 @@
       "somethingWentWrongRetryToRecoverTheSame": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
+      "busyRetrying": {
+        "context": "Live status after a busy checkout response. The app automatically resubmits the same ticket selection. Inventory has yet to be reserved."
+      },
+      "busyTryAgain": {
+        "context": "The automatic checkout retry limit has passed. The buyer can retry with their saved ticket selection."
+      },
       "retryToRecoverTheSameCheckout": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
@@ -2061,6 +2067,14 @@
     },
     "goToDashboard": {
       "context": "Secondary link to open the organizer dashboard."
+    }
+  },
+  "boxOfficeCard": {
+    "busyRetrying": {
+      "context": "Live status for Box office staff while the app retries a saved cash or card sale."
+    },
+    "busyTryAgain": {
+      "context": "Automatic retries have stopped. Staff can retry the same saved Box office sale."
     }
   }
 }
