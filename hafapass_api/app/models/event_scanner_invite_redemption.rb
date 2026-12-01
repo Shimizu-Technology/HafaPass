@@ -41,8 +41,10 @@ class EventScannerInviteRedemption < ApplicationRecord
       expires_at_in_database.present? && expires_at_in_database > now &&
       (revoked_at_in_database.nil? || revoked_at_in_database > now)
 
-    if !was_effective || scan_access_started_at.nil?
+    if !was_effective
       self.scan_access_started_at = now
+    elsif scan_access_started_at.nil?
+      self.scan_access_started_at = joined_at || created_at || now
     end
   end
 

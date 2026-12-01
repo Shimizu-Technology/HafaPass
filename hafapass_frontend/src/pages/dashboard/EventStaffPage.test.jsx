@@ -117,4 +117,98 @@ describe('EventStaffPage one-step invitations', () => {
     expect(screen.queryByRole('heading', { name: 'Current assignments' })).not.toBeInTheDocument()
   })
 
+  it('disables refresh while creating a volunteer scanner link and ignores a late list refresh that resolves after link creation', async () => {
+    let resolveCreate
+    let resolveStaleRefreshLinks
+    let linksGetCount = 0
+
+    apiClient.get.mockImplementation(url => {
+      if (url.endsWith('/scanner_invite_links')) {
+        linksGetCount += 1
+        if (linksGetCount === 1) {
+          return Promise.resolve({
+            data: { links: [], default_expires_at: '2027-01-30T10:00:00Z', max_expires_at: '2027-02-02T10:00:00Z' },
+          })
+        }
+        return new Promise(resolve => { resolveStaleRefreshLinks = resolve })
+      }
+      if (url.endsWith('/staff_assignments')) return Promise.resolve({ data: staff })
+      return Promise.resolve({ data: { ...event, permissions: { manage_staff: true, manage_scanner_invites: true } } })
+    })
+
+    apiClient.post.mockImplementation(() => new Promise(resolve => { resolveCreate = resolve }))
+
+    show()
+    await screen.findByRole('heading', { name: 'Volunteer scanner link' })
+
+    const refreshButton = screen.getByRole('button', { name: 'Refresh saved staff' })
+    expect(refreshButton).toBeEnabled()
+
+    // Start creating a link; refresh button must become disabled while the write is in flight
+    await userEvent.type(screen.getByLabelText('Label (optional)'), 'North Gate Link')
+    await userEvent.click(screen.getByRole('button', { name: 'Create scanner link' }))
+    expect(refreshButton).toBeDisabled()
+
+    // Resolve creation; created link appears and refresh button re-enables
+    await act(async () => {
+      resolveCreate({
+        data: {
+          id: 99,
+          label: 'North Gate Link',
+          status: 'active',
+          state: 'active',
+          effective: true,
+          max_uses: null,
+          uses_count: 0,
+          expires_at: '2027-01-30T10:00:00Z',
+          join_url: 'https://hafapass.app/scanner-invites/join#token=fresh-link',
+          volunteers: [],
+        },
+      })
+    })
+
+    expect((await screen.findAllByText('North Gate Link')).length).toBeGreaterThanOrEqual(1)
+    expect(refreshButton).toBeEnabled()
+
+    // Now simulate a refresh whose list response arrives AFTER a subsequent scanner-link creation
+    await userEvent.click(refreshButton)
+    expect(refreshButton).toBeDisabled()
+    await act(async () => { await Promise.resolve() })
+    expect(resolveStaleRefreshLinks).toBeTypeOf('function')
+
+    // Even if a stale empty refresh resolves later, it must not overwrite a link created after it started
+    let resolveSecondCreate
+    apiClient.post.mockImplementationOnce(() => new Promise(resolve => { resolveSecondCreate = resolve }))
+    await act(async () => {
+      resolveStaleRefreshLinks({
+        data: { links: [{ id: 99, label: 'North Gate Link', status: 'active', state: 'active', effective: true, max_uses: null, uses_count: 0, expires_at: '2027-01-30T10:00:00Z', volunteers: [] }] },
+      })
+    })
+    expect(refreshButton).toBeEnabled()
+
+    // Start a second link creation and verify refresh stays blocked until it settles
+    await userEvent.type(screen.getByLabelText('Label (optional)'), 'South Gate Link')
+    await userEvent.click(screen.getByRole('button', { name: 'Create scanner link' }))
+    expect(refreshButton).toBeDisabled()
+    await act(async () => {
+      resolveSecondCreate({
+        data: {
+          id: 100,
+          label: 'South Gate Link',
+          status: 'active',
+          state: 'active',
+          effective: true,
+          max_uses: null,
+          uses_count: 0,
+          expires_at: '2027-01-30T10:00:00Z',
+          join_url: 'https://hafapass.app/scanner-invites/join#token=south-link',
+          volunteers: [],
+        },
+      })
+    })
+    expect((await screen.findAllByText('South Gate Link')).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('North Gate Link').length).toBeGreaterThanOrEqual(1)
+    expect(refreshButton).toBeEnabled()
+  })
+
 })

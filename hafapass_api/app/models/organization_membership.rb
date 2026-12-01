@@ -14,7 +14,7 @@ class OrganizationMembership < ApplicationRecord
   validate :active_membership_has_acceptance
   validate :user_or_invited_email_present
   validate :pending_event_assignments_shape
-  before_save :sync_scan_access_started_at
+  before_save :sync_continuity_timestamps
   after_update :audit_acceptance
 
   scope :effective, ->(at = Time.current) { status_active.where("expires_at IS NULL OR expires_at > ?", at) }
@@ -51,11 +51,38 @@ class OrganizationMembership < ApplicationRecord
 
   private
 
-  def sync_scan_access_started_at
+  def sync_continuity_timestamps
+    now = Time.current
+    currently_effective = effective?(at: now)
+    was_effective = persisted? &&
+      status_in_database == "active" &&
+      (expires_at_in_database.nil? || expires_at_in_database > now)
+
+    sync_active_since(now: now, currently_effective: currently_effective, was_effective: was_effective)
+    sync_scan_access_started_at(now: now, currently_effective: currently_effective, was_effective: was_effective)
+  end
+
+  def sync_active_since(now:, currently_effective:, was_effective:)
+    return if will_save_change_to_active_since?
+
+    unless currently_effective
+      self.active_since = nil
+      return
+    end
+
+    if new_record?
+      self.active_since = accepted_at || now
+    elsif !was_effective
+      self.active_since = now
+    elsif active_since.nil?
+      self.active_since = accepted_at || created_at || now
+    end
+  end
+
+  def sync_scan_access_started_at(now:, currently_effective:, was_effective:)
     return if will_save_change_to_scan_access_started_at?
 
-    now = Time.current
-    unless effective?(at: now)
+    unless currently_effective && self.class.direct_scan_role?(role)
       self.scan_access_started_at = nil
       return
     end
@@ -65,15 +92,11 @@ class OrganizationMembership < ApplicationRecord
       return
     end
 
-    was_effective = status_in_database == "active" &&
-      (expires_at_in_database.nil? || expires_at_in_database > now)
-
-    if !was_effective
-      self.scan_access_started_at = now
-    elsif !self.class.direct_scan_role?(role_in_database) && self.class.direct_scan_role?(role)
+    was_direct_scan = was_effective && self.class.direct_scan_role?(role_in_database)
+    if !was_direct_scan
       self.scan_access_started_at = now
     elsif scan_access_started_at.nil?
-      self.scan_access_started_at = now
+      self.scan_access_started_at = accepted_at || created_at || now
     end
   end
 

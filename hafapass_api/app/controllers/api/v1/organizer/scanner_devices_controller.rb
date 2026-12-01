@@ -163,16 +163,17 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   end
 
   def authorize_device_update!
-    return true if OrganizationAuthorization.allowed?(
+    manager = OrganizationAuthorization.allowed?(
       user: current_user, organization: current_organization, permission: :manage_staff, event: @event
     )
+    unless manager
+      unless @device.user_id == current_user.id
+        render json: { error: "You do not have permission to perform this action" }, status: :forbidden
+        return false
+      end
 
-    unless @device.user_id == current_user.id
-      render json: { error: "You do not have permission to perform this action" }, status: :forbidden
-      return false
+      return false unless authorize_organization!(:scan, event: @event)
     end
-
-    return false unless authorize_organization!(:scan, event: @event)
 
     if @device.status_revoked? || @device.revoked_at.present?
       render_device_expired

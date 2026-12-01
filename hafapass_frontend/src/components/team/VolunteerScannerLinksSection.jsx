@@ -1,6 +1,6 @@
 import { Check, Copy, Link2, Maximize2, QrCode, Smartphone, Trash2, Users } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Dialog from '../Dialog'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventTime'
@@ -42,6 +42,33 @@ export default function VolunteerScannerLinksSection({
   const [qrDialogOpen, setQrDialogOpen] = useState(false)
   const [sectionNotice, setSectionNotice] = useState(null)
   const [sectionError, setSectionError] = useState(null)
+  const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    const currentNow = Date.now()
+    const timestamps = []
+    for (const link of links) {
+      if (link.status !== 'revoked' && link.state !== 'revoked' && link.expires_at) {
+        timestamps.push(Date.parse(link.expires_at))
+      }
+      for (const volunteer of link.volunteers || []) {
+        const status = volunteer.status ?? volunteer.assignment_status
+        if (status !== 'revoked' && volunteer.expires_at) timestamps.push(Date.parse(volunteer.expires_at))
+      }
+    }
+    const nextExpiry = Math.min(...timestamps.filter(time => Number.isFinite(time) && time > currentNow))
+    if (!Number.isFinite(nextExpiry)) return
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(nextExpiry - currentNow, 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [links, now])
+
+  const effectiveLinkState = link => {
+    if (link.status === 'revoked' || link.state === 'revoked') return 'revoked'
+    const expiresMs = link.expires_at ? Date.parse(link.expires_at) : NaN
+    if (Number.isFinite(expiresMs) && expiresMs <= now) return 'expired'
+    if (link.state === 'full' || (link.max_uses != null && link.uses_count >= link.max_uses)) return 'full'
+    return link.state || 'active'
+  }
 
   const timezone = event?.timezone || DEFAULT_EVENT_TIME_ZONE
   const defaultExpiryText = defaultExpiresAt ? formatEventDateTime(defaultExpiresAt, timezone) : null
@@ -59,7 +86,9 @@ export default function VolunteerScannerLinksSection({
 
   const volunteerStatusMeta = volunteer => {
     const status = volunteer.status ?? volunteer.assignment_status
-    const isEffective = volunteer.effective ?? volunteer.assignment_effective
+    const expiresMs = volunteer.expires_at ? Date.parse(volunteer.expires_at) : NaN
+    const expired = Number.isFinite(expiresMs) && expiresMs <= now
+    const isEffective = (volunteer.effective ?? volunteer.assignment_effective) && !expired
     if (status === 'revoked') {
       return { label: t('scannerInvites.volunteerRevoked'), tone: 'bg-neutral-100 text-neutral-700' }
     }
@@ -293,6 +322,7 @@ export default function VolunteerScannerLinksSection({
           <ul className="mt-3 space-y-3">
             {links.map(link => {
               const displayLabel = link.label || t('scannerInvites.untitledLink')
+              const linkState = effectiveLinkState(link)
               const volunteers = link.volunteers || []
               const usesText = link.max_uses
                 ? t('scannerInvites.usesCapped', { count: link.uses_count, max: link.max_uses })
@@ -304,8 +334,8 @@ export default function VolunteerScannerLinksSection({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{displayLabel}</p>
-                        <span className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[link.state] || STATUS_TONE.revoked}`}>
-                          {statusLabel(link.state)}
+                        <span className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[linkState] || STATUS_TONE.revoked}`}>
+                          {statusLabel(linkState)}
                         </span>
                       </div>
                       <p className="mt-1 text-sm text-content-muted">

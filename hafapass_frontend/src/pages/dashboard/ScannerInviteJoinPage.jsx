@@ -9,6 +9,7 @@ import {
   extractScannerInviteTokenFromLocation,
   isScannerInviteJoinPath,
   readScannerInviteToken,
+  stashScannerInviteToken,
 } from '../../utils/authDestination'
 import { resetOrganizerOrganizations } from '../../utils/organizerOrganizations'
 
@@ -21,12 +22,14 @@ export default function ScannerInviteJoinPage() {
   const { token: urlToken, fromQuery, fromHash } = extractScannerInviteTokenFromLocation(location)
   const intentNonce = searchParams.get('intent')
   const capturedTokenRef = useRef({ key: null, token: null })
+  const activeIntentRef = useRef(null)
   const sourceKey = `${location.key}:${urlToken || ''}:${intentNonce || ''}`
   if (capturedTokenRef.current.key !== sourceKey) {
     capturedTokenRef.current = {
       key: sourceKey,
       token: urlToken || (intentNonce ? readScannerInviteToken(intentNonce) : null),
     }
+    activeIntentRef.current = intentNonce || null
   }
   const token = capturedTokenRef.current.token
   const visitKey = `${location.key}:${location.pathname}:${token || ''}:${identity.accountKey}`
@@ -36,8 +39,9 @@ export default function ScannerInviteJoinPage() {
 
   useLayoutEffect(() => {
     if ((!fromQuery && !fromHash) || typeof window === 'undefined' || !window.history?.replaceState) return
-    // Strip the raw bearer token from both fragment and legacy query string so
-    // later navigations, browser history, or referrers never retain it.
+    // Persist the token under an expiring sessionStorage nonce before scrubbing
+    // it from the URL so a transient network error can still be retried after reload
+    // without leaving the raw bearer token in browser history or referrers.
     try {
       const url = new URL(window.location.href)
       let changed = false
@@ -63,10 +67,17 @@ export default function ScannerInviteJoinPage() {
         }
       }
       if (changed) {
+        if (urlToken) {
+          const nonce = activeIntentRef.current || stashScannerInviteToken(urlToken)
+          if (nonce) {
+            activeIntentRef.current = nonce
+            url.searchParams.set('intent', nonce)
+          }
+        }
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
       }
     } catch { /* Non-fatal in synthetic environments. */ }
-  }, [fromQuery, fromHash, location.key])
+  }, [fromQuery, fromHash, urlToken, location.key])
 
   useEffect(() => {
     let active = true
@@ -98,7 +109,7 @@ export default function ScannerInviteJoinPage() {
 
     submission.promise.then(response => {
       if (!current()) return
-      if (intentNonce) clearScannerInviteToken(intentNonce)
+      if (activeIntentRef.current) clearScannerInviteToken(activeIntentRef.current)
       const data = response.data
       if (data.organization_id != null) {
         window.localStorage.setItem('hafapass_organization_id', data.organization_id.toString())

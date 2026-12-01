@@ -36,7 +36,7 @@ RSpec.describe "Scanner invite link concurrency", :non_transactional do
     expect(ActiveRecord::Base.connection_pool.stat[:busy]).to be <= 1
   end
 
-  def run_concurrently(count)
+  def run_concurrently(count, ready_timeout: 15)
     ready = Queue.new
     go = Queue.new
     results = Array.new(count)
@@ -44,8 +44,10 @@ RSpec.describe "Scanner invite link concurrency", :non_transactional do
       Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do |conn|
           conn.execute("SET lock_timeout = '5s'")
-          ready << idx
-          go.pop
+          ready << [:ready, idx]
+          signal = go.pop
+          next unless signal == :go
+
           results[idx] = begin
             [:ok, yield(idx)]
           rescue StandardError => e
@@ -54,13 +56,35 @@ RSpec.describe "Scanner invite link concurrency", :non_transactional do
             conn.execute("RESET lock_timeout")
           end
         end
+      rescue StandardError => e
+        ready << [:setup_error, idx, e]
       end
     end
 
-    count.times { ready.pop }
-    count.times { go << true }
-    threads.each(&:join)
+    setup_errors = []
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ready_timeout
+    count.times do
+      remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      item = remaining.positive? ? ready.pop(timeout: remaining) : nil
+      if item.nil?
+        setup_errors << RuntimeError.new("Timed out waiting for concurrent worker readiness")
+        break
+      end
+      setup_errors << item[2] if item[0] == :setup_error
+    end
+
+    if setup_errors.any?
+      count.times { go << :abort }
+      threads.each { |t| t.join(5) }
+      raise setup_errors.first
+    end
+
+    count.times { go << :go }
+    threads.each { |t| t.join(30) }
     results
+  ensure
+    go&.close
+    threads&.each { |t| t.join(5) if t.alive? }
   end
 
   let(:owner) { create(:user) }
@@ -264,6 +288,171 @@ RSpec.describe "Scanner invite link concurrency", :non_transactional do
       expect(outcomes.fetch(:invite)).to be_an(Array)
       expect(order.reload).to be_completed
       expect(event.event_scanner_invite_links.where(label: "Live race")).to exist
+    end
+  end
+
+  describe "event staff invitation cancellation vs acceptance race" do
+    before do
+      allow(ClerkIdentity).to receive(:verified_email_addresses) do |clerk_id|
+        email = User.find_by(clerk_id: clerk_id)&.email
+        email ? [email] : []
+      end
+    end
+
+    it "serializes under the organization lock so cancellation refuses when acceptance wins, preserving the redemption cascade boundary" do
+      volunteer = create(:user, email: "race-cancel-accept@example.com")
+      _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: owner, label: "Race Cascade Gate")
+      redemption = ScannerInvites::Manager.join!(token: raw_token, user: volunteer).fetch(:redemption)
+
+      membership, invite_token = OrganizationTeam.invite!(
+        organization: organization,
+        email: volunteer.email,
+        role: "scanner",
+        actor: owner,
+        event_assignment: { event: event, role: "scanner" },
+        deliver: false
+      )
+
+      accept_locked_org = Queue.new
+      revoke_pid = Queue.new
+      results = Queue.new
+
+      # Hold accept inside the organization lock until the cancellation thread is
+      # blocked on the organization lock (proving cancellation took the org lock
+      # before inspecting the membership), then let accept commit.
+      allow(OrganizationInvitation).to receive(:accept_new!).and_wrap_original do |original, locked_membership, user:|
+        accept_locked_org << true
+        pid = revoke_pid.pop(timeout: 15) || raise("revoke worker never started")
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+        until ActiveRecord::Base.connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
+          raise "revoke worker never blocked on organization lock" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.02
+        end
+        original.call(locked_membership, user: user)
+      end
+
+      accept_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          conn.execute("SET lock_timeout = '8s'")
+          results << [:accept, [:ok, OrganizationInvitation.accept!(token: invite_token, user: User.find(volunteer.id))]]
+        ensure
+          conn.execute("RESET lock_timeout")
+        end
+      rescue StandardError => e
+        results << [:accept, [:error, e]]
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      revoke_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          revoke_pid << conn.select_value("SELECT pg_backend_pid()")
+          accept_locked_org.pop(timeout: 15) || raise("accept never locked organization")
+          conn.execute("SET lock_timeout = '8s'")
+          results << [:revoke, [:ok, OrganizationTeam.revoke_event_invitation!(
+            organization: Organization.find(organization.id),
+            event: Event.find(event.id),
+            membership_id: membership.id,
+            actor: User.find(owner.id)
+          )]]
+        ensure
+          conn.execute("RESET lock_timeout")
+        end
+      rescue StandardError => e
+        results << [:revoke, [:error, e]]
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      [accept_thread, revoke_thread].each { |t| t.join(30) }
+      outcomes = Array.new(2) { results.pop(timeout: 1) }.to_h
+
+      expect(outcomes.fetch(:accept).first).to eq(:ok)
+      expect(outcomes.fetch(:revoke).first).to eq(:error)
+      expect(outcomes.fetch(:revoke).last).to be_a(OrganizationTeam::ConflictError)
+      expect(outcomes.fetch(:revoke).last.message).to include("already accepted")
+
+      # Membership, event assignment, and volunteer redemption stay active (never revoked bypassing cascade)
+      expect(membership.reload).to be_status_active
+      expect(event.event_staff_assignments.find_by!(user: volunteer, role: :scanner)).to be_status_active
+      expect(redemption.reload).to be_status_active
+
+      # Removing the member via OrganizationTeam.revoke! cascades cleanly to both assignment and redemption
+      OrganizationTeam.revoke!(membership: membership, actor: owner)
+      expect(membership.reload).to be_status_revoked
+      expect(event.event_staff_assignments.find_by!(user: volunteer, role: :scanner)).to be_status_revoked
+      expect(redemption.reload).to be_status_revoked
+    end
+
+    it "rejects acceptance cleanly when invitation cancellation acquires the organization lock first" do
+      volunteer = create(:user, email: "race-revoke-first@example.com")
+      membership, invite_token = OrganizationTeam.invite!(
+        organization: organization,
+        email: volunteer.email,
+        role: "scanner",
+        actor: owner,
+        event_assignment: { event: event, role: "scanner" },
+        deliver: false
+      )
+
+      revoke_locked_org = Queue.new
+      accept_pid = Queue.new
+      results = Queue.new
+
+      allow(OrganizationInvitation).to receive(:revoke!).and_wrap_original do |original, locked_membership|
+        revoke_locked_org << true
+        pid = accept_pid.pop(timeout: 15) || raise("accept worker never started")
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+        until ActiveRecord::Base.connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
+          raise "accept worker never blocked on organization lock" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.02
+        end
+        original.call(locked_membership)
+      end
+
+      revoke_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          conn.execute("SET lock_timeout = '8s'")
+          results << [:revoke, [:ok, OrganizationTeam.revoke_event_invitation!(
+            organization: Organization.find(organization.id),
+            event: Event.find(event.id),
+            membership_id: membership.id,
+            actor: User.find(owner.id)
+          )]]
+        ensure
+          conn.execute("RESET lock_timeout")
+        end
+      rescue StandardError => e
+        results << [:revoke, [:error, e]]
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      accept_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          accept_pid << conn.select_value("SELECT pg_backend_pid()")
+          revoke_locked_org.pop(timeout: 15) || raise("revoke never locked organization")
+          conn.execute("SET lock_timeout = '8s'")
+          results << [:accept, [:ok, OrganizationInvitation.accept!(token: invite_token, user: User.find(volunteer.id))]]
+        ensure
+          conn.execute("RESET lock_timeout")
+        end
+      rescue StandardError => e
+        results << [:accept, [:error, e]]
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      [revoke_thread, accept_thread].each { |t| t.join(30) }
+      outcomes = Array.new(2) { results.pop(timeout: 1) }.to_h
+
+      expect(outcomes.fetch(:revoke).first).to eq(:ok)
+      expect(outcomes.fetch(:accept).first).to eq(:error)
+      expect(outcomes.fetch(:accept).last).to be_a(OrganizationInvitation::InvitationError)
+      expect(membership.reload).to be_status_revoked
+      expect(event.event_staff_assignments.where(user: volunteer)).not_to exist
     end
   end
 end

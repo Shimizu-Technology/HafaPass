@@ -13,9 +13,10 @@ class OrganizationContext
     revoked_org_ids = user.organization_memberships.status_revoked.select(:organization_id)
     redemptions = user.event_scanner_invite_redemptions.effective
       .where.not(organization_id: revoked_org_ids)
-      .includes(:organization)
+      .includes(:organization, event: [:organization, :organizer_profile])
       .order(:id)
-    redemption = requested_id.present? ? redemptions.find_by(organization_id: requested_id) : redemptions.first
+    redemptions = redemptions.where(organization_id: requested_id) if requested_id.present?
+    redemption = redemptions.find { |entry| ScannerInvites::Manager.event_eligible_for_link?(entry.event) }
     redemption&.organization
   end
 end

@@ -34,7 +34,8 @@ module Admissions
         return true if membership_allowed || active_roles.any? { |r| role_allowed?(r, permission, assignment: true) }
       end
 
-      if OrganizationAuthorization::SCANNER_INVITE_PERMISSIONS.include?(permission)
+      if OrganizationAuthorization::SCANNER_INVITE_PERMISSIONS.include?(permission) &&
+          @redemptions.any? && ScannerInvites::Manager.event_eligible_for_link?(@event)
         return true if @redemptions.any? { |redemption| redemption.effective?(at: at) }
       end
 
@@ -42,22 +43,26 @@ module Admissions
     end
 
     def allowed_scan_at?(at:, device:, now: Time.current)
-      return false if device.authorization_started_at.present? && at < device.authorization_started_at
-      return true if @actor.admin?
+      device_started_at = device.authorization_started_at || device.created_at
+      return false if device_started_at.present? && at < device_started_at
+      return true if admin_effective_at?(at)
       return false unless @event.organization_id == @organization.id
 
       membership = @memberships.first
       return false if membership&.status_revoked?
 
-      if membership && membership_effective_at?(membership, at, now: now)
-        role = membership.role
-        membership_allowed = role_allowed?(role, :scan)
-        active_roles = @assignments.select { |assignment| assignment_effective_at?(assignment, at, now: now) }.map(&:role)
-        if OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(role)
-          membership_allowed &&= active_roles.include?(role)
+      if membership&.effective?(at: now)
+        if membership_direct_scan_effective_at?(membership, at, now: now)
+          return true
         end
-        return true if membership_allowed || active_roles.any? { |r| role_allowed?(r, :scan, assignment: true) }
+
+        if membership_active_at?(membership, at, now: now) &&
+            @assignments.any? { |assignment| assignment_effective_at?(assignment, at, now: now) }
+          return true
+        end
       end
+
+      return false unless @redemptions.any? && ScannerInvites::Manager.event_eligible_for_link?(@event)
 
       @redemptions.any? { |redemption| redemption_effective_at?(redemption, at, now: now) }
     end
@@ -69,23 +74,47 @@ module Admissions
       matrix.fetch(role.to_sym, []).include?(permission)
     end
 
-    def membership_effective_at?(membership, at, now:)
+    def admin_effective_at?(at)
+      return false unless @actor.admin?
+
+      started_at = @actor.admin_since || @actor.updated_at || @actor.created_at
+      started_at.present? && started_at <= at
+    end
+
+    def membership_direct_scan_effective_at?(membership, at, now:)
       return false unless membership.effective?(at: now)
-      return false unless membership.scan_access_started_at.present? && membership.scan_access_started_at <= at
+      return false unless OrganizationMembership.direct_scan_role?(membership.role)
+
+      started_at = membership.scan_access_started_at || membership.accepted_at || membership.created_at
+      return false unless started_at.present? && started_at <= at
+
+      membership.expires_at.nil? || membership.expires_at > at
+    end
+
+    def membership_active_at?(membership, at, now:)
+      return false unless membership.effective?(at: now)
+
+      started_at = membership.active_since || membership.accepted_at || membership.created_at
+      return false unless started_at.present? && started_at <= at
 
       membership.expires_at.nil? || membership.expires_at > at
     end
 
     def assignment_effective_at?(assignment, at, now:)
       return false unless assignment.effective?(at: now)
-      return false unless assignment.scan_access_started_at.present? && assignment.scan_access_started_at <= at
+      return false unless role_allowed?(assignment.role, :scan, assignment: true)
+
+      started_at = assignment.scan_access_started_at || assignment.created_at
+      return false unless started_at.present? && started_at <= at
 
       assignment.expires_at.nil? || assignment.expires_at > at
     end
 
     def redemption_effective_at?(redemption, at, now:)
       return false unless redemption.effective?(at: now)
-      return false unless redemption.scan_access_started_at.present? && redemption.scan_access_started_at <= at
+
+      started_at = redemption.scan_access_started_at || redemption.joined_at || redemption.created_at
+      return false unless started_at.present? && started_at <= at
       return false unless redemption.joined_at.present? && redemption.joined_at <= at
 
       redemption.expires_at.present? && redemption.expires_at > at

@@ -131,4 +131,43 @@ describe('ScannerInviteJoinPage', () => {
     expect(await screen.findByRole('heading', { name: 'Volunteer link unavailable' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('reached its volunteer limit')
   })
+
+  it('preserves a direct-link token under an expiring intent nonce before scrubbing the URL so a failed request can be retried after reload', async () => {
+    const directToken = 'transient-retry-volunteer-token'
+    window.history.replaceState({}, '', `/scanner-invites/join#token=${directToken}`)
+
+    apiClient.post.mockRejectedValueOnce(new Error('Network Error'))
+    const firstRender = renderJoin(`/scanner-invites/join#token=${directToken}`)
+
+    expect(await screen.findByRole('heading', { name: 'Volunteer link unavailable' })).toBeInTheDocument()
+    expect(window.location.href).not.toContain(directToken)
+    const scrubbedUrl = new URL(window.location.href)
+    const intentNonce = scrubbedUrl.searchParams.get('intent')
+    expect(intentNonce).toBeTruthy()
+    expect(readScannerInviteToken(intentNonce)).toBe(directToken)
+    firstRender.unmount()
+
+    // Reload at the scrubbed URL (?intent=...) retries with the stashed token and clears it on success
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        already_joined: false,
+        redemption_id: 503,
+        organization_id: 9,
+        organization_name: 'Marianas Open',
+        role: 'scanner',
+        expires_at: '2027-01-30T10:00:00Z',
+        event: { id: 77, title: 'Copa de Marianas 2027', timezone: 'Pacific/Guam' },
+        scanner_path: '/dashboard/scanner?event=77',
+      },
+    })
+
+    renderJoin(`${scrubbedUrl.pathname}${scrubbedUrl.search}`)
+    expect(await screen.findByRole('heading', { name: 'Scanner landed' })).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenLastCalledWith(
+      '/scanner_invites/join',
+      { token: directToken },
+      expect.any(Object),
+    )
+    expect(readScannerInviteToken(intentNonce)).toBeNull()
+  })
 })

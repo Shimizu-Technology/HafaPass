@@ -71,14 +71,23 @@ class OrganizationAuthorization
     return organization.events.none if membership&.status_revoked?
 
     link_ids = organization.event_scanner_invite_redemptions.effective.where(user: user).select(:event_id)
+    eligible_link_events = if organization.status_active? &&
+        organization.organizer_profile.present? &&
+        !organization.organizer_profile.verification_status_suspended? &&
+        (!OrganizerProfile.verification_gate_enabled? || organization.organizer_profile.verification_status_verified?)
+      organization.events.where(id: link_ids).where.not(status: [:cancelled, :archived])
+    else
+      organization.events.none
+    end
+
     if membership&.effective?
       return organization.events.all unless ASSIGNMENT_REQUIRED_ROLES.include?(membership.role)
 
       assigned_ids = organization.event_staff_assignments.effective.where(user: user).select(:event_id)
-      return organization.events.where(id: assigned_ids).or(organization.events.where(id: link_ids))
+      return organization.events.where(id: assigned_ids).or(eligible_link_events)
     end
 
-    organization.events.where(id: link_ids)
+    eligible_link_events
   end
 
   def initialize(user:, organization:, permission: nil, event: nil, at: Time.current, membership: UNSET, assignment_roles: nil, scanner_link_active: nil)
@@ -111,7 +120,8 @@ class OrganizationAuthorization
       return true if membership_allowed || assignment_roles.any? { |role| role_allowed?(role, permission, assignment: true) }
     end
 
-    return true if event && SCANNER_INVITE_PERMISSIONS.include?(permission) && scanner_link_active?
+    return true if event && SCANNER_INVITE_PERMISSIONS.include?(permission) &&
+      ScannerInvites::Manager.event_eligible_for_link?(event) && scanner_link_active?
 
     false
   end

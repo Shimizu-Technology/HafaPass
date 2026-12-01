@@ -136,6 +136,7 @@ RSpec.describe OrganizationTeam do
     assignment = create(:event_staff_assignment, organization: verified_org, event: event, user: staff)
     _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: verified_owner, label: "Atomic Gate")
     redemption = ScannerInvites::Manager.join!(token: raw_token, user: staff).fetch(:redemption)
+    original_scan_start = redemption.scan_access_started_at
 
     allow(AuditLogger).to receive(:record!).and_call_original
     allow(AuditLogger).to receive(:record!).with(hash_including(action: "scanner_invite_link.volunteer_revoked"))
@@ -146,7 +147,7 @@ RSpec.describe OrganizationTeam do
     expect(assignment.reload).to be_status_active
     expect(redemption.reload).to be_status_active
     expect(redemption.revoked_at).to be_nil
-    expect(redemption.scan_access_started_at).to be_present
+    expect(redemption.scan_access_started_at).to eq(original_scan_start)
   end
 
   it "rolls back membership and assignment revocation if its audit cannot be saved" do

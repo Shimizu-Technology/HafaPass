@@ -1,6 +1,8 @@
 require 'rails_helper'
 
 RSpec.describe User, type: :model do
+  include ActiveSupport::Testing::TimeHelpers
+
   describe "validations" do
     it "is valid with valid attributes" do
       user = build(:user)
@@ -42,6 +44,31 @@ RSpec.describe User, type: :model do
       expect(user.attendee?).to be true
       expect(user.organizer?).to be false
       expect(user.admin?).to be false
+      expect(user.admin_since).to be_nil
+    end
+
+    it "tracks admin_since across creation, promotion, unrelated updates, demotion, and re-promotion" do
+      start_time = Time.current.change(usec: 0) - 2.hours
+      travel_to(start_time) do
+        user = create(:user, role: :attendee)
+        expect(user.admin_since).to be_nil
+
+        travel_to(start_time + 15.minutes)
+        user.update!(role: :admin)
+        expect(user.reload.admin_since).to eq(start_time + 15.minutes)
+
+        travel_to(start_time + 30.minutes)
+        user.update!(first_name: "Updated")
+        expect(user.reload.admin_since).to eq(start_time + 15.minutes)
+
+        travel_to(start_time + 45.minutes)
+        user.update!(role: :support)
+        expect(user.reload.admin_since).to be_nil
+
+        travel_to(start_time + 60.minutes)
+        user.update!(role: :admin)
+        expect(user.reload.admin_since).to eq(start_time + 60.minutes)
+      end
     end
   end
 

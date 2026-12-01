@@ -7,6 +7,8 @@
 # event access, and every change is audited.
 class OrganizationTeam
   class TeamError < StandardError; end
+  class NotFoundError < TeamError; end
+  class ConflictError < TeamError; end
 
   INVITABLE_ROLES = (OrganizationMembership.roles.keys - ["owner"]).freeze
 
@@ -141,68 +143,58 @@ class OrganizationTeam
         raise TeamError, "Only a HåfaPass admin can cancel an Owner invitation" if membership.owner? && !actor&.admin?
 
         OrganizationInvitation.revoke!(membership)
-        if membership.user_id
-          assignments = membership.organization.event_staff_assignments.status_active
-            .where(user_id: membership.user_id).includes(:event).order(:id).lock.to_a
-          assignments.each do |assignment|
-            AuditLogger.record!(action: "event_staff.revoked", auditable: assignment, actor: actor,
-              organization: membership.organization, event: assignment.event,
-              before_data: { status: assignment.status, role: assignment.role, target_user_id: assignment.user_id },
-              after_data: { status: "revoked", role: assignment.role, target_user_id: assignment.user_id },
-              metadata: { cause: "organization_membership_revoked" }, request: request)
-          end
-          if assignments.any?
-            membership.organization.event_staff_assignments.where(id: assignments.map(&:id))
-              .update_all(status: EventStaffAssignment.statuses[:revoked], scan_access_started_at: nil, updated_at: Time.current)
-          end
-
-          redemptions = membership.organization.event_scanner_invite_redemptions.status_active
-            .where(user_id: membership.user_id).includes(:event, :event_scanner_invite_link).order(:id).lock.to_a
-          if redemptions.any?
-            revoked_at = Time.current
-            target_name = [membership.user&.first_name, membership.user&.last_name].compact_blank.join(" ")
-            redemptions.each do |redemption|
-              before_status = redemption.status
-              redemption.update!(status: :revoked, revoked_at: revoked_at, revoked_by_user: actor)
-              AuditLogger.record!(
-                action: "scanner_invite_link.volunteer_revoked",
-                auditable: redemption,
-                actor: actor,
-                organization: membership.organization,
-                event: redemption.event,
-                before_data: {
-                  role: "scanner",
-                  status: before_status,
-                  expires_at: redemption.expires_at,
-                  target_user_id: redemption.user_id
-                },
-                after_data: {
-                  event_id: redemption.event_id,
-                  label: redemption.event_scanner_invite_link&.label,
-                  role: "scanner",
-                  status: redemption.status,
-                  expires_at: redemption.expires_at,
-                  revoked_at: redemption.revoked_at,
-                  target_user_id: redemption.user_id,
-                  target_name: target_name
-                },
-                metadata: {
-                  cause: "organization_membership_revoked",
-                  event_scanner_invite_link_id: redemption.event_scanner_invite_link_id,
-                  event_scanner_invite_redemption_id: redemption.id,
-                  team_role: "scanner"
-                },
-                request: request
-              )
-            end
-          end
-        end
+        revoke_member_grants!(membership: membership, actor: actor, request: request) if membership.user_id
         AuditLogger.record!(action: "organization.membership_revoked", auditable: membership, actor: actor,
           organization: membership.organization,
           before_data: { role: membership.role, status: membership.status_before_last_save,
             target_user_id: membership.user_id, invited_email: membership.invited_email,
             target_name: [membership.user&.first_name, membership.user&.last_name].compact.join(" ") },
           after_data: { role: membership.role, status: membership.status, target_user_id: membership.user_id }, request: request)
+      end
+      membership
+    end
+
+    # Takes one event off a pending invitation under the actor -> organization
+    # -> membership locks. Refuses when acceptance already won the race so
+    # invitation cancellation can never revoke an active member or bypass the
+    # assignment/volunteer-redemption cascade in OrganizationTeam.revoke!.
+    def revoke_event_invitation!(organization:, event:, membership_id:, actor:, request: nil)
+      membership = nil
+      actor.with_lock("FOR NO KEY UPDATE") do
+        organization.with_lock("FOR NO KEY UPDATE") do
+          authorize_mutation!(actor, organization, event: event)
+          membership = organization.organization_memberships.lock.find_by(id: membership_id)
+          raise NotFoundError, "Invitation not found for this event" unless membership
+
+          if membership.status_active? || rejoined_active_member?(organization, membership)
+            raise ConflictError, "This invitation was already accepted — remove the member instead"
+          end
+          raise NotFoundError, "Invitation not found for this event" unless membership.status_invited?
+
+          entries = Array(membership.pending_event_assignments)
+          matching_entry = entries.find { |entry| entry["event_id"].to_i == event.id }
+          raise NotFoundError, "Invitation not found for this event" unless matching_entry
+
+          invited_role = matching_entry["role"]
+          remaining = entries.reject { |entry| entry["event_id"].to_i == event.id }
+          if remaining.empty? && OrganizationRoles::EVENT_STAFF_INVITE_ROLES.include?(membership.role)
+            OrganizationInvitation.revoke!(membership)
+            revoke_member_grants!(membership: membership, actor: actor, request: request) if membership.user_id
+          else
+            membership.update!(pending_event_assignments: remaining)
+          end
+
+          AuditLogger.record!(
+            action: "event_staff.invitation_revoked",
+            auditable: membership,
+            actor: actor,
+            organization: organization,
+            event: event,
+            after_data: { event_id: event.id, status: membership.status },
+            metadata: { team_role: invited_role || membership.role },
+            request: request
+          )
+        end
       end
       membership
     end
@@ -310,6 +302,71 @@ class OrganizationTeam
         permission: permission, event: event)
 
       raise TeamError, "Your permission to manage this team has changed. Refresh the team before trying again."
+    end
+
+    def rejoined_active_member?(organization, membership)
+      return false unless membership.status_revoked? && membership.invited_email.present?
+
+      organization.organization_memberships.status_active
+        .where("LOWER(invited_email) = ?", membership.invited_email.downcase)
+        .exists?
+    end
+
+    def revoke_member_grants!(membership:, actor:, request: nil)
+      assignments = membership.organization.event_staff_assignments.status_active
+        .where(user_id: membership.user_id).includes(:event).order(:id).lock.to_a
+      assignments.each do |assignment|
+        AuditLogger.record!(action: "event_staff.revoked", auditable: assignment, actor: actor,
+          organization: membership.organization, event: assignment.event,
+          before_data: { status: assignment.status, role: assignment.role, target_user_id: assignment.user_id },
+          after_data: { status: "revoked", role: assignment.role, target_user_id: assignment.user_id },
+          metadata: { cause: "organization_membership_revoked" }, request: request)
+      end
+      if assignments.any?
+        membership.organization.event_staff_assignments.where(id: assignments.map(&:id))
+          .update_all(status: EventStaffAssignment.statuses[:revoked], scan_access_started_at: nil, updated_at: Time.current)
+      end
+
+      redemptions = membership.organization.event_scanner_invite_redemptions.status_active
+        .where(user_id: membership.user_id).includes(:event, :event_scanner_invite_link).order(:id).lock.to_a
+      return if redemptions.empty?
+
+      revoked_at = Time.current
+      target_name = [membership.user&.first_name, membership.user&.last_name].compact_blank.join(" ")
+      redemptions.each do |redemption|
+        before_status = redemption.status
+        redemption.update!(status: :revoked, revoked_at: revoked_at, revoked_by_user: actor)
+        AuditLogger.record!(
+          action: "scanner_invite_link.volunteer_revoked",
+          auditable: redemption,
+          actor: actor,
+          organization: membership.organization,
+          event: redemption.event,
+          before_data: {
+            role: "scanner",
+            status: before_status,
+            expires_at: redemption.expires_at,
+            target_user_id: redemption.user_id
+          },
+          after_data: {
+            event_id: redemption.event_id,
+            label: redemption.event_scanner_invite_link&.label,
+            role: "scanner",
+            status: redemption.status,
+            expires_at: redemption.expires_at,
+            revoked_at: redemption.revoked_at,
+            target_user_id: redemption.user_id,
+            target_name: target_name
+          },
+          metadata: {
+            cause: "organization_membership_revoked",
+            event_scanner_invite_link_id: redemption.event_scanner_invite_link_id,
+            event_scanner_invite_redemption_id: redemption.id,
+            team_role: "scanner"
+          },
+          request: request
+        )
+      end
     end
 
     # Active rows whose owner-chosen access end date has passed still belong

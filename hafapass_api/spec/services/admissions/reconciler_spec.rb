@@ -11,7 +11,7 @@ RSpec.describe Admissions::Reconciler do
   let(:ticket_type) { create(:ticket_type, event: event) }
   let(:order) { create(:order, event: event) }
   let!(:ticket) { create(:ticket, event: event, order: order, ticket_type: ticket_type) }
-  let(:device) { create(:scanner_device, organization: organization, event: event, user: actor) }
+  let!(:device) { create(:scanner_device, organization: organization, event: event, user: actor) }
   let(:manifest) { Admissions::ManifestBuilder.call(event: event, actor: actor) }
 
   def scan_input(sequence:, uuid:, scanner_manifest: manifest, source: "offline", **overrides)
@@ -452,7 +452,7 @@ RSpec.describe Admissions::Reconciler do
       manager = create(:user, email: "role-gap-manager@example.com")
       membership = create(:organization_membership, organization: local_org, user: manager, role: :manager)
       local_device = Admissions::DeviceRegistrar.call(event: local_event, user: manager, identifier: "role-gap-phone", name: "Main Gate")
-      expect(local_device.authorization_started_at).to be_nil
+      expect(local_device.authorization_started_at).to eq(start_time)
       prepared = Admissions::ManifestBuilder.call(event: local_event, actor: manager)
 
       # Demoted manager -> finance at +20m; offline scan occurs in finance gap (+35m); restored finance -> manager at +50m
@@ -564,7 +564,7 @@ RSpec.describe Admissions::Reconciler do
       create(:organization_membership, organization: local_org, user: staff, role: :scanner)
       assignment = create(:event_staff_assignment, organization: local_org, event: local_event, user: staff, role: :scanner)
       local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "reactivated-phone", name: "East Gate")
-      expect(local_device.authorization_started_at).to be_nil
+      expect(local_device.authorization_started_at).to eq(start_time)
       prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
 
       # Assignment is revoked at +20m and later reactivated on the same row at +50m
@@ -598,6 +598,153 @@ RSpec.describe Admissions::Reconciler do
       expect(ticket_gap.reload).to be_issued
       expect(results[1].action).to be_result_accepted
       expect(ticket_after.reload).to be_checked_in
+    end
+  end
+
+  it "accepts pre-promotion queued scans for a finance member with a continuous event assignment promoted to manager" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_owner = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_before_promo = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after_promo = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      staff = create(:user, email: "finance-to-manager-assigned@example.com")
+      membership = create(:organization_membership, organization: local_org, user: staff, role: :finance, status: :active, accepted_at: start_time)
+      create(:event_staff_assignment, organization: local_org, event: local_event, user: staff, role: :scanner)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "promo-phone", name: "West Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
+
+      # Offline scan occurs at +20m while finance + scanner assignment; promoted to manager at +40m
+      travel_to(start_time + 40.minutes)
+      OrganizationTeam.change_role!(membership: membership, role: "manager", actor: local_owner)
+      expect(membership.reload.active_since).to eq(start_time)
+      expect(membership.scan_access_started_at).to eq(start_time + 40.minutes)
+
+      travel_to(start_time + 50.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: staff,
+        actions: [
+          {
+            action_uuid: "pre-promotion-assigned-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 20.minutes).iso8601(6),
+            ticket_id: ticket_before_promo.id, credential_hash: Digest::SHA256.hexdigest(ticket_before_promo.scan_credential)
+          },
+          {
+            action_uuid: "post-promotion-assigned-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 45.minutes).iso8601(6),
+            ticket_id: ticket_after_promo.id, credential_hash: Digest::SHA256.hexdigest(ticket_after_promo.scan_credential)
+          }
+        ]
+      )
+      expect(results.map { |r| r.action.result }).to eq(%w[accepted accepted])
+      expect(ticket_before_promo.reload).to be_checked_in
+      expect(ticket_after_promo.reload).to be_checked_in
+    end
+  end
+
+  it "rejects offline scans from a platform admin demotion gap while accepting scans after re-promotion" do
+    start_time = Time.current.change(usec: 0) - 2.hours
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_gap = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_after = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      admin = create(:user, :admin, email: "demoted-repromoted-admin@example.com")
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: admin, identifier: "admin-gap-phone", name: "Admin Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: admin)
+
+      travel_to(start_time + 20.minutes)
+      admin.update!(role: :attendee)
+      expect(admin.reload.admin_since).to be_nil
+
+      travel_to(start_time + 50.minutes)
+      admin.update!(role: :admin)
+      expect(admin.reload.admin_since).to eq(start_time + 50.minutes)
+
+      travel_to(start_time + 60.minutes)
+      results = described_class.call(
+        device: local_device.reload,
+        actor: admin,
+        actions: [
+          {
+            action_uuid: "admin-gap-scan", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 35.minutes).iso8601(6),
+            ticket_id: ticket_gap.id, credential_hash: Digest::SHA256.hexdigest(ticket_gap.scan_credential)
+          },
+          {
+            action_uuid: "admin-restored-scan", kind: "admit", source: "offline", sequence: 2,
+            manifest_version: prepared.version, occurred_at: (start_time + 55.minutes).iso8601(6),
+            ticket_id: ticket_after.id, credential_hash: Digest::SHA256.hexdigest(ticket_after.scan_credential)
+          }
+        ]
+      )
+      expect(results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(ticket_gap.reload).to be_issued
+      expect(results[1].action).to be_result_accepted
+      expect(ticket_after.reload).to be_checked_in
+    end
+  end
+
+  it "accepts offline scans for an effective grant written without scan_access_started_at during a rolling deploy" do
+    start_time = Time.current.change(usec: 0) - 1.hour
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_fallback = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_backfilled = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      staff = create(:user, email: "rolling-deploy-scanner@example.com")
+      membership = create(:organization_membership, organization: local_org, user: staff, role: :scanner, status: :active, accepted_at: start_time)
+      assignment = create(:event_staff_assignment, organization: local_org, event: local_event, user: staff, role: :scanner)
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: staff, identifier: "rolling-phone", name: "South Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: staff)
+
+      # Simulate old-release code writing the rows after migration backfill ran (leaving columns NULL)
+      OrganizationMembership.where(id: membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+      EventStaffAssignment.where(id: assignment.id).update_all(scan_access_started_at: nil)
+
+      # Live sync accepts via in-memory fallback before backfill even runs
+      travel_to(start_time + 15.minutes)
+      fallback_results = described_class.call(
+        device: local_device.reload,
+        actor: staff,
+        actions: [{
+          action_uuid: "rolling-fallback-scan", kind: "admit", source: "offline", sequence: 1,
+          manifest_version: prepared.version, occurred_at: (start_time + 10.minutes).iso8601(6),
+          ticket_id: ticket_fallback.id, credential_hash: Digest::SHA256.hexdigest(ticket_fallback.scan_credential)
+        }]
+      )
+      expect(fallback_results.sole.action).to be_result_accepted
+      expect(ticket_fallback.reload).to be_checked_in
+
+      # Post-deploy backfill populates the columns and subsequent sync stays accepted
+      Admissions::ScanAccessBackfill.call
+      expect(membership.reload.active_since).to eq(start_time)
+      expect(assignment.reload.scan_access_started_at).to eq(assignment.created_at)
+
+      backfilled_results = described_class.call(
+        device: local_device.reload,
+        actor: staff,
+        actions: [{
+          action_uuid: "rolling-backfilled-scan", kind: "admit", source: "offline", sequence: 2,
+          manifest_version: prepared.version, occurred_at: (start_time + 12.minutes).iso8601(6),
+          ticket_id: ticket_backfilled.id, credential_hash: Digest::SHA256.hexdigest(ticket_backfilled.scan_credential)
+        }]
+      )
+      expect(backfilled_results.sole.action).to be_result_accepted
+      expect(ticket_backfilled.reload).to be_checked_in
     end
   end
 end

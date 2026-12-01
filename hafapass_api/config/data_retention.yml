@@ -2443,6 +2443,7 @@
     "organization_memberships": {
       "id": "system",
       "accepted_at": "system",
+      "active_since": "system",
       "created_at": "system",
       "expires_at": "system",
       "invitation_version": "system",
@@ -3395,6 +3396,7 @@
     },
     "users": {
       "id": "system",
+      "admin_since": "system",
       "clerk_id": "pii",
       "created_at": "system",
       "email": "pii",

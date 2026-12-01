@@ -196,6 +196,78 @@ RSpec.describe RuntimeRecoveryJob do
     described_class.perform_now
     expect(jobs.count).to eq(1)
   end
+
+  it "runs idempotent post-deploy scan continuity backfill without touching updated_at or non-effective rows, and stops after the 24h window" do
+    profile = create(:organizer_profile, :verified)
+    org = profile.organization
+    event = create(:event, :published, organizer_profile: profile)
+
+    manager = create(:user)
+    manager_membership = create(:organization_membership, organization: org, user: manager, role: :manager,
+      status: :active, accepted_at: 2.hours.ago)
+    revoked_membership = create(:organization_membership, organization: org, user: create(:user), role: :manager,
+      status: :revoked, invited_email: "revoked-backfill@example.com")
+
+    door_user = create(:user)
+    create(:organization_membership, organization: org, user: door_user, role: :scanner, status: :active, accepted_at: 2.hours.ago)
+    assignment = create(:event_staff_assignment, organization: org, event: event, user: door_user, role: :scanner)
+    revoked_assignment = create(:event_staff_assignment, organization: org, event: event, user: manager, role: :scanner, status: :revoked)
+
+    volunteer = create(:user)
+    _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: profile.user)
+    redemption = ScannerInvites::Manager.join!(token: raw_token, user: volunteer).fetch(:redemption)
+
+    admin = create(:user, :admin)
+
+    # Simulate old-release rows missing continuity columns
+    OrganizationMembership.where(id: manager_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+    EventStaffAssignment.where(id: assignment.id).update_all(scan_access_started_at: nil)
+    EventScannerInviteRedemption.where(id: redemption.id).update_all(scan_access_started_at: nil)
+    User.where(id: admin.id).update_all(admin_since: nil)
+
+    manager_updated_at = manager_membership.reload.updated_at
+    assignment_updated_at = assignment.reload.updated_at
+    redemption_updated_at = redemption.reload.updated_at
+    admin_updated_at = admin.reload.updated_at
+
+    described_class.perform_now
+
+    expect(manager_membership.reload.active_since).to be_within(1.second).of(manager_membership.accepted_at)
+    expect(manager_membership.scan_access_started_at).to be_within(1.second).of(manager_membership.accepted_at)
+    expect(manager_membership.updated_at).to eq(manager_updated_at)
+
+    expect(assignment.reload.scan_access_started_at).to be_within(1.second).of(assignment.created_at)
+    expect(assignment.updated_at).to eq(assignment_updated_at)
+
+    expect(redemption.reload.scan_access_started_at).to be_within(1.second).of(redemption.joined_at)
+    expect(redemption.updated_at).to eq(redemption_updated_at)
+
+    expect(admin.reload.admin_since).to be_within(1.second).of(admin.updated_at)
+    expect(admin.updated_at).to eq(admin_updated_at)
+
+    # Non-effective rows stay NULL
+    expect(revoked_membership.reload.active_since).to be_nil
+    expect(revoked_membership.scan_access_started_at).to be_nil
+    expect(revoked_assignment.reload.scan_access_started_at).to be_nil
+
+    # Second run is idempotent (0 updates)
+    expect(Admissions::ScanAccessBackfill.call).to eq(
+      memberships_active_since: 0,
+      memberships_scan_access: 0,
+      assignments: 0,
+      redemptions: 0,
+      admins: 0,
+      devices: 0
+    )
+
+    # Past the 24h post-boot window, RuntimeRecoveryJob skips the backfill
+    expect(Admissions::ScanAccessBackfill.within_post_boot_window?(
+      monotonic_now: Admissions::ScanAccessBackfill::BOOT_MONOTONIC + 25.hours.to_i
+    )).to be(false)
+    allow(Admissions::ScanAccessBackfill).to receive(:within_post_boot_window?).and_return(false)
+    expect(Admissions::ScanAccessBackfill).not_to receive(:call)
+    described_class.perform_now
+  end
 end
 
 RSpec.describe RuntimeRecoveryJob do

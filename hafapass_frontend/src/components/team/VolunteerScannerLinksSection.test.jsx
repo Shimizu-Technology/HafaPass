@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import VolunteerScannerLinksSection from './VolunteerScannerLinksSection'
@@ -144,5 +144,80 @@ describe('VolunteerScannerLinksSection', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Create scanner link' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Organizer verification is required')
+  })
+
+  it('updates link status badges to Expired when expires_at passes while preserving Revoked and Full states', async () => {
+    vi.useFakeTimers()
+    const baseTime = new Date('2027-01-30T09:00:00Z')
+    vi.setSystemTime(baseTime)
+
+    try {
+      const links = [
+        {
+          id: 1,
+          label: 'Expiring gate',
+          status: 'active',
+          state: 'active',
+          effective: true,
+          max_uses: 5,
+          uses_count: 1,
+          expires_at: new Date(baseTime.getTime() + 60_000).toISOString(),
+          volunteers: [],
+        },
+        {
+          id: 2,
+          label: 'Revoked gate',
+          status: 'revoked',
+          state: 'revoked',
+          effective: false,
+          max_uses: 5,
+          uses_count: 1,
+          expires_at: new Date(baseTime.getTime() + 30_000).toISOString(),
+          volunteers: [],
+        },
+        {
+          id: 3,
+          label: 'Full gate',
+          status: 'active',
+          state: 'full',
+          effective: false,
+          max_uses: 2,
+          uses_count: 2,
+          expires_at: new Date(baseTime.getTime() + 180_000).toISOString(),
+          volunteers: [],
+        },
+      ]
+
+      const view = render(
+        <VolunteerScannerLinksSection
+          event={event}
+          links={links}
+          onCreateLink={vi.fn()}
+          onRevokeLink={vi.fn()}
+          onRevokeVolunteer={vi.fn()}
+        />,
+      )
+
+      const expiringRow = screen.getByText('Expiring gate').closest('li')
+      const revokedRow = screen.getByText('Revoked gate').closest('li')
+      const fullRow = screen.getByText('Full gate').closest('li')
+
+      expect(within(expiringRow).getByText('Active')).toBeInTheDocument()
+      expect(within(revokedRow).getByText('Revoked')).toBeInTheDocument()
+      expect(within(fullRow).getByText('Limit reached')).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_001)
+      })
+
+      expect(within(expiringRow).getByText('Expired')).toBeInTheDocument()
+      expect(within(revokedRow).getByText('Revoked')).toBeInTheDocument()
+      expect(within(fullRow).getByText('Limit reached')).toBeInTheDocument()
+
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

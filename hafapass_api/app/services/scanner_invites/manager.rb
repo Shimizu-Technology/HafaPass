@@ -10,6 +10,23 @@ module ScannerInvites
     class UnprocessableError < Error; end
 
     class << self
+      # Returns true when an event and its organizer account are eligible to
+      # accept or honor volunteer scanner invite link grants. Used by join!,
+      # live authorization, device registration, and offline sync so suspending
+      # an organizer or cancelling/archiving an event ends volunteer link access.
+      def event_eligible_for_link?(event)
+        return false unless event
+
+        organization = event.organization
+        profile = event.organizer_profile
+        organization&.status_active? &&
+          profile.present? &&
+          !profile.verification_status_suspended? &&
+          event.organizer_sales_verified? &&
+          !event.cancelled? &&
+          !event.archived?
+      end
+
       # Creates a single-event volunteer scanner invite link.
       # Lock order: actor (FOR NO KEY UPDATE) -> organization (FOR NO KEY UPDATE) -> event (FOR NO KEY UPDATE).
       # Returns [link, raw_token]. The raw token is never persisted.

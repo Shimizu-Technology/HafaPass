@@ -4,10 +4,9 @@ class Api::V1::Organizer::EventStaffAssignmentsController < Api::V1::Organizer::
   around_action :with_audit_transaction, only: [:create, :update, :destroy, :revoke_invitation]
   before_action :set_event
   before_action :require_staff_management
-  before_action :set_assignment, only: [:update, :destroy]
-  before_action :set_staff_invitation, only: [:resend_invitation, :revoke_invitation]
-
   around_action :serialize_staff_mutation, only: [:create, :update, :destroy, :resend_invitation, :revoke_invitation]
+  before_action :set_assignment, only: [:update, :destroy]
+  before_action :set_staff_invitation, only: [:resend_invitation]
 
   def index
     candidates = current_organization.organization_memberships.effective.includes(:user).order(:id).filter_map do |membership|
@@ -85,23 +84,23 @@ class Api::V1::Organizer::EventStaffAssignmentsController < Api::V1::Organizer::
 
   # Takes this event off a pending invitation. An invitation that existed only
   # for event work (box office or scanner with no other events) is revoked.
+  # Runs after serialize_staff_mutation has taken the actor and organization
+  # locks so acceptance cannot win the race and bypass OrganizationTeam.revoke!.
   def revoke_invitation
-    membership = @staff_invitation
-    invited_role = nil
-    membership.with_lock do
-      invited_role = Array(membership.pending_event_assignments).find { |entry| entry["event_id"].to_i == @event.id }&.fetch("role", nil)
-      remaining = Array(membership.pending_event_assignments).reject { |entry| entry["event_id"].to_i == @event.id }
-      if remaining.empty? && OrganizationRoles::EVENT_STAFF_INVITE_ROLES.include?(membership.role)
-        OrganizationInvitation.revoke!(membership)
-      else
-        membership.update!(pending_event_assignments: remaining)
-      end
-    end
-    AuditLogger.record!(action: "event_staff.invitation_revoked", auditable: membership, actor: current_user,
-      organization: current_organization, event: @event,
-      after_data: { event_id: @event.id, status: membership.status },
-      metadata: { team_role: invited_role || membership.role }, request: request)
+    OrganizationTeam.revoke_event_invitation!(
+      organization: current_organization,
+      event: @event,
+      membership_id: params[:membership_id],
+      actor: current_user,
+      request: request
+    )
     head :no_content
+  rescue OrganizationTeam::ConflictError => e
+    render json: { error: e.message }, status: :conflict
+  rescue OrganizationTeam::NotFoundError => e
+    render json: { error: e.message }, status: :not_found
+  rescue OrganizationTeam::TeamError => e
+    render json: { error: e.message }, status: :forbidden
   end
 
   private

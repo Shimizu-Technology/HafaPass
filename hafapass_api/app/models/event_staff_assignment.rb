@@ -47,8 +47,10 @@ class EventStaffAssignment < ApplicationRecord
       (expires_at_in_database.nil? || expires_at_in_database > now) &&
       self.class.grants_scan_role?(role_in_database)
 
-    if !was_grants_scan || scan_access_started_at.nil?
+    if !was_grants_scan
       self.scan_access_started_at = now
+    elsif scan_access_started_at.nil?
+      self.scan_access_started_at = created_at || now
     end
   end
 

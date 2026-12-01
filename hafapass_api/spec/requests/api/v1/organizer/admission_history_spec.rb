@@ -356,4 +356,55 @@ RSpec.describe "Historical admission authority intervals", type: :request do
     expect(@event.tickets.checked_in).not_to exist
     expect(@device.reload.last_sequence).to eq(0)
   end
+
+  it "continues to a newer v1 download candidate when an earlier legacy snapshot-less download cannot replay a legacy transfer" do
+    member_update(role: "manager")
+    delete "#{@base}/staff_assignments/#{@assignment.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    download
+
+    # Strip the snapshot from the first download so it behaves as a legacy snapshot-less download
+    first_download = AuditLog.where(auditable: @device, action: "scanner_device.manifest_downloaded").last!
+    AuditLog.redact!(
+      AuditLog.where(id: first_download.id),
+      after_data: first_download.after_data.except("scan_authority")
+    )
+
+    travel_to(@start + 30.minutes)
+    OrganizationTeam.transfer_ownership!(organization: @event.organization, to_membership: @member.reload, actor: @profile.user)
+    transfer_audit = AuditLog.where(organization: @event.organization, action: "organization.ownership_transferred").last!
+    legacy_before = {
+      "owners" => transfer_audit.before_data.fetch("owners").map { |row| row.slice("membership_id", "user_id", "email") },
+      "new_owner" => transfer_audit.before_data.fetch("new_owner").slice("membership_id", "user_id", "email")
+    }
+    legacy_after = {
+      "owner" => transfer_audit.after_data.fetch("owner").slice("membership_id", "user_id", "email"),
+      "previous_owners_now" => "manager"
+    }
+    AuditLog.redact!(AuditLog.where(id: transfer_audit.id), before_data: legacy_before, after_data: legacy_after)
+
+    # A second v1 download of the same manifest version happens after the transfer
+    travel_to(@start + 45.minutes)
+    second_download = AuditLog.create!(
+      action: "scanner_device.manifest_downloaded",
+      auditable: @device,
+      actor_user: @staff,
+      organization: @event.organization,
+      event: @event,
+      occurred_at: Time.current,
+      after_data: {
+        "manifest_version" => @manifest.dig("payload", "version"),
+        "downloaded_at" => Time.current.iso8601(6),
+        "lease_expires_at" => @device.authorization_expires_at.iso8601(6),
+        "scan_authority" => Admissions::HistoricalScanAuthority.snapshot(@device)
+      }
+    )
+    expect(second_download).to be_persisted
+
+    retire_and_review
+    # Scan at +60m is covered by the newer v1 download even though the earlier legacy download raises SyncError
+    import([input(@start + 60.minutes)])
+    expect(response).to have_http_status(:ok), response.body
+    expect(@tickets.first.reload).to be_checked_in
+  end
 end

@@ -573,6 +573,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
           headers: owner_headers,
           as: :json
         expect(response).to have_http_status(:unprocessable_content)
+        expect(ticket.reload).to be_issued
 
         # Scan recorded BEFORE revocation is accepted
         post "/api/v1/organizer/events/#{link_event.id}/scanner_devices/#{device.id}/recover",
@@ -594,6 +595,7 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
           headers: owner_headers,
           as: :json
         expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("results", 0, "result")).to eq("accepted")
         expect(ticket.reload).to be_checked_in
       end
     end
@@ -691,13 +693,88 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
       expect(response.parsed_body.fetch("error")).to include("verification")
     end
 
-    it "always blocks suspended organizers on create and join" do
+    it "always blocks suspended organizers on create, join, device registration, manifest download, live scan, and sync for existing volunteers" do
       raw_token = create_link_via_api.parsed_body.fetch("token")
+      post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(volunteer)
+      expect(response).to have_http_status(:ok)
+
+      vol_headers = auth_headers(volunteer).merge("X-Organization-Id" => organization.id.to_s)
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices",
+        params: { identifier: "susp-vol-phone", name: "Volunteer Gate" },
+        headers: vol_headers
+      expect(response).to have_http_status(:created)
+      device_id = response.parsed_body.fetch("id")
+
+      get "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/manifest", headers: vol_headers
+      expect(response).to have_http_status(:ok)
+      manifest_version = response.parsed_body.dig("payload", "version")
+
+      ticket_type = create(:ticket_type, event: event)
+      order = create(:order, event: event)
+      ticket = create(:ticket, event: event, order: order, ticket_type: ticket_type)
+      cred_hash = Digest::SHA256.hexdigest(ticket.scan_credential)
+
+      # Suspend the organizer after the volunteer already joined and registered a device
       profile.update!(verification_status: :suspended)
 
       expect(create_link_via_api).to have_http_status(:forbidden)
-      post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(volunteer)
+      new_volunteer = create(:user)
+      post "/api/v1/scanner_invites/join", params: { token: raw_token }, headers: auth_headers(new_volunteer)
       expect(response).to have_http_status(:forbidden)
+
+      # Existing volunteer can no longer register a device, download manifest, preview a live scan, or sync
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices",
+        params: { identifier: "susp-vol-phone-2", name: "Second Phone" },
+        headers: vol_headers
+      expect(response).to have_http_status(:forbidden)
+
+      get "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/manifest", headers: vol_headers
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/scan",
+        params: { ticket_id: ticket.id, credential_hash: cred_hash, manifest_version: manifest_version },
+        headers: vol_headers
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/sync",
+        params: {
+          actions: [{
+            action_uuid: SecureRandom.uuid,
+            kind: "admit",
+            source: "offline",
+            sequence: 1,
+            ticket_id: ticket.id,
+            credential_hash: cred_hash,
+            manifest_version: manifest_version,
+            occurred_at: Time.current.iso8601(6)
+          }]
+        },
+        headers: vol_headers,
+        as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(ticket.reload).to be_issued
+
+      # Cancelling an event also blocks existing volunteer link access
+      profile.update!(verification_status: :verified)
+      event.update!(status: :cancelled)
+      get "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/manifest", headers: vol_headers
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "prevents even a manager from renaming or updating last_seen_at on a revoked scanner device" do
+      device = Admissions::DeviceRegistrar.call(event: event, user: owner, identifier: "revoked-mgr-device", name: "Original Gate")
+      device.revoke!
+      original_seen = device.reload.last_seen_at
+
+      travel 5.minutes do
+        patch "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device.id}",
+          params: { name: "Renamed After Revoke" },
+          headers: auth_headers(owner).merge("X-Organization-Id" => organization.id.to_s)
+        expect(response).to have_http_status(:forbidden)
+      end
+
+      expect(device.reload.name).to eq("Original Gate")
+      expect(device.last_seen_at).to eq(original_seen)
     end
   end
 
@@ -712,55 +789,94 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
     end
 
     it "throttles a single user after 10 attempts while allowing many distinct volunteers on one shared venue IP" do
-      raw_token = create_link_via_api.parsed_body.fetch("token")
-      shared_ip = "203.0.113.42"
+      travel_to(Time.utc(2026, 12, 2, 12, 1, 0)) do
+        raw_token = create_link_via_api.parsed_body.fetch("token")
+        shared_ip = "203.0.113.42"
 
-      12.times do
-        vol = create(:user)
-        post "/api/v1/scanner_invites/join",
-          params: { token: raw_token },
-          headers: auth_headers(vol).merge("REMOTE_ADDR" => shared_ip)
-        expect(response).to have_http_status(:ok)
-      end
+        12.times do
+          vol = create(:user)
+          post "/api/v1/scanner_invites/join",
+            params: { token: raw_token },
+            headers: auth_headers(vol).merge("REMOTE_ADDR" => shared_ip)
+          expect(response).to have_http_status(:ok)
+        end
 
-      guesser = create(:user)
-      10.times do |i|
+        guesser = create(:user)
+        10.times do |i|
+          post "/api/v1/scanner_invites/join",
+            params: { token: "wrong-token-#{i}" },
+            headers: auth_headers(guesser).merge("REMOTE_ADDR" => "198.51.100.7")
+          expect(response).to have_http_status(:unprocessable_content)
+        end
+
         post "/api/v1/scanner_invites/join",
-          params: { token: "wrong-token-#{i}" },
+          params: { token: "wrong-token-11" },
           headers: auth_headers(guesser).merge("REMOTE_ADDR" => "198.51.100.7")
-        expect(response).to have_http_status(:unprocessable_content)
+        expect(response).to have_http_status(:too_many_requests)
       end
+    end
 
-      post "/api/v1/scanner_invites/join",
-        params: { token: "wrong-token-11" },
-        headers: auth_headers(guesser).merge("REMOTE_ADDR" => "198.51.100.7")
-      expect(response).to have_http_status(:too_many_requests)
+    it "counts join attempts against the shared IP ceiling even when a narrower per-user throttle rejects" do
+      travel_to(Time.utc(2026, 12, 2, 12, 1, 0)) do
+        ip = "198.51.100.55"
+        guesser = create(:user)
+        other_user = create(:user)
+
+        allow(ENV).to receive(:[]).and_call_original
+        allow(ENV).to receive(:[]).with("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_USER_10M").and_return("2")
+        allow(ENV).to receive(:[]).with("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_IP_10M").and_return("4")
+
+        # 2 allowed (bad token -> 422), then 2 more rejected by per-user limit -> all 4 count toward IP limit
+        2.times do |i|
+          post "/api/v1/scanner_invites/join",
+            params: { token: "bad-#{i}" },
+            headers: auth_headers(guesser).merge("REMOTE_ADDR" => ip)
+          expect(response).to have_http_status(:unprocessable_content)
+        end
+
+        2.times do |i|
+          post "/api/v1/scanner_invites/join",
+            params: { token: "bad-over-#{i}" },
+            headers: auth_headers(guesser).merge("REMOTE_ADDR" => ip)
+          expect(response).to have_http_status(:too_many_requests)
+          expect(request.env["rack.attack.matched"]).to eq("scanner-invite-join/user")
+        end
+
+        # 5th request from a brand-new user on the same IP hits the shared IP limit immediately
+        post "/api/v1/scanner_invites/join",
+          params: { token: "bad-other" },
+          headers: auth_headers(other_user).merge("REMOTE_ADDR" => ip)
+        expect(response).to have_http_status(:too_many_requests)
+        expect(request.env["rack.attack.matched"]).to eq("scanner-invite-join/ip")
+      end
     end
 
     it "rejects format-suffixed join paths and throttles repeated-slash and format variants" do
-      guesser = create(:user)
-      ip = "198.51.100.88"
-      headers = auth_headers(guesser).merge("REMOTE_ADDR" => ip)
+      travel_to(Time.utc(2026, 12, 2, 12, 1, 0)) do
+        guesser = create(:user)
+        ip = "198.51.100.88"
+        headers = auth_headers(guesser).merge("REMOTE_ADDR" => ip)
 
-      # Format suffixes are disabled on the route (404), and still counted by Rack::Attack
-      post "/api/v1/scanner_invites/join.json", params: { token: "bad-1" }, headers: headers
-      expect(response).to have_http_status(:not_found)
+        # Format suffixes are disabled on the route (404), and still counted by Rack::Attack
+        post "/api/v1/scanner_invites/join.json", params: { token: "bad-1" }, headers: headers
+        expect(response).to have_http_status(:not_found)
 
-      post "/api/v1/scanner_invites/join.foo_bar", params: { token: "bad-2" }, headers: headers
-      expect(response).to have_http_status(:not_found)
+        post "/api/v1/scanner_invites/join.foo_bar", params: { token: "bad-2" }, headers: headers
+        expect(response).to have_http_status(:not_found)
 
-      # Repeated slashes share the exact same per-user bucket
-      8.times do |i|
-        post "//api//v1//scanner_invites//join//", params: { token: "bad-slash-#{i}" }, headers: headers
-        expect(response).to have_http_status(:unprocessable_content)
+        # Repeated slashes share the exact same per-user bucket
+        8.times do |i|
+          post "//api//v1//scanner_invites//join//", params: { token: "bad-slash-#{i}" }, headers: headers
+          expect(response).to have_http_status(:unprocessable_content)
+        end
+
+        # Attempt 11 is throttled regardless of slash or format suffix variation
+        post "//api//v1//scanner_invites//join//", params: { token: "bad-11" }, headers: headers
+        expect(response).to have_http_status(:too_many_requests)
+
+        post "/api/v1/scanner_invites/join.foo_bar", params: { token: "bad-12" }, headers: headers
+        expect(response).to have_http_status(:too_many_requests)
       end
-
-      # Attempt 11 is throttled regardless of slash or format suffix variation
-      post "//api//v1//scanner_invites//join//", params: { token: "bad-11" }, headers: headers
-      expect(response).to have_http_status(:too_many_requests)
-
-      post "/api/v1/scanner_invites/join.foo_bar", params: { token: "bad-12" }, headers: headers
-      expect(response).to have_http_status(:too_many_requests)
     end
   end
 

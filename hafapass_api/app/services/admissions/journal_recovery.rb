@@ -83,15 +83,25 @@ module Admissions
       evidence = evidence_for(manifest)
       occurred = input.fetch(:occurred_at)
       stop = [manifest.expires_at, device.revoked_at].compact.min
+      last_authority_error = nil
       valid = occurred >= @window_start && occurred < @window_end && occurred >= manifest.generated_at &&
         occurred >= device.created_at && occurred < stop && evidence.any? do |downloaded, lease, download|
           next false unless occurred >= downloaded && occurred < lease
 
           @authorities ||= {}
           authority = @authorities[download.id] ||= HistoricalScanAuthority.new(device: device, download: download)
-          authority.allowed?(at: occurred)
+          begin
+            authority.allowed?(at: occurred)
+          rescue SyncError => e
+            last_authority_error = e
+            false
+          end
         end
-      raise SyncError, "Scan is outside the reviewed server-issued device/manifest window; retain it for manual investigation" unless valid
+      unless valid
+        raise last_authority_error if last_authority_error
+
+        raise SyncError, "Scan is outside the reviewed server-issued device/manifest window; retain it for manual investigation"
+      end
 
       entry = entries_for(manifest)[input[:ticket_id].to_i]
       unless entry && entry["state"] == "valid" && secure_equal?(entry["credential_hash"], input[:credential_hash])

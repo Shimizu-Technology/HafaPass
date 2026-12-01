@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_152000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1691,6 +1691,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.datetime "invitation_expires_at"
     t.jsonb "pending_event_assignments", default: [], null: false
     t.datetime "scan_access_started_at"
+    t.datetime "active_since"
     t.index "organization_id, lower((invited_email)::text)", name: "idx_organization_memberships_unique_invite", unique: true, where: "((invited_email IS NOT NULL) AND (status = 0))"
     t.index ["invited_by_user_id"], name: "index_organization_memberships_on_invited_by_user_id"
     t.index ["organization_id", "user_id"], name: "idx_organization_memberships_unique_user", unique: true, where: "(user_id IS NOT NULL)"
@@ -3043,6 +3044,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.integer "role", default: 0, null: false
     t.datetime "updated_at", null: false
     t.datetime "clerk_profile_checked_at"
+    t.datetime "admin_since"
     t.index ["clerk_id"], name: "index_users_on_clerk_id", unique: true
   end
 

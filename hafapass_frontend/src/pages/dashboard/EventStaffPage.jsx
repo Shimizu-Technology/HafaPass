@@ -55,6 +55,7 @@ function EventStaffSession({ id, identity }) {
     catch { setError('The saved recovery record could not be cleared. Check browser storage before another change.'); return false }
   }
   const load = useCallback(async () => {
+    if (busyRef.current) return
     const request = beginRequest()
     if (!request) return
     loadState.current.request?.controller.abort()
@@ -184,48 +185,48 @@ function EventStaffSession({ id, identity }) {
   const revoke = assignment => mutate('Revoke event staff', config => apiClient.delete(`/organizer/events/${id}/staff_assignments/${assignment.id}`, config), () => {
     setAssignments(items => items.map(item => item.id === assignment.id ? { ...item, status: 'revoked' } : item))
   })
-  const createScannerLink = async payload => {
+  const runScannerMutation = async work => {
+    if (refreshingRef.current || busyRef.current || !current()) return null
     const request = beginRequest()
     if (!request) return null
+    loadState.current.generation += 1
+    loadState.current.request?.controller.abort()
+    busyRef.current = true
+    setBusy(true)
     try {
-      const response = await apiClient.post(`/organizer/events/${id}/scanner_invite_links`, payload, request.config)
-      if (!request.current()) return null
-      const created = response.data
-      setScannerLinks(items => [created, ...items.filter(item => item.id !== created.id)])
-      return created
+      return await work(request)
     } finally {
+      if (request.current()) {
+        busyRef.current = false
+        setBusy(false)
+      }
       request.release()
     }
   }
-  const revokeScannerLink = async scannerLink => {
-    const request = beginRequest()
-    if (!request) return null
-    try {
-      const response = await apiClient.delete(`/organizer/events/${id}/scanner_invite_links/${scannerLink.id}`, request.config)
-      if (!request.current()) return null
-      const updated = response.data
-      setScannerLinks(items => items.map(item => item.id === updated.id ? updated : item))
-      return updated
-    } finally {
-      request.release()
-    }
-  }
-  const revokeScannerVolunteer = async (scannerLink, volunteer) => {
-    const request = beginRequest()
-    if (!request) return null
-    try {
-      const response = await apiClient.delete(
-        `/organizer/events/${id}/scanner_invite_links/${scannerLink.id}/volunteers/${volunteer.redemption_id}`,
-        request.config,
-      )
-      if (!request.current()) return null
-      const { link: updatedLink } = response.data
-      if (updatedLink) setScannerLinks(items => items.map(item => item.id === updatedLink.id ? updatedLink : item))
-      return response.data
-    } finally {
-      request.release()
-    }
-  }
+  const createScannerLink = payload => runScannerMutation(async request => {
+    const response = await apiClient.post(`/organizer/events/${id}/scanner_invite_links`, payload, request.config)
+    if (!request.current()) return null
+    const created = response.data
+    setScannerLinks(items => [created, ...items.filter(item => item.id !== created.id)])
+    return created
+  })
+  const revokeScannerLink = scannerLink => runScannerMutation(async request => {
+    const response = await apiClient.delete(`/organizer/events/${id}/scanner_invite_links/${scannerLink.id}`, request.config)
+    if (!request.current()) return null
+    const updated = response.data
+    setScannerLinks(items => items.map(item => item.id === updated.id ? updated : item))
+    return updated
+  })
+  const revokeScannerVolunteer = (scannerLink, volunteer) => runScannerMutation(async request => {
+    const response = await apiClient.delete(
+      `/organizer/events/${id}/scanner_invite_links/${scannerLink.id}/volunteers/${volunteer.redemption_id}`,
+      request.config,
+    )
+    if (!request.current()) return null
+    const { link: updatedLink } = response.data
+    if (updatedLink) setScannerLinks(items => items.map(item => item.id === updatedLink.id ? updatedLink : item))
+    return response.data
+  })
   const acknowledge = () => {
     if (!current() || busyRef.current || !reviewed) return
     if (clearPending()) setError(null)

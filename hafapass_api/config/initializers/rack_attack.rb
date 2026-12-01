@@ -85,6 +85,11 @@ class Rack::Attack
     payload = ClerkAuthenticator.verify(token) if token
     req.env["hafapass.scanner_invite_join_user"] = payload&.dig("sub").presence
   end
+  throttle("scanner-invite-join/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_IP_10M", 120) },
+    period: 10.minutes) do |req|
+    req.ip if scanner_invite_join_request.call(req)
+  end
   throttle("scanner-invite-join/user",
     limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_USER_10M", 10) },
     period: 10.minutes) do |req|
@@ -94,11 +99,6 @@ class Rack::Attack
     limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_UNVERIFIED_PER_IP_10M", 20) },
     period: 10.minutes) do |req|
     req.ip if scanner_invite_join_request.call(req) && !scanner_invite_join_user.call(req)
-  end
-  throttle("scanner-invite-join/ip",
-    limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_IP_10M", 120) },
-    period: 10.minutes) do |req|
-    req.ip if scanner_invite_join_request.call(req)
   end
 
   # ─── General Throttles ────────────────────────────────────────────────────
