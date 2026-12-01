@@ -140,7 +140,8 @@ function CreateEventSession({ identity }) {
     ends_at: form.ends_at || undefined,
     doors_open_at: form.doors_open_at || undefined,
     max_capacity: form.max_capacity ? Number(form.max_capacity) : undefined,
-    cover_image_url: form.cover_image_url.trim() || undefined
+    cover_image_url: form.cover_image_url.trim() || undefined,
+    show_attendees: form.show_attendees
    }
 
    const res = await apiClient.post('/organizer/events', payload, request.config)
@@ -409,6 +410,26 @@ function CreateEventSession({ identity }) {
        />
        <p id="max_capacity-help" className="mt-1 text-sm text-neutral-600">Required before publishing.</p>
               {formErrors.max_capacity && <p id="max_capacity-error" className="mt-1 text-sm text-red-600">{formErrors.max_capacity}</p>}
+      </div>
+
+      <div className="flex items-start gap-3">
+       <input
+        id="show_attendees"
+        type="checkbox"
+        checked={form.show_attendees}
+        onChange={(e) => updateField('show_attendees', e.target.checked)}
+        className="mt-0.5 w-4 h-4 rounded border-neutral-300 text-brand-500 focus:ring-brand-500"
+        aria-describedby="show_attendees-help"
+        disabled={submitting}
+       />
+       <div>
+        <label htmlFor="show_attendees" className="text-sm font-medium text-neutral-700">
+         Show attendees on event page
+        </label>
+        <p id="show_attendees-help" className="text-sm text-neutral-500">
+         Displays a public preview of attendee names on the event page. Leave off for youth, school, or private events.
+        </p>
+       </div>
       </div>
 
       <CoverImageUpload

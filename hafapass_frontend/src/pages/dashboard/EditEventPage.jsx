@@ -46,7 +46,7 @@ const eventForm = e => ({
   page_customization: e.page_customization || {},
   recurrence_rule: e.recurrence_rule || '',
   recurrence_end_date: e.recurrence_end_date || '',
-  show_attendees: e.show_attendees !== false,
+  show_attendees: e.show_attendees === true,
   transfers_enabled: e.transfers_enabled === true,
   re_entry_mode: e.re_entry_mode || 'off',
   re_entry_max_count: e.re_entry_max_count != null ? String(e.re_entry_max_count) : '',
@@ -134,7 +134,7 @@ function EditEventSession({ id, identity }) {
     page_customization: {},
     recurrence_rule: '',
     recurrence_end_date: '',
-    show_attendees: true,
+    show_attendees: false,
     transfers_enabled: false,
     re_entry_mode: 'off',
     re_entry_max_count: '',
@@ -805,18 +805,24 @@ function EditEventSession({ id, identity }) {
               <p id="max_capacity-help" className="mt-1 text-sm text-neutral-600">Required before publishing.</p>
               {formErrors.max_capacity && <p id="max_capacity-error" className="mt-1 text-sm text-red-600">{formErrors.max_capacity}</p>}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-start gap-3">
               <input
                 id="show_attendees"
                 type="checkbox"
                 checked={form.show_attendees}
                 onChange={(e) => updateField('show_attendees', e.target.checked)}
-                className="w-4 h-4 rounded border-neutral-300 text-brand-500 focus:ring-brand-500"
+                className="mt-0.5 w-4 h-4 rounded border-neutral-300 text-brand-500 focus:ring-brand-500"
+                aria-describedby="show_attendees-help"
                 disabled={submitting}
               />
-              <label htmlFor="show_attendees" className="text-sm font-medium text-neutral-700">
-                Show attendees on event page
-              </label>
+              <div>
+                <label htmlFor="show_attendees" className="text-sm font-medium text-neutral-700">
+                  Show attendees on event page
+                </label>
+                <p id="show_attendees-help" className="text-sm text-neutral-500">
+                  Displays a public preview of attendee names on the event page. Leave off for youth, school, or private events.
+                </p>
+              </div>
             </div>
             {capabilities.ticket_transfers === true && (
               <div className="flex items-start gap-3">

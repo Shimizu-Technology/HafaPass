@@ -10,6 +10,7 @@ require "action_view/railtie"
 
 Bundler.require(*Rails.groups)
 require_relative "runtime_configuration"
+require_relative "../lib/order_recovery_body_limit"
 
 module HafapassApi
   class Application < Rails::Application
@@ -35,6 +36,10 @@ module HafapassApi
     config.i18n.available_locales = %i[en ko ja zh-Hant zh tl pt]
     config.i18n.default_locale = :en
     config.i18n.fallbacks = [:en]
+
+    # Enforce the order-recovery 16 KB body limit before Rack::Attack and
+    # before Rails parses request parameters.
+    config.middleware.insert_before Rack::Head, OrderRecoveryBodyLimit
 
     # Enable Rack::Attack for rate limiting
     config.middleware.use Rack::Attack

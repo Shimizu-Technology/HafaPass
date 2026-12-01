@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -831,7 +831,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
     t.datetime "sales_suspended_at"
     t.string "sales_suspension_reason"
     t.string "short_description"
-    t.boolean "show_attendees", default: true
+    t.boolean "show_attendees", default: false
     t.string "slug", null: false
     t.datetime "starts_at"
     t.integer "status", default: 0

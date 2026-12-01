@@ -21,7 +21,9 @@ export default function OrderRecoveryPage() {
     setSubmitting(true)
     setError('')
     try {
-      await apiClient.post('/order_lookup', { reference: reference.trim(), buyer_email: email.trim() })
+      const payload = { buyer_email: email.trim() }
+      if (reference.trim()) payload.reference = reference.trim()
+      await apiClient.post('/order_lookup', payload)
       setSubmitted(true)
     } catch (requestError) {
       setError(requestError.response?.status === 429 ? t('buyerAccount.orderRecoveryPage.pleaseWaitBeforeRequestingAnotherAccessLink')
@@ -51,12 +53,13 @@ export default function OrderRecoveryPage() {
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label htmlFor="reference" className="mb-1.5 block text-sm font-medium text-neutral-700">{t('buyerAccount.orderRecoveryPage.orderReference')}</label>
-                <input id="reference" className="input uppercase placeholder:normal-case" value={reference} onChange={event => setReference(event.target.value)} placeholder={t('buyerAccount.orderRecoveryPage.hPAB12CD34')} required />
-              </div>
-              <div>
                 <label htmlFor="recovery-email" className="mb-1.5 block text-sm font-medium text-neutral-700">{t('buyerAccount.orderRecoveryPage.emailAddress')}</label>
                 <input id="recovery-email" type="email" autoComplete="email" className="input" value={email} onChange={event => setEmail(event.target.value)} placeholder={t('buyerAccount.orderRecoveryPage.emailPlaceholder')} required />
+              </div>
+              <div>
+                <label htmlFor="reference" className="mb-1.5 block text-sm font-medium text-neutral-700">{t('buyerAccount.orderRecoveryPage.orderReferenceOptional')}</label>
+                <input id="reference" aria-describedby="reference-help" className="input uppercase placeholder:normal-case" value={reference} onChange={event => setReference(event.target.value)} placeholder={t('buyerAccount.orderRecoveryPage.hPAB12CD34')} />
+                <p id="reference-help" className="mt-1 text-xs text-neutral-500">{t('buyerAccount.orderRecoveryPage.orderReferenceHelp')}</p>
               </div>
               <button disabled={submitting} className="btn-primary flex w-full items-center justify-center gap-2"><Mail className="h-4 w-4" />{submitting ? t('buyerAccount.orderRecoveryPage.sending') : t('buyerAccount.orderRecoveryPage.emailSecureLink')}</button>
               {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

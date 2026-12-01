@@ -3,36 +3,36 @@
 class Api::V1::OrderRecoveryController < ApplicationController
   skip_before_action :authenticate_user!
 
+  RECOVERY_COOLDOWN = OrderRecoveryRequestJob::RECOVERY_COOLDOWN
+  MAX_RECOVERY_ORDERS = OrderRecoveryRequestJob::MAX_RECOVERY_ORDERS
+  # Rack::Attack only reads this much of a body to key the per-email throttles,
+  # so recovery refuses anything larger instead of letting it skip them.
+  MAX_BODY_BYTES = OrderRecoveryParams::MAX_BODY_BYTES
+  GENERIC_RESPONSE = {
+    message: "If those details match an order, a secure access link has been sent."
+  }.freeze
+
   def create
-    reference = params[:reference].to_s.strip.upcase
-    email = params[:buyer_email].to_s.strip.downcase
-    order = Order.where(reference: reference).where("LOWER(buyer_email) = ?", email).first
+    parsed = OrderRecoveryParams.extract(request)
+    return head(:content_too_large) if parsed.too_large?
 
-    queue_recovery(order) if order && order.user_id.nil?
+    if parsed.buyer_email.present?
+      enqueue_recovery_request(email: parsed.buyer_email, reference: parsed.reference)
+    end
 
-    render json: { message: "If those details match an order, a secure access link has been sent." }, status: :accepted
+    render json: GENERIC_RESPONSE, status: :accepted
   end
 
   private
 
-  def recovery_allowed?(order)
-    !order.message_deliveries.where(template: "order_recovery")
-      .where(status: [:queued, :sent])
-      .where(created_at: 2.minutes.ago..)
-      .exists?
-  end
-
-  def queue_recovery(order)
-    order.with_lock do
-      return unless recovery_allowed?(order)
-
-      # Knowing a reference and email must not revoke the buyer's existing
-      # links. Rotate only to restore access after an explicit revocation.
-      GuestOrderAccess.issue!(order, rotate: order.guest_access_revoked_at.present?)
-      EmailService.send_order_recovery_async(order)
-    end
+  def enqueue_recovery_request(email:, reference:)
+    OrderRecoveryRequestJob.perform_later(
+      email: email,
+      reference: reference,
+      request_id: SecureRandom.uuid
+    )
   rescue StandardError => e
-    # Recovery must remain enumeration-safe even when the mail queue is
+    # Recovery must remain enumeration-safe even when the job queue is
     # temporarily unavailable. Never expose whether the order matched.
     Rails.logger.error("[OrderRecovery] Unable to queue recovery: #{e.class}")
   end
