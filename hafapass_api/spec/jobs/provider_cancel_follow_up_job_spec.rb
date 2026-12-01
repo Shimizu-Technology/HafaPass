@@ -106,12 +106,15 @@ RSpec.describe ProviderCancelFollowUpJob do
     let(:release) { Concurrent::Event.new }
     let(:busy_pool) do
       Concurrent::ThreadPoolExecutor.new(max_threads: 1, max_queue: 0, synchronous: true, fallback_policy: :abort)
-        .tap { |pool| pool.post { release.wait(5) } }
+        .tap { |pool| pool.post { release.wait } }
     end
 
     after do
       release.set
-      [idle_pool, busy_pool].each(&:shutdown)
+      [idle_pool, busy_pool].each do |pool|
+        pool.shutdown
+        pool.wait_for_termination(5)
+      end
     end
 
     it "leaves an unstarted lookup due and unclaimed, with no finance exception" do

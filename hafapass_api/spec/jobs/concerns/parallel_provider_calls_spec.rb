@@ -11,12 +11,14 @@ RSpec.describe ParallelProviderCalls do
   end
   let(:runner) { caller_class.new }
   let(:pools) { [] }
+  let(:release) { Concurrent::Event.new }
 
   def isolated_pool(max_threads)
     Concurrent::ThreadPoolExecutor.new(min_threads: 0, max_threads: max_threads, max_queue: 0, idletime: 600).tap { |pool| pools << pool }
   end
 
   after do
+    release.set
     pools.each do |pool|
       pool.shutdown
       pool.wait_for_termination(5)
@@ -52,8 +54,7 @@ RSpec.describe ParallelProviderCalls do
 
   it "rejects calls no thread can start at once, and never runs them later" do
     pool = synchronous_pool(1)
-    release = Concurrent::Event.new
-    pool.post { release.wait(5) } # the only thread stays busy
+    pool.post { release.wait } # the only thread stays busy until released
     ran = Concurrent::Array.new
 
     results = runner.in_parallel(%i[a b], pool: pool) { |item| ran << item }
@@ -81,8 +82,9 @@ RSpec.describe ParallelProviderCalls do
       .to raise_error(NoMemoryError, "boom")
   end
 
-  it "makes a new pool in a forked process, and the pool never queues" do
+  it "makes a new pool in a forked process; the pool never queues and never retires a thread" do
     expect(ParallelProviderCalls.pool.synchronous).to be(true)
+    expect(ParallelProviderCalls.pool.min_length).to eq(ParallelProviderCalls.pool.max_length)
     parent = ParallelProviderCalls.pool
     allow(Process).to receive(:pid).and_return(Process.pid + 1)
 

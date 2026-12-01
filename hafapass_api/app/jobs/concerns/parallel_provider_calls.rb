@@ -16,22 +16,23 @@ module ParallelProviderCalls
   class Unavailable < StandardError; end
 
   # Matches the jobs' MAX_PROVIDER_CONCURRENCY, so one capped batch never
-  # lacks a thread. Idle threads stay this long, longer than a minute between
-  # expiry runs, and then exit.
+  # lacks a thread.
   POOL_SIZE = 16
-  POOL_IDLE_SECONDS = 600
   POOL_MUTEX = Mutex.new
 
   # The pool for this process. It never queues: a call starts on a thread at
   # once or is rejected, so nothing waits for a thread that may never come.
+  # Threads start as calls need them and are never retired (min_threads equals
+  # max_threads): concurrent-ruby 1.3.8 can retire an idle worker just after
+  # handing it a task, which would leave that call unrun and the job waiting.
   # Puma workers fork from a preloaded master and a forked child has none of
   # the parent's threads, so a pool made in another process is replaced.
   def self.pool
     POOL_MUTEX.synchronize do
       unless @pool&.running? && @pool_pid == Process.pid
         @pool_pid = Process.pid
-        @pool = Concurrent::ThreadPoolExecutor.new(name: "provider-calls", min_threads: 0, max_threads: POOL_SIZE,
-          max_queue: 0, synchronous: true, fallback_policy: :abort, idletime: POOL_IDLE_SECONDS)
+        @pool = Concurrent::ThreadPoolExecutor.new(name: "provider-calls", min_threads: POOL_SIZE, max_threads: POOL_SIZE,
+          max_queue: 0, synchronous: true, fallback_policy: :abort)
       end
       @pool
     end
