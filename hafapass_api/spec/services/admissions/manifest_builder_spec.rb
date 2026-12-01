@@ -123,6 +123,26 @@ RSpec.describe Admissions::ManifestBuilder do
     expect(original.reload.ticket_count).to eq(1)
   end
 
+  # Offline scanners refuse a code in red only when the signed list says why.
+  # A code missing from the list may be a newer sale, so it is held in amber.
+  it "keeps cancelled, transferred and used tickets on the signed list with their reasons" do
+    cancelled = create(:ticket, :cancelled, event: event, order: order, ticket_type: ticket_type, attendee_name: "Cancelled Guest")
+    transferred = create(:ticket, :transferred, event: event, order: order, ticket_type: ticket_type, attendee_name: "Old Holder")
+    used = create(:ticket, :checked_in, event: event, order: order, ticket_type: ticket_type, attendee_name: "Inside Guest")
+
+    manifest = described_class.call(event: event, actor: profile.user)
+    states = manifest.payload.fetch("tickets").to_h { |entry| [entry["ticket_id"], entry.slice("state", "attendee_name")] }
+
+    expect(states).to include(
+      ticket.id => { "state" => "valid", "attendee_name" => "Door Guest" },
+      cancelled.id => { "state" => "cancelled", "attendee_name" => "Cancelled Guest" },
+      transferred.id => { "state" => "transferred", "attendee_name" => "Old Holder" },
+      used.id => { "state" => "admitted", "attendee_name" => "Inside Guest" }
+    )
+    expect(Admissions::ManifestSigner.verify(digest: manifest.digest, signature: manifest.signature)).to be(true)
+    expect(manifest.payload.to_json).not_to include("door@example.com")
+  end
+
   it "signs the aggregate pending-full fence for legacy amount-only rows and clears only a definitive failure" do
     original = described_class.call(event: event, actor: profile.user)
     refund = create(:refund, order: order, amount_cents: order.total_cents, status: :pending,
