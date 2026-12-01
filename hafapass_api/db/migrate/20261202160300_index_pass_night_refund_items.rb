@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require Rails.root.join("lib/pass_night_rollback_guard")
+
 # One pass-night item per pass order per cancelled night, and the checks the
 # previous migration added unvalidated.
 class IndexPassNightRefundItems < ActiveRecord::Migration[8.1]
@@ -14,6 +16,7 @@ class IndexPassNightRefundItems < ActiveRecord::Migration[8.1]
   end
 
   def down
+    PassNightRollbackGuard.check!(connection)
     remove_index :event_cancellation_refund_items, name: "index_cancellation_refund_items_on_pass_run_and_order",
       algorithm: :concurrently, if_exists: true
   end
