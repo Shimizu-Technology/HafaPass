@@ -16,6 +16,7 @@ import { adminLabel } from './adminLabels'
 import EventPolicyHoldDialog from './EventPolicyHoldDialog'
 import EventSalesSuspensionDialog from './EventSalesSuspensionDialog'
 import EventUnarchiveDialog from './EventUnarchiveDialog'
+import EventWaitingRoomDialog from './EventWaitingRoomDialog'
 import CancellationRefundProgress from '../../components/CancellationRefundProgress'
 import { POLICY_HOLD_SCOPES } from './adminOperations'
 
@@ -54,6 +55,7 @@ function ReleaseGatesControl({ event, open, onToggle, onComplete, toggleProofCan
 }
 
 function AdminEventsPageSession({ identity, resourcePath }) {
+  const { t } = useTranslation()
   const { beginRequest } = usePlatformRequests(identity, resourcePath)
   const loadGeneration = useRef(0)
   const pendingLoad = useRef(null)
@@ -69,6 +71,7 @@ function AdminEventsPageSession({ identity, resourcePath }) {
   const [policyEvent, setPolicyEvent] = useState(null)
   const [resumeEvent, setResumeEvent] = useState(null)
   const [unarchiveEvent, setUnarchiveEvent] = useState(null)
+  const [waitingRoomEvent, setWaitingRoomEvent] = useState(null)
   const [notice, setNotice] = useState('')
   const [page, setPage] = useState(1)
   const [actionError, setActionError] = useState('')
@@ -224,6 +227,10 @@ function AdminEventsPageSession({ identity, resourcePath }) {
                         <button type="button" onClick={() => { setNotice(''); setPolicyEvent(event) }} className={`inline-flex min-h-11 items-center underline-offset-2 hover:underline sm:min-h-8 ${event.policy_hold ? 'text-brand-700' : 'text-red-700'}`}>
                           {event.policy_hold ? 'Restore' : 'Pause or hide'}<span className="sr-only"> {event.title}</span>
                         </button>
+                        {!event.live_money_proof_candidate && <button type="button" onClick={() => setWaitingRoomEvent(event)}
+                          className="inline-flex min-h-11 items-center text-brand-700 underline-offset-2 hover:underline sm:min-h-8">
+                          {t('checkoutWaitingRoom.title')}<span className="sr-only"> {event.title}</span>
+                        </button>}
                         {event.sales_suspended && <button type="button" onClick={() => { setNotice(''); setResumeEvent(event) }} className="inline-flex min-h-11 items-center text-brand-700 underline-offset-2 hover:underline sm:min-h-8">
                           Resume sales<span className="sr-only"> for {event.title}</span>
                         </button>}
@@ -275,6 +282,7 @@ function AdminEventsPageSession({ identity, resourcePath }) {
       )}
       {policyEvent && <EventPolicyHoldDialog event={policyEvent} beginRequest={beginRequest} onClose={() => setPolicyEvent(null)}
         onSaved={message => { setPolicyEvent(null); setNotice(message); refreshAfterAction() }} />}
+      {waitingRoomEvent && <EventWaitingRoomDialog event={waitingRoomEvent} beginRequest={beginRequest} onClose={() => setWaitingRoomEvent(null)} />}
       {unarchiveEvent && <EventUnarchiveDialog event={unarchiveEvent} beginRequest={beginRequest} onClose={() => setUnarchiveEvent(null)}
         onSaved={message => { setUnarchiveEvent(null); setNotice(message); refreshAfterAction() }} />}
       {resumeEvent && <EventSalesSuspensionDialog event={resumeEvent} beginRequest={beginRequest} onClose={() => setResumeEvent(null)}

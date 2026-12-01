@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -406,6 +406,42 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
     t.index ["checkout_key_digest"], name: "index_checkout_attempts_on_checkout_key_digest", unique: true
     t.index ["order_id"], name: "index_checkout_attempts_on_order_id", unique: true
     t.check_constraint "status = 0 AND order_id IS NULL AND lease_token_digest IS NOT NULL AND lease_expires_at IS NOT NULL OR status = 1 AND order_id IS NULL AND lease_token_digest IS NULL AND lease_expires_at IS NULL OR status = 2 AND order_id IS NOT NULL AND lease_token_digest IS NULL AND lease_expires_at IS NULL", name: "checkout_attempt_state"
+  end
+
+  create_table "checkout_waiting_room_entries", force: :cascade do |t|
+    t.bigint "checkout_waiting_room_id", null: false
+    t.bigint "order_id"
+    t.integer "generation", null: false
+    t.string "visitor_digest", null: false
+    t.datetime "admitted_at"
+    t.datetime "expires_at"
+    t.datetime "retired_at"
+    t.datetime "consumed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.string "ip_digest"
+    t.datetime "last_seen_at"
+    t.index ["checkout_waiting_room_id", "generation", "id"], name: "checkout_waiting_room_fifo", where: "((admitted_at IS NULL) AND (retired_at IS NULL))"
+    t.index ["checkout_waiting_room_id", "generation", "ip_digest"], name: "checkout_waiting_room_live_network", where: "((retired_at IS NULL) AND (consumed_at IS NULL))"
+    t.index ["checkout_waiting_room_id", "generation", "visitor_digest"], name: "checkout_waiting_room_current_visitor", unique: true, where: "(retired_at IS NULL)"
+    t.index ["checkout_waiting_room_id", "generation"], name: "checkout_waiting_room_counts"
+    t.index ["created_at"], name: "index_checkout_waiting_room_entries_on_created_at"
+    t.index ["order_id"], name: "index_checkout_waiting_room_entries_on_order_id", unique: true
+    t.check_constraint "(admitted_at IS NULL) = (expires_at IS NULL)", name: "checkout_waiting_room_admission_expiry"
+  end
+
+  create_table "checkout_waiting_rooms", force: :cascade do |t|
+    t.bigint "event_id", null: false
+    t.integer "admissions_per_second", default: 3, null: false
+    t.integer "generation", default: 1, null: false
+    t.datetime "next_admission_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "enabled_at"
+    t.bigint "head_entry_id"
+    t.datetime "sales_open_at"
+    t.index ["event_id"], name: "index_checkout_waiting_rooms_on_event_id", unique: true
+    t.check_constraint "admissions_per_second >= 1 AND admissions_per_second <= 30", name: "checkout_waiting_room_rate"
   end
 
   create_table "communication_campaigns", force: :cascade do |t|
@@ -863,6 +899,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
     t.integer "re_entry_max_count"
     t.integer "re_entry_cooldown_minutes"
     t.string "re_entry_cutoff_time"
+    t.boolean "checkout_waiting_room_enabled", default: false, null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -3158,6 +3195,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
   add_foreign_key "catalog_item_holds", "orders", on_delete: :restrict
   add_foreign_key "catalog_items", "events", on_delete: :restrict
   add_foreign_key "checkout_attempts", "orders"
+  add_foreign_key "checkout_waiting_room_entries", "checkout_waiting_rooms", on_delete: :cascade
+  add_foreign_key "checkout_waiting_room_entries", "orders", on_delete: :nullify
+  add_foreign_key "checkout_waiting_rooms", "events", on_delete: :cascade
   add_foreign_key "communication_campaigns", "events", on_delete: :restrict
   add_foreign_key "communication_campaigns", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "communication_campaigns", "users", column: "scheduled_by_user_id"

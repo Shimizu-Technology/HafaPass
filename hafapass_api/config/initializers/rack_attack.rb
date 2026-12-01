@@ -104,13 +104,34 @@ class Rack::Attack
     req.get? && ticket_view_credential.call(req).present?
   end
 
+  # Match repeated slashes before Rails normalizes the path. Both throttles
+  # and the generic IP budget exclusion use this same predicate.
+  waiting_room_request = lambda do |req|
+    (req.get? || req.head? || req.post?) &&
+      Rack::Utils.unescape_path(req.path).b.downcase.match?(%r{\A/+api/+v1/+events/+[^/]+/+waiting_room(?:\.[a-z0-9]+)?/*\z})
+  end
+
+  throttle("checkout-waiting-room/join-ip", period: 10.minutes,
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M", 3_000) }) do |req|
+    req.ip if req.post? && waiting_room_request.call(req)
+  end
+
+  # Up to 32,000 requests/minute per shared address for a busy venue. Split
+  # the counter into 16 buckets so one NAT does not contend on one SQL row.
+  throttle("checkout-waiting-room/ip-bucket", limit: 2_000, period: 1.minute) do |req|
+    if !req.post? && waiting_room_request.call(req)
+      bucket = req.get_header("HTTP_X_WAITING_ROOM_ID").to_s[/\A[0-9a-f](?=[0-9a-f]{63}\z)/] || "invalid"
+      "#{req.ip}:#{bucket}"
+    end
+  end
+
   # Throttle all requests by IP (CGNAT-safe default: 3000 requests per 5 minutes;
   # tunable via RACK_ATTACK_REQ_PER_IP_5M). Wallet devices and the email provider's
   # PDF fetches share venue/carrier NAT or a small provider IP pool, so they have
   # their own limits below.
   throttle("req/ip", limit: proc { |_req| env_limit("RACK_ATTACK_REQ_PER_IP_5M", 3000) }, period: 5.minutes) do |req|
     req.ip unless req.path.start_with?("/assets", "/api/v1/wallet/apple/", "/api/v1/ticket_email_attachments/") ||
-      provider_webhook.call(req) || ticket_view.call(req) || scanner_user.call(req)
+      provider_webhook.call(req) || ticket_view.call(req) || scanner_user.call(req) || waiting_room_request.call(req)
   end
 
   throttle("webhooks/ip", limit: 600, period: 1.minute) do |req|
@@ -346,13 +367,19 @@ class Rack::Attack
       "Retry-After" => (match_data[:period] - (now % match_data[:period])).to_s
     }
 
+    matched = req.env["rack.attack.matched"].to_s
     body = {
-      error: req.env["rack.attack.matched"].to_s.start_with?("tax-sensitive/") ?
+      error: matched.start_with?("tax-sensitive/") ?
         "Too many full-TIN requests. Please try again later." : "Rate limit exceeded",
       retry_after: headers["Retry-After"].to_i
-    }.to_json
+    }
+    if matched.start_with?("checkout-waiting-room/")
+      code = CheckoutWaitingRooms::Queue::NETWORK_LIMIT_CODE
+      Rails.logger.warn({ event: code, limit: matched }.to_json)
+      body[:code] = code
+    end
 
-    [429, headers, [body]]
+    [429, headers, [body.to_json]]
   end
 end
 

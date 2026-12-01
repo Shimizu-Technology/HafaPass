@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState, useRef } from 'react'
 import { Accessibility, EyeOff, Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
 
-export default function SeatSelector({ event, onReserved, source = 'online', reserveLabel }) {
+import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
+
+export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel }) {
   const { t } = useTranslation()
   const translation = useRef(t)
   translation.current = t
@@ -55,10 +57,12 @@ export default function SeatSelector({ event, onReserved, source = 'online', res
     setReserving(true)
     setError(null)
     try {
+      const admission = getWaitingRoomAdmission(event.slug)
       const response = await apiClient.post(`/events/${event.slug}/seat_holds`, {
         event_seat_ids: selected.map(seat => seat.id),
         accessibility_attested: attested,
         source,
+        ...(admission && { waiting_room_token: admission }),
       })
       const grouped = selected.reduce((lines, seat) => {
         lines[seat.ticket_type_id] = (lines[seat.ticket_type_id] || 0) + 1
@@ -73,6 +77,10 @@ export default function SeatSelector({ event, onReserved, source = 'online', res
         seats: selected,
       })
     } catch (err) {
+      if (onWaitingRoomRequired && waitingRoomRequired(err)) {
+        onWaitingRoomRequired()
+        return
+      }
       setError(err.response?.data?.error || t('buyer.SeatSelector.thoseSeatsCouldNotBeReservedRefreshThe'))
     } finally {
       setReserving(false)
