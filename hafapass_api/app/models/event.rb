@@ -35,12 +35,13 @@ class Event < ApplicationRecord
   belongs_to :policy_hold_by_user, class_name: "User", optional: true
   belongs_to :recurrence_parent, class_name: "Event", optional: true
   has_many :recurrence_children, class_name: "Event", foreign_key: "recurrence_parent_id", dependent: :nullify
+  # Codes first: their ticket type links restrict deleting those types.
+  has_many :promo_codes, dependent: :destroy
   has_many :ticket_types, dependent: :destroy
   has_many :pass_inclusions, class_name: "TicketTypeIncludedEvent", foreign_key: :included_event_id, dependent: :restrict_with_error
   has_many :orders, dependent: :restrict_with_error
   has_many :tickets, dependent: :restrict_with_error
   has_many :inventory_holds, dependent: :restrict_with_error
-  has_many :promo_codes, dependent: :destroy
   has_many :guest_list_entries, dependent: :destroy
   has_many :waitlist_entries, dependent: :destroy
   has_many :event_state_changes, dependent: :restrict_with_error

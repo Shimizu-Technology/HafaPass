@@ -11,7 +11,10 @@ module Seating
       new(**).call
     end
 
-    def initialize(event:, event_seat_ids:, accessibility_attested:, user: nil, source: "online", at: Time.current, public_checkout: false, waiting_room_token: nil)
+    # unlocked_ticket_type_ids: the hidden ticket types the buyer's access code
+    # unlocks. Public checkout cannot hold a hidden type's seat without one.
+    def initialize(event:, event_seat_ids:, accessibility_attested:, user: nil, source: "online", at: Time.current,
+      public_checkout: false, waiting_room_token: nil, unlocked_ticket_type_ids: [])
       @event = event
       @event_seat_ids = Array(event_seat_ids).map(&:to_i).uniq.sort
       @accessibility_attested = ActiveModel::Type::Boolean.new.cast(accessibility_attested) || false
@@ -20,6 +23,7 @@ module Seating
       @at = at
       @public_checkout = public_checkout
       @waiting_room_token = waiting_room_token
+      @unlocked_ticket_type_ids = unlocked_ticket_type_ids
     end
 
     def call
@@ -43,8 +47,13 @@ module Seating
         raise HoldError, "Assigned seating is not active for this event" unless configuration&.status_active?
 
         seats = configuration.event_seats.where(id: event_seat_ids)
-          .includes(venue_seat: { seating_row: :seating_section }).order(:id).lock.to_a
+          .includes(:ticket_type, venue_seat: { seating_row: :seating_section }).order(:id).lock.to_a
         raise HoldError, "One or more seats are not part of this event" unless seats.length == event_seat_ids.length
+        # Same answer as a seat that does not exist, so holds cannot probe hidden types.
+        raise HoldError, "One or more seats are not part of this event" if seats.any? { |seat| locked?(seat.ticket_type) }
+        unless seats.all? { |seat| seat.ticket_type.on_sale?(at: at) }
+          raise HoldError, "One or more selected seats are not on sale right now"
+        end
 
         SessionLifecycle.expire_stale!(event_seat_ids: event_seat_ids, at: at)
         unavailable = seats.reject { |seat| selectable_after_lock?(seat) }
@@ -79,6 +88,10 @@ module Seating
     private
 
     attr_reader :event, :event_seat_ids, :accessibility_attested, :user, :source, :at
+
+    def locked?(ticket_type)
+      @public_checkout && ticket_type.hidden? && !@unlocked_ticket_type_ids.include?(ticket_type.id)
+    end
 
     def selectable_after_lock?(seat)
       seat.operational_status_available? &&

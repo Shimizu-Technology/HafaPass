@@ -631,7 +631,9 @@ module Commerce
       # session, including checkouts with several ticket types.
       ticket_types = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = event.ticket_types.lock.find_by(id: ticket_type_id)
-        raise CheckoutError, "Ticket type #{ticket_type_id} not found for this event" unless ticket_type && buyer_may_see?(ticket_type, offer)
+        unless ticket_type && buyer_may_see?(ticket_type, offer)
+          raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
+        end
 
         [ticket_type_id, ticket_type]
       end
@@ -983,24 +985,38 @@ module Commerce
       }
     end
 
-    # Read before any lock: the hidden ticket types the buyer's code names.
-    # It only decides whether a hidden type is "not found" to this buyer;
-    # locked_promo_code rechecks the code and its ticket types under the code
-    # row lock. Reading here keeps the event-lock critical section unchanged.
+    # Read before any lock: the hidden ticket types the buyer's code unlocks
+    # right now (an access code that is active, open and not used up). It only
+    # decides whether a hidden type is "not found" to this buyer, so a paused
+    # or used-up code cannot probe a hidden type's stock, limits or sale
+    # window; locked_promo_code rechecks the code under its row lock. Reading
+    # here keeps the event-lock critical section unchanged. A code that exists
+    # but cannot be used answers with its own refusal (@code_refusal) for any
+    # type the buyer cannot see, which says nothing about hidden types.
     def prefetch_code_unlocks
-      return [] unless @enforce_buyer_limits
+      return [] unless @enforce_buyer_limits && @promo_code_input.is_a?(String)
 
       code = PromoCode.normalize(@promo_code_input)
-      return [] unless code
+      return [] unless code && code.length <= PromoCode::MAX_CODE_LENGTH
 
-      promo = event.promo_codes.find_by(code: code, kind: "access")
-      promo ? promo.promo_code_ticket_types.pluck(:ticket_type_id) : []
+      promo = event.promo_codes.find_by(code: code)
+      return [] unless promo
+
+      if (reason = promo.unavailable_code)
+        @code_refusal = reason == "used_up" ? "Code #{promo.code} is no longer available: it has reached its usage limit" :
+          "Promo code is no longer available"
+        return []
+      end
+      promo.access? ? promo.promo_code_ticket_types.pluck(:ticket_type_id) : []
     end
 
-    # Public buyers never see a hidden type unless their code unlocks it (or a
-    # staff-issued waitlist offer names it). Staff sales sell every type.
+    # Public buyers never see a switched-off type, nor a hidden type unless
+    # their code unlocks it (or a staff-issued waitlist offer names it). Staff
+    # sales see every type and get the on-sale answer for a switched-off one.
     def buyer_may_see?(ticket_type, offer)
-      return true unless @enforce_buyer_limits && ticket_type.hidden?
+      return true unless @enforce_buyer_limits
+      return false if ticket_type.switched_off?
+      return true unless ticket_type.hidden?
 
       offer&.ticket_type_id == ticket_type.id || @code_unlock_ids.include?(ticket_type.id)
     end

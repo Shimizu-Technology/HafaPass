@@ -6,7 +6,9 @@ import apiClient from '../api/client'
 
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
-export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel }) {
+// `code`: the buyer's applied access code, which lets the map show and hold
+// seats of the hidden ticket types it unlocks. Box office staff see them all.
+export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
   const { t } = useTranslation()
   const translation = useRef(t)
   translation.current = t
@@ -21,8 +23,17 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
   useEffect(() => {
     let active = true
     setLoading(true)
-    apiClient.get(`/events/${event.slug}/seating`)
-      .then(response => { if (active) { setMap(response.data); setLoading(false) } })
+    const params = source === 'box_office' ? { source } : code ? { code } : {}
+    apiClient.get(`/events/${event.slug}/seating`, { params })
+      .then(response => {
+        if (!active) return
+        setMap(response.data)
+        // Seats that stopped being available with this code are dropped from the selection.
+        const open = new Set(response.data.sections.flatMap(section => section.rows.flatMap(row =>
+          row.seats.filter(seat => seat.status === 'available').map(seat => seat.id))))
+        setSelectedIds(current => current.filter(id => open.has(id)))
+        setLoading(false)
+      })
       .catch(err => {
         if (active) {
           setError(err.response?.data?.error || translation.current('buyer.SeatSelector.unableToLoadTheSeatMap'))
@@ -30,7 +41,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         }
       })
     return () => { active = false }
-  }, [event.slug])
+  }, [event.slug, source, code])
 
   const seats = useMemo(() => map?.sections.flatMap(section =>
     section.rows.flatMap(row => row.seats.map(seat => ({ ...seat, section: section.name, row: row.label })))
@@ -62,6 +73,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         event_seat_ids: selected.map(seat => seat.id),
         accessibility_attested: attested,
         source,
+        ...(code && source !== 'box_office' && { code }),
         ...(admission && { waiting_room_token: admission }),
       })
       const grouped = selected.reduce((lines, seat) => {
@@ -127,7 +139,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
                       const description = [
                         t('buyer.SeatSelector.seatLabel', { section: section.name, row: row.label, seat: seat.label }),
                         seat.ticket_type_name,
-                        money(seatPrice(seat)),
+                        Number.isSafeInteger(seat.price_cents) ? money(seatPrice(seat)) : null,
                         accessible ? t(`buyer.SeatSelector.accessibility.${seat.accessibility_kind}`, { defaultValue: seat.accessibility_kind.replace('_', ' ') }) : null,
                         seat.obstructed_view ? t('buyer.SeatSelector.obstructedView', { value1: seat.view_note ? `: ${seat.view_note}` : '' }) : null,
                         t(`buyer.SeatSelector.status.${unavailable ? seat.status : 'available'}`),

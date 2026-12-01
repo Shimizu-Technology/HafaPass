@@ -5,6 +5,16 @@ require Rails.root.join("db/migrate/20261123210000_add_door_scanner_settings_to_
 require Rails.root.join("db/migrate/20261123210100_validate_ticket_types_door_check_mode")
 
 RSpec.describe AddDoorScannerSettingsToTicketTypes do
+  # Re-adding the door columns moves them after later ticket_types columns
+  # (visibility). The fixture rollback restores the original order, so drop
+  # this connection's prepared plans and column cache before it: a plan kept
+  # for the reordered row would fail later examples inside a transaction
+  # (PreparedStatementCacheExpired).
+  after do
+    TicketType.connection.clear_cache!
+    TicketType.reset_column_information
+  end
+
   it "rolls back and re-applies the door columns, defaults, and check constraint on existing ticket types" do
     type = create(:ticket_type, door_check_mode: "verify", door_alert_label: "Check ID")
     connection = TicketType.connection

@@ -257,7 +257,7 @@ class AuditActions
     define registry, area: "promotions", audience: %w[admin_only],
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[], actions: {
-        "promo_code.over_redeemed" => "Completed a late-paid order one promo use over its limit."
+        "promo_code.over_redeemed" => "Completed a late-paid order over its code's use or per-buyer limit."
       }
 
     define registry, area: "refunds", audience: %w[org_owner org_finance],

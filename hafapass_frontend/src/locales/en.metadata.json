@@ -1956,6 +1956,9 @@
     "questionTargetsMissing": {
       "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
     },
+    "generatedCodesNotCopied": {
+      "context": "Organizer bulk or single event clone. A generated single-use code is one of a batch of random discount or access codes, each usable once. A template is an existing event used as the source of a copy."
+    },
     "onlineDoorCardApprovalRequired": {
       "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
     },
@@ -2168,6 +2171,9 @@
       "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
     },
     "usedUp": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "tooManyAttempts": {
       "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
     }
   }

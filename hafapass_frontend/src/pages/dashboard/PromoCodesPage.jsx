@@ -14,10 +14,11 @@ import { formatMoneyCents } from '../../utils/money'
 
 const EMPTY_FORM = { kind: 'promo', code: '', discount_type: 'percentage', discount_value: '', discount_scope: 'order', ticket_type_ids: [],
   max_uses: '', usage_unit: 'orders', max_per_buyer: '', starts_at: '', expires_at: '' }
-const EMPTY_BULK = { count: '50', prefix: '', length: '8', discount_type: 'percentage', discount_value: '', discount_scope: 'order', ticket_type_ids: [], expires_at: '' }
+const EMPTY_BULK = { kind: 'promo', count: '50', prefix: '', length: '8', discount_type: 'percentage', discount_value: '', discount_scope: 'order', ticket_type_ids: [], expires_at: '' }
 const kindLabel = code => (code?.kind === 'access' ? 'access code' : 'promo code')
 const capitalized = text => text.charAt(0).toUpperCase() + text.slice(1)
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
+const KIND_CHOICES = [['promo', 'Promo code', 'Takes money off public tickets'], ['access', 'Access code', 'Unlocks hidden tickets, with an optional discount']]
 function codeDiscountLabel(code) {
   if (!code.discount_value) return 'No discount'
   const amount = code.discount_type === 'percentage' ? `${code.discount_value}%` : `$${promoDiscountFromApi(code.discount_value, code.discount_type)}`
@@ -203,11 +204,13 @@ function PromoCodesSession({ eventId, identity }) {
   }
   const handleBulk = submitEvent => {
     submitEvent.preventDefault()
-    const discount = promoDiscountToApi(bulk.discount_value, bulk.discount_type)
+    const access = bulk.kind === 'access'
+    const discount = access && !bulk.discount_value ? 0 : promoDiscountToApi(bulk.discount_value, bulk.discount_type)
     const expiresAt = toApiTime(bulk.expires_at)
     if (discount === null) { setMutationError('Enter a valid discount.'); return }
     if (bulk.expires_at && !expiresAt) { setMutationError('Enter a valid end time.'); return }
-    const payload = { count: parseInt(bulk.count, 10), prefix: bulk.prefix, length: parseInt(bulk.length, 10), discount_type: bulk.discount_type,
+    if (access && bulk.ticket_type_ids.length === 0) { setMutationError('Choose the ticket types these access codes unlock.'); return }
+    const payload = { kind: bulk.kind, count: parseInt(bulk.count, 10), prefix: bulk.prefix, length: parseInt(bulk.length, 10), discount_type: bulk.discount_type,
       discount_value: discount, discount_scope: bulk.discount_scope, ticket_type_ids: bulk.ticket_type_ids, expires_at: expiresAt }
     performMutation('generate_codes', config => apiClient.post(`/organizer/events/${eventId}/promo_codes/bulk`, payload, config), data => {
       setShowBulk(false); setBulk(EMPTY_BULK)
@@ -251,6 +254,20 @@ function PromoCodesSession({ eventId, identity }) {
        onChange={changeEvent => onChange(changeEvent.target.checked ? [...value, type.id] : value.filter(id => id !== type.id))} />
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{type.name}</span>
       {type.visibility && type.visibility !== 'public' && <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950">{type.visibility === 'hidden' ? 'Hidden' : 'Off'}</span>}
+     </label>
+    ))}
+   </div>
+  </fieldset>
+ )
+ const kindChoices = ({ value, onChange, idPrefix, locked }) => (
+  <fieldset className="min-w-0 sm:col-span-2">
+   <legend className="block text-sm font-medium text-neutral-700 mb-1.5">Kind of code</legend>
+   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    {KIND_CHOICES.map(([kind, label, help]) => (
+     <label key={kind} htmlFor={`${idPrefix}-kind-${kind}`} className={`flex min-h-11 min-w-0 cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${value === kind ? 'border-brand-600 bg-brand-50' : 'border-neutral-200'}`}>
+      <input id={`${idPrefix}-kind-${kind}`} type="radio" name={`${idPrefix}-kind`} value={kind} checked={value === kind} disabled={locked}
+       onChange={() => onChange(kind)} className="mt-0.5 h-5 w-5 shrink-0" />
+      <span className="min-w-0"><span className="block font-semibold text-neutral-900">{label}</span><span className="block text-neutral-600">{help}</span></span>
      </label>
     ))}
    </div>
@@ -319,18 +336,8 @@ function PromoCodesSession({ eventId, identity }) {
     <form onSubmit={handleCreate} className="card p-4 sm:p-6 mb-6"><fieldset className="min-w-0" disabled={mutationsLocked}>
      <h3 className="font-semibold text-neutral-900 mb-4">{editingCode ? 'Edit' : 'Create'} {kindLabel(form)}</h3>
      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <fieldset className="min-w-0 sm:col-span-2">
-       <legend className="block text-sm font-medium text-neutral-700 mb-1.5">Kind of code</legend>
-       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {[['promo', 'Promo code', 'Takes money off public tickets'], ['access', 'Access code', 'Unlocks hidden tickets, with an optional discount']].map(([value, label, help]) => (
-         <label key={value} htmlFor={`promo-kind-${value}`} className={`flex min-h-11 min-w-0 cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${form.kind === value ? 'border-brand-600 bg-brand-50' : 'border-neutral-200'}`}>
-          <input id={`promo-kind-${value}`} type="radio" name="promo-kind" value={value} checked={form.kind === value} disabled={Boolean(editingCode)}
-           onChange={() => setForm({ ...form, kind: value, usage_unit: value === 'access' && !editingCode ? 'tickets' : form.usage_unit })} className="mt-0.5 h-5 w-5 shrink-0" />
-          <span className="min-w-0"><span className="block font-semibold text-neutral-900">{label}</span><span className="block text-neutral-600">{help}</span></span>
-         </label>
-        ))}
-       </div>
-      </fieldset>
+      {kindChoices({ value: form.kind, idPrefix: 'promo', locked: Boolean(editingCode),
+        onChange: kind => setForm({ ...form, kind, usage_unit: kind === 'access' && !editingCode ? 'tickets' : form.usage_unit }) })}
       <div className="sm:col-span-2">
        <label htmlFor="promo-code" className="block text-sm font-medium text-neutral-700 mb-1.5">Code</label>
        <input id="promo-code" value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase() })} className="input min-w-0 max-w-full uppercase" placeholder={access ? 'e.g. SPONSORVIP' : 'e.g. SUMMER20'} maxLength={40} autoCapitalize="characters" spellCheck="false" required />
@@ -376,6 +383,7 @@ function PromoCodesSession({ eventId, identity }) {
      <h3 className="font-semibold text-neutral-900">Generate single-use codes</h3>
      <p className="mt-1 mb-4 text-sm text-neutral-600">Each code works for one order. You get a CSV with every code and its link to hand out.</p>
      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {kindChoices({ value: bulk.kind, idPrefix: 'bulk', onChange: kind => setBulk({ ...bulk, kind }) })}
       <div>
        <label htmlFor="bulk-count" className="block text-sm font-medium text-neutral-700 mb-1.5">How many</label>
        <input id="bulk-count" type="number" inputMode="numeric" min="1" max="500" step="1" value={bulk.count} onChange={e => setBulk({ ...bulk, count: e.target.value })} className="input min-w-0 max-w-full" required />
@@ -388,8 +396,8 @@ function PromoCodesSession({ eventId, identity }) {
        <label htmlFor="bulk-length" className="block text-sm font-medium text-neutral-700 mb-1.5">Random characters</label>
        <input id="bulk-length" type="number" inputMode="numeric" min="6" max="16" step="1" value={bulk.length} onChange={e => setBulk({ ...bulk, length: e.target.value })} className="input min-w-0 max-w-full" required />
       </div>
-      {discountFields({ value: bulk, setValue: setBulk, idPrefix: 'bulk' })}
-      {ticketTypes.length > 0 && ticketTypeChoices({ value: bulk.ticket_type_ids, onChange: ids => setBulk({ ...bulk, ticket_type_ids: ids }), idPrefix: 'bulk' })}
+      {discountFields({ value: bulk, setValue: setBulk, idPrefix: 'bulk', optional: bulk.kind === 'access' })}
+      {ticketTypes.length > 0 && ticketTypeChoices({ value: bulk.ticket_type_ids, onChange: ids => setBulk({ ...bulk, ticket_type_ids: ids }), idPrefix: 'bulk', access: bulk.kind === 'access' })}
       <div className="sm:col-span-2">
        <label htmlFor="bulk-expires_at" className="block text-sm font-medium text-neutral-700 mb-1.5">Expires <span className="text-content-muted font-normal">(optional)</span></label>
        <input type="datetime-local" id="bulk-expires_at" value={bulk.expires_at} onChange={e => setBulk({ ...bulk, expires_at: e.target.value })} className="input min-w-0 max-w-full" />
@@ -428,13 +436,13 @@ function PromoCodesSession({ eventId, identity }) {
           </div>
           <p className="text-sm text-content-muted [overflow-wrap:anywhere]">
            {codeDiscountLabel(pc)}
-           {' '}&middot; {pc.ticket_type_ids?.length ? `${pc.kind === 'access' ? 'Unlocks' : 'For'} ${pc.ticket_type_ids.map(typeName).join(', ')}` : 'All ticket types'}
-          </p>
-          <p className="text-sm text-content-muted [overflow-wrap:anywhere]">
-           {pc.current_uses}{pc.max_uses ? `/${pc.max_uses}` : ''} {pc.usage_unit === 'tickets' ? 'tickets' : 'orders'} used
-           {pc.max_per_buyer && ` · ${plural(pc.max_per_buyer, pc.usage_unit === 'tickets' ? 'ticket' : 'order')} per buyer`}
            {pc.starts_at && ` · Starts ${formatEventDateTime(pc.starts_at, eventTimeZone)}`}
            {pc.expires_at && ` · Expires ${formatEventDateTime(pc.expires_at, eventTimeZone)}`}
+          </p>
+          <p className="text-sm text-content-muted [overflow-wrap:anywhere]">
+           {pc.ticket_type_ids?.length ? `${pc.kind === 'access' ? 'Unlocks' : 'For'} ${pc.ticket_type_ids.map(typeName).join(', ')}` : 'All ticket types'}
+           {' '}&middot; {pc.current_uses}{pc.max_uses ? `/${pc.max_uses}` : ''} {pc.usage_unit === 'tickets' ? 'tickets' : 'orders'} used
+           {pc.max_per_buyer && ` · ${plural(pc.max_per_buyer, pc.usage_unit === 'tickets' ? 'ticket' : 'order')} per buyer`}
           </p>
          </div>
         </div>

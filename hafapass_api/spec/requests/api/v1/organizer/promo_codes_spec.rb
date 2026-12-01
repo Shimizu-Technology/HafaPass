@@ -67,7 +67,13 @@ RSpec.describe "Organizer codes v2", type: :request do
       .to include(["ticket_type_ids"])
 
     patch "#{path}/#{code.id}", params: { ticket_type_ids: [create(:ticket_type).id] }, headers: headers, as: :json
-    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response).to have_http_status(:bad_request)
+    expect(response.parsed_body["error"]).to eq("Choose ticket types from this event")
+    expect(code.reload.scoped_ticket_type_ids).to eq([ga.id])
+
+    patch "#{path}/#{code.id}", params: { ticket_type_ids: ["#{ga.id}abc"] }, headers: headers, as: :json
+    expect(response).to have_http_status(:bad_request)
+    expect(response.parsed_body["error"]).to eq("Ticket types must be listed by ID")
     expect(code.reload.scoped_ticket_type_ids).to eq([ga.id])
   end
 

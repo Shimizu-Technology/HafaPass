@@ -79,12 +79,19 @@ module Api
           discount_value: promo.discount_value,
           discount_scope: promo.discount_scope,
           discount_cents: discount,
-          ticket_type_ids: promo.scoped? ? promo.scoped_ticket_type_ids : nil,
+          ticket_type_ids: promo.scoped? ? visible_scoped_ids(event, promo) : nil,
           description: promo.description
         }
       end
 
       private
+
+      # The code's ticket types this buyer may see: public ones and hidden
+      # ones the code unlocks, never switched-off ones (as on the event page).
+      def visible_scoped_ids(event, promo)
+        event.ticket_types.where(id: promo.scoped_ticket_type_ids).order(:id).pluck(:id, :visibility)
+          .filter_map { |id, visibility| id if visibility == "public" || (visibility == "hidden" && promo.unlocks?(id)) }
+      end
 
       # The selected tickets at their current prices, or nil when the request
       # names none. A hidden type counts only when this code unlocks it.

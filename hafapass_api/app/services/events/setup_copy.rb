@@ -7,7 +7,9 @@ module Events
       re_entry_mode re_entry_max_count re_entry_cutoff_time re_entry_cooldown_minutes box_office_locations show_attendees
       organizer_profile_id organization_id supported_locales translations localized_content localized_content_sources].freeze
     TICKET_FIELDS = %w[name description price_cents quantity_available door_allocation max_per_order max_per_buyer
-      attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass translations].freeze
+      attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass translations
+      visibility].freeze
+    PROMO_FIELDS = %w[code kind discount_type discount_value discount_scope max_uses usage_unit max_per_buyer].freeze
 
     attr_reader :warnings
 
@@ -111,12 +113,26 @@ module Events
       end
     end
 
+    # Codes copy switched off, each limited to the copies of its ticket types
+    # (every ticket type is copied first). Generated single-use codes (a
+    # batch) are not copied: they were handed to particular people for this
+    # date, so the organizer generates a fresh batch for the new one.
     def copy_promos!
-      @source.promo_codes.each do |promo|
-        @destination.promo_codes.create!(promo.attributes.slice("code", "discount_type", "discount_value", "max_uses").merge(
+      @source.promo_codes.includes(:promo_code_ticket_types).each do |promo|
+        if promo.batch_id.present?
+          warnings << "generated_codes_not_copied"
+          next
+        end
+
+        copy = @destination.promo_codes.build(promo.attributes.slice(*PROMO_FIELDS).merge(
           current_uses: 0, active: false, starts_at: shift(promo.starts_at), expires_at: shift(promo.expires_at)
         ))
+        promo.scoped_ticket_type_ids.each do |id|
+          copy.promo_code_ticket_types.build(ticket_type: @destination.ticket_types.find { |type| type.id == @ticket_type_ids.fetch(id) })
+        end
+        copy.save!
       end
+      warnings.uniq!
     end
 
     def shift(value)

@@ -86,6 +86,18 @@ RSpec.describe PromoCode, "codes v2" do
     expect(code.buyer_units(email: "fan@example.com", user: user)).to eq(3)
     expect(code.reserved_and_finalized_uses).to eq(3)
   end
+
+  it "counts only the tickets a ticket-counted promo code discounts, but every ticket an access code admits" do
+    free = create(:ticket_type, event: event, name: "Kids", price_cents: 0)
+    promo = create(:promo_code, event: event, usage_unit: "tickets", discount_value: 10)
+    expect(promo.eligible_ticket_quantity(lines([ga, 2], [free, 3]))).to eq(2)
+    expect(promo.units_for(promo.eligible_ticket_quantity(lines([free, 3])))).to eq(0)
+
+    access = PromoCode.new(event: event, code: "FAMILY", kind: "access", discount_value: 0, usage_unit: "tickets")
+    [vip, free].each { |type| access.promo_code_ticket_types.build(ticket_type: type) }
+    access.save!
+    expect(access.eligible_ticket_quantity(lines([vip, 1], [free, 3], [ga, 2]))).to eq(4)
+  end
 end
 
 RSpec.describe TicketType, "visibility" do

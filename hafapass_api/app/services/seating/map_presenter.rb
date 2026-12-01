@@ -2,13 +2,19 @@
 
 module Seating
   class MapPresenter
-    def self.call(configuration, at: Time.current)
-      new(configuration, at: at).call
+    def self.call(configuration, at: Time.current, unlocked_ticket_type_ids: [], staff: false)
+      new(configuration, at: at, unlocked_ticket_type_ids: unlocked_ticket_type_ids, staff: staff).call
     end
 
-    def initialize(configuration, at:)
+    # Seats of a switched-off type are unavailable to everyone. Seats of a
+    # hidden type are sold online only with an access code that unlocks it
+    # (staff box office sales see them); to anyone else they are unavailable
+    # and carry no ticket type or price, so the map does not reveal them.
+    def initialize(configuration, at:, unlocked_ticket_type_ids: [], staff: false)
       @configuration = configuration
       @at = at
+      @unlocked_ticket_type_ids = unlocked_ticket_type_ids
+      @staff = staff
     end
 
     def call
@@ -70,6 +76,8 @@ module Seating
     def seat_json(seat)
       venue_seat = seat.venue_seat
       released = seat.generally_released?(at: at)
+      return locked_seat_json(seat, venue_seat) if locked?(seat.ticket_type)
+
       {
         id: seat.id,
         label: venue_seat.label,
@@ -94,7 +102,33 @@ module Seating
       }
     end
 
+    def locked?(ticket_type)
+      ticket_type.hidden? && !@staff && !@unlocked_ticket_type_ids.include?(ticket_type.id)
+    end
+
+    def locked_seat_json(seat, venue_seat)
+      {
+        id: seat.id,
+        label: venue_seat.label,
+        display_label: venue_seat.display_label,
+        price_cents: nil,
+        all_in_price_cents: nil,
+        service_fee_cents: nil,
+        ticket_type_id: nil,
+        ticket_type_name: nil,
+        price_zone: nil,
+        accessibility_kind: venue_seat.accessibility_kind,
+        companion_group: venue_seat.companion_group,
+        requires_accessibility_attestation: false,
+        generally_released: false,
+        obstructed_view: venue_seat.obstructed_view,
+        view_note: venue_seat.view_note,
+        status: "unavailable"
+      }
+    end
+
     def public_status(seat)
+      return "unavailable" if seat.ticket_type.switched_off?
       return "unavailable" unless seat.operational_status_available?
       return "sold" if seat.active_tickets.any?
 

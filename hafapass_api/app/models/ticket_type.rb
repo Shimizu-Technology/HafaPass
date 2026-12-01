@@ -26,7 +26,9 @@ class TicketType < ApplicationRecord
   has_many :seat_holds, through: :event_seats
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
-  has_many :promo_code_ticket_types, dependent: :destroy
+  # Deleting a type a code names would widen a scoped code to every type, so
+  # the organizer removes it from those codes first (kept_by_codes).
+  has_many :promo_code_ticket_types
 
   # A blank per-order limit means this many for public online checkout; staff
   # sales (box office, guest list) treat blank as unlimited. See OrderCreator.
@@ -63,6 +65,7 @@ class TicketType < ApplicationRecord
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
+  before_destroy :kept_by_codes
 
   delegate :machine_translation_eligible?, to: :event
 
@@ -200,6 +203,17 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def kept_by_codes
+    codes = PromoCode.joins(:promo_code_ticket_types).where(promo_code_ticket_types: { ticket_type_id: id })
+      .order(:code).pluck(:code)
+    return if codes.empty?
+
+    listed = codes.first(5).join(", ") + (codes.length > 5 ? " and #{codes.length - 5} more" : "")
+    errors.add(:base, :named_by_codes,
+      message: "Remove this ticket type from #{"code".pluralize(codes.length)} #{listed} before deleting it")
+    throw :abort
+  end
 
   def active_seat_holds(at:)
     seat_holds.status_active.joins(:seat_hold_session)

@@ -27,6 +27,9 @@ RSpec.describe AddAttendeeInfoAndScopedRegistrationQuestions, :non_transactional
     end
     # Re-runnable, so this also repairs any half-applied state an example left.
     migration.migrate(:up)
+    # Re-added columns land after later ones, so prepared plans for these
+    # tables no longer match their rows (PreparedStatementCacheExpired).
+    connection.clear_cache!
     models.each(&:reset_column_information)
     ActiveRecord::Migration.verbose = verbose
   end

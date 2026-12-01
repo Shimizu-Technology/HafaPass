@@ -198,7 +198,8 @@ module CheckoutWaitingRooms
       types = current_event.ticket_types
       return [true, nil] if types.any? { |type| type.on_sale?(at: at) }
 
-      [false, types.filter_map { |type| type.sales_start_at if type.sales_start_at&.>(at) }.min]
+      # Only a public type's start is shown, so a hidden presale's time stays private.
+      [false, types.filter_map { |type| type.sales_start_at if type.publicly_listed? && type.sales_start_at&.>(at) }.min]
     end
 
     def poll_after(position, room)

@@ -13,12 +13,12 @@ const ERROR_KEYS = {
 // Shows the code from an /events/:slug?code=X link (or one typed here):
 // what it unlocked or why it can't be used. The event page stays usable
 // either way; applying or removing a code only changes the ?code= query.
-export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes, onApply, onRemove }) {
+export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes, onApply, onRemove, throttled = false }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [value, setValue] = useState('')
 
-  if (appliedCode?.valid) {
+  if (appliedCode?.valid && !throttled) {
     const unlocked = (ticketTypes || []).filter(type => appliedCode.unlocked_ticket_type_ids?.includes(type.id)).map(type => type.name)
     return (
       <div role="status" className="mb-3 flex min-w-0 items-start justify-between gap-3 rounded-xl border border-success-200 bg-success-50 p-3">
@@ -37,9 +37,9 @@ export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes,
     )
   }
 
-  const error = appliedCode && !appliedCode.valid
-    ? t(ERROR_KEYS[appliedCode.error_code] || 'eventCodes.notFound', { code: appliedCode.code })
-    : null
+  const error = throttled ? t('eventCodes.tooManyAttempts')
+    : appliedCode && !appliedCode.valid ? t(ERROR_KEYS[appliedCode.error_code] || 'eventCodes.notFound', { code: appliedCode.code })
+      : null
   if (!acceptsCodes && !error) return null
 
   const submit = submitEvent => {

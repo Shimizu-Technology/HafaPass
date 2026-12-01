@@ -319,6 +319,31 @@ RSpec.describe "Commerce order lifecycle" do
       expect(result.order.refunds).to be_empty
     end
 
+    it "counts a late capture on an expired order whose code use was released, logging the cap it went over" do
+      promo = create(:promo_code, event: event, code: "ONEEACH", max_uses: 5, max_per_buyer: 1, discount_type: "fixed", discount_value: 500)
+      result = create_pending_order(promo_code: "ONEEACH")
+      redemption = result.order.promo_redemption
+      redemption.update!(status: :released, released_at: Time.current)
+      earlier = create(:order, event: event, buyer_email: "BUYER@example.com")
+      PromoRedemption.create!(promo_code: promo, order: earlier, discount_cents: 500, status: :finalized, finalized_at: Time.current)
+
+      result.order.with_lock { Commerce::OrderLifecycle.send(:finalize_promo!, result.order, late: true) }
+
+      expect(redemption.reload).to have_attributes(status: "finalized", released_at: nil)
+      expect(promo.reload.current_uses).to eq(1)
+      audit = AuditLog.find_by!(auditable: promo, action: "promo_code.over_redeemed")
+      expect(audit.metadata).to include("order_id" => result.order.id, "cap" => "max_per_buyer", "max_per_buyer" => 1, "uses_before" => 1)
+    end
+
+    it "leaves a released code use alone on an on-time finalize" do
+      create(:promo_code, event: event, code: "ONTIME", discount_type: "fixed", discount_value: 500)
+      result = create_pending_order(promo_code: "ONTIME")
+      result.order.promo_redemption.update!(status: :released, released_at: Time.current)
+
+      Commerce::OrderLifecycle.send(:finalize_promo!, result.order)
+      expect(result.order.promo_redemption.reload).to be_released
+    end
+
     it "records no over-redemption when the late payment's promo use is still available" do
       create(:promo_code, event: event, code: "PLENTY", max_uses: 5, discount_type: "fixed", discount_value: 500)
       result = lapsed_test_mode_order(promo_code: "PLENTY")

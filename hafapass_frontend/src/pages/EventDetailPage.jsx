@@ -84,6 +84,8 @@ const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeU
 // spinner. Module scope (not history state) keeps a reload from reusing it.
 let resolvedEventHandoff = null
 
+const codeRateLimited = err => err?.response?.status === 429 && err.response.data?.code === 'code_rate_limited'
+
 export default function EventDetailPage() {
   const { slug } = useParams()
   const [params] = useSearchParams()
@@ -122,6 +124,9 @@ function EventDetailContent() {
   const [event, setEvent] = useState(handedOffEvent.current)
   const [loading, setLoading] = useState(!handedOffEvent.current)
   const [error, setError] = useState(null)
+  // Set when the server refused a code lookup as too many attempts (429).
+  const [codeThrottled, setCodeThrottled] = useState(false)
+  const [codeAttempt, setCodeAttempt] = useState(0)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [copied, setCopied] = useState(false)
   const [shareFallback, setShareFallback] = useState('')
@@ -148,6 +153,7 @@ function EventDetailContent() {
   const currentCode = useRef(codeParam)
   currentCode.current = codeParam
   const loadedCode = useRef(codeParam)
+  const loadedCodeAttempt = useRef(0)
   const content = useTranslatedContent(event)
   useLayoutEffect(() => {
     const panel = ticketPanel.current
@@ -194,7 +200,15 @@ function EventDetailContent() {
     const url = tokenRoute ? `/events/${slug}/private_preview` : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` :
       (isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, currentCode.current))
     loadedCode.current = currentCode.current
-    const request = tokenRoute ? apiClient.get(url, { headers: { 'X-Preview-Token': previewToken || '' } }) : apiClient.get(url)
+    const codeUrl = !tokenRoute && !isLiveMoneyProof && !isPreview && currentCode.current
+    setCodeThrottled(false)
+    const request = tokenRoute ? apiClient.get(url, { headers: { 'X-Preview-Token': previewToken || '' } })
+      // A throttled code lookup still shows the public page, with the code's message.
+      : apiClient.get(url).catch(err => {
+        if (!codeUrl || !codeRateLimited(err)) throw err
+        if (current()) setCodeThrottled(true)
+        return apiClient.get(publicEventUrl(slug, null))
+      })
     request
       .then(res => {
         if (!current()) return
@@ -229,15 +243,21 @@ function EventDetailContent() {
   // Applying or removing a code reloads the event quietly in place, keeping
   // the page and scroll position; the first load already used the URL's code.
   useEffect(() => {
-    if (!codeRoute || loadedCode.current === codeParam) return undefined
+    if (!codeRoute || (loadedCode.current === codeParam && loadedCodeAttempt.current === codeAttempt)) return undefined
     loadedCode.current = codeParam
+    loadedCodeAttempt.current = codeAttempt
     if (!event) return undefined
     let active = true
     apiClient.get(publicEventUrl(slug, codeParam))
-      .then(res => { if (active && liveRoute.current.slug === slug && res.data.slug === slug) setEvent(res.data) })
-      .catch(() => { /* Keep the tickets already shown; the buyer can try the code again. */ })
+      .then(res => {
+        if (active && liveRoute.current.slug === slug && res.data.slug === slug) { setCodeThrottled(false); setEvent(res.data) }
+      })
+      .catch(err => {
+        // Keep the tickets already shown; the buyer can try the code again.
+        if (active && codeRateLimited(err)) setCodeThrottled(true)
+      })
     return () => { active = false }
-  }, [codeParam, codeRoute, event, slug])
+  }, [codeParam, codeRoute, event, slug, codeAttempt])
 
   // Switching language reloads the event text quietly, keeping the page (and any
   // ticket selection) in place; the first load already used the current language.
@@ -276,6 +296,8 @@ function EventDetailContent() {
     ref: searchParams.get('ref') || promoterRefFor(slug),
   })
   const setCode = code => {
+    // The same code again after a refused lookup: retry it.
+    if (code && code === codeParam) { setCodeAttempt(attempt => attempt + 1); return }
     const params = new URLSearchParams(location.search)
     if (code) params.set('code', code)
     else params.delete('code')
@@ -589,7 +611,7 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector event={event} onReserved={handleSeatCheckout}
+                    <SeatSelector event={event} onReserved={handleSeatCheckout} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })
@@ -599,7 +621,7 @@ function EventDetailContent() {
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
-                  {!closedStatus && codeRoute && !event.private_preview && <EventCodeEntry appliedCode={event.applied_code}
+                  {!closedStatus && codeRoute && !event.private_preview && <EventCodeEntry appliedCode={event.applied_code} throttled={codeThrottled}
                     acceptsCodes={event.accepts_codes === true} ticketTypes={event.ticket_types} onApply={setCode} onRemove={() => setCode(null)} />}
                   {!closedStatus && <div className="mt-4 space-y-1 border-t border-neutral-100 pt-3">
                     <AllInPriceNote ticketTypes={event.ticket_types || []} includesProcessing={event.service_fee_includes_processing === true}

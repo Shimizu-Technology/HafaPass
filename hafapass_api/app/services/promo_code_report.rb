@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Per-code results for the organizer codes page and its CSV. Counts sold
-# orders only (completed, partially refunded or refunded):
+# orders only (completed, partially refunded or refunded), leaving out
+# test-mode card payments in production like the other sales reports:
 # - uses: orders placed with the code
 # - tickets: tickets on those orders
 # - discount_cents: total the code took off
@@ -23,7 +24,7 @@ class PromoCodeReport
   def call
     return {} if @ids.empty?
 
-    sold = Order.where(promo_code_id: @ids, status: SOLD_STATUSES)
+    sold = Order.excluding_test_payments.where(promo_code_id: @ids, status: SOLD_STATUSES)
     totals = sold.group(:promo_code_id)
       .pluck(:promo_code_id, Arel.sql("COUNT(*)"), Arel.sql("SUM(discount_cents)"), Arel.sql("SUM(subtotal_cents)"),
         Arel.sql("SUM(refund_amount_cents)"))

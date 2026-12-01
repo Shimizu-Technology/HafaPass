@@ -5,6 +5,7 @@ const warningKeys = {
   question_targets_missing: 'eventClone.questionTargetsMissing',
   catalog_unavailable: 'eventClone.catalogUnavailable',
   online_door_card_approval_required: 'eventClone.onlineDoorCardApprovalRequired',
+  generated_codes_not_copied: 'eventClone.generatedCodesNotCopied',
 }
 
 export default function CloneWarnings({ warnings = [] }) {

@@ -16,7 +16,7 @@ const event = { id: 11, organization_id: 1, slug: 'fd-tourney', title: 'FD Alumn
   permissions: { manage_marketing: true },
   ticket_types: [{ id: 8, name: 'Spectator', visibility: 'public' }, { id: 9, name: 'Class of 1997 presale', visibility: 'hidden' }] }
 const accessCode = { id: 70, code: 'CLASS97', kind: 'access', active: true, discount_type: 'fixed', discount_value: 500, discount_scope: 'ticket',
-  ticket_type_ids: [9], max_uses: 40, usage_unit: 'tickets', max_per_buyer: 4, current_uses: 12,
+  ticket_type_ids: [9], expires_at: '2099-11-20T09:00:00.000Z', max_uses: 40, usage_unit: 'tickets', max_per_buyer: 4, current_uses: 12,
   share_url: 'https://hafapass.example/events/fd-tourney?code=CLASS97',
   report: { uses: 5, tickets: 12, discount_cents: 6000, gross_cents: 36000, net_cents: 30000, refunded_cents: 0 } }
 let codes, clearAuth
@@ -45,8 +45,8 @@ describe('codes page', () => {
     mount()
     const card = (await screen.findByText('CLASS97')).closest('.card')
     expect(within(card).getByText('Access code')).toBeInTheDocument()
-    expect(within(card).getByText(/\$5\.00 off each ticket · Unlocks Class of 1997 presale/)).toBeInTheDocument()
-    expect(within(card).getByText(/12\/40 tickets used · 4 tickets per buyer/)).toBeInTheDocument()
+    expect(within(card).getByText(/\$5\.00 off each ticket · Expires .* Guam time/)).toBeInTheDocument()
+    expect(within(card).getByText(/Unlocks Class of 1997 presale · 12\/40 tickets used · 4 tickets per buyer/)).toBeInTheDocument()
     expect(within(card).getByText('$360.00')).toBeInTheDocument()
     expect(within(card).getByText('$300.00')).toBeInTheDocument()
 
@@ -105,5 +105,25 @@ describe('codes page', () => {
     await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'fd-tourney-codes-abcd1234.csv'))
     expect(apiClient.get).toHaveBeenCalledWith('/organizer/events/11/promo_codes/export',
       expect.objectContaining({ params: { batch_id: 'abcd1234-batch' }, responseType: 'blob' }))
+  })
+  it('generates single-use access codes with no discount for a hidden type', async () => {
+    apiClient.post.mockResolvedValue({ data: { batch_id: 'feed5678-batch', count: 2, codes: [] } })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Generate codes' }))
+    await user.click(screen.getByRole('radio', { name: /Access code/ }))
+    await user.clear(screen.getByLabelText('How many'))
+    await user.type(screen.getByLabelText('How many'), '2')
+    await user.click(screen.getByRole('button', { name: 'Generate and download' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose the ticket types these access codes unlock.')
+    expect(apiClient.post).not.toHaveBeenCalled()
+
+    expect(screen.getByText('Unlocks these ticket types')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: /Class of 1997 presale/ }))
+    await user.click(screen.getByRole('button', { name: 'Generate and download' }))
+    await screen.findByText('Created 2 single-use codes. The CSV download has started.')
+    expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/promo_codes/bulk', expect.objectContaining({
+      kind: 'access', count: 2, discount_value: 0, ticket_type_ids: [9],
+    }), expect.anything())
   })
 })

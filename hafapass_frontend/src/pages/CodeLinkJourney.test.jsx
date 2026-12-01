@@ -100,4 +100,28 @@ describe('code links from the event page to checkout', () => {
     expect(screen.getByTestId('route')).toHaveTextContent('/events/copa?code=SPONSOR2')
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
   })
+  it('shows the public page and a clear message when code lookups are rate limited, then retries the same code', async () => {
+    let throttle = true
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa?code=VIP') {
+        return throttle
+          ? Promise.reject({ response: { status: 429, data: { code: 'code_rate_limited', error: 'Too many code attempts. Wait a minute and try again.' } } })
+          : Promise.resolve({ data: unlocked })
+      }
+      return Promise.resolve({ data: base })
+    })
+    const user = userEvent.setup()
+    render(view('/events/copa?code=VIP'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many code attempts from your network. Wait a minute, then try the code again.')
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+    expect(apiClient.get).toHaveBeenCalledWith('/events/copa')
+
+    throttle = false
+    await user.type(screen.getByLabelText('Ticket code'), 'vip')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
 })

@@ -8,6 +8,13 @@
 # An order carries at most one code. See docs/ORGANIZER_ONBOARDING.md.
 class PromoCode < ApplicationRecord
   include OperationalAuditable
+  include PublicEventCacheBuster
+
+  # Event pages say whether the event accepts codes (accepts_codes). Use
+  # counts move with increment!, which runs no callbacks.
+  busts_public_event_cache on: %i[create destroy]
+  busts_public_event_cache on: :update,
+    condition: -> { saved_change_to_active? || saved_change_to_starts_at? || saved_change_to_expires_at? }
 
   audits_operations :promo_code,
     fields: %w[event_id kind discount_type discount_value discount_scope max_uses usage_unit max_per_buyer active
@@ -60,6 +67,16 @@ class PromoCode < ApplicationRecord
     value.is_a?(String) ? value.strip.upcase.presence : nil
   end
 
+  # Ticket types a buyer-entered code unlocks right now: an access code that
+  # is active, inside its window and not used up. Anything else unlocks none.
+  def self.unlocked_ticket_type_ids(event, raw_code, at: Time.current)
+    code = normalize(raw_code)
+    return [] unless code && code.length <= MAX_CODE_LENGTH
+
+    promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code, kind: "access")
+    promo && promo.unavailable_code(at: at).nil? ? promo.scoped_ticket_type_ids : []
+  end
+
   def self.normalized_buyer_email(email)
     email.to_s.strip.downcase
   end
@@ -104,7 +121,11 @@ class PromoCode < ApplicationRecord
     scoped_ticket_type_ids.any?
   end
 
+  # An access code applies only to the ticket types it names, so it never
+  # becomes event-wide. TicketType restricts deleting a type a code names.
   def applies_to?(ticket_type_id)
+    return scoped_ticket_type_ids.include?(ticket_type_id.to_i) if access?
+
     !scoped? || scoped_ticket_type_ids.include?(ticket_type_id.to_i)
   end
 
@@ -179,8 +200,11 @@ class PromoCode < ApplicationRecord
     end
   end
 
+  # Tickets this code counts: a promo code counts only the tickets it can
+  # discount (in scope and not free); an access code counts every ticket it
+  # applies to, free ones included, since it is what let the buyer in.
   def eligible_ticket_quantity(lines)
-    lines.sum { |line| applies_to?(line[:ticket_type_id]) ? line[:quantity].to_i : 0 }
+    lines.sum { |line| counts_line?(line) ? line[:quantity].to_i : 0 }
   end
 
   # Units one order consumes from max_uses and max_per_buyer.
@@ -193,10 +217,15 @@ class PromoCode < ApplicationRecord
     promo_redemptions.capacity_consuming.sum(:units)
   end
 
-  # Units this buyer already holds or used: matched by normalized email, or
-  # by account when signed in, so a second email on one account still counts.
+  # Units this buyer already holds or used: matched by normalized email, by
+  # the signed-in account, or by that account's email (so guest orders placed
+  # before signing in still count). Plus-addressed variants (a+1@x) are
+  # distinct emails on purpose: rewriting them would merge real addresses on
+  # providers where "+" is not an alias.
   def buyer_units(email:, user: nil)
-    orders = Order.where("LOWER(BTRIM(orders.buyer_email)) = ?", self.class.normalized_buyer_email(email))
+    emails = [self.class.normalized_buyer_email(email)]
+    emails << self.class.normalized_buyer_email(user.email) if user&.email.present?
+    orders = Order.where("LOWER(BTRIM(orders.buyer_email)) IN (?)", emails.uniq)
     orders = orders.or(Order.where(user_id: user.id)) if user
     promo_redemptions.capacity_consuming.where(order_id: orders.select(:id)).sum(:units)
   end
@@ -227,6 +256,10 @@ class PromoCode < ApplicationRecord
   end
 
   private
+
+  def counts_line?(line)
+    applies_to?(line[:ticket_type_id]) && (access? || line[:unit_price_cents].to_i.positive?)
+  end
 
   def order_discount(subtotal_cents)
     return 0 unless discounts?

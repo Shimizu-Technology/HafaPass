@@ -100,10 +100,10 @@ module Api
           template = @event.promo_codes.build(parsed_promo_code_params.merge(code: "#{prefix}#{'A' * length}", max_uses: 1,
             usage_unit: "orders", batch_id: batch_id))
           assign_ticket_types(template) if params.key?(:ticket_type_ids)
-          unless template.valid?
-            return render json: { errors: template.errors.full_messages.reject { |message| message.start_with?("Code ") } },
-              status: :unprocessable_entity
-          end
+          # The template's code is a placeholder (each generated code is
+          # checked below), so only the other settings' errors count.
+          setting_errors = template.valid? ? [] : template.errors.reject { |error| error.attribute == :code }.map(&:full_message)
+          return render json: { errors: setting_errors }, status: :unprocessable_entity if setting_errors.any?
 
           codes = unique_codes(prefix, length, count)
           now = Time.current
@@ -118,6 +118,8 @@ module Api
               })
             end
             PromoCode.find(ids.first).record_bulk_generation!(ids.length)
+            # insert_all runs no callbacks; the event may now accept codes.
+            PublicEventCache.bump_after_commit!
           end
           render json: { batch_id: batch_id, count: codes.length, codes: codes }, status: :created
         end
@@ -163,12 +165,16 @@ module Api
           raise ActionController::BadRequest, e.message
         end
 
-        # Replaces the code's ticket types with the submitted IDs. IDs from
-        # another event fail the model's validation.
+        # Replaces the code's ticket types with the submitted IDs, which must
+        # all be this event's ticket types. A blank list clears them.
         def assign_ticket_types(promo_code)
-          ids = Array(params[:ticket_type_ids]).filter_map { |id| Integer(id.to_s, exception: false) }.uniq
-          types = TicketType.where(id: ids).to_a
-          raise ActionController::BadRequest, "Unknown ticket type" if types.length != ids.length
+          raw = Array(params[:ticket_type_ids]).reject { |id| id.to_s.strip.empty? }
+          ids = raw.map { |id| Integer(id.to_s, 10, exception: false) }
+          raise ActionController::BadRequest, "Ticket types must be listed by ID" if ids.any? { |id| id.nil? || !id.positive? }
+
+          ids.uniq!
+          types = @event.ticket_types.where(id: ids).to_a
+          raise ActionController::BadRequest, "Choose ticket types from this event" if types.length != ids.length
 
           existing = promo_code.promo_code_ticket_types.to_a
           existing.each { |link| link.mark_for_destruction unless ids.include?(link.ticket_type_id) }
