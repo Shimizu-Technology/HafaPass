@@ -571,6 +571,34 @@ RSpec.describe ExpireInventoryHoldsJob do
       # The recent order's lapsed hold already stopped counting.
       expect(ticket_type.reload.available_quantity).to eq(10)
     end
+
+    it "clears orders holding a seat, a promo use or a waitlist offer as soon as they lapse" do
+      allow(StripeService).to receive_messages(payment_enabled?: true, card_only_intent?: true)
+      allow(StripeService).to receive(:create_payment_intent) { OpenStruct.new(id: "pi_grace_#{SecureRandom.hex(4)}", client_secret: "s") }
+      allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
+        OpenStruct.new(id: payment.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+      allow(StripeService).to receive(:cancel_payment_intent).and_return(OpenStruct.new(status: "canceled"))
+      SiteSetting.instance.update!(payment_mode: "test")
+      event.update!(venue: create(:venue))
+      configuration = create(:event_seating_configuration, event: event)
+
+      seated = order_lapsed(3)
+      session = configuration.seat_hold_sessions.create!(token_digest: Digest::SHA256.hexdigest("grace-seat"),
+        status: :claimed, order: seated, expires_at: 3.seconds.ago)
+      seat = create(:event_seat, event_seating_configuration: configuration)
+      session.seat_holds.create!(event_seat: seat, status: :claimed, unit_price_cents: 2500)
+      promoted = order_lapsed(4)
+      PromoRedemption.create!(promo_code: create(:promo_code, event: event), order: promoted, discount_cents: 0)
+      plain = order_lapsed(5)
+
+      described_class.perform_now(Time.current)
+
+      expect(seated.reload).to be_expired
+      expect(session.reload).to be_status_expired
+      expect(promoted.reload).to be_expired
+      expect(plain.reload).to be_pending
+    end
   end
 
   describe ".provider_concurrency" do

@@ -12,6 +12,13 @@ class ExpireInventoryHoldsJob < ApplicationJob
   # (InventoryHold.current), so a deferred order never blocks buyers.
   RUN_BUDGET = 45.seconds
 
+  RESERVES_UNTIL_RELEASE_SQL = <<~SQL.squish.freeze
+    orders.payment_method IN (#{Order::ONLINE_DOOR_CARD_METHODS.map { |method| "'#{method}'" }.join(", ")})
+    OR EXISTS (SELECT 1 FROM seat_hold_sessions WHERE seat_hold_sessions.order_id = orders.id)
+    OR EXISTS (SELECT 1 FROM promo_redemptions WHERE promo_redemptions.order_id = orders.id)
+    OR EXISTS (SELECT 1 FROM waitlist_offers WHERE waitlist_offers.order_id = orders.id)
+  SQL
+
   # Orders whose Stripe calls run at once. Each order costs two provider round
   # trips (about 250-300 ms each from Singapore), which capped a serial run at
   # about 65 orders a minute (docs/qa/hosted-rush-2026-11-30, finding 6).
@@ -48,15 +55,18 @@ class ExpireInventoryHoldsJob < ApplicationJob
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     over_budget = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= budget.to_f }
     follow_up_cancels(now, concurrency)
-    # Holds stop counting at expires_at, so clearing an order a little later
-    # costs no buyer anything. Waiting until no cached public page can still
-    # count its holds (InventoryHold::PUBLIC_RELEASE_LOOKBACK) lets the release
-    # skip invalidating the public event cache, which keeps listings warm
-    # while abandoned checkouts are cleared during a sale. Box office card
-    # sales, where staff wait at the counter, are cleared as soon as they lapse.
+    # A plain ticket order's holds stop counting at expires_at, so clearing it
+    # a little later costs no buyer anything. Waiting until no cached public
+    # page can still count its holds (InventoryHold::PUBLIC_RELEASE_LOOKBACK)
+    # lets the release skip invalidating the public event cache, which keeps
+    # listings warm while abandoned checkouts are cleared during a sale.
+    # Orders holding something that stays reserved until release (an assigned
+    # seat's blocking hold, a capped promo use, a claimed waitlist offer) and
+    # box office card sales, where staff wait at the counter, are cleared as
+    # soon as they lapse.
     pending = Order.pending
     due = pending.where(expires_at: ..(now - InventoryHold::PUBLIC_RELEASE_LOOKBACK))
-      .or(pending.where(expires_at: ..now, payment_method: Order::ONLINE_DOOR_CARD_METHODS))
+      .or(pending.where(expires_at: ..now).where(RESERVES_UNTIL_RELEASE_SQL))
     deferred = 0
     @lookups_deferred = 0
     # Start each run at a random point in the due orders and wrap around, so
