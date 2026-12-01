@@ -157,6 +157,7 @@ class WaitlistDelivery
 
     WaitlistLocks.with(entry: entry, offer: offer) do
       next false unless offer.active? && entry.offered? && entry.delivery_failure == UNCONFIRMED
+      next false unless offer.ticket_type&.on_sale?
       if MessageDelivery.where(template: "waitlist_offer", status: :delivered)
           .where("idempotency_key LIKE ?", "waitlist-offer/#{offer.id}%").exists?
         entry.update!(delivery_failure: nil)

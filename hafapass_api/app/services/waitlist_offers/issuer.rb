@@ -23,17 +23,21 @@ module WaitlistOffers
         entry.event.lock!
         WaitlistLocks.with(entry: entry) do
           raise OfferError, "Only waiting entries can receive an offer" unless entry.waiting?
+          at = Time.current
           # Covers policy holds and suspended or closed sales: an offer reserves
           # inventory and emails the buyer, so it must not go out while nobody can buy.
-          raise OfferError, "This event is not currently on sale" unless entry.event.sales_open?
+          raise OfferError, "This event is not currently on sale" unless entry.event.sales_open?(at: at)
           WaitlistDelivery.ensure_address!(entry.event)
 
-          selected = select_ticket_type
+          selected = select_ticket_type(at: at)
           selected.lock!
+          unless selected.on_sale?(at: at)
+            raise OfferError, "#{selected.name} is not currently on sale"
+          end
           quantity = [entry.quantity, selected.available_quantity, entry.event.remaining_capacity].min
           raise OfferError, "No inventory is available for this waitlist entry" unless quantity.positive?
 
-          tier = selected.active_pricing_tier
+          tier = selected.active_pricing_tier(at: at)
           tier&.lock!
           offer = entry.waitlist_offers.create!(
             event: entry.event,
@@ -58,14 +62,23 @@ module WaitlistOffers
 
     attr_reader :entry, :ticket_type
 
-    def select_ticket_type
-      selected = ticket_type || entry.ticket_type ||
-        entry.event.ticket_types.order(:id).find { |candidate| candidate.available_quantity.positive? }
-      raise OfferError, "No inventory is available for this waitlist entry" unless selected
-
-      unless selected.event_id == entry.event_id
-        raise OfferError, "Ticket type is not available for this waitlist entry"
+    def select_ticket_type(at: Time.current)
+      explicit = ticket_type || entry.ticket_type
+      if explicit
+        unless explicit.event_id == entry.event_id
+          raise OfferError, "Ticket type is not available for this waitlist entry"
+        end
+        unless explicit.on_sale?(at: at)
+          raise OfferError, "#{explicit.name} is not currently on sale"
+        end
+        return explicit
       end
+
+      candidates = entry.event.ticket_types.order(:id).select { |candidate| candidate.available_quantity.positive? }
+      raise OfferError, "No inventory is available for this waitlist entry" if candidates.empty?
+
+      selected = candidates.find { |candidate| candidate.on_sale?(at: at) }
+      raise OfferError, "No ticket types with available inventory are currently on sale" unless selected
 
       selected
     end
