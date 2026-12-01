@@ -63,17 +63,24 @@ module Passes
       # :active, :refund_pending (a whole-pass refund is reserved but not yet
       # confirmed), or :closed (cancelled, refunded, reversed or the order is
       # no longer active).
-      def parent_state(parent)
+      # refund_tickets: active RefundTickets by ticket ID (refund_tickets_for),
+      # so callers with many passes look them up in one query.
+      def parent_state(parent, refund_tickets = nil)
         return :closed if parent.cancelled? || parent.inventory_retained? || !ACTIVE_ORDER_STATUSES.include?(parent.order.status)
 
-        refund_ticket = RefundTicket.active.includes(:refund).find_by(ticket_id: parent.id)
+        refund_tickets ||= refund_tickets_for([parent])
+        refund_ticket = refund_tickets[parent.id]
         return :active unless refund_ticket
 
         refund_ticket.refund.pending? ? :refund_pending : :closed
       end
 
-      def active_parent?(parent)
-        parent_state(parent) == :active
+      def active_parent?(parent, refund_tickets = nil)
+        parent_state(parent, refund_tickets) == :active
+      end
+
+      def refund_tickets_for(parents)
+        RefundTicket.active.includes(:refund).where(ticket_id: parents.map(&:id)).index_by(&:ticket_id)
       end
 
       # One entry per pass order holding a pass bought with this night. Before
@@ -83,7 +90,8 @@ module Passes
       def entries(night, run: nil, parents: nil)
         parents ||= Ticket.where(id: Ticket.where(event_id: night.id).where.not(parent_ticket_id: nil).select(:parent_ticket_id))
           .includes(*PARENT_INCLUDES).to_a
-        parents = parents.reject { |parent| parent_state(parent) == :closed }
+        refund_tickets = refund_tickets_for(parents)
+        parents = parents.reject { |parent| parent_state(parent, refund_tickets) == :closed }
         return [] if parents.empty?
 
         recorded = recorded_shares(parents.map(&:order_id).uniq, except_run: run)
@@ -96,7 +104,7 @@ module Passes
             [parent.id, share_for(parent, night, events, prior_cents: recorded.fetch(parent.id, 0))]
           end
           { order: order, enabled: enabled.fetch(pass_event_id), shares: shares.select { |_id, cents| cents.positive? },
-            ticket_count: order_parents.size }
+            ticket_count: order_parents.size, parents: order_parents.index_by(&:id) }
         end
       end
 
@@ -121,7 +129,7 @@ module Passes
         withheld = []
         free = []
         entries.each do |entry|
-          amount = [entry[:shares].values.sum, balances[entry[:order].id]&.fetch(:amount_cents) || 0].min
+          amount = payable_cents(entry, balances[entry[:order].id]&.fetch(:amount_cents) || 0)
           if amount.zero?
             free << entry if entry[:order].total_cents.zero?
           elsif entry[:enabled]
@@ -206,11 +214,12 @@ module Passes
         targets = item.pass_ticket_shares.to_h.transform_keys(&:to_i)
         parents = order.tickets.where(id: targets.keys).includes(:ticket_type, :order_item, :inventory_retention, :order,
           child_tickets: :event).index_by(&:id)
+        refund_tickets = refund_tickets_for(parents.values)
         shares = {}
         targets.sort.each do |ticket_id, cents|
           parent = parents[ticket_id]
           left = cents - returned[ticket_id]
-          next unless left.positive? && parent && active_parent?(parent)
+          next unless left.positive? && parent && active_parent?(parent, refund_tickets)
 
           left = [left, parent.refundable_cents].min
           shares[ticket_id] = left if left.positive?
@@ -295,7 +304,7 @@ module Passes
           # Production leaves out test-mode payments (EventCancellationRefunds.order_balances).
           next unless (balance = balances[entry[:order].id])
 
-          amount = [entry[:shares].values.sum, balance[:amount_cents]].min
+          amount = payable_cents(entry, balance[:amount_cents])
           status = if balance[:open_dispute]
             :waiting_on_dispute
           elsif balance[:pending_refund]
@@ -340,6 +349,16 @@ module Passes
         final = (basis - [night.id]).all? { |event_id| events[event_id]&.cancelled_for_pass? }
         share = final ? price - (base * (basis.size - 1)) : base
         [[share, price - prior_cents].min, 0].max
+      end
+
+      # What an entry's shares would refund now, capped as refund_plan caps
+      # them: each pass ticket's remaining value, then its line's remaining
+      # funded balance, then the order's balance. The item keeps the uncapped
+      # shares as its target.
+      def payable_cents(entry, balance_cents)
+        parents = entry.fetch(:parents)
+        capped = entry[:shares].to_h { |ticket_id, cents| [ticket_id, [cents, parents.fetch(ticket_id).refundable_cents].min] }
+        [cap_by_line(capped.select { |_id, cents| cents.positive? }, parents).values.sum, balance_cents].min
       end
 
       # The shares on one pass line never exceed what the buyer funded on it

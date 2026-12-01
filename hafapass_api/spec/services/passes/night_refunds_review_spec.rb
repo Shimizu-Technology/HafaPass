@@ -308,4 +308,63 @@ RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
     expect { checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }], email: "coded@example.com", promo_code: "ALUMNI") }
       .to raise_error(Commerce::OrderCreator::SalesClosed, /not currently on sale/)
   end
+
+  describe "round 3 (CodeRabbit on 1284a420)" do
+    it "plans the share again when a custom refund lowers the balance between planning and reservation" do
+      pass_tt.update!(price_cents: 5500)
+      order = buy_pass
+      price = parent_of(order).price_share_cents
+      planned = price / 3
+      allow(Commerce::RefundCreator).to receive(:call).and_wrap_original do |method, **options|
+        if options[:pass_night] && !order.refunds.exists?(idempotency_key: "custom-between")
+          # Only the custom refund lands in the gap; its own wake-up would
+          # otherwise run the job inline here.
+          allow(EventCancellationRefundItem).to receive(:resume_runs_for_order!)
+          method.call(order: order.reload, amount_cents: price - 1000, reason: "goodwill", requested_by: owner,
+            organizer_initiated: true, preserve_tickets: true, idempotency_key: "custom-between")
+          allow(EventCancellationRefundItem).to receive(:resume_runs_for_order!).and_call_original
+        end
+        method.call(**options)
+      end
+      cancel(nights.first)
+
+      item = pass_item(nights.first, order)
+      expect(planned).to be > 1000
+      expect(item).to have_attributes(status: "refunded", amount_cents: 1000)
+      expect(pass_refunds(order).sole.amount_cents).to eq(1000)
+      expect(order.reload.refunds.succeeded.sum(:amount_cents)).to eq(price)
+    end
+
+    it "previews and stores only what the pass line can still refund" do
+      single = create(:ticket_type, event: pass_event, name: "Opening Night", price_cents: 6000, quantity_available: 50)
+      order = complete(checkout([{ ticket_type_id: pass_tt.id, quantity: 1 }, { ticket_type_id: single.id, quantity: 1 }]))
+      Commerce::RefundCreator.call(order: order, amount_cents: 5000, reason: "goodwill", requested_by: owner,
+        organizer_initiated: true, preserve_tickets: true, idempotency_key: "custom-preview")
+      left_on_line = Commerce::LineLedger.capacity(order.order_items.find_by!(ticket_type: pass_tt))
+      expect(left_on_line).to be < parent_of(order).price_share_cents / 3
+
+      expect(EventCancellationRefunds.preview(nights.first).dig(:pass, :total_cents)).to eq(left_on_line)
+      EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+      item = pass_item(nights.first, order)
+      expect(item.amount_cents).to eq(left_on_line)
+      expect(item.pass_ticket_shares.values.sum).to eq(parent_of(order).price_share_cents / 3)
+    end
+
+    it "keeps a pending whole-pass refund actionable in the reconciliation queue without counting the share twice" do
+      order = buy_pass
+      allow(StripeService).to receive(:refund_payment).and_return(
+        OpenStruct.new(id: "re_whole_queue", status: "pending", amount: parent_of(order).price_share_cents, currency: "usd"))
+      whole = Commerce::RefundCreator.call(order: order, tickets: [parent_of(order)], reason: "requested_by_customer",
+        requested_by: owner, idempotency_key: "whole-queue")
+      EventLifecycle.call(event: nights.first, action: :cancel, actor: owner, reason: "Gym closed")
+      expect(pass_item(nights.first, order)).to be_waiting_on_pending_refund
+
+      entries = RefundReconciliationQueue.new(event_id: pass_event.id).entries
+      refund_row = entries.find { |entry| entry[:type] == "refund" }
+      night_row = entries.find { |entry| entry[:type] == "cancellation" }
+      expect(refund_row).to include(id: whole.id, status: "pending", amount_cents: whole.amount_cents)
+      expect(night_row).to include(status: "waiting_on_pending_refund", amount_cents: 0)
+      expect(entries.sum { |entry| entry[:amount_cents] }).to eq(whole.amount_cents)
+    end
+  end
 end

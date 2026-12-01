@@ -2281,7 +2281,8 @@
     "resumeSales": "Resume sales",
     "resuming": "Resuming…",
     "salesResumed": "Sales resumed for {{name}}.",
-    "resumeFailed": "Sales could not be resumed. Refresh the ticket list and try again."
+    "resumeFailed": "Sales could not be resumed. Refresh the ticket list and try again.",
+    "resumedRefreshFailed": "Sales resumed for {{name}}, but the ticket list could not be refreshed. Reload the page to see the latest list."
   },
   "seriesPassRefunds": {
     "label": "Refund pass holders when a night is cancelled",

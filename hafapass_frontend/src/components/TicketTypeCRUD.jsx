@@ -498,6 +498,10 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
   const [syncingId, setSyncingId] = useState(null)
   const [syncNotice, setSyncNotice] = useState(null)
   const [resumingId, setResumingId] = useState(null)
+  // Pauses resumed here, by ticket type: { id => the sales_paused_at that was
+  // lifted }, so the banner goes even if the list refresh fails, and a newer
+  // pause still shows.
+  const [resumedPauses, setResumedPauses] = useState({})
   const [expandedPassIds, setExpandedPassIds] = useState({})
   const [error, setError] = useState(null)
 
@@ -605,8 +609,13 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     try {
       await apiClient.post(`/organizer/events/${eventId}/ticket_types/${tt.id}/resume_sales`, {}, request.config)
       if (!request.current()) return
+      setResumedPauses(previous => ({ ...previous, [tt.id]: tt.sales_paused_at }))
       setSyncNotice(t('ticketTypes.salesResumed', { name: tt.name }))
-      await onRefresh?.()
+      try {
+        await onRefresh?.()
+      } catch {
+        if (request.current()) setError(t('ticketTypes.resumedRefreshFailed', { name: tt.name }))
+      }
     } catch (err) {
       if (!request.current()) return
       setError(err.response?.data?.error || t('ticketTypes.resumeFailed'))
@@ -712,7 +721,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                         )}
                       </div>
                       {tt.description && <p className="text-sm text-neutral-500">{tt.description}</p>}
-                      {tt.sales_paused_at && (
+                      {tt.sales_paused_at && resumedPauses[tt.id] !== tt.sales_paused_at && (
                         <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-950" data-testid={`ticket-type-paused-${tt.id}`}>
                           <p className="font-semibold">{t('ticketTypes.salesPaused')}</p>
                           {tt.sales_pause_reason && <p className="mt-0.5 [overflow-wrap:anywhere]">{tt.sales_pause_reason}</p>}

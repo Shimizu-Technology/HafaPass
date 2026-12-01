@@ -309,7 +309,13 @@ module Commerce
           raise RefundError, "Ticket refunds must match the selected ticket value"
         end
         raise RefundError, "Refund amount must be positive" unless amount.positive?
-        raise RefundError, "Refund amount exceeds refundable balance" if amount > remaining && !inbound_classified
+        if amount > remaining && !inbound_classified
+          # Another refund lowered the balance after the pass share was planned:
+          # the job plans the share again, capped by what is left.
+          raise PassShareChanged, "The order balance changed since the pass share was planned" if @pass_night
+
+          raise RefundError, "Refund amount exceeds refundable balance"
+        end
         if @preserve_tickets
           if requested_amount_cents.nil? || selected_tickets
             raise RefundError, "Enter a custom amount to keep all tickets active"
@@ -549,7 +555,8 @@ module Commerce
       locked = order.tickets.where(id: shares.keys).includes(:ticket_type, :order_item, :inventory_retention).order(:id).lock.to_a
       raise PassShareChanged, "Pass was refunded or cancelled since" unless locked.length == shares.length && locked.all?(&:pass_parent?)
 
-      states = locked.map { |ticket| Passes::NightRefunds.parent_state(ticket) }
+      refund_tickets = Passes::NightRefunds.refund_tickets_for(locked)
+      states = locked.map { |ticket| Passes::NightRefunds.parent_state(ticket, refund_tickets) }
       raise RefundWaiting.new(:pending_refund) if states.include?(:refund_pending)
       raise PassShareChanged, "Pass was refunded or cancelled since" unless states.all?(:active)
       if locked.any? { |ticket| shares.fetch(ticket.id) > ticket.refundable_cents }

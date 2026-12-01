@@ -16,7 +16,22 @@ class ScopeCancellationRefundItemsToRun < ActiveRecord::Migration[8.1]
       algorithm: :concurrently, if_exists: true
   end
 
+  # Rolling back to one item per order is possible only while no order has
+  # items in two runs. Once a pass order has a share in two cancelled nights'
+  # runs, recovery is forward-only: those items are refund history and are
+  # never deleted to make the old index fit.
   def down
+    shared = select_value(<<~SQL).to_i
+      SELECT COUNT(*) FROM (
+        SELECT order_id FROM event_cancellation_refund_items GROUP BY order_id HAVING COUNT(*) > 1
+      ) shared_orders
+    SQL
+    if shared.positive?
+      raise ActiveRecord::IrreversibleMigration,
+        "#{shared} order(s) have cancellation refund items in more than one run (pass shares for several " \
+        "cancelled nights). One item per order cannot be restored without deleting refund history; fix forward instead."
+    end
+
     add_index :event_cancellation_refund_items, :order_id, unique: true,
       name: "index_event_cancellation_refund_items_on_order_id", algorithm: :concurrently, if_not_exists: true
     remove_index :event_cancellation_refund_items, name: "index_cancellation_refund_items_on_order",

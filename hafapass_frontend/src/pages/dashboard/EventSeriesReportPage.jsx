@@ -408,6 +408,10 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
   const events = data.events || []
   const ticketTypes = data.ticket_types || []
   const baseMeta = baseOptionMeta(share.revenue_share_base)
+  // The setting just saved wins until a report refresh succeeds (load clears it).
+  const passNightRefundsOn = (savedSplitSettings
+    ? savedSplitSettings.pass_night_refunds_enabled
+    : data.series?.pass_night_refunds_enabled) !== false
 
   const groupRows = [
     { key: 'admissions', label: 'Admissions', subtitle: 'Regular nights, championship nights & passes', row: admissions },
@@ -575,8 +579,8 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
               <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${share.revenue_share_includes_door_cash ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
                 {share.revenue_share_includes_door_cash ? 'Includes door cash' : 'Excludes door cash'}
               </span>
-              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${data.series?.pass_night_refunds_enabled === false ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>
-                {data.series?.pass_night_refunds_enabled === false ? t('seriesPassRefunds.off') : t('seriesPassRefunds.on')}
+              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${passNightRefundsOn ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
+                {passNightRefundsOn ? t('seriesPassRefunds.on') : t('seriesPassRefunds.off')}
               </span>
             </div>
             <p className="mt-2 text-xs text-neutral-600">{baseMeta.description}</p>

@@ -18,6 +18,7 @@ module Api
         before_action :authorize_finance_viewer!, only: [:report, :report_export]
         before_action :authorize_update_action!, only: [:update]
         before_action :authorize_manage_events!, only: [:create, :destroy, :add_event, :update_event, :remove_event]
+        before_action :authorize_create_finance_fields!, only: [:create]
         before_action :set_event_series, only: [:show, :update, :destroy, :add_event, :update_event, :remove_event, :report, :report_export]
 
         def index
@@ -162,6 +163,16 @@ module Api
         def authorize_update_action!
           @permitted_series_params = series_params
           authorize_series_update!(@permitted_series_params)
+        end
+
+        # Creating a series with pass refunds turned off is a finance decision,
+        # as changing it later is. Leaving the field out, or sending the
+        # default (on), needs only manage_events.
+        def authorize_create_finance_fields!
+          return true unless params.key?(:pass_night_refunds_enabled)
+          return true if ActiveModel::Type::Boolean.new.cast(params[:pass_night_refunds_enabled]) != false
+
+          authorize_organization!(:manage_finance)
         end
 
         def authorize_series_update!(permitted)

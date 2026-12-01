@@ -64,6 +64,10 @@ class RefundReconciliationQueue
       .includes(includes, :event_cancellation_refund_run).to_a
     cancellation.select! { |item| item.order.payments.any? { |payment| live_payment_ids.include?(payment.id) } } if live_payment_ids
     cancellation_order_ids = cancellation.map(&:order_id).to_set
+    # A pass order's night item covers only that night's share; the order's
+    # other refunds keep their own rows (and actions). Its pass-night refunds
+    # are represented by the item.
+    order_item_order_ids = cancellation.reject(&:kind_pass_night?).map(&:order_id).to_set
     refunds = Refund.where(order_id: ids, status: [:pending, :failed, :cancelled]).includes(includes, :payment).to_a
     refunds.select! { |refund| live_payment_ids.include?(refund.payment_id) } if live_payment_ids
     refunds.reject!(&:historical_observation?)
@@ -90,14 +94,21 @@ class RefundReconciliationQueue
       remaining = [captured - reserved - lost, 0].max
       next if remaining.zero? && !pending && !open_dispute
 
-      # A cancelled pass night owes only the pass holder's share, not the order.
-      owed = item.kind_pass_night? ? [item.amount_cents, remaining].min : remaining
-      row(item, "cancellation", item.status, pending || open_dispute ? item.amount_cents : owed,
-        item.last_error.presence || "Event cancelled", manual_type(order, item))
+      amount = if item.kind_pass_night?
+        # A cancelled pass night owes only the pass holder's share. While
+        # another refund (say a whole-pass refund) is pending, that refund's
+        # own row carries the money; the share counts only beyond it.
+        other_pending = applicable_refunds.select { |refund| refund.pending? && refund.pass_night.nil? }.sum(&:amount_cents)
+        pending ? [item.pass_ticket_shares.values.sum(&:to_i) - other_pending, 0].max : [item.amount_cents, remaining].min
+      else
+        pending || open_dispute ? item.amount_cents : remaining
+      end
+      row(item, "cancellation", item.status, amount, item.last_error.presence || "Event cancelled", manual_type(order, item))
     end
     remaining_by_order = {}
     refunds.sort_by { |refund| [-refund.created_at.to_i, -refund.id] }.each do |refund|
-      next if cancellation_order_ids.include?(refund.order_id) || retry_parent_ids.include?(refund.id)
+      next if order_item_order_ids.include?(refund.order_id) || retry_parent_ids.include?(refund.id)
+      next if refund.pass_night && cancellation_order_ids.include?(refund.order_id)
       remaining = remaining_by_order.fetch(refund.order_id) { refund.order.refundable_cents }
       amount = refund.pending? ? refund.amount_cents : [refund.amount_cents, remaining].min
       next if amount.zero?

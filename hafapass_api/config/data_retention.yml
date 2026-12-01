@@ -1130,7 +1130,8 @@
         "description",
         "door_alert_label",
         "door_instructions",
-        "name"
+        "name",
+        "sales_pause_reason"
       ]
     },
     "tickets": {
@@ -3417,7 +3418,7 @@
       "attendee_info_mode": "non-personal",
       "scanner_show_buyer": "non-personal",
       "sales_paused_at": "system",
-      "sales_pause_reason": "non-personal",
+      "sales_pause_reason": "pii",
       "visibility": "non-personal"
     },
     "tickets": {

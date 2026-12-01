@@ -33,6 +33,51 @@ RSpec.describe RuntimeRecoveryJob do
 
   let(:order) { create(:order, :completed) }
 
+  def stale_cancellation_run(items: 1)
+    event = create(:event, :cancelled)
+    run = event.create_event_cancellation_refund_run!(started_by: create(:user))
+    items.times do
+      run.items.create!(order: create(:order, :completed, event: event), amount_cents: 500, status: :pending)
+        .update_columns(updated_at: 11.minutes.ago)
+    end
+    run
+  end
+
+  def cancellation_jobs(run)
+    SolidQueue::Job.where(class_name: "EventCancellationRefundJob")
+      .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run.id].to_json)
+  end
+
+  it "limits cancellation recovery by run, so a large stuck run with a live job cannot starve a lost one" do
+    stub_const("RuntimeRecoveryJob::BATCH_SIZE", 1)
+    starving = stale_cancellation_run(items: 4)
+    EventCancellationRefundJob.perform_later(starving.id)
+    lost = stale_cancellation_run
+
+    described_class.perform_now
+    expect(cancellation_jobs(starving).count).to eq(1)
+    expect(cancellation_jobs(lost).count).to eq(1)
+  end
+
+  it "retries a cancellation run whose only job failed, once the failure is ten minutes old" do
+    run = stale_cancellation_run
+    EventCancellationRefundJob.perform_later(run.id)
+    job = cancellation_jobs(run).sole
+    job.ready_execution.destroy!
+    SolidQueue::FailedExecution.create!(job: job, created_at: 1.minute.ago,
+      error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "Worker died", backtrace: [] }.to_json)
+
+    described_class.perform_now
+    expect(job.reload.failed_execution).to be_present
+
+    job.failed_execution.update!(created_at: 11.minutes.ago)
+    described_class.perform_now
+    expect(job.reload.failed_execution).to be_nil
+    # Ready, or blocked behind the job's own per-run concurrency limit.
+    expect(job.ready_execution || job.blocked_execution).to be_present
+    expect(cancellation_jobs(run).count).to eq(1)
+  end
+
   it "re-enqueues a cancellation run whose pending items were never picked up, once" do
     event = create(:event, :cancelled)
     run = event.create_event_cancellation_refund_run!(started_by: create(:user))
