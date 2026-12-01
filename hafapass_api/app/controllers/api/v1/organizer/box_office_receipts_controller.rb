@@ -6,8 +6,24 @@ module Api
       class BoxOfficeReceiptsController < BaseController
         before_action :set_event
 
+        # GET /api/v1/organizer/events/:event_id/box_office/orders
+        # Recent settled door orders for shift handoff and receipt reopen.
+        def index
+          limit = params.fetch(:limit, 25).to_i.clamp(1, 50)
+          orders = box_office_orders
+            .where(status: [:completed, :partially_refunded, :refunded])
+            .excluding_test_payments
+            .includes(:sold_by, tickets: :ticket_type)
+            .order(Arel.sql("COALESCE(orders.completed_at, orders.created_at) DESC, orders.id DESC"))
+            .limit(limit)
+
+          render json: {
+            orders: orders.map { |order| recent_order_json(order) }
+          }
+        end
+
         def show
-          order = seller_orders.find(params[:order_id])
+          order = box_office_orders.find(params[:order_id])
           render json: Commerce::BoxOfficeReceipt.new(order).as_json
         end
 
@@ -22,7 +38,7 @@ module Api
             @event.lock!("FOR NO KEY UPDATE")
             next unless authorize_organization!(:box_office, event: @event)
 
-            order = seller_orders.lock.find(params[:order_id])
+            order = box_office_orders.lock.find(params[:order_id])
             receipt = Commerce::BoxOfficeReceipt.new(order)
             unless receipt.fulfilled?
               raise FulfillmentResender::NotAvailable, "Tickets cannot be emailed for this order."
@@ -59,8 +75,29 @@ module Api
           authorize_organization!(:box_office, event: @event) if @event
         end
 
-        def seller_orders
-          @event.orders.where(source: "box_office", sold_by: current_user)
+        def box_office_orders
+          @event.orders.where(source: "box_office")
+        end
+
+        def recent_order_json(order)
+          scannable = order.tickets.reject { |t| t.parent_ticket_id.nil? && t.ticket_type.is_pass? }
+          active_scannable = scannable.reject(&:cancelled?)
+          admitted_count = active_scannable.count(&:checked_in?)
+          {
+            id: order.id,
+            reference: order.reference,
+            buyer_name: order.buyer_name,
+            seller_id: order.sold_by_id,
+            seller_name: Commerce::BoxOfficeReceipt.seller_display_name(order.sold_by) || "Unassigned",
+            sales_location: order.sales_location.presence || @event.default_box_office_location,
+            payment_method: order.payment_method,
+            total_cents: order.total_cents,
+            status: order.status,
+            ticket_count: order.tickets.count { |t| t.parent_ticket_id.nil? && !t.cancelled? },
+            admitted_count: admitted_count,
+            admitted: active_scannable.any? && admitted_count == active_scannable.size,
+            completed_at: order.completed_at || order.created_at
+          }
         end
 
         def valid_address?(address)

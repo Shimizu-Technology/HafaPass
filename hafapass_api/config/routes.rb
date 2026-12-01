@@ -241,6 +241,10 @@ Rails.application.routes.draw do
           # Box Office (door sales)
           resource :box_office, only: [:create], controller: "box_office" do
             get :summary
+            get :drawer_report
+            get :drawer_report_export
+            get :recover
+            get "orders", to: "box_office_receipts#index", as: :orders
             get "orders/:order_id", to: "box_office_receipts#show", as: :order
             post "orders/:order_id/email", to: "box_office_receipts#email", as: :order_email
           end

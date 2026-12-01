@@ -40,6 +40,7 @@ class PayoutStatement
       status_label: status_label,
       schedule: schedule_json,
       sales_by_ticket: sales_by_ticket,
+      box_office_breakdown: box_office_breakdown,
       sections: sections,
       totals: totals,
       closing: closing,
@@ -63,6 +64,16 @@ class PayoutStatement
     ]
     data[:sales_by_ticket].each do |row|
       rows << ["Ticket sales", "#{row[:name]} (#{row[:quantity]} sold)", row[:gross_cents], nil]
+    end
+    if data[:box_office_breakdown][:totals][:orders_count].positive?
+      data[:box_office_breakdown][:by_seller].each do |row|
+        note = "#{row[:orders_count]} orders, #{row[:tickets_count]} tickets · Cash #{money(row[:cash_cents])} · Card #{money(row[:card_cents])}"
+        rows << ["Box office by seller", row[:seller_name], row[:total_cents], note]
+      end
+      data[:box_office_breakdown][:by_location].each do |row|
+        note = "#{row[:orders_count]} orders, #{row[:tickets_count]} tickets · Cash #{money(row[:cash_cents])} · Card #{money(row[:card_cents])}"
+        rows << ["Box office by location", row[:location], row[:total_cents], note]
+      end
     end
     data[:sections].each do |section|
       section[:lines].each { |line| rows << [section[:title], line[:label], line[:amount_cents], line[:note]] }
@@ -176,6 +187,17 @@ class PayoutStatement
     return "Other" unless order_item
 
     [order_item.name, order_item.tier_name].compact_blank.uniq.join(" — ")
+  end
+
+  def box_office_breakdown
+    @box_office_breakdown ||= begin
+      report = Commerce::DrawerReport.call(event: event)
+      {
+        by_seller: report[:by_seller],
+        by_location: report[:by_location],
+        totals: report[:totals]
+      }
+    end
   end
 
   # --- Sections -----------------------------------------------------------
@@ -419,6 +441,18 @@ class PayoutStatement
       found << "reserve_status_without_reserve" if status == "reserve_held" && !totals[:reserve_held_cents].positive?
       owes = notes.any? { |note| note.include?("you owe") }
       found << "owe_note_mismatch" if owes != totals[:still_to_come_cents].negative?
+      if box_office_breakdown[:totals][:orders_count].positive?
+        seller_cash = box_office_breakdown[:by_seller].sum { |row| row[:cash_cents] }
+        location_cash = box_office_breakdown[:by_location].sum { |row| row[:cash_cents] }
+        total_cash = box_office_breakdown[:totals][:cash_cents]
+        unless seller_cash == total_cash && location_cash == total_cash
+          found << "box_office_breakdown_mismatch"
+        end
+        if event.orders.where(payment_method: "door_cash").where.not(source: "box_office").none? &&
+            total_cash != door_cash_cents
+          found << "box_office_cash_mismatch"
+        end
+      end
       found
     end
   end

@@ -16,7 +16,7 @@ class Event < ApplicationRecord
       transfers_enabled re_entry_mode re_entry_max_count re_entry_cutoff_time
       re_entry_cooldown_minutes recurrence_parent_id recurrence_rule recurrence_end_date supported_locales],
     observe: %w[title slug description short_description cover_image_url venue_name venue_address venue_city
-      localized_content]
+      localized_content box_office_locations]
 
   has_one :event_cancellation_refund_run, dependent: :restrict_with_error
   include PublicSlug
@@ -93,6 +93,9 @@ class Event < ApplicationRecord
   RE_ENTRY_MODES = %w[off exit_scan cooldown].freeze
   RE_ENTRY_ROLLOVER_HOUR = 5
   RE_ENTRY_CUTOFF_TIME_REGEX = /\A([01]\d|2[0-3]):[0-5]\d\z/
+  DEFAULT_BOX_OFFICE_LOCATIONS = ["Door"].freeze
+  MAX_BOX_OFFICE_LOCATIONS = 20
+  MAX_BOX_OFFICE_LOCATION_LENGTH = 60
   # A platform-admin policy hold: "sales" stops all sales but leaves the event
   # page up; "hidden" also removes it from public pages and discovery.
   POLICY_HOLD_SCOPES = %w[sales hidden].freeze
@@ -139,8 +142,10 @@ class Event < ApplicationRecord
   validate :live_money_candidate_flag_immutable_after_orders
   validate :page_customization_is_valid, if: :will_save_change_to_page_customization?
   validate :cover_image_is_approved
+  validate :box_office_locations_are_valid
 
   before_validation :assign_slug
+  before_validation :normalize_box_office_locations
   before_validation :clamp_page_focal_point, if: :will_save_change_to_page_customization?
 
   def cover_image_is_approved
@@ -301,6 +306,62 @@ class Event < ApplicationRecord
 
   def category_label
     CATEGORY_LABELS.fetch(category)
+  end
+
+  def effective_box_office_locations
+    list = Array(box_office_locations).filter_map { |loc| loc.to_s.strip.presence }
+    list.any? ? list : DEFAULT_BOX_OFFICE_LOCATIONS.dup
+  end
+
+  def default_box_office_location
+    effective_box_office_locations.first
+  end
+
+  def resolve_box_office_location(input)
+    candidate = input.to_s.strip
+    return default_box_office_location if candidate.blank?
+
+    effective_box_office_locations.find { |loc| loc.casecmp?(candidate) }
+  end
+
+  def normalize_box_office_locations
+    return unless respond_to?(:box_office_locations)
+
+    raw = box_office_locations
+    if raw.nil?
+      self.box_office_locations = DEFAULT_BOX_OFFICE_LOCATIONS.dup
+      return
+    end
+    return unless raw.is_a?(Array) && raw.all? { |entry| entry.is_a?(String) }
+
+    seen = {}
+    cleaned = raw.each_with_object([]) do |entry, result|
+      value = entry.strip.gsub(/\s+/, " ")
+      next if value.blank?
+
+      key = value.downcase
+      next if seen[key]
+
+      seen[key] = true
+      result << value
+    end
+    self.box_office_locations = cleaned.any? ? cleaned : DEFAULT_BOX_OFFICE_LOCATIONS.dup
+  end
+
+  def box_office_locations_are_valid
+    return unless respond_to?(:box_office_locations)
+
+    unless box_office_locations.is_a?(Array) && box_office_locations.any? &&
+        box_office_locations.all? { |entry| entry.is_a?(String) && entry.strip.present? }
+      errors.add(:box_office_locations, "must be a list of location names")
+      return
+    end
+    if box_office_locations.size > MAX_BOX_OFFICE_LOCATIONS
+      errors.add(:box_office_locations, "cannot have more than #{MAX_BOX_OFFICE_LOCATIONS} locations")
+    end
+    if box_office_locations.any? { |entry| entry.length > MAX_BOX_OFFICE_LOCATION_LENGTH }
+      errors.add(:box_office_locations, "names must be #{MAX_BOX_OFFICE_LOCATION_LENGTH} characters or fewer")
+    end
   end
 
   def re_entry_enabled?

@@ -185,9 +185,17 @@ module Commerce
       if email.present? && (email.bytesize > 254 || !URI::MailTo::EMAIL_REGEXP.match?(email) || email.downcase.end_with?("@boxoffice.local"))
         raise OrderCreator::CheckoutError, "Enter a valid buyer email."
       end
+      if event.resolve_box_office_location(parameters["sales_location"]).nil?
+        raise OrderCreator::CheckoutError, "Unknown sales location for this event."
+      end
     end
 
     def reserve!(claim, key_digest, request_digest)
+      resolved_location = event.resolve_box_office_location(parameters["sales_location"])
+      if resolved_location.nil?
+        raise OrderCreator::CheckoutError, "Unknown sales location for this event."
+      end
+
       OrderCreator.call(
         event: event, sold_by: user, line_items: parameters.fetch("line_items"),
         buyer_name: parameters["buyer_name"].presence || "Walk-in",
@@ -196,6 +204,7 @@ module Commerce
         expected_total_cents: parameters["expected_total_cents"],
         registration_answers: parameters["registration_answers"],
         source: "box_office", payment_method: parameters.fetch("payment_method"), payment_provider: "stripe",
+        sales_location: resolved_location,
         payment_required: true, service_fee: true, checkout_attempt: claim.attempt,
         checkout_key_digest: key_digest, checkout_request_digest: request_digest, checkout_lease_token: claim.lease_token
       ).order

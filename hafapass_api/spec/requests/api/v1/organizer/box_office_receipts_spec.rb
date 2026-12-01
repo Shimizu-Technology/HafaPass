@@ -71,14 +71,76 @@ RSpec.describe "Box office receipts", type: :request do
     expect(response).to have_http_status(:forbidden)
   end
 
-  it "excludes another seller's receipt and non-box-office orders" do
-    [
-      create(:order, :completed, event: event, source: "box_office", sold_by: profile.user),
-      create(:order, :completed, event: event, sold_by: staff)
-    ].each do |order|
-      get "#{sale_path}/orders/#{order.id}", headers: headers
-      expect(response).to have_http_status(:not_found)
-    end
+  it "allows any box-office-authorized staff member to reopen and email a door order, while excluding non-box-office orders" do
+    other_seller = create(:user, first_name: "Maya", last_name: "Cruz")
+    create(:organization_membership, organization: organization, user: other_seller, role: :box_office)
+    create(:event_staff_assignment, event: event, user: other_seller, role: :box_office)
+    other_headers = auth_headers(other_seller).merge("X-Organization-Id" => organization.id.to_s)
+
+    door_order = record_sale(ticket_type: ticket_type)
+    online_order = create(:order, :completed, event: event, sold_by: staff, source: "web")
+
+    get "#{sale_path}/orders/#{door_order.id}", headers: other_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("id" => door_order.id, "reference" => door_order.reference)
+
+    post "#{sale_path}/orders/#{door_order.id}/email", params: { email: "handoff@example.test" }, headers: other_headers
+    expect(response).to have_http_status(:accepted)
+    expect(door_order.reload.buyer_email).to eq("handoff@example.test")
+
+    # Owner can also reopen
+    owner_headers = auth_headers(profile.user).merge("X-Organization-Id" => organization.id.to_s)
+    get "#{sale_path}/orders/#{door_order.id}", headers: owner_headers
+    expect(response).to have_http_status(:ok)
+
+    # Non-box-office order stays hidden
+    get "#{sale_path}/orders/#{online_order.id}", headers: headers
+    expect(response).to have_http_status(:not_found)
+
+    # Scanner without box_office permission stays forbidden
+    scanner = create(:user)
+    create(:organization_membership, organization: organization, user: scanner, role: :scanner)
+    create(:event_staff_assignment, event: event, user: scanner, role: :scanner)
+    get "#{sale_path}/orders/#{door_order.id}", headers: auth_headers(scanner).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "lists recent door orders newest first with seller, location, amount and status" do
+    event.update!(box_office_locations: ["Door", "Deal Depot"])
+    other_seller = create(:user, first_name: "Maya", last_name: "Cruz")
+    create(:organization_membership, organization: organization, user: other_seller, role: :box_office)
+    create(:event_staff_assignment, event: event, user: other_seller, role: :box_office)
+
+    first = record_sale(ticket_type: ticket_type, sales_location: "Door")
+    post sale_path, params: {
+      line_items: [{ ticket_type_id: ticket_type.id, quantity: 2 }],
+      payment_method: "door_cash",
+      sales_location: "Deal Depot",
+      admit_now: true
+    }, headers: auth_headers(other_seller).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:created)
+    second_id = response.parsed_body.fetch("id")
+
+    create(:order, :completed, event: event, source: "web")
+
+    get "#{sale_path}/orders", headers: headers
+    expect(response).to have_http_status(:ok)
+    orders = response.parsed_body.fetch("orders")
+    expect(orders.map { |row| row.fetch("id") }).to eq([second_id, first.id])
+    expect(orders.first).to include(
+      "seller_name" => "Maya Cruz",
+      "sales_location" => "Deal Depot",
+      "status" => "completed",
+      "admitted" => true,
+      "admitted_count" => 2,
+      "ticket_count" => 2
+    )
+    expect(orders.second).to include(
+      "sales_location" => "Door",
+      "status" => "completed",
+      "admitted" => false,
+      "admitted_count" => 0
+    )
   end
 
   it "never includes cancelled or transferred admission credentials" do

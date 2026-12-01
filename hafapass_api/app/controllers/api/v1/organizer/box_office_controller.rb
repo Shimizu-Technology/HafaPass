@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module Api
   module V1
     module Organizer
       class BoxOfficeController < BaseController
+        include SpreadsheetExport
+
         before_action :set_event
 
         # POST /api/v1/organizer/events/:event_id/box_office
@@ -39,9 +43,11 @@ module Api
           result = Commerce::CashSaleCreator.call(
             event: @event,
             user: current_user,
-            parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token, :expected_total_cents,
+            parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token,
+              :expected_total_cents, :admit_now, :sales_location,
               line_items: [:ticket_type_id, :quantity], registration_answers: {}),
-            idempotency_key: request.headers["Idempotency-Key"]
+            idempotency_key: request.headers["Idempotency-Key"],
+            request: request
           )
 
           render json: order_json(result.order), status: result.replayed ? :ok : :created
@@ -82,7 +88,95 @@ module Api
           }
         end
 
+        # GET /api/v1/organizer/events/:event_id/box_office/recover
+        # Server-side lost-response lookup by idempotency key for this event,
+        # usable by any box-office-authorized staff member even after a tab closes.
+        def recover
+          response.headers["Cache-Control"] = "private, no-store"
+          key = (request.headers["Idempotency-Key"].presence || params[:idempotency_key].presence).to_s.strip
+          if key.blank?
+            return render json: { error: "idempotency_key is required" }, status: :unprocessable_entity
+          end
+          if key.bytesize > 255
+            return render json: { error: "Idempotency-Key is too long" }, status: :unprocessable_entity
+          end
+
+          order = find_recoverable_order(key)
+          if order
+            render json: { found: true, order: order_json(order) }
+          else
+            render json: { found: false, order: nil }
+          end
+        end
+
+        # GET /api/v1/organizer/events/:event_id/box_office/drawer_report
+        def drawer_report
+          response.headers["Cache-Control"] = "private, no-store"
+          report = build_drawer_report.call
+          render json: report
+        rescue Commerce::DrawerReport::InvalidFilter => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/organizer/events/:event_id/box_office/drawer_report_export
+        def drawer_report_export
+          response.headers["Cache-Control"] = "private, no-store"
+          builder = build_drawer_report
+          rows = builder.csv_rows
+          scope = can_view_all_drawers? ? "all" : "own"
+          AuditLogger.record!(
+            action: "box_office.drawer_report_exported",
+            auditable: @event,
+            actor: current_user,
+            organization: current_organization,
+            event: @event,
+            metadata: { scope: scope, row_count: rows.size },
+            request: request
+          )
+          stream_csv(
+            filename: "#{@event.slug.presence || "event-#{@event.id}"}-drawer-report-#{Date.current.iso8601}.csv",
+            header: Commerce::DrawerReport::CSV_HEADER,
+            rows: rows
+          )
+        rescue Commerce::DrawerReport::InvalidFilter => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
         private
+
+        def build_drawer_report
+          can_all = can_view_all_drawers?
+          Commerce::DrawerReport.new(
+            event: @event,
+            from: params[:from],
+            to: params[:to],
+            seller_id: can_all ? params[:seller_id] : current_user.id,
+            location: params[:location],
+            scope: can_all ? "all" : "own"
+          )
+        end
+
+        def can_view_all_drawers?
+          OrganizationAuthorization.allowed?(
+            user: current_user,
+            organization: current_organization,
+            permission: :view_finance,
+            event: @event
+          )
+        end
+
+        def find_recoverable_order(key)
+          cash_order = @event.orders.where(source: "box_office").find_by(cash_sale_key: key)
+          return cash_order if cash_order
+
+          card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
+          return card_attempt.order if card_attempt&.order&.source == "box_office"
+
+          key_digest = Digest::SHA256.hexdigest("online-door/#{key}")
+          checkout_attempt = CheckoutAttempt.includes(:order).find_by(checkout_key_digest: key_digest)
+          order = checkout_attempt&.order
+          order if order && order.event_id == @event.id && order.source == "box_office"
+        end
 
         def create_card_sale!(line_items:, buyer_name:, buyer_email:)
           idempotency_key = request.headers["Idempotency-Key"].to_s
@@ -115,6 +209,12 @@ module Api
             return
           end
 
+          resolved_location = @event.resolve_box_office_location(params[:sales_location])
+          if resolved_location.nil?
+            render json: { error: "Unknown sales location for this event." }, status: :unprocessable_entity
+            return
+          end
+
           result = Commerce::OrderCreator.call(
             event: @event,
             line_items: line_items,
@@ -128,6 +228,7 @@ module Api
             service_fee: false,
             source: "box_office",
             payment_method: "door_card",
+            sales_location: resolved_location,
             seat_hold_token: params[:seat_hold_token],
             expected_total_cents: params[:expected_total_cents],
             # Optional for staff; any answers given are validated and kept.
@@ -162,12 +263,26 @@ module Api
 
         def set_event
           @event = find_organization_event(params[:event_id])
-          authorize_organization!(:box_office, event: @event) if @event
+          return unless @event
+
+          if %w[drawer_report drawer_report_export].include?(action_name)
+            allowed = can_view_all_drawers? || OrganizationAuthorization.allowed?(
+              user: current_user,
+              organization: current_organization,
+              permission: :box_office,
+              event: @event
+            )
+            render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
+          else
+            authorize_organization!(:box_office, event: @event)
+          end
         end
 
         def order_json(order)
+          receipt = Commerce::BoxOfficeReceipt.new(order).as_json
           {
             id: order.id,
+            reference: order.reference,
             event_id: order.event_id,
             status: order.status,
             total_cents: order.total_cents,
@@ -175,9 +290,13 @@ module Api
             buyer_email: order.buyer_email,
             source: order.source,
             payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || order.event.default_box_office_location,
+            seller_name: receipt[:seller_name],
+            admitted: receipt[:admitted],
+            admitted_count: receipt[:admitted_count],
             completed_at: order.completed_at,
             test_payment: order.test_payment?,
-            receipt: Commerce::BoxOfficeReceipt.new(order).as_json,
+            receipt: receipt,
             card_present_payment: order.card_present_payment_attempts.order(:id).last&.then { |attempt|
               {
                 status: attempt.status,
@@ -186,12 +305,13 @@ module Api
               }
             },
             tickets: order.tickets.includes(:ticket_type,
-              event_seat: { venue_seat: { seating_row: :seating_section } }).map { |t|
+              event_seat: { venue_seat: { seating_row: :seating_section } }).order(:id).map { |t|
               {
                 id: t.id,
                 scan_credential: t.scan_credential,
                 display_credential: t.display_credential,
                 status: t.status,
+                checked_in_at: t.checked_in_at,
                 attendee_name: t.attendee_name,
                 seat: t.event_seat && { id: t.event_seat_id, display_label: t.seat_label },
                 ticket_type: { id: t.ticket_type.id, name: t.ticket_type.name, price_cents: t.ticket_type.price_cents }

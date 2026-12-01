@@ -14,14 +14,15 @@ module Api
           paid = orders.where(status: [:completed, :partially_refunded], completed_at: 24.hours.ago..)
             .order(completed_at: :desc, id: :desc).limit(10)
           render json: { orders: (pending.to_a + paid.to_a).map { |order|
-            order.as_json(only: [:id, :reference, :buyer_name, :payment_method, :total_cents])
+            order.as_json(only: [:id, :reference, :buyer_name, :payment_method, :total_cents, :sales_location])
               .merge(status: order.pending? ? "waiting" : "paid")
           } }
         end
 
         def create
           order = Commerce::OnlineDoorSale.call(event: @event, user: current_user,
-            parameters: params.permit(:payment_method, :buyer_name, :buyer_email, :buyer_phone, :seat_hold_token, :expected_total_cents,
+            parameters: params.permit(:payment_method, :buyer_name, :buyer_email, :buyer_phone, :seat_hold_token,
+              :expected_total_cents, :sales_location,
               line_items: [:ticket_type_id, :quantity], registration_answers: {}),
             idempotency_key: request.headers["Idempotency-Key"])
           render json: sale_json(order)
@@ -118,6 +119,7 @@ module Api
             reference: order.reference,
             status: state,
             payment_method: order.payment_method,
+            sales_location: order.sales_location.presence || @event.default_box_office_location,
             total_cents: order.total_cents,
             expires_at: order.expires_at,
             checkout_url: %w[waiting failed].include?(state) && order.pending? ? payment.stripe_checkout_url : nil,

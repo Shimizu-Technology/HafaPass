@@ -647,6 +647,7 @@ module Api
             :recurrence_rule, :recurrence_end_date, :show_attendees,
             :fee_policy, :buyer_fee_percent, :transfers_enabled,
             :re_entry_mode, :re_entry_max_count, :re_entry_cutoff_time, :re_entry_cooldown_minutes,
+            box_office_locations: [],
             supported_locales: [],
             localized_content: AppLocale::ORGANIZER_CONTENT_LOCALES.index_with { Event::CONTENT_FIELDS },
             page_customization: {}
@@ -724,7 +725,7 @@ module Api
             "category", "age_restriction", "max_capacity",
             "fee_policy", "buyer_fee_percent", "transfers_enabled",
             "re_entry_mode", "re_entry_max_count", "re_entry_cutoff_time", "re_entry_cooldown_minutes",
-            "show_attendees"
+            "box_office_locations", "show_attendees"
           ).merge(
             "organizer_profile_id" => source.organizer_profile_id,
             "organization_id" => source.organization_id,
@@ -863,6 +864,7 @@ module Api
             re_entry_rollover_hour: event.re_entry_rollover_hour,
             assigned_seating: event.assigned_seating?,
             online_door_card_enabled: event.online_door_card_enabled? && !event.live_money_proof_candidate?,
+            box_office_locations: event.effective_box_office_locations,
             policy_hold: event.policy_hold_summary,
             sales_status: event.sales_status(context: (@sales_context ||= Event.sales_context)),
             supported_locales: event.supported_locales,

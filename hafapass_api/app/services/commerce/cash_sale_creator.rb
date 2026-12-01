@@ -10,31 +10,49 @@ module Commerce
       AuditContext.set(fail_open: true) { new(**).call }
     end
 
-    def initialize(event:, user:, parameters:, idempotency_key:)
+    def initialize(event:, user:, parameters:, idempotency_key:, request: nil)
       @event = event
       @user = user
       @parameters = parameters.to_h.deep_stringify_keys
       @key = idempotency_key.presence
+      @request = request
     end
 
     def call
       raise OrderCreator::CheckoutError, "Idempotency-Key is too long" if key && key.bytesize > 255
+      raise OrderCreator::CheckoutError, "Staff identity is required to sell and admit" if admit_now? && user.nil?
 
-      # The receipt, capture, inventory and tickets commit together. A crash
-      # cannot leave a completed sale without the identity needed to recover it.
-      # Acquire the organization FOR KEY SHARE lock before event locks, matching
-      # OrderCreator and EventLifecycle#call, and keep the outer reservation lock
-      # compatible with seat-release audit FK checks; a nested weaker lock cannot
-      # downgrade FOR UPDATE.
-      # For multi-night passes, lock all involved events in ascending ID order.
-      Passes::Locking.with_lock_retry do
+      result = Passes::Locking.with_lock_retry do
         Order.transaction do
           CheckoutLock.with_timeout do
-            event.organization.lock!("FOR KEY SHARE")
-            Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"])
+            if admit_now?
+              # Match docs/LOCKING.md admission prefix before creating/checking in
+              # tickets so Ticket#check_in! never upgrades or inverts locks
+              # against concurrent scanner syncs:
+              # Rank 0 (actor NO KEY UPDATE) -> Rank 1 (org NO KEY UPDATE) -> Rank 2 (event FOR UPDATE).
+              user.lock!("FOR NO KEY UPDATE")
+              event.organization.lock!("FOR NO KEY UPDATE")
+              event.lock!
+            else
+              # Acquire the organization FOR KEY SHARE lock before event locks,
+              # matching OrderCreator and EventLifecycle#call, and keep the outer
+              # reservation lock compatible with seat-release audit FK checks.
+              # For multi-night passes, lock all involved events in ascending ID order.
+              event.organization.lock!("FOR KEY SHARE")
+              Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"])
+            end
           end
           existing = Order.find_by(cash_sale_key: key) if key
           next replay(existing) if existing
+
+          if admit_now? && requested_pass_ticket_type?
+            raise OrderCreator::CheckoutError, "Multi-night passes cannot be admitted at the time of sale."
+          end
+
+          resolved_location = event.resolve_box_office_location(parameters["sales_location"])
+          if resolved_location.nil?
+            raise OrderCreator::CheckoutError, "Unknown sales location for this event."
+          end
 
           order = OrderCreator.call(
             event: event,
@@ -52,17 +70,43 @@ module Commerce
             source: "box_office",
             payment_method: "door_cash",
             cash_sale_context_locked: true,
+            sales_location: resolved_location,
             cash_sale_key: key,
             cash_sale_request_digest: key ? request_digest : nil,
             expected_total_cents: parameters["expected_total_cents"]
           ).order
-          AuditLogger.record!(action: "box_office.cash_sale_created", auditable: order, event: event,
-            actor: user, source: user ? (AuditContext.current.source.presence || "user") : "system", outcome: "succeeded",
+
+          admitted_actions = []
+          if admit_now?
+            begin
+              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
+            rescue Ticket::AdmissionError => e
+              raise OrderCreator::CheckoutError, e.message
+            end
+          end
+
+          AuditLogger.record!(
+            action: "box_office.cash_sale_created",
+            auditable: order,
+            event: event,
+            actor: user,
+            source: user ? (AuditContext.current.source.presence || "user") : "system",
+            outcome: "succeeded",
             after_data: order.attributes.slice("status", "subtotal_cents", "service_fee_cents", "discount_cents", "total_cents", "payment_method"),
-            metadata: { ticket_count: order.tickets.where(parent_ticket_id: nil).count }, deduplication_key: "cash_sale/#{order.id}")
+            metadata: {
+              ticket_count: order.tickets.where(parent_ticket_id: nil).count,
+              sales_location: order.sales_location,
+              admitted_count: admitted_actions.size
+            }.compact,
+            deduplication_key: "cash_sale/#{order.id}",
+            request: request
+          )
           Result.new(order: order, replayed: false)
         end
       end
+
+      Admissions::Counts.expire_headcount_cache!(event) if admit_now? && !result.replayed
+      result
     rescue ActiveRecord::RecordNotUnique
       # Different events hold different row locks. The global unique index is
       # the final guard; its losing transaction has already rolled back.
@@ -74,7 +118,20 @@ module Commerce
 
     private
 
-    attr_reader :event, :user, :parameters, :key
+    attr_reader :event, :user, :parameters, :key, :request
+
+    def admit_now?
+      @admit_now ||= ActiveModel::Type::Boolean.new.cast(parameters["admit_now"]) == true
+    end
+
+    def requested_pass_ticket_type?
+      ids = Array(parameters["line_items"]).filter_map do |item|
+        next unless item.is_a?(Hash) || item.respond_to?(:[])
+
+        (item["ticket_type_id"] || item[:ticket_type_id]).to_i
+      end.select(&:positive?).uniq
+      ids.any? && event.ticket_types.where(id: ids, is_pass: true).exists?
+    end
 
     def replay(order)
       unless order.source == "box_office" && order.payment_method == "door_cash" &&
@@ -87,10 +144,13 @@ module Commerce
 
     def request_digest
       @request_digest ||= begin
-        requested = parameters.slice("line_items", "buyer_name", "buyer_email", "buyer_phone", "payment_method", "expected_total_cents",
-          "registration_answers")
+        requested = parameters.slice("line_items", "buyer_name", "buyer_email", "buyer_phone", "payment_method",
+          "expected_total_cents", "registration_answers")
+        requested["admit_now"] = admit_now?
+        location = parameters["sales_location"].to_s.strip.presence
+        requested["sales_location"] = location if location
         requested["seat_hold_digest"] = Digest::SHA256.hexdigest(parameters["seat_hold_token"].to_s)
-        identity = { "event_id" => event.id, "organization_id" => event.organization_id, "user_id" => user.id,
+        identity = { "event_id" => event.id, "organization_id" => event.organization_id, "user_id" => user&.id,
                      "request" => requested }
         Digest::SHA256.hexdigest(JSON.generate(canonical(identity)))
       end

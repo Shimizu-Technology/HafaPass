@@ -15,23 +15,36 @@ module Commerce
       normalized.present? && PLACEHOLDER_DOMAINS.none? { |domain| normalized.end_with?(domain) }
     end
 
+    def self.seller_display_name(user)
+      return nil unless user
+
+      [user.first_name, user.last_name].compact_blank.join(" ").presence || user.email
+    end
+
     def initialize(order)
       @order = order
       # One query per association instead of one per ticket and per check.
-      ActiveRecord::Associations::Preloader.new(records: [order], associations: [:disputes, :refunds, :payments]).call
+      ActiveRecord::Associations::Preloader.new(records: [order], associations: [:disputes, :refunds, :payments, :sold_by]).call
     end
 
     def as_json
+      admission_rows = admissions
       {
         id: order.id,
         reference: order.reference,
         status: order.status,
         total_cents: order.total_cents,
+        payment_method: order.payment_method,
+        sales_location: order.sales_location.presence || order.event.default_box_office_location,
+        seller_name: self.class.seller_display_name(order.sold_by),
+        completed_at: order.completed_at,
         event_title: order.event.title,
         email: email,
         email_available: fulfilled?,
         email_status: email_status,
-        admissions: admissions
+        admitted: admission_rows.any? && admission_rows.all? { |item| item[:admitted] },
+        admitted_count: admission_rows.count { |item| item[:admitted] },
+        admissions: admission_rows
       }
     end
 
@@ -63,12 +76,15 @@ module Commerce
         event_seat: { venue_seat: { seating_row: :seating_section } })
         .order(:id).filter_map do |ticket|
         next if ticket.transferred_away_from?(order) || ticket.parent_ticket&.transferred_away_from?(order)
-        next unless ticket.admission_allowed?
+        next unless ticket.admission_block_reason(allow_checked_in: true).nil?
 
         {
           id: ticket.id,
           scan_credential: ticket.scan_credential,
           tier: ticket.ticket_type.name,
+          status: ticket.status,
+          admitted: ticket.checked_in?,
+          checked_in_at: ticket.checked_in_at,
           attendee_name: ticket.attendee_name == "Walk-in" ? nil : ticket.attendee_name,
           seat: ticket.seat_label,
           pass_night: ticket.pass_child?,
