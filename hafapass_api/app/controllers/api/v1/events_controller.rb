@@ -857,7 +857,14 @@ module Api
         has_available_inventory = sales_open && event_remaining_capacity(event).positive? &&
           on_sale_ticket_types.any? { |tt| ticket_type_available_quantity(tt).positive? }
         sold_out = sales_open && on_sale_ticket_types.any? && !has_available_inventory
-        available_catalog_items = event.catalog_items.select(&:active?).sort_by { |item| [item.position, item.id] }
+        available_catalog_items = if LaunchCapabilities.enabled?(:advanced_sales_tools)
+          event.catalog_items.select(&:active?).sort_by { |item| [item.position, item.id] }
+        else
+          []
+        end
+        has_available_catalog = sales_open && available_catalog_items.any? do |item|
+          item.inventory_quantity.nil? || (item.inventory_quantity - item.quantity_sold - @catalog_item_hold_counts.fetch(item.id, 0)).positive?
+        end
         published_questions = event.registration_questions.select(&:active?)
           .select { |question| question.ticket_type_ids.blank? || question.applies_to_any_ticket_type?(visible_ticket_type_ids) }
           .sort_by { |question| [question.position, question.id] }
@@ -905,6 +912,7 @@ module Api
           waivers: published_waivers.map { |waiver| waiver_json(waiver) },
           attendees_preview: event.show_attendees? ? @attendees_preview_by_event[event.id] : [],
           purchasable: has_available_inventory,
+          catalog_purchasable: has_available_catalog,
           sold_out: sold_out,
           organizer: {
             id: event.organization_id,

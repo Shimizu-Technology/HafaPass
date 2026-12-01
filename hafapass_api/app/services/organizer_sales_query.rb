@@ -10,7 +10,10 @@ class OrganizerSalesQuery
   SORTS = {
     "name" => ["COALESCE(NULLIF(tickets.attendee_name, ''), orders.buyer_name)", "orders.buyer_name"],
     "purchase_date" => ["COALESCE(orders.completed_at, orders.created_at)", "COALESCE(orders.completed_at, orders.created_at)"],
-    "ticket_type" => ["ticket_types.name", "(SELECT MIN(tt.name) FROM tickets st JOIN ticket_types tt ON tt.id = st.ticket_type_id WHERE st.order_id = orders.id)"],
+    "ticket_type" => [
+      "ticket_types.name",
+      "COALESCE((SELECT MIN(tt.name) FROM tickets st JOIN ticket_types tt ON tt.id = st.ticket_type_id WHERE st.order_id = orders.id), (SELECT MIN(oi.name) FROM order_items oi WHERE oi.order_id = orders.id))"
+    ],
     "amount" => ["order_items.unit_price_cents - (order_items.discount_cents / NULLIF(order_items.quantity, 0))", "orders.total_cents"],
     "check_in_time" => ["tickets.checked_in_at", "(SELECT MAX(st.checked_in_at) FROM tickets st WHERE st.order_id = orders.id)"]
   }.freeze
@@ -47,6 +50,9 @@ class OrganizerSalesQuery
       tickets = apply_filters(tickets)
       if view == "orders"
         orders = @event.orders.where(id: tickets.select(:order_id))
+        unless ticket_only_filter?
+          orders = orders.or(ticketless_orders)
+        end
         orders = orders.order(Arel.sql(order_clause("orders.id", order_grain: true)))
         orders
       else
@@ -166,6 +172,82 @@ class OrganizerSalesQuery
     return tickets unless filters["status"]
 
     OrganizerTicketSalesStatus.filter(tickets, filters["status"], event_cancelled: @event.cancelled?)
+  end
+
+  def ticket_only_filter?
+    filters["ticket_type"].present? ||
+      %w[checked_in not_checked_in transferred issued].include?(filters["status"]) ||
+      (@question && (@question.scope_ticket? || @question.ticket_type_ids.present?))
+  end
+
+  def ticketless_orders
+    orders = @event.orders
+      .where.not(id: Ticket.where(event_id: @event.id).select(:order_id))
+      .where(id: OrderItem.where.not(item_kind: OrderItem.item_kinds[:ticket]).select(:order_id))
+    orders = apply_ticketless_status(orders)
+    orders = EventReportRegistrations.filter_orders(orders, @question, filters.fetch("answer_value")) if @question
+    orders = EventReportingService.filter_channel(orders, filters["channel"]) if filters["channel"]
+    if filters["promo_code"]
+      codes = @event.promo_codes.where("LOWER(code) = ?", filters["promo_code"].downcase).select(:id)
+      orders = orders.where(promo_code_id: codes)
+    end
+    zone = ActiveSupport::TimeZone[@event.timezone] || Time.zone
+    if filters["purchased_from"]
+      orders = orders.where("COALESCE(orders.completed_at, orders.created_at) >= ?", zone.parse(filters["purchased_from"]).utc)
+    end
+    if filters["purchased_to"]
+      orders = orders.where("COALESCE(orders.completed_at, orders.created_at) < ?", (zone.parse(filters["purchased_to"]) + 1.day).utc)
+    end
+    orders = filter_order_payment_environment(orders) unless @active_only
+    if filters["search"]
+      pattern = "%#{ActiveRecord::Base.sanitize_sql_like(filters['search'])}%"
+      search_clause = if @attendee_access
+        "orders.buyer_name ILIKE :q OR orders.buyer_email ILIKE :q OR orders.reference ILIKE :q"
+      else
+        "orders.reference ILIKE :q"
+      end
+      orders = orders.where(search_clause, q: pattern)
+    end
+    orders
+  end
+
+  def apply_ticketless_status(orders)
+    if @active_only
+      return orders.none if @event.cancelled?
+
+      orders = orders.where(status: [:completed, :partially_refunded])
+      return orders unless filters["status"]
+
+      return filters["status"] == "paid" ? orders : orders.none
+    end
+
+    orders = orders.where(status: [:completed, :partially_refunded, :refunded, :cancelled])
+    return orders unless filters["status"]
+
+    status = filters["status"]
+    if @event.cancelled?
+      return orders.where(status: status) if %w[refunded partially_refunded].include?(status)
+      return orders.where.not(status: [:refunded, :partially_refunded]) if status == "cancelled"
+
+      return orders.none
+    end
+
+    case status
+    when "paid" then orders.where(status: :completed)
+    when "refunded", "partially_refunded", "cancelled" then orders.where(status: status)
+    else orders.none
+    end
+  end
+
+  def filter_order_payment_environment(orders)
+    environment = filters.fetch("payment_environment", "live")
+    nonlive_orders = Payment.nonlive_stripe.select(:order_id)
+    live_capture = Payment.live_or_legacy_capture.select(:order_id)
+    case environment
+    when "test" then orders.where(id: nonlive_orders).where.not(id: live_capture)
+    when "live" then orders.where.not(id: nonlive_orders).or(orders.where(id: live_capture))
+    else orders
+    end
   end
 
   def order_clause(id_column, order_grain: false)

@@ -1,16 +1,16 @@
 {
   "inventoryHolds": {
     "assignedGuests_one": {
-        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+      "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
     },
     "assignedGuests_other": {
-        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+      "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
     },
     "pendingPayments_one": {
-        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+      "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
     },
     "pendingPayments_other": {
-        "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
+      "context": "Count of allocated tickets temporarily committed to a checkout or assigned to guest list entries."
     },
     "delete": {
       "context": "Organizer inventory holds for general admission tickets on HåfaPass."
@@ -674,6 +674,57 @@
       },
       "hostedBy": {
         "context": "Label on the event page before the organizer's name. The organizer is the person or business hosting the event."
+      },
+      "donationsAndExtras": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationsHeading": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "extrasHeading": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "noTicketNeeded": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "noServiceFeeOnExtras": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationAmountLabel": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationMinimum": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationRange": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationBelowMinimum": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donationAboveMaximum": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "clearDonation": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "donateTotal": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "checkoutExtrasTotal": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "remainingCount": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "soldOutItem": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "increaseItemQuantity": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "decreaseItemQuantity": {
+        "context": "Buyer-facing Event Detail page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
       }
     },
     "Events": {
@@ -1150,6 +1201,33 @@
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
       "continueWithoutCode": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "minimumCardCharge": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "selectAtLeastOneItem": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "orderHeldFor": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "yourOrderHoldExpired": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "donationLabel": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "merchandiseLabel": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "addOnLabel": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "concessionLabel": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "noServiceFeeLine": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       }
     },
@@ -1804,6 +1882,37 @@
       },
       "transferTicketLabel": {
         "context": "Description of the ticket being sent to a new holder. The inserted name is the original ticket type printed on the admission ticket."
+      },
+      "orderEmail": {
+        "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "yourOrderIsHeldUntil": {
+        "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+      },
+      "itemKind": {
+        "donation": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        },
+        "merchandise": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        },
+        "add_on": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        },
+        "concession": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        }
+      },
+      "fulfillmentStatus": {
+        "pending": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        },
+        "fulfilled": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        },
+        "cancelled": {
+          "context": "Buyer-facing Order Confirmation page on HåfaPass, an event-ticketing platform for Guam. Keep HåfaPass, Guam, USD, and interpolation placeholders unchanged."
+        }
       }
     },
     "transferTicketDialog": {

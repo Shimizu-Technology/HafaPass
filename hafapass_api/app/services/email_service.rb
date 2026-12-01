@@ -687,12 +687,21 @@ class EmailService
 
       event = order.event
       tickets = order.tickets.includes(:ticket_type, :parent_ticket).reject { |ticket| ticket.transferred_away_from?(order) }
+      catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id)
+      catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty?
       pdfs = TicketEmailAttachments.plan(tickets)
       current_details = delivery&.template == "fulfillment_resend" ||
         tickets.reject(&:pass_parent?).any? { |ticket| !ticket.admission_allowed? }
       html, subject = in_locale(order.locale) do
-        key = current_details ? "order_confirmation.current_subject" : "order_confirmation.subject"
-        [build_order_confirmation_html(order, event, tickets, pdfs: pdfs, current_details: current_details),
+        key = if current_details
+          "order_confirmation.current_subject"
+        elsif catalog_only
+          "order_confirmation.catalog_subject"
+        else
+          "order_confirmation.subject"
+        end
+        [build_order_confirmation_html(order, event, tickets, pdfs: pdfs, current_details: current_details,
+          catalog_items: catalog_items, catalog_only: catalog_only),
           safe_subject(t(key, event: event_title(event)))]
       end
 
@@ -1218,7 +1227,9 @@ class EmailService
       HTML
     end
 
-    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false)
+    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil)
+      catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id) if catalog_items.nil?
+      catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty? if catalog_only.nil?
       guest_order_url = order_access_url(order) if order.user_id.nil?
       ticket_rows = tickets.map do |ticket|
         <<~HTML
@@ -1240,8 +1251,54 @@ class EmailService
       tickets_link = guest_order_url ? %(<a href="#{guest_order_url}" style="color: #2563eb; text-decoration: none;">#{ht('order_confirmation.view_order')}</a>) : default_tickets_link
       header_style = "padding: 10px 4px; text-align: left; color: #6b7280; font-size: 12px; text-transform: uppercase;"
 
+      catalog_section = if catalog_items.any?
+        catalog_rows = catalog_items.map do |item|
+          description = item.metadata.is_a?(Hash) && item.metadata["description"].present? ?
+            item.metadata["description"] : item.catalog_item&.description.presence
+          kind_label = ht("order_confirmation.item_kind.#{item.item_kind}")
+          description_html = description ? %(<br><span style="color: #6b7280; font-size: 12px;">#{h(description)}</span>) : ""
+          <<~HTML
+            <tr>
+              <td style="padding: 10px 4px; border-bottom: 1px solid #e5e7eb;">#{h(item.name)} <span style="color: #6b7280; font-size: 12px;">(#{kind_label})</span>#{description_html}</td>
+              <td style="padding: 10px 4px; border-bottom: 1px solid #e5e7eb;">#{item.quantity}</td>
+              <td style="padding: 10px 4px; border-bottom: 1px solid #e5e7eb;">#{h(money(item.subtotal_cents))}</td>
+            </tr>
+          HTML
+        end.join
+        fulfillment_note = if catalog_items.any? { |item| !item.item_donation? }
+          %(<p style="color: #6b7280; margin: 16px 0 0; font-size: 14px;">#{ht('order_confirmation.fulfillment_note')}</p>)
+        else
+          ""
+        end
+        <<~HTML
+          <div style="margin-bottom: 28px;">
+            <h3 style="color: #1f2937; margin: 0 0 12px;">#{ht('order_confirmation.items_heading')}</h3>
+            <table style="width: 100%; table-layout: fixed; font-size: 14px; overflow-wrap: anywhere; border-collapse: collapse;">
+              <thead>
+                <tr style="background: #f9fafb;">
+                  <th style="#{header_style} width: 58%;">#{ht('order_confirmation.item_column')}</th>
+                  <th style="#{header_style} width: 14%;">#{ht('order_confirmation.quantity_column')}</th>
+                  <th style="#{header_style} width: 28%;">#{ht('order_confirmation.amount_column')}</th>
+                </tr>
+              </thead>
+              <tbody>#{catalog_rows}</tbody>
+            </table>
+            #{fulfillment_note}
+          </div>
+        HTML
+      else
+        ""
+      end
+
+      # Catalog-only orders show their items and order link without ticket tables.
       # A buyer who transferred every ticket gets no empty table or entry instructions.
-      tickets_section = if tickets.empty?
+      tickets_section = if catalog_only
+        <<~HTML
+          <p style="color: #6b7280; margin: 0; font-size: 14px;">
+            #{ht('order_confirmation.catalog_order_link', links: { tickets_link: tickets_link })}
+          </p>
+        HTML
+      elsif tickets.empty?
         <<~HTML
           <p style="color: #6b7280; margin: 0; font-size: 14px;">
             #{ht('order_confirmation.all_transferred', links: { tickets_link: tickets_link })}
@@ -1269,7 +1326,14 @@ class EmailService
       end
 
       seller = SellerIdentity.for_event(event)
-      heading = t(current_details ? "order_confirmation.current_heading" : "order_confirmation.heading")
+      heading_key = if current_details
+        "order_confirmation.current_heading"
+      elsif catalog_only
+        "order_confirmation.catalog_heading"
+      else
+        "order_confirmation.heading"
+      end
+      heading = t(heading_key)
       email_wrapper(current_details ? heading : t("order_confirmation.title")) do
         <<~HTML
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
@@ -1295,6 +1359,7 @@ class EmailService
             </p>
           </div>
 
+          #{catalog_section}
           #{tickets_section}
         HTML
       end

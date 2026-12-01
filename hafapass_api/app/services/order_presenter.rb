@@ -153,9 +153,15 @@ class OrderPresenter
   end
 
   def order_item_json(item)
+    description = if item.metadata.is_a?(Hash) && item.metadata["description"].present?
+      item.metadata["description"]
+    elsif !item.item_ticket?
+      item.catalog_item&.description.presence
+    end
     {
       id: item.id,
       name: item.name,
+      description: description,
       tier_name: item.tier_name,
       item_kind: item.item_kind,
       fulfillment_status: item.catalog_fulfillment&.status,

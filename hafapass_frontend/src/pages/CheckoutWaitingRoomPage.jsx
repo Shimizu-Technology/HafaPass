@@ -109,7 +109,8 @@ export default function CheckoutWaitingRoomPage() {
           else clearWaitingRoomAdmission(destination)
 
           const freshSeatHold = !selection?.seatHoldToken || Date.parse(selection.seatHoldExpiresAt) > Date.now()
-          if (destination === slug && selection?.lineItems?.length && freshSeatHold) {
+          const hasSelection = Boolean(selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0)))
+          if (destination === slug && hasSelection && freshSeatHold) {
             const state = data.status === 'disabled' && selection.event
               ? { ...selection, event: { ...selection.event, checkout_waiting_room_enabled: false } }
               : selection

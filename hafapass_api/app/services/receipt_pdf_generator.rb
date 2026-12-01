@@ -48,9 +48,15 @@ class ReceiptPdfGenerator
     else
       I18n.t("emails.receipt.total_paid", amount: money(@order.total_cents))
     end
-    @order.order_items.order(:id).each do |item|
+    @order.order_items.includes(:catalog_item).order(:id).each do |item|
       lines << I18n.t("emails.receipt.line_item", name: item.name, quantity: item.quantity,
         unit: money(item.unit_price_cents), amount: money(item.subtotal_cents))
+      description = if item.metadata.is_a?(Hash) && item.metadata["description"].present?
+        item.metadata["description"]
+      elsif !item.item_ticket?
+        item.catalog_item&.description.presence
+      end
+      lines << "  #{description}" if description.present?
     end
     lines << I18n.t("emails.receipt.subtotal", amount: money(@order.subtotal_cents))
     lines << I18n.t("emails.receipt.service_fee", amount: money(@order.service_fee_cents))

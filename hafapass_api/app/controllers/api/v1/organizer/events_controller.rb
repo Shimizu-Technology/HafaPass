@@ -666,7 +666,7 @@ module Api
 
         def attendee_preloads(view)
           if view == "orders"
-            [{ tickets: :ticket_type }]
+            [:order_items, { tickets: :ticket_type }]
           else
             [:ticket_type, { order: [:payments, *(@can_view_attendees ? [:waiver_acceptances] : [])] },
               *(@can_view_attendees ? [:pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links] : [])]
@@ -674,8 +674,13 @@ module Api
         end
 
         def attendee_order_row(order, can_view_finance, answers)
+          item_label = if order.tickets.any?
+            order.tickets.map { |ticket| ticket.ticket_type.name }.uniq.join(", ")
+          else
+            order.order_items.map(&:name).uniq.join(", ")
+          end
           row = { id: order.id, order_number: order.reference,
-            ticket_type: order.tickets.map { |ticket| ticket.ticket_type.name }.uniq.join(", "),
+            ticket_type: item_label,
             status: order.status, sales_status_label: OrganizerTicketSalesStatus.label(order.status),
             purchase_date: order.completed_at || order.created_at, channel: FinanceExports.channel(order),
             ticket_count: order.tickets.size, checked_in_count: order.tickets.count(&:checked_in?) }

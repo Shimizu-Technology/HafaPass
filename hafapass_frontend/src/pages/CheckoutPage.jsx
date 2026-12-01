@@ -20,7 +20,7 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { MAX_LOOKUP_CODE_LENGTH, anonymousId, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import { MAX_LOOKUP_CODE_LENGTH, anonymousId, capturePromoterRef, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -96,11 +96,22 @@ function waiverSlotsFor(event, lineItems) {
 }
 
 const BUYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MINIMUM_CARD_CHARGE_CENTS = 50
 
-function selectionMatchesEvent(event, lineItems, slug) {
-  return event?.slug === slug && Array.isArray(lineItems) && lineItems.length > 0
-    && lineItems.every(item => Number.isInteger(item.quantity) && item.quantity > 0
-      && selectedTicketType(event, item.ticket_type_id))
+function hasCatalogSelection(event, catalogSelections) {
+  if (!catalogSelections || typeof catalogSelections !== 'object') return false
+  return Object.entries(catalogSelections).some(([id, value]) =>
+    Number.isInteger(value?.quantity) && value.quantity > 0
+    && (!event?.catalog_items || event.catalog_items.some(item => String(item.id) === String(id)))
+  )
+}
+
+function selectionMatchesEvent(event, lineItems, slug, catalogSelections) {
+  if (event?.slug !== slug || !Array.isArray(lineItems)) return false
+  const ticketsValid = lineItems.every(item => Number.isInteger(item.quantity) && item.quantity > 0
+    && selectedTicketType(event, item.ticket_type_id))
+  if (!ticketsValid) return false
+  return lineItems.length > 0 || hasCatalogSelection(event, catalogSelections)
 }
 
 // The event request for checkout: live-money proof events, or the public page
@@ -162,12 +173,14 @@ function CheckoutContent({ buyerId }) {
   const [loading, setLoading] = useState(!navigationMatches || !location.state?.event)
   // Keep this checkout selection stable while a lazy confirmation route is loading.
   const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
+  const [catalogSelections, setCatalogSelections] = useState(() => navigationMatches ? location.state?.catalogSelections || {} : {})
+  const [hasInitialCatalogSelection] = useState(() => Boolean(navigationMatches && location.state?.catalogSelections && Object.values(location.state.catalogSelections).some(v => v?.quantity > 0)))
   const returnToWaitingRoom = useCallback(selection => {
     clearWaitingRoomAdmission(slug)
     navigate(`${waitingRoomPath(slug)}${location.search}`, {
-      replace: true, state: { ...location.state, lineItems: selection },
+      replace: true, state: { ...location.state, lineItems: selection, catalogSelections },
     })
-  }, [slug, location.search, location.state, navigate])
+  }, [slug, location.search, location.state, navigate, catalogSelections])
   const waitlistOfferToken = location.state?.waitlistOfferToken || null
   const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
   const seatHoldToken = location.state?.seatHoldToken || null
@@ -195,7 +208,6 @@ function CheckoutContent({ buyerId }) {
   const [termsAccepted, setTermsAccepted] = useState(false)
   const [platformOptIn, setPlatformOptIn] = useState(false)
   const [marketingOptIn, setMarketingOptIn] = useState(false)
-  const [catalogSelections, setCatalogSelections] = useState({})
   const [registrationAnswers, setRegistrationAnswers] = useState({})
   const [attendees, setAttendees] = useState({})
   const [waiverEntries, setWaiverEntries] = useState({})
@@ -268,7 +280,11 @@ function CheckoutContent({ buyerId }) {
   const [secondsRemaining, setSecondsRemaining] = useState(null)
 
   useEffect(() => {
-    if (!autoCode.current || !validateCode.current || orderData || step !== 'info') return
+    capturePromoterRef(slug, location.search)
+  }, [slug, location.search])
+
+  useEffect(() => {
+    if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return
     const code = autoCode.current
     autoCode.current = null
     setShowPromo(true)
@@ -411,12 +427,12 @@ function CheckoutContent({ buyerId }) {
     // mismatched navigation snapshot. Never replace its original payload/key.
     if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
       || canStartNewCheckout || checkoutNeedsRecovery) return
-    if (!lineItems || lineItems.length === 0) {
+    if (!lineItems || (lineItems.length === 0 && !hasInitialCatalogSelection)) {
       const activeOrderId = getActiveCheckout(slug)
       if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, { replace: true })
       return
     }
-    if (event && !selectionMatchesEvent(event, lineItems, slug)) {
+    if (event && !selectionMatchesEvent(event, lineItems, slug, catalogSelections) && !(lineItems.length === 0 && hasInitialCatalogSelection)) {
       navigate(eventPath, { replace: true })
       return
     }
@@ -428,7 +444,7 @@ function CheckoutContent({ buyerId }) {
       apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
         .then(res => {
           if (!current()) return
-          if (!selectionMatchesEvent(res.data, lineItems, slug)) {
+          if (!selectionMatchesEvent(res.data, lineItems, slug, catalogSelections)) {
             navigate(eventPath, { replace: true })
             return
           }
@@ -438,7 +454,7 @@ function CheckoutContent({ buyerId }) {
         .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
       return () => { active = false }
     }
-  }, [slug, event, lineItems, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
+  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent])
 
   useEffect(() => {
@@ -554,10 +570,10 @@ function CheckoutContent({ buyerId }) {
       return next
     })
   }
-  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', terms: 'termsAccepted' })[field]
+  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
     || (field.startsWith('attendee_') ? field.replaceAll('_', '-')
       : field.startsWith('waiver_') ? field.replaceAll('_', '-')
-        : field.replace('question_', 'question-'))
+        : field.replace('question_', 'question-').replace('catalog_', 'catalog-'))
   const errorLabel = field => {
     const attendeeField = field.match(/^attendee_([^_]+_\d+)_(.+)$/)
     if (attendeeField) {
@@ -577,6 +593,8 @@ function CheckoutContent({ buyerId }) {
     }
     if (field.startsWith('question_')) return event.registration_questions?.find(question => String(question.id) === field.slice(9))?.prompt
     if (field.startsWith('waiver_')) return event.waivers?.find(waiver => String(waiver.id) === field.slice(7))?.title
+    if (field.startsWith('catalog_')) return event.catalog_items?.find(item => String(item.id) === field.slice(8))?.name
+    if (field === 'catalog') return t('buyer.Checkout.extrasAndSupport')
     return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), terms: t('buyer.Checkout.termsLabel') }[field]
   }
   const updateAttendee = (slot, changes, part) => {
@@ -660,6 +678,24 @@ function CheckoutContent({ buyerId }) {
         }
       })
     })
+    const activeCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
+    if ((!lineItems || lineItems.length === 0) && activeCatalogEntries.length === 0) {
+      errors.catalog = t('buyer.Checkout.selectAtLeastOneItem')
+    }
+    activeCatalogEntries.forEach(([id, value]) => {
+      const item = event?.catalog_items?.find(candidate => candidate.id === Number(id))
+      if (!item || item.kind !== 'donation') return
+      const minCents = Math.max(item.minimum_price_cents || 0, MINIMUM_CARD_CHARGE_CENTS)
+      const amountCents = Number(value.amount_cents || 0)
+      if (!Number.isFinite(amountCents) || amountCents < minCents) {
+        errors[`catalog_${item.id}`] = t('buyer.EventDetail.donationBelowMinimum', { amount: formatMoneyCents(minCents) })
+      } else if (item.maximum_price_cents && amountCents > item.maximum_price_cents) {
+        errors[`catalog_${item.id}`] = t('buyer.EventDetail.donationAboveMaximum', { amount: formatMoneyCents(item.maximum_price_cents) })
+      }
+    })
+    if (!errors.catalog && (!lineItems || lineItems.length === 0) && displayedTotal > 0 && displayedTotal < MINIMUM_CARD_CHARGE_CENTS) {
+      errors.catalog = t('buyer.Checkout.minimumCardCharge')
+    }
     return errors
   }
 
@@ -669,13 +705,22 @@ function CheckoutContent({ buyerId }) {
     if (pricingConflict?.code === 'sales_closed') return
     // Placing the order before a carried code is checked would drop its discount.
     if (carriedCheck) return
-    if (!selectionMatchesEvent(event, lineItems, slug)) {
+    if (!selectionMatchesEvent(event, lineItems, slug, catalogSelections)) {
+      if (lineItems?.length === 0 && hasInitialCatalogSelection) {
+        setFormErrors({ catalog: t('buyer.Checkout.selectAtLeastOneItem') })
+        return
+      }
       if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) retrySavedCheckout()
       else navigate(eventPath, { replace: true })
       return
     }
+    const selectedCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
+    const isDonationOnly = lineItems.length === 0 && selectedCatalogEntries.length > 0 && selectedCatalogEntries.every(([id]) => {
+      const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
+      return item?.kind === 'donation' && item.quantity_remaining == null
+    })
     const admissionToken = getWaitingRoomAdmission(slug)
-    if (event.checkout_waiting_room_enabled && !admissionToken && !getCheckoutAttempt(slug) && !seatHoldToken) {
+    if (event.checkout_waiting_room_enabled && !isDonationOnly && !admissionToken && !getCheckoutAttempt(slug) && !seatHoldToken) {
       returnToWaitingRoom(lineItems)
       return
     }
@@ -725,41 +770,43 @@ function CheckoutContent({ buyerId }) {
             registration_answers: answersPayload(slot.questions, details.answers || {}),
           }
         }) } : {}),
-        waiver_acceptances: waiverGroups.flatMap(({ waiver, slots }) =>
-          slots.flatMap(slot => {
-            const entry = resolveWaiverEntry(waiver, slot)
-            if (entry.mode === 'sign_later') {
+        waiver_acceptances: lineItems?.length > 0
+          ? waiverGroups.flatMap(({ waiver, slots }) =>
+            slots.flatMap(slot => {
+              const entry = resolveWaiverEntry(waiver, slot)
+              if (entry.mode === 'sign_later') {
+                return [{
+                  event_waiver_id: waiver.id,
+                  version: waiver.version,
+                  ticket_type_id: slot.ticketType.id,
+                  index: slot.index,
+                  mode: 'sign_later',
+                  ...(entry.participant_name?.trim() ? { participant_name: entry.participant_name.trim() } : {}),
+                  ...(entry.participant_email?.trim() ? { participant_email: entry.participant_email.trim() } : {}),
+                }]
+              }
+              const signedName = entry.is_minor ? entry.guardian_signed_name.trim() : entry.signed_name.trim()
+              if (!waiver.required && !signedName) return []
               return [{
                 event_waiver_id: waiver.id,
                 version: waiver.version,
                 ticket_type_id: slot.ticketType.id,
                 index: slot.index,
-                mode: 'sign_later',
-                ...(entry.participant_name?.trim() ? { participant_name: entry.participant_name.trim() } : {}),
-                ...(entry.participant_email?.trim() ? { participant_email: entry.participant_email.trim() } : {}),
+                mode: 'sign_now',
+                participant_name: entry.participant_name.trim(),
+                signed_name: signedName,
+                is_minor: Boolean(entry.is_minor),
+                ...(entry.is_minor ? {
+                  guardian_name: entry.guardian_name.trim(),
+                  guardian_relationship: entry.guardian_relationship.trim(),
+                  guardian_signed_name: entry.guardian_signed_name.trim(),
+                  ...(waiver.collect_minor_age_mode === 'age' && entry.minor_age !== '' ? { minor_age: Number(entry.minor_age) } : {}),
+                  ...(waiver.collect_minor_age_mode === 'dob' && entry.minor_date_of_birth ? { minor_date_of_birth: entry.minor_date_of_birth } : {}),
+                } : {}),
               }]
-            }
-            const signedName = entry.is_minor ? entry.guardian_signed_name.trim() : entry.signed_name.trim()
-            if (!waiver.required && !signedName) return []
-            return [{
-              event_waiver_id: waiver.id,
-              version: waiver.version,
-              ticket_type_id: slot.ticketType.id,
-              index: slot.index,
-              mode: 'sign_now',
-              participant_name: entry.participant_name.trim(),
-              signed_name: signedName,
-              is_minor: Boolean(entry.is_minor),
-              ...(entry.is_minor ? {
-                guardian_name: entry.guardian_name.trim(),
-                guardian_relationship: entry.guardian_relationship.trim(),
-                guardian_signed_name: entry.guardian_signed_name.trim(),
-                ...(waiver.collect_minor_age_mode === 'age' && entry.minor_age !== '' ? { minor_age: Number(entry.minor_age) } : {}),
-                ...(waiver.collect_minor_age_mode === 'dob' && entry.minor_date_of_birth ? { minor_date_of_birth: entry.minor_date_of_birth } : {}),
-              } : {}),
-            }]
-          })
-        ),
+            })
+          )
+          : [],
         referral_code: carriedRef,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
@@ -942,6 +989,25 @@ function CheckoutContent({ buyerId }) {
     ? null
     : `${Math.floor(secondsRemaining / 60)}:${String(secondsRemaining % 60).padStart(2, '0')}`
 
+  const isCatalogOnly = orderData
+    ? (orderData.order_items || []).length > 0 && !(orderData.order_items || []).some(item => item.item_kind === 'ticket')
+    : (lineItems || []).length === 0
+  const selectedCatalogSummary = orderData ? [] : Object.entries(catalogSelections)
+    .filter(([, selection]) => selection?.quantity > 0)
+    .map(([id, selection]) => {
+      const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
+      if (!item) return null
+      const unitCents = item.kind === 'donation' ? (selection.amount_cents || 0) : item.price_cents
+      return { ...item, quantity: selection.quantity, lineTotal: unitCents * selection.quantity }
+    })
+    .filter(Boolean)
+  const catalogKindLabel = kind => ({
+    donation: t('buyer.Checkout.donationLabel'),
+    merchandise: t('buyer.Checkout.merchandiseLabel'),
+    add_on: t('buyer.Checkout.addOnLabel'),
+    concession: t('buyer.Checkout.concessionLabel'),
+  }[kind] || kind)
+
   const paymentMode = orderData?.payment_mode || config?.payment_mode || 'simulate'
   const isSimulate = paymentMode === 'simulate'
 
@@ -1029,13 +1095,28 @@ function CheckoutContent({ buyerId }) {
           <h2 className="text-base font-semibold text-neutral-900 mb-4">{t('checkout.orderSummary')}</h2>
           <div className="space-y-3 mb-4">
             {orderLines.map(line => (
-              <div key={line.id || line.ticket_type_id} className="flex justify-between gap-4 items-center">
+              <div key={line.id || line.ticket_type_id} className="flex justify-between gap-4 items-start">
                 <div className="min-w-0 flex-1 break-words">
                   <BuyerTicketTypeText ticketType={selectedTicketType(event, line.ticket_type_id) || line} />
+                  {line.item_kind && line.item_kind !== 'ticket' && (
+                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{catalogKindLabel(line.item_kind)}</span>
+                  )}
                   <span className="inline-block whitespace-nowrap text-neutral-600 ml-2 text-sm">&times; {line.quantity}</span>
+                  {line.description && <p className="mt-0.5 text-xs text-neutral-600 break-words">{line.description}</p>}
                 </div>
                 <span className="max-w-[45%] shrink-0 text-right text-neutral-900 font-semibold text-sm">{formatPrice(line.lineTotal + line.feeCents)}
                 </span>
+              </div>
+            ))}
+            {selectedCatalogSummary.map(item => (
+              <div key={`catalog-${item.id}`} className="flex justify-between gap-4 items-start">
+                <div className="min-w-0 flex-1 break-words">
+                  <span className="font-medium text-neutral-900">{item.name}</span>
+                  <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{catalogKindLabel(item.kind)}</span>
+                  {item.kind !== 'donation' && <span className="inline-block whitespace-nowrap text-neutral-600 ml-2 text-sm">&times; {item.quantity}</span>}
+                  {item.description && <p className="mt-0.5 text-xs text-neutral-600 break-words">{item.description}</p>}
+                </div>
+                <span className="max-w-[45%] shrink-0 text-right text-neutral-900 font-semibold text-sm">{formatMoneyCents(item.lineTotal)}</span>
               </div>
             ))}
             {selectedSeats.length > 0 && (
@@ -1060,6 +1141,7 @@ function CheckoutContent({ buyerId }) {
               <span className="text-neutral-700">
                 {t('checkout.serviceFee')}
                 {feeIncludesProcessing && <span className="block text-sm text-neutral-600">{t('checkout.serviceFeeIncludesProcessing')}</span>}
+                {isCatalogOnly && displayedFee === 0 && <span className="block text-xs text-neutral-600">{t('buyer.Checkout.noServiceFeeLine')}</span>}
               </span>
               {/* A fee is an amount, never "Free": absorbed fees show $0.00. */}
               <span>{formatMoneyCents(displayedFee)}</span>
@@ -1078,8 +1160,8 @@ function CheckoutContent({ buyerId }) {
           </div>
         </div>
 
-        {/* Promo Code (HP-7) */}
-        {step === 'info' && (
+        {/* Promo Code (HP-7) — promo/access codes apply to tickets only */}
+        {step === 'info' && (lineItems?.length > 0) && (
           <div className="mb-6">
             {!showPromo && !promoData ? (
               <button onClick={() => setShowPromo(true)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-brand-800 transition-colors hover:text-brand-900">
@@ -1215,16 +1297,22 @@ function CheckoutContent({ buyerId }) {
                   </fieldset>
                 )}
                 {event.catalog_items?.length > 0 && (
-                  <fieldset className="rounded-xl border border-neutral-200 p-4">
+                  <fieldset id="catalog-section" className="rounded-xl border border-neutral-200 p-4">
                     <legend className="px-1 text-sm font-semibold text-neutral-900">{t('buyer.Checkout.extrasAndSupport')}</legend>
+                    {formErrors.catalog && <p role="alert" className="mb-3 text-sm text-danger-700">{formErrors.catalog}</p>}
                     <div className="space-y-3">
                       {event.catalog_items.map(item => {
                         const selection = catalogSelections[item.id] || { quantity: 0, amount_cents: item.minimum_price_cents || item.price_cents }
+                        const itemError = formErrors[`catalog_${item.id}`]
                         return <div key={item.id} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="min-w-0 break-words"><p className="text-sm font-medium text-neutral-800">{item.name}</p><p className="text-sm text-neutral-600">{item.description || (item.kind === 'donation' ? t('buyer.Checkout.supportThisEvent') : formatPrice(item.price_cents))}</p></div>
+                          <div className="min-w-0 break-words">
+                            <p className="text-sm font-medium text-neutral-800">{item.name}</p>
+                            <p className="text-sm text-neutral-600">{item.description || (item.kind === 'donation' ? t('buyer.Checkout.supportThisEvent') : formatPrice(item.price_cents))}</p>
+                            {itemError && <p id={`catalog-${item.id}-error`} role="alert" className="mt-1 text-sm text-danger-700">{itemError}</p>}
+                          </div>
                           <div className="flex items-center gap-2">
-                            {item.kind === 'donation' && selection.quantity > 0 && <label className="text-sm text-neutral-600">$<input aria-label={t('buyer.Checkout.amount', { value1: item.name })} type="number" min={(item.minimum_price_cents || item.price_cents) / 100} max={item.maximum_price_cents ? item.maximum_price_cents / 100 : undefined} step="1" value={(selection.amount_cents || 0) / 100} onChange={e => setCatalogSelections(previous => ({ ...previous, [item.id]: { ...selection, amount_cents: Math.round(Number(e.target.value) * 100) } }))} className="ml-1 w-20 rounded-lg border border-neutral-300 px-2 py-1" /></label>}
-                            <input aria-label={t('buyer.Checkout.quantity', { value1: item.name })} type="number" min="0" max={item.quantity_remaining || 10} value={selection.quantity} onChange={e => setCatalogSelections(previous => ({ ...previous, [item.id]: { ...selection, quantity: Math.max(0, Number(e.target.value) || 0) } }))} className="w-16 rounded-lg border border-neutral-300 px-2 py-1.5 text-sm" />
+                            {item.kind === 'donation' && selection.quantity > 0 && <label className="flex items-center text-sm text-neutral-600">$<input id={`catalog-${item.id}`} aria-label={t('buyer.Checkout.amount', { value1: item.name })} type="number" inputMode="decimal" min={Math.max(item.minimum_price_cents || 0, MINIMUM_CARD_CHARGE_CENTS) / 100} max={item.maximum_price_cents ? item.maximum_price_cents / 100 : undefined} step="0.01" value={selection.amount_cents != null ? selection.amount_cents / 100 : ''} onChange={e => { setCatalogSelections(previous => ({ ...previous, [item.id]: { ...selection, amount_cents: Math.round(Number(e.target.value) * 100) } })); setFormErrors(p => ({ ...p, catalog: null, [`catalog_${item.id}`]: null })) }} className="ml-1 min-h-11 w-24 rounded-lg border border-neutral-300 px-2 py-1.5 text-sm" /></label>}
+                            <input aria-label={t('buyer.Checkout.quantity', { value1: item.name })} type="number" min="0" max={item.quantity_remaining || 10} value={selection.quantity} onChange={e => { setCatalogSelections(previous => ({ ...previous, [item.id]: { ...selection, quantity: Math.max(0, Number(e.target.value) || 0) } })); setFormErrors(p => ({ ...p, catalog: null, [`catalog_${item.id}`]: null })) }} className="min-h-11 w-16 rounded-lg border border-neutral-300 px-2 py-1.5 text-sm" />
                           </div>
                         </div>
                       })}
@@ -1552,7 +1640,7 @@ function CheckoutContent({ buyerId }) {
                 <button type="submit" disabled={submitting || checkoutExpired || pricingConflict?.code === 'sales_closed' || Boolean(carriedCheck)} className="w-full mt-6 btn-primary text-base !py-4 transition-colors duration-150">
                   {submitting
                     ? (isSimulate || displayedTotal === 0 ? t('checkout.placingOrder') : t('checkout.settingUpPayment'))
-                    : t('buyer.Checkout.placeOrderTotal', { action: displayedTotal === 0 && !isSimulate ? t('checkout.getFreeTickets') : isSimulate ? t('checkout.placeOrder') : t('checkout.continueToPayment'), total: formatPrice(displayedTotal) })}
+                    : t('buyer.Checkout.placeOrderTotal', { action: displayedTotal === 0 && !isSimulate ? (isCatalogOnly ? t('checkout.placeOrder') : t('checkout.getFreeTickets')) : isSimulate ? t('checkout.placeOrder') : t('checkout.continueToPayment'), total: formatPrice(displayedTotal) })}
                 </button>
                 </PaidCheckoutGate>
               )}
@@ -1622,7 +1710,9 @@ function CheckoutContent({ buyerId }) {
             {countdownLabel && (
               <div className={`mb-4 flex items-center gap-2 rounded-xl border px-3 py-2.5 text-sm ${checkoutExpired ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
                 <Timer className="h-4 w-4" />
-                {checkoutExpired ? t('buyer.Checkout.yourTicketHoldExpiredReturnToTheEvent') : t('buyer.Checkout.ticketsHeldFor', { value1: countdownLabel })}
+                {checkoutExpired
+                  ? t(isCatalogOnly ? 'buyer.Checkout.yourOrderHoldExpired' : 'buyer.Checkout.yourTicketHoldExpiredReturnToTheEvent')
+                  : t(isCatalogOnly ? 'buyer.Checkout.orderHeldFor' : 'buyer.Checkout.ticketsHeldFor', { value1: countdownLabel })}
               </div>
             )}
             {checkoutExpired && !submitting && (
