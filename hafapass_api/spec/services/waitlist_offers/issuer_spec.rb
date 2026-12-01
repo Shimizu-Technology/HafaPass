@@ -1,6 +1,13 @@
 require "rails_helper"
 
 RSpec.describe WaitlistOffers::Issuer do
+  def certify_organization!(event)
+    event.organization.update!(
+      marketing_mailing_address: "123 Marine Drive, Hagåtña, GU 96910",
+      marketing_address_certified_at: Time.current
+    )
+  end
+
   it "refuses an uncertified organizer before creating an offer" do
     event = create(:event, :published, starts_at: 5.days.from_now)
     ticket = create(:ticket_type, event: event, quantity_available: 2)
@@ -10,14 +17,88 @@ RSpec.describe WaitlistOffers::Issuer do
     expect(entry.reload).to be_waiting
     expect(WaitlistOffer.where(waitlist_entry: entry)).not_to exist
   end
+
   it "reports exhausted inventory distinctly from an invalid ticket type" do
     event = create(:event, :published)
-    event.organization.update!(marketing_mailing_address: "123 Marine Drive, Hagåtña, GU 96910",
-      marketing_address_certified_at: Time.current)
+    certify_organization!(event)
     create(:ticket_type, :sold_out, event: event)
     entry = create(:waitlist_entry, event: event)
 
     expect { described_class.call(entry: entry) }
       .to raise_error(described_class::OfferError, "No inventory is available for this waitlist entry")
+  end
+
+  it "skips off-sale ticket types (ended or opening later) and picks an on-sale ticket type" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    create(:ticket_type, event: event, name: "Early Bird", quantity_available: 5,
+      sales_start_at: 2.days.ago, sales_end_at: 1.hour.ago)
+    create(:ticket_type, event: event, name: "Late Release", quantity_available: 5,
+      sales_start_at: 2.days.from_now, sales_end_at: 4.days.from_now)
+    on_sale = create(:ticket_type, event: event, name: "General Admission", quantity_available: 5,
+      sales_start_at: 1.hour.ago, sales_end_at: 4.days.from_now)
+    entry = create(:waitlist_entry, event: event, ticket_type: nil)
+
+    offer = described_class.call(entry: entry)
+
+    expect(offer.ticket_type).to eq(on_sale)
+    expect(entry.reload).to be_offered
+  end
+
+  it "does not issue an offer when available ticket types are only scheduled to open later" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    create(:ticket_type, event: event, name: "Future Wave", quantity_available: 5,
+      sales_start_at: 1.day.from_now, sales_end_at: 4.days.from_now)
+    entry = create(:waitlist_entry, event: event, ticket_type: nil)
+
+    expect { described_class.call(entry: entry) }
+      .to raise_error(described_class::OfferError, "No ticket types with available inventory are currently on sale")
+    expect(entry.reload).to be_waiting
+    expect(WaitlistOffer.where(waitlist_entry: entry)).not_to exist
+  end
+
+  it "refuses an explicit or entry-linked ticket type whose sales window is closed or opens later" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    closed_ticket = create(:ticket_type, event: event, name: "Early Bird", quantity_available: 5,
+      sales_start_at: 2.days.ago, sales_end_at: 1.hour.ago)
+    future_ticket = create(:ticket_type, event: event, name: "VIP Wave 2", quantity_available: 5,
+      sales_start_at: 1.day.from_now, sales_end_at: 4.days.from_now)
+    entry = create(:waitlist_entry, event: event, ticket_type: closed_ticket)
+
+    expect { described_class.call(entry: entry) }
+      .to raise_error(described_class::OfferError, "Early Bird is not currently on sale")
+    expect { described_class.call(entry: entry, ticket_type: future_ticket) }
+      .to raise_error(described_class::OfferError, "VIP Wave 2 is not currently on sale")
+    expect(entry.reload).to be_waiting
+    expect(WaitlistOffer.where(waitlist_entry: entry)).not_to exist
+  end
+
+  it "refuses to retry an unconfirmed offer whose ticket type is no longer on sale" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    ticket = create(:ticket_type, event: event, name: "Flash Sale", quantity_available: 5,
+      sales_start_at: 1.hour.ago, sales_end_at: 1.day.from_now)
+    entry = create(:waitlist_entry, event: event, ticket_type: ticket)
+    offer = described_class.call(entry: entry)
+    entry.update!(delivery_failure: WaitlistDelivery::UNCONFIRMED)
+    ticket.update_columns(sales_end_at: 5.minutes.ago)
+
+    expect(WaitlistDelivery.retry_unconfirmed_offer!(entry)).to be(false)
+    expect(offer.reload).to be_offered
+  end
+
+  it "refuses to retry an unconfirmed offer when event sales are closed" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    ticket = create(:ticket_type, event: event, name: "General Admission", quantity_available: 5)
+    entry = create(:waitlist_entry, event: event, ticket_type: ticket)
+    offer = described_class.call(entry: entry)
+    entry.update!(delivery_failure: WaitlistDelivery::UNCONFIRMED)
+    event.update!(sales_suspended_at: Time.current)
+
+    expect(WaitlistDelivery.retry_unconfirmed_offer!(entry)).to be(false)
+    expect(offer.reload).to be_offered
   end
 end

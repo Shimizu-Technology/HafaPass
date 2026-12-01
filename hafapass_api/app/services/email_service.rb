@@ -64,7 +64,14 @@ class EmailService
         end
         deliver(to: delivery.recipient, subject: subject, html: html, tag: "door_payment_link", delivery: delivery)
       when "order_recovery"
-        send_order_recovery(delivery.order, delivery: delivery)
+        order_ids = Array(delivery.metadata["order_ids"]).map(&:to_i).select(&:positive?)
+        truncated = delivery.metadata["truncated"] == true
+        if order_ids.size > 1 || truncated
+          send_order_recovery_list(order_ids.presence || [delivery.order_id].compact,
+            recipient: delivery.recipient, delivery: delivery, truncated: truncated)
+        else
+          send_order_recovery(delivery.order, delivery: delivery)
+        end
       when "event_change"
         change = EventChange.find(delivery.metadata.fetch("event_change_id"))
         send_event_change_notification(change, delivery.order, delivery: delivery)
@@ -235,9 +242,17 @@ class EmailService
       raise
     end
 
-    def send_order_recovery_async(order)
-      delivery = create_delivery(order: order, event: order.event, template: "order_recovery", recipient: order.buyer_email)
-      MessageDeliveryJob.perform_later(delivery.id)
+    def send_order_recovery_async(order_or_orders, truncated: false, idempotency_key: nil)
+      orders = Array(order_or_orders).compact
+      return nil if orders.empty?
+
+      primary = orders.first
+      metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
+      metadata["truncated"] = true if truncated
+      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
+      delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
+        recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
+      MessageDeliveryJob.perform_later(delivery.id) if delivery.queued?
       delivery
     rescue StandardError => e
       record_enqueue_failure(delivery, e)
@@ -651,6 +666,42 @@ class EmailService
         html: html,
         tag: "order_recovery",
         delivery: delivery, order_id: order.id
+      )
+    end
+
+    def send_order_recovery_list(order_ids_or_orders, recipient:, delivery: nil, truncated: false)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
+      normalized_recipient = recipient.to_s.strip.downcase
+      ids = if order_ids_or_orders.first.is_a?(Order)
+        order_ids_or_orders.map(&:id).compact.uniq
+      else
+        Array(order_ids_or_orders).map(&:to_i).select(&:positive?).uniq
+      end
+      return if ids.empty?
+
+      # Plain read with no order row locks: MessageDeliveryJob holds the delivery
+      # row lock while rendering, whereas DataRetention locks order -> delivery.
+      # OrderRecoveryRequestJob already issued/extended guest access under the
+      # order lock, so rendering only builds signed links from current order state;
+      # a concurrent revocation simply makes the emailed link invalid (fails closed).
+      by_id = Order.where(id: ids, user_id: nil)
+        .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
+        .preload(:event)
+        .index_by(&:id)
+      orders = ids.filter_map { |id| by_id[id] }
+      return if orders.empty?
+      return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
+
+      html = build_order_recovery_list_html(orders, truncated: truncated)
+      subject = orders.size == 1 ? "Access your HåfaPass order #{orders.first.reference}" : "Access your HåfaPass orders (#{orders.size})"
+      deliver(
+        to: normalized_recipient,
+        subject: subject,
+        html: html,
+        tag: "order_recovery",
+        delivery: delivery,
+        order_id: orders.first.id
       )
     end
 
@@ -1342,7 +1393,7 @@ class EmailService
     end
 
     def build_order_recovery_html(order)
-      link = order_access_url(order)
+      link = order_recovery_access_url(order)
       email_wrapper("Order access") do
         <<~HTML
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass order</h2>
@@ -1351,6 +1402,42 @@ class EmailService
             <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600;">View Order</a>
           </p>
           <p style="color: #6b7280; font-size: 13px; margin: 0;">This link works for at least 30 days. Request a new one if it stops working.</p>
+        HTML
+      end
+    end
+
+    def build_order_recovery_list_html(orders, truncated: false)
+      # Build signed links without locking or writing order rows; a concurrent
+      # revocation simply makes any emailed link invalid when opened (fails closed).
+      items_html = orders.map do |order|
+        link = order_recovery_access_url(order)
+        title = ERB::Util.html_escape(order.event&.title.presence || "Event")
+        reference = ERB::Util.html_escape(order.reference)
+        <<~ITEM
+          <div style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 12px;">
+            <p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{title}</p>
+            <p style="color: #6b7280; font-size: 13px; margin: 0 0 12px;">Order #{reference}</p>
+            <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px;">View Order</a>
+          </div>
+        ITEM
+      end.join("\n")
+
+      recovery_url = ERB::Util.html_escape("#{frontend_url}/orders/recover")
+      cap_notice = if truncated
+        <<~NOTE
+          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Showing your #{orders.size} most recent guest orders. To recover an older order, enter your email and its order reference at <a href="#{recovery_url}" style="color: #0e7c7b; font-weight: 600;">Find your tickets</a>.</p>
+        NOTE
+      else
+        ""
+      end
+
+      email_wrapper("Order access") do
+        <<~HTML
+          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass orders</h2>
+          <p style="color: #6b7280; margin: 0 0 20px;">Use the secure links below to view the latest payment and ticket status for your most recent orders.</p>
+          #{items_html}
+          #{cap_notice}
+          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Each link works for at least 30 days. Request new links if they stop working.</p>
         HTML
       end
     end
@@ -1478,6 +1565,17 @@ class EmailService
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page
       # reads it, stores it and removes it from the address bar.
+      token ? "#{base}#guest_token=#{ERB::Util.url_encode(token)}" : base
+    end
+
+    # Read-only order link builder for recovery rendering: OrderRecoveryRequestJob
+    # already issued/extended guest access under the order lock, so the render
+    # path takes no order row locks and writes nothing to orders. A concurrent
+    # revocation or anonymization simply makes the emailed link invalid when
+    # opened (fails closed).
+    def order_recovery_access_url(order)
+      token = GuestOrderAccess.credential_for(order)
+      base = "#{frontend_url}/orders/#{order.id}/confirmation"
       token ? "#{base}#guest_token=#{ERB::Util.url_encode(token)}" : base
     end
 
