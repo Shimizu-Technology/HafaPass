@@ -98,3 +98,61 @@ test('hidden VIP tickets open from a code link, sell once, then explain the cap'
   expect(await late.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await second.close()
 })
+
+for (const width of [375, 1280]) {
+  test(`organizer creates an access code, shares it and generates single-use codes at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const event = { id: 601, slug: 'fd-tourney', title: 'FD Alumni Tourney', organization_id: 1, organization_name: 'FD Alumni',
+      status: 'published', starts_at: '2099-10-20T07:00:00Z', timezone: 'Pacific/Guam', category: 'sports', age_restriction: 'all_ages',
+      publish_checklist: [], permissions: { manage_marketing: true, edit_event_content: true, manage_events: true },
+      ticket_types: [{ id: 7, name: 'Spectator', visibility: 'public' }, { id: 8, name: 'Class of 1997 reunion presale', visibility: 'hidden' }] }
+    let codes = []
+    let created
+    let bulk
+    await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
+    await page.route('**/api/v1/config', route => json(route, { launch_capabilities: {} }))
+    await page.route('**/api/v1/organizer/organizations', route => json(route, [{ id: 1, name: 'FD Alumni' }]))
+    await page.route('**/api/v1/organizer/events/601', route => json(route, event))
+    await page.route('**/api/v1/organizer/events/601/promo_codes', route => {
+      if (route.request().method() !== 'POST') return json(route, codes)
+      created = route.request().postDataJSON()
+      codes = [{ id: 1, ...created, active: true, current_uses: 0, description: null, batch_id: null, ticket_type_names: ['Class of 1997 reunion presale'],
+        share_url: 'https://hafapass.shimizu-technology.com/events/fd-tourney?code=CLASS97',
+        report: { uses: 0, tickets: 0, discount_cents: 0, gross_cents: 0, net_cents: 0, refunded_cents: 0 } }]
+      return json(route, codes[0], 201)
+    })
+    await page.route('**/api/v1/organizer/events/601/promo_codes/bulk', route => {
+      bulk = route.request().postDataJSON()
+      return json(route, { batch_id: 'b1c2d3e4-batch', count: bulk.count, codes: [] }, 201)
+    })
+    await page.route('**/api/v1/organizer/events/601/promo_codes/export*', route => route.fulfill({
+      status: 200, contentType: 'text/csv', body: '"Code","Kind"\n"CLASS97-ABCDEFGH","promo"\n' }))
+
+    await page.goto('/dashboard/events/601/promo-codes')
+    await page.getByRole('button', { name: 'New code' }).click()
+    await page.getByLabel(/Access code/).check()
+    await page.getByLabel('Code', { exact: true }).fill('class97')
+    await page.getByLabel(/Class of 1997 reunion presale/).check()
+    await page.getByLabel('Usage limit (optional)').fill('120')
+    await page.getByLabel(/Limit per buyer/).fill('4')
+    await page.getByRole('button', { name: 'Create code' }).click()
+    await expect(page.getByText('Access code created.')).toBeVisible()
+    expect(created).toMatchObject({ kind: 'access', code: 'CLASS97', ticket_type_ids: [8], max_uses: 120, usage_unit: 'tickets', max_per_buyer: 4 })
+    await expect(page.getByText(/Unlocks Class of 1997 reunion presale/)).toBeVisible()
+
+    await page.getByRole('button', { name: 'Show QR code for CLASS97' }).click()
+    await expect(page.getByRole('textbox', { name: 'Link' })).toHaveValue('https://hafapass.shimizu-technology.com/events/fd-tourney?code=CLASS97')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+    await page.getByRole('button', { name: 'Generate codes' }).click()
+    await page.getByLabel('How many').fill('40')
+    await page.getByLabel(/Prefix/).fill('class97-')
+    await page.getByLabel('Discount (%)').fill('10')
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Generate and download' }).click()
+    expect((await download).suggestedFilename()).toBe('fd-tourney-codes-b1c2d3e4.csv')
+    expect(bulk).toMatchObject({ count: 40, prefix: 'CLASS97-', discount_type: 'percentage', discount_value: 10 })
+    await expect(page.getByText('Created 40 single-use codes. The CSV download has started.')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+}

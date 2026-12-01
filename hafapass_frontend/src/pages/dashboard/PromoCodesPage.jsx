@@ -462,7 +462,7 @@ function PromoCodesSession({ eventId, identity }) {
        <dl className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-neutral-200 bg-neutral-200 text-sm sm:grid-cols-5">
         {[['Orders', report.uses ?? 0], ['Tickets', report.tickets ?? 0], ['Discount', formatMoneyCents(report.discount_cents ?? 0)],
           ['Gross', formatMoneyCents(report.gross_cents ?? 0)], ['Net', formatMoneyCents(report.net_cents ?? 0)]].map(([label, value]) => (
-         <div key={label} className="bg-white px-3 py-2">
+         <div key={label} className="bg-white px-3 py-2 last:col-span-2 sm:last:col-span-1">
           <dt className="text-xs text-neutral-500">{label}</dt>
           <dd className="font-semibold text-neutral-900">{value}</dd>
          </div>
