@@ -48,3 +48,60 @@ export function trackFunnel(apiClient, eventId, stage) {
     event_id: eventId, stage, anonymous_id: anonymousId(), ...attribution,
   }).catch(() => {})
 }
+
+// A promoter's ?ref= code belongs to one event, so refs are kept in one
+// record keyed by event slug (apart from the campaign data posted with funnel
+// events) and only offered back to checkout for that same event.
+const PROMOTER_REF_KEY = 'hafapass_promoter_ref'
+const PROMOTER_REF_FORMAT = /^[A-Za-z0-9_-]{1,40}$/
+const PROMOTER_REF_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+const PROMOTER_REF_MAX_EVENTS = 20
+
+const freshPromoterRef = entry => entry && PROMOTER_REF_FORMAT.test(entry.code || '')
+  && Date.now() - new Date(entry.captured_at).getTime() <= PROMOTER_REF_MAX_AGE_MS
+
+function storedPromoterRefs() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(PROMOTER_REF_KEY) || 'null')
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
+    // Earlier builds kept a single { code, event_slug, captured_at } entry.
+    const byEvent = typeof stored.event_slug === 'string'
+      ? { [stored.event_slug]: { code: stored.code, captured_at: stored.captured_at } }
+      : stored
+    return Object.fromEntries(Object.entries(byEvent).filter(([, entry]) => freshPromoterRef(entry)))
+  } catch {
+    return {}
+  }
+}
+
+export function capturePromoterRef(search, eventSlug) {
+  const ref = new URLSearchParams(search).get('ref')?.trim()
+  if (!eventSlug || !ref || !PROMOTER_REF_FORMAT.test(ref)) return
+  try {
+    const refs = { ...storedPromoterRefs(), [eventSlug]: { code: ref, captured_at: new Date().toISOString() } }
+    const newest = Object.entries(refs)
+      .sort(([, a], [, b]) => new Date(b.captured_at) - new Date(a.captured_at))
+      .slice(0, PROMOTER_REF_MAX_EVENTS)
+    localStorage.setItem(PROMOTER_REF_KEY, JSON.stringify(Object.fromEntries(newest)))
+  } catch {
+    // Storage can be unavailable (private mode); the ref still travels in the URL.
+  }
+}
+
+export function promoterRefFor(eventSlug) {
+  if (!eventSlug) return null
+  return storedPromoterRefs()[eventSlug]?.code || null
+}
+
+// New codes are at most 40 characters, but codes made before that limit can
+// be longer and must still resolve from a link or the code box.
+export const MAX_LOOKUP_CODE_LENGTH = 255
+
+// The query string that carries a code and promoter ref from the event page
+// to checkout (and through the waiting room).
+export function checkoutCarrySearch({ code, ref }) {
+  const params = new URLSearchParams()
+  if (code) params.set('code', code)
+  if (ref) params.set('ref', ref)
+  return params.size ? `?${params}` : ''
+}

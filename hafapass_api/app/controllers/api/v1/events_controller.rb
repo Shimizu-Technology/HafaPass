@@ -108,6 +108,11 @@ module Api
           end
         end
 
+        if params.key?(:code)
+          render json: show_with_code_json.merge(server_now: Time.current.utc.iso8601(3))
+          return
+        end
+
         payload = if show_cacheable_request?
           fetch_with_deadline(show_cache_key) do |caching|
             event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
@@ -174,6 +179,7 @@ module Api
 
       def show_cacheable_request?
         return false unless public_cacheable_request?
+        return false if params.key?(:code)
 
         raw_slug = params[:slug].to_s
         return false if raw_slug.blank? || raw_slug.length > MAX_SHOW_SLUG_LENGTH
@@ -416,14 +422,43 @@ module Api
         response.set_header("X-Per-Page", meta[:per_page].to_s)
       end
 
-      def prepare_show_json(event, at: Time.current)
+      def prepare_show_json(event, at: Time.current, unlocked_ticket_type_ids: [])
         ActiveRecord::Associations::Preloader.new(records: [event], associations: EVENT_SERIALIZATION_PRELOADS).call
         preload_event_stats([event], at: at)
-        show_json(event, at: at)
+        show_json(event, at: at, unlocked_ticket_type_ids: unlocked_ticket_type_ids)
       end
 
-      def show_json(event, at: Time.current)
-        json = event_json(event, include_ticket_types: true, include_design: true, at: at)
+      # /events/:slug?code=X: the public page plus the hidden ticket types a
+      # valid access code unlocks. Never cached, so one buyer's code cannot
+      # reveal hidden types to anyone else. An unknown or used-up code still
+      # returns the public page, with a message the page shows beside the code.
+      def show_with_code_json
+        event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
+        code = PromoCode.normalize(params[:code])
+        promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code) if code
+        at = Time.current
+        error_code = promo ? promo.unavailable_code(at: at) : "not_found"
+        unlocked = error_code ? [] : promo.scoped_ticket_type_ids.select { |id| promo.unlocks?(id) }
+        json = prepare_show_json(event, at: at, unlocked_ticket_type_ids: unlocked)
+        json[:applied_code] = if error_code
+          { code: code.to_s.first(PromoCode::MAX_CODE_LENGTH), valid: false, error_code: error_code,
+            error: PromoCode::UNAVAILABLE_MESSAGES.fetch(error_code, "This code isn't valid for this event") }
+        else
+          visible_ids = json[:ticket_types].map { |type| type[:id] }
+          {
+            code: promo.code, valid: true, kind: promo.kind, description: promo.description,
+            discount_type: promo.discount_type, discount_value: promo.discount_value, discount_scope: promo.discount_scope,
+            unlocked_ticket_type_ids: unlocked & visible_ids,
+            ticket_type_ids: promo.scoped? ? promo.scoped_ticket_type_ids & visible_ids : nil
+          }
+        end
+        json
+      end
+
+      def show_json(event, at: Time.current, unlocked_ticket_type_ids: [])
+        json = event_json(event, include_ticket_types: true, include_design: true, at: at,
+          unlocked_ticket_type_ids: unlocked_ticket_type_ids)
+        json[:accepts_codes] = event.promo_codes.active_codes.exists?
         json[:checkout_waiting_room_enabled] = event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
         json[:pricing_as_of] = at.utc.iso8601(3)
         json[:redirected_from] = params[:slug] if event.slug != params[:slug]
@@ -807,17 +842,25 @@ module Api
         }
       end
 
-      def event_json(event, include_ticket_types: false, include_design: false, at: Time.current)
+      # Hidden ticket types appear only when the request's access code unlocks
+      # them; switched-off types never appear. Availability and "sold out"
+      # describe only the types this buyer can see.
+      def event_json(event, include_ticket_types: false, include_design: false, at: Time.current, unlocked_ticket_type_ids: [])
         content = event.content_for(request_locale)
         attendee_count = @active_ticket_counts.fetch(event.id, 0)
-        sorted_ticket_types = event.ticket_types.sort_by { |tt| [tt.sort_order.nil? ? 1 : 0, tt.sort_order.to_i, tt.id] }
+        sorted_ticket_types = event.ticket_types
+          .select { |tt| tt.publicly_listed? || (tt.hidden? && unlocked_ticket_type_ids.include?(tt.id)) }
+          .sort_by { |tt| [tt.sort_order.nil? ? 1 : 0, tt.sort_order.to_i, tt.id] }
+        visible_ticket_type_ids = sorted_ticket_types.map(&:id)
         sales_open = event.sales_open?(at: at)
         on_sale_ticket_types = sorted_ticket_types.select { |tt| tt.on_sale?(at: at) }
         has_available_inventory = sales_open && event_remaining_capacity(event).positive? &&
           on_sale_ticket_types.any? { |tt| ticket_type_available_quantity(tt).positive? }
         sold_out = sales_open && on_sale_ticket_types.any? && !has_available_inventory
         available_catalog_items = event.catalog_items.select(&:active?).sort_by { |item| [item.position, item.id] }
-        published_questions = event.registration_questions.select(&:active?).sort_by { |question| [question.position, question.id] }
+        published_questions = event.registration_questions.select(&:active?)
+          .select { |question| question.ticket_type_ids.blank? || question.applies_to_any_ticket_type?(visible_ticket_type_ids) }
+          .sort_by { |question| [question.position, question.id] }
         published_waivers = event.event_waivers.select(&:active?).sort_by(&:id)
 
         json = {
@@ -858,7 +901,7 @@ module Api
           supported_locales: event.supported_locales,
           localized_content: event.localized_content,
           catalog_items: available_catalog_items.map { |item| catalog_item_json(item) },
-          registration_questions: published_questions.map { |question| registration_question_json(question) },
+          registration_questions: published_questions.map { |question| registration_question_json(question, visible_ticket_type_ids) },
           waivers: published_waivers.map { |waiver| waiver_json(waiver) },
           attendees_preview: event.show_attendees? ? @attendees_preview_by_event[event.id] : [],
           purchasable: has_available_inventory,
@@ -967,9 +1010,9 @@ module Api
         }
       end
 
-      def registration_question_json(question)
+      def registration_question_json(question, visible_ticket_type_ids)
         { id: question.id, prompt: question.prompt, kind: question.kind, required: question.required, options: question.options,
-          scope: question.scope, ticket_type_ids: question.ticket_type_ids, show_on_scanner: question.show_on_scanner,
+          scope: question.scope, ticket_type_ids: Array(question.ticket_type_ids) & visible_ticket_type_ids, show_on_scanner: question.show_on_scanner,
           help_text: question.help_text, validation_rules: question.validation_rules }
       end
 

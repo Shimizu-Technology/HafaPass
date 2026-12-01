@@ -8,6 +8,9 @@ module Api
       # POST /api/v1/events/:slug/waitlist
       def create
         entry = @event.waitlist_entries.build(waitlist_params)
+        if entry.ticket_type_id.present? && !@event.ticket_types.publicly_listed.exists?(id: entry.ticket_type_id)
+          return render json: { errors: ["Ticket type not found for this event"] }, status: :unprocessable_entity
+        end
         entry.quantity ||= 1
         entry.locale = request_locale
         entry.email = entry.email.to_s.strip.downcase

@@ -61,6 +61,27 @@ RSpec.describe "Rack::Attack Guam CGNAT-safe defaults and ENV overrides", type: 
     end
   end
 
+  it "limits event-page and seat-map code lookups per IP with a tunable CGNAT-safe default and a clear 429" do
+    expect(Rack::Attack.enabled).to be(true)
+    with_env("RACK_ATTACK_EVENT_CODE_PER_IP_1M" => nil) do
+      expect(Rack::Attack.throttles.fetch("event-code/ip").limit.call(nil)).to eq(300)
+    end
+    with_env("RACK_ATTACK_EVENT_CODE_PER_IP_1M" => "2", "RACK_ATTACK_REQ_PER_IP_5M" => "1000") do
+      ip = "203.0.113.88"
+      call = lambda do |path|
+        app.call(Rack::MockRequest.env_for("http://example.test#{path}", "REMOTE_ADDR" => ip))
+      end
+      expect(call.call("/api/v1/events/fiesta?code=A").first).to eq(200)
+      expect(call.call("//api/v1//events/fiesta//seating?code=B").first).to eq(200)
+      expect(call.call("/api/v1/events/fiesta").first).to eq(200)
+      status, headers, body = call.call("/API/v1/events/other.json?code=C")
+      expect(status).to eq(429)
+      expect(headers.fetch("Retry-After").to_i).to be > 0
+      expect(JSON.parse(body.join)).to include("code" => "code_rate_limited", "error" => "Too many code attempts. Wait a minute and try again.")
+      expect(call.call("/api/v1/events/fiesta").first).to eq(200)
+    end
+  end
+
   it "charges repeated-slash waiting-room requests to the join and status counters, excluding the generic budget" do
     expect(Rack::Attack.enabled).to be(true)
     with_env("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M" => "1", "RACK_ATTACK_REQ_PER_IP_5M" => "1") do

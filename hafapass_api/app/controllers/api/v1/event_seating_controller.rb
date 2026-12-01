@@ -10,13 +10,13 @@ class Api::V1::EventSeatingController < ApplicationController
     configuration = @event.event_seating_configuration
     return render json: { error: "Assigned seating is not active" }, status: :not_found unless configuration&.status_active?
 
-    render json: Seating::MapPresenter.call(configuration)
+    staff = box_office_staff?
+    render json: Seating::MapPresenter.call(configuration, staff: staff,
+      unlocked_ticket_type_ids: staff ? [] : PromoCode.unlocked_ticket_type_ids(@event, params[:code]))
   end
 
   def create_hold
-    box_office = params[:source] == "box_office" && @current_user &&
-      OrganizationAuthorization.allowed?(user: @current_user, organization: @event.organization,
-        permission: :box_office, event: @event)
+    box_office = box_office_staff?
 
     result = Seating::HoldAllocator.call(
       event: @event,
@@ -25,7 +25,8 @@ class Api::V1::EventSeatingController < ApplicationController
       user: @current_user,
       public_checkout: !box_office,
       waiting_room_token: params[:waiting_room_token],
-      source: box_office ? "box_office" : "online"
+      source: box_office ? "box_office" : "online",
+      unlocked_ticket_type_ids: box_office ? [] : PromoCode.unlocked_ticket_type_ids(@event, params[:code])
     )
     render json: {
       token: result.token,
@@ -58,6 +59,13 @@ class Api::V1::EventSeatingController < ApplicationController
   end
 
   private
+
+  # Box office sales sell every ticket type that is switched on, hidden ones included.
+  def box_office_staff?
+    params[:source] == "box_office" && @current_user.present? &&
+      OrganizationAuthorization.allowed?(user: @current_user, organization: @event.organization,
+        permission: :box_office, event: @event)
+  end
 
   def set_event
     @event = Event.find_by_public_slug!(params[:slug],
