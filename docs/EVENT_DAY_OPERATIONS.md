@@ -99,7 +99,13 @@ Scanner routes have separate bounded budgets for verified users and shared publi
 
 ## Door sales
 
-Cash sales complete immediately and create a `door_cash` payment in the central ledger. Staff must physically receive the money before selecting Process Sale. Cash drawer reconciliation is an operational control outside the application and must match the box-office summary.
+Cash sales complete immediately and create a `door_cash` payment in the central ledger.
+
+- **Sales location:** Before starting a shift, pick your location at the top of Box office (configured per event under Edit event → Box office sales locations, defaulting to `Door`, e.g., `Door` and `Deal Depot`). The browser remembers your location on that device and stamps it on every cash and card door order.
+- **Quick tender & taking cash:** Confirm the cart total and use the Quick tender buttons (`Exact`, `$20`, `$50`, `$100`, or Custom amount) to check **Change due** (or **Amount short**). Tap **Process sale**, wait until the green **Sale complete!** card appears on screen, then take the cash and hand back change.
+- **Sell and admit now:** For single-night events, **Sell and admit now** is ON by default so walk-up tickets are sold and checked in atomically under the seller's identity, immediately updating live headcount and re-entry occupancy (and marking the receipt **Admitted**) so walk-ups do not need a separate door scan. For multi-night passes, the toggle is automatically OFF because future nights must be scanned at each door.
+- **Shift handoff & lost-response recovery:** Any staff member with Box office permission for the event (Owner, Manager, Event manager, or Box office assignment) can open **Recent sales** to reopen, show QR, print, or email a recent door order's receipt — not only the original seller. If a phone closes or loses signal mid-sale, either tap **Check server status** on the pending sale banner in the same tab, or have any box-office staffer enter the sale's `box-office-…` reference key under **Recover a lost sale** (or check **Recent sales**) to verify on the server whether the sale completed before ringing up another order.
+- **Drawer reconciliation:** Use **Drawer report** (in Box office or Event finances) with optional shift start/end timestamps to compare net cash and card totals by seller and by location, export CSV, and reconcile against the organizer payout statement's Box office breakdown. Owners, managers, and finance see all sellers and locations; box-office sellers see their own drawer.
 
 Card sales use `door_card` plus the verified `boh_clover` provider. The browser creates one idempotency key per sale and preserves it when the provider result is unknown. If the screen says “Do not charge the card again,” staff must:
 
