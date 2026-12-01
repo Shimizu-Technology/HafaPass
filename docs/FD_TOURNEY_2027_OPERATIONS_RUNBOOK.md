@@ -151,7 +151,7 @@ Post-drill verification:
   - **Beer Mile**
   - **Virtual / Supporter**
 - [ ] Configure custom registration questions (shirt size, emergency contact name/phone, Beer Mile 21+ attestation) and attach the event waiver.
-- [ ] Assign CO2017 scanner and box-office staff memberships for the event.
+- [ ] Assign CO2017 scanner and box-office staff memberships for the event. Volunteers who only scan can instead join with a **Volunteer scanner link** (Dashboard → Event → Event team), which gives check-in access for that event only.
 
 ### T-1 Week (Late Feb 2027)
 - [ ] Run one live `$1` (or isolated test-mode) smoke order → verify confirmation email → test QR check-in → process refund and verify refund confirmation.

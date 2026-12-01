@@ -16,7 +16,7 @@ The implementation deliberately keeps ticket revenue, buyer-paid fees, organizer
 - Required registration questions and versioned waiver acceptance with immutable snapshots.
 - Referral-code attribution and UTM source/medium/campaign capture.
 - Buyer-pays, organizer-absorbs, or percentage-split platform fees with order and line-item snapshots.
-- English is the only locale served by default (`HAFAPASS_ENABLED_LOCALES` defaults to `en` in `AppLocale`). Japanese (`ja`), Korean (`ko`), and other translation locales exist in the codebase but are off by environment variable; CHamoru (`ch`) is not served.
+- English is the only locale served by default (`HAFAPASS_ENABLED_LOCALES` defaults to `en` in `AppLocale`). Japanese (`ja`), Korean (`ko`), and other translation locales exist in the codebase but are off by environment variable. CHamoru (`ch`) is not served, and its partial `ch.json` is not maintained; it waits for human translators (see [Translations](TRANSLATIONS.md#chamoru-plan)).
 
 ## Organizer capabilities
 
