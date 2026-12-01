@@ -275,8 +275,7 @@ class StripeService
     # ── Query helpers ────────────────────────────────────────────────
 
     # True when Stripe API calls will actually be made (test or live mode).
-    def payment_enabled?
-      settings = SiteSetting.instance
+    def payment_enabled?(settings: SiteSetting.instance)
       return false if Rails.env.staging? && !ProviderRehearsal.stripe_enabled?
       if settings.live_mode? && !settings.can_enable_live?
         raise PaymentError, "Live payments are disabled until current Stripe live evidence is approved"

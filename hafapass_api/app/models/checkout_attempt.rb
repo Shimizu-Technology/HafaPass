@@ -72,6 +72,16 @@ class CheckoutAttempt < ApplicationRecord
     end
   end
 
+  # A transient database refusal keeps the request fingerprint but lets the
+  # same key claim a new lease immediately. Never release a newer owner.
+  def release!(token)
+    return if token.blank?
+
+    self.class.where(id: id, status: :processing, order_id: nil, lease_token_digest: Digest::SHA256.hexdigest(token))
+      .update_all(lease_token_digest: Digest::SHA256.hexdigest(SecureRandom.hex(32)),
+        lease_expires_at: Time.current, updated_at: Time.current)
+  end
+
   def owns_token?(token)
     token.present? && lease_token_digest.present? &&
       ActiveSupport::SecurityUtils.secure_compare(lease_token_digest, Digest::SHA256.hexdigest(token))

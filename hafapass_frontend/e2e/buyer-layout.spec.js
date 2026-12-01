@@ -144,3 +144,38 @@ test('opening an event preserves filters without rewriting the event URL from an
   await back.click()
   await expect(page.getByRole('textbox', { name: 'Search events and venues' })).toHaveValue('Music')
 })
+
+test('busy checkout announces the retry and submits the same selection and key', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await prepare(page)
+  const requests = []
+  const completed = {
+    id: 100, reference: 'QA-RUSH-100', status: 'completed', event, guest_access_token: 'qa-guest-order',
+    buyer_email: 'buyer@example.invalid', buyer_name: 'Rush Buyer',
+    subtotal_cents: 1250, service_fee_cents: 0, discount_cents: 0, total_cents: 1250,
+    tickets: [], order_items: [],
+  }
+  await page.route('**/api/v1/orders/100', route => json(route, completed))
+  await page.route('**/api/v1/orders', route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) {
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '1' }, json: { code: 'checkout_busy' } })
+    }
+    return json(route, completed, 201)
+  })
+
+  await page.goto('/events/guam-community-night')
+  await page.getByRole('button', { name: 'Increase quantity for General admission with dinner and entertainment' }).click()
+  await page.getByRole('button', { name: /Checkout/ }).click()
+  await page.getByLabel('Full name').fill('Rush Buyer')
+  await page.getByLabel('Email address').fill('buyer@example.invalid')
+  await page.locator('input#termsAccepted:visible').check()
+  await page.getByRole('button', { name: /Place order/ }).click()
+  await expect(page.getByRole('status').filter({ hasText: /Lots of people are buying/ })).toBeVisible()
+  await expect(page.getByLabel('Full name')).toHaveValue('Rush Buyer')
+  await expect(page).toHaveURL(/\/orders\/100\/confirmation$/)
+  await expect(page.getByRole('heading', { name: 'Your order is confirmed' })).toBeVisible()
+  expect(requests).toHaveLength(2)
+  expect(requests[0].checkout_key).toMatch(/^[a-f0-9]{64}$/)
+  expect(requests[1]).toEqual(requests[0])
+})
