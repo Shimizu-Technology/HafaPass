@@ -996,6 +996,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_190000) do
     t.boolean "checkout_waiting_room_enabled", default: false, null: false
     t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
     t.datetime "suspension_lifted_at"
+    t.bigint "admission_manifest_generation", default: 0, null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -3027,12 +3028,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_190000) do
     t.string "visibility", default: "public", null: false
     t.datetime "sales_paused_at"
     t.string "sales_pause_reason"
+    t.integer "admissions_per_night", default: 1, null: false
+    t.integer "pass_transfer_cap", default: 0, null: false
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
+    t.check_constraint "admissions_per_night >= 1 AND admissions_per_night <= 10", name: "ticket_types_admissions_per_night_valid"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"
     t.check_constraint "door_check_mode::text = ANY (ARRAY['instant'::character varying::text, 'verify'::character varying::text])", name: "ticket_types_door_check_mode_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "ticket_types_max_per_buyer_positive"
     t.check_constraint "max_per_order IS NULL OR max_per_order > 0", name: "ticket_types_max_per_order_positive"
+    t.check_constraint "pass_transfer_cap >= 0", name: "ticket_types_pass_transfer_cap_nonnegative"
     t.check_constraint "price_cents >= 0", name: "ticket_types_price_nonnegative"
     t.check_constraint "quantity_available > 0", name: "ticket_types_quantity_positive"
     t.check_constraint "quantity_sold <= quantity_available", name: "ticket_types_sold_within_capacity"
@@ -3072,6 +3077,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_190000) do
     t.boolean "re_entry_conflict_flagged", default: false, null: false
     t.bigint "inventory_allocation_id"
     t.bigint "pass_night_event_ids", array: true
+    t.integer "pass_admission_number", default: 1, null: false
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
@@ -3082,7 +3088,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_190000) do
     t.index ["last_entry_device_id"], name: "index_tickets_on_last_entry_device_id", where: "(last_entry_device_id IS NOT NULL)"
     t.index ["order_id"], name: "index_tickets_on_order_id"
     t.index ["order_item_id"], name: "index_tickets_on_order_item_id"
-    t.index ["parent_ticket_id", "event_id"], name: "index_tickets_on_parent_ticket_id_and_event_id", unique: true, where: "(parent_ticket_id IS NOT NULL)"
+    t.index ["parent_ticket_id", "event_id", "pass_admission_number"], name: "index_tickets_on_pass_night_and_admission", unique: true, where: "(parent_ticket_id IS NOT NULL)"
     t.index ["parent_ticket_id"], name: "index_tickets_on_parent_ticket_id"
     t.index ["pricing_tier_id"], name: "index_tickets_on_pricing_tier_id"
     t.index ["qr_code"], name: "index_tickets_on_qr_code", unique: true

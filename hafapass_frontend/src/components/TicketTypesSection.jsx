@@ -120,6 +120,9 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                   </div>
                   {content.description && <p className="text-sm text-neutral-600 mt-0.5 break-words">{content.description}</p>}
 
+                  {tt.admissions_per_night > 1 && (
+                    <p className="text-sm text-neutral-700">{t('familyPass.admissionsPerNight', { count: tt.admissions_per_night })}</p>
+                  )}
                   {tt.is_pass && tt.included_events?.length > 0 && (
                     <div className="mt-2 rounded-lg border border-neutral-200/80 bg-neutral-50/70 px-3 py-2">
                       <button

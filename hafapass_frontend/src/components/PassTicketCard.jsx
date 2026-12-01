@@ -1,4 +1,5 @@
 import { useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
@@ -12,6 +13,7 @@ export default function PassTicketCard({
   showSummaryBanner = false,
   actions = null,
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const scheduleId = useId()
   const currentTime = now || new Date()
@@ -20,8 +22,12 @@ export default function PassTicketCard({
   const parentEvent = ticket.event || fallbackEvent
   const passTitle = parentEvent?.series?.name || ticket.ticket_type?.name || parentEvent?.title
   const childTickets = ticket.child_tickets || []
-  const nightsCount = ticket.pass_nights_count ?? childTickets.length
+  const nightsCount = ticket.pass_nights_count ?? new Set(childTickets.map(child => child.event?.id || child.id)).size
+  const admissions = ticket.admissions_per_night || 1
   const { kind, ticket: spotlight, ordered } = selectSpotlightNight(childTickets, currentTime)
+  const spotlightAdmissions = admissions > 1 && spotlight
+    ? ordered.filter(child => child.event?.id === spotlight.event?.id)
+    : []
   const spotlightStatus = spotlight ? getChildNightStatus(spotlight, currentTime) : null
   const spotlightHref = spotlight ? childTicketHref(spotlight, orderId) : null
 
@@ -49,7 +55,8 @@ export default function PassTicketCard({
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
             Multi-Night Pass · {nightsCount} {nightsCount === 1 ? 'night' : 'nights'}
           </span>
-          {ticket.status === 'cancelled' && (
+          {admissions > 1 && <span className="text-xs font-semibold text-neutral-700">{t('familyPass.admissionsPerNight', { count: admissions })}</span>}
+          {ticket.status === 'cancelled'  && (
             <span className="inline-flex items-center rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
               Cancelled
             </span>
@@ -129,7 +136,13 @@ export default function PassTicketCard({
             )}
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              {spotlightHref ? (
+              {spotlightAdmissions.length > 1 ? spotlightAdmissions.map(child => {
+                const href = childTicketHref(child, orderId)
+                const label = t('familyPass.admission', { number: child.pass_admission_number, total: admissions })
+                return href
+                  ? <Link key={child.id} to={href} className="btn-primary min-h-11 w-full justify-center gap-2 text-sm sm:w-auto">{label}</Link>
+                  : <p key={child.id} className="text-xs text-neutral-600">{label} · {getChildNightStatus(child, currentTime).label}</p>
+              }) : spotlightHref ? (
                 <Link
                   to={spotlightHref}
                   className="btn-primary min-h-11 w-full justify-center gap-2 text-sm sm:w-auto"
@@ -184,7 +197,7 @@ export default function PassTicketCard({
             onClick={() => setExpanded(prev => !prev)}
             className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-sm font-semibold text-neutral-800 hover:text-brand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-lg"
           >
-            <span>All included nights ({ordered.length})</span>
+            <span>{t('familyPass.schedule', { count: nightsCount })}</span>
             <ChevronDown
               aria-hidden="true"
               className={`h-4 w-4 shrink-0 text-neutral-500 transition-transform ${expanded ? 'rotate-180' : ''}`}
@@ -209,6 +222,10 @@ export default function PassTicketCard({
                           {status.label}
                         </span>
                       </div>
+                      {admissions > 1 && <p className="text-xs text-neutral-700">
+                        {t('familyPass.admission', { number: child.pass_admission_number, total: admissions })}
+                        {child.attendee_name && ` · ${child.attendee_name}`}
+                      </p>}
                       {child.event?.starts_at && (
                         <p className="mt-0.5 text-xs text-neutral-600">
                           {formatEventDate(child.event.starts_at, tz, { weekday: 'short' })} · {formatEventTime(child.event.starts_at, tz)}
@@ -221,7 +238,9 @@ export default function PassTicketCard({
                     {canOpen && (
                       <Link
                         to={href}
-                        aria-label={`View Ticket for ${child.event?.title || `night #${child.id}`}`}
+                        aria-label={admissions > 1
+                          ? t('familyPass.viewAdmission', { number: child.pass_admission_number, event: child.event?.title })
+                          : `View Ticket for ${child.event?.title || `night #${child.id}`}`}
                         className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-semibold text-brand-800 hover:bg-brand-50"
                       >
                         View Ticket

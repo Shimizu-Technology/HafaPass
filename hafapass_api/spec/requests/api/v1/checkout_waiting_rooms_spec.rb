@@ -165,6 +165,24 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     end
   end
 
+  it "waits for enough seats for a whole family pass and issues a token when they fit" do
+    freeze_time do
+      night = create(:event, :published, organizer_profile: event.organizer_profile, max_capacity: 3)
+      ticket_type.update!(admissions_per_night: 4)
+      TicketTypeIncludedEvent.create!(ticket_type: ticket_type, included_event: night, position: 0)
+
+      configure(rate: 1)
+      expect(visit(1, join: true)).to include("status" => "waiting")
+      night.update!(max_capacity: 4)
+      travel 5.seconds
+      admitted = visit(1)
+      expect(admitted).to include("status" => "admitted")
+      submit(key: "a", token: admitted.fetch("admission_token"))
+      expect(response).to have_http_status(:created)
+      expect(night.tickets.count).to eq(4)
+    end
+  end
+
   it "waits when the event has suspended sales even with an open ticket type" do
     configure
     event.update_columns(sales_suspended_at: Time.current)

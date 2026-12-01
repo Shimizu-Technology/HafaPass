@@ -1,6 +1,8 @@
 require "rails_helper"
 
 RSpec.describe TicketTransfers::Manager do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:owner) { create(:user, email: "owner@example.com") }
   let(:recipient) { create(:user, email: "recipient@example.com") }
   let(:event) { create(:event, :published, starts_at: 2.days.from_now) }
@@ -63,5 +65,52 @@ RSpec.describe TicketTransfers::Manager do
     expect(rotated.actor_user).to eq(recipient)
     expect(accepted.attributes.to_json).not_to include(recipient.email)
     expect(rotated.after_data.keys).to contain_exactly("scan_credential_version", "display_credential_version")
+  end
+
+  it "records the time used to validate acceptance even if the doors open before the write" do
+    night = create(:event, :published, organizer_profile: event.organizer_profile, starts_at: 1.day.from_now)
+    ticket_type.update!(pass_transfer_cap: 1)
+    TicketTypeIncludedEvent.create!(ticket_type: ticket_type, included_event: night, position: 0)
+    Passes::Issuance.call(order: order, parent_ticket: ticket)
+    transfer = described_class.create!(ticket: ticket, recipient_email: recipient.email, initiated_by: owner)
+    token = TicketTransferCredential.issue(transfer)
+    before_doors = night.doors_open_at.change(usec: 0) - 1.second
+
+    travel_to(before_doors)
+    allow(Passes::Transfer).to receive(:block_reason).and_wrap_original do |original, *args, **kwargs|
+      original.call(*args, **kwargs).tap { travel_to(night.doors_open_at + 1.second) }
+    end
+
+    expect(described_class.accept!(token: token, user: recipient).reload.accepted_at).to eq(before_doors)
+  ensure
+    travel_back
+  end
+
+  it "counts accepted transfers of a pass and lets an organizer disable future transfers" do
+    night = create(:event, :published, organizer_profile: event.organizer_profile, starts_at: 1.day.from_now)
+    TicketTypeIncludedEvent.create!(ticket_type: ticket_type, included_event: night, position: 0)
+    parent = ticket
+    Passes::Issuance.call(order: order, parent_ticket: parent)
+    child = parent.child_tickets.sole
+    display = child.display_credential
+    scan = child.scan_credential
+
+    expect(ticket_type.pass_transfer_cap).to eq(0)
+    expect do
+      described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
+    end.to raise_error(described_class::TransferError, /transfer limit/)
+
+    ticket_type.update!(pass_transfer_cap: 1)
+    first = described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
+    described_class.cancel!(first, initiated_by: owner)
+    second = described_class.create!(ticket: parent, recipient_email: recipient.email, initiated_by: owner)
+    expect(second.expires_at).to be_within(1.second).of(night.doors_open_at)
+    described_class.accept!(token: TicketTransferCredential.issue(second), user: recipient)
+    expect(child.reload).to have_attributes(holder_user: recipient, attendee_email: recipient.email)
+    expect(TicketCredential.find_display(display)).to be_nil
+    expect(TicketCredential.find_scan(scan)).to be_nil
+    expect do
+      described_class.create!(ticket: parent.reload, recipient_email: owner.email, initiated_by: recipient)
+    end.to raise_error(described_class::TransferError, /transfer limit/)
   end
 end

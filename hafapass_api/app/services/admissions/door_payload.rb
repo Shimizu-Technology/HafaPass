@@ -16,6 +16,7 @@ module Admissions
       type = @ticket.ticket_type
       attendee = @ticket.attendee_name.to_s.strip.presence || "Guest"
       payload = {
+        **Passes::TicketPayload.child_admission_json(@ticket),
         attendee_name: attendee,
         ticket_type_name: type.name,
         door_check_mode: type.door_check_mode,

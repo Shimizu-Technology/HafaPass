@@ -9,6 +9,7 @@ import TicketStock from '../components/Ticket'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 import BuyerTicketPass from '../components/BuyerTicketPass'
 import PassTicketCard from '../components/PassTicketCard'
+import PendingTransfer from '../components/PendingTransfer'
 import { formatEventDate, formatEventTime } from '../utils/eventTime'
 import { formatMoneyCents } from '../utils/money'
 import { signInDestination } from '../utils/authDestination'
@@ -291,14 +292,23 @@ function MyTicketsContent({ refreshSession, signOut }) {
   const pinned = new Set(tonightTickets.map(ticket => ticket.id))
   const renderTicket = (ticket, event, { pinned: inTonight = false } = {}) => {
     const started = new Date(event.starts_at) < now
+    const onTransfer = () => setTransferTarget({ ticket, event })
+    const onCancelTransfer = () => apiClient.delete(`/me/tickets/${ticket.id}/transfer`)
+    const onTransferSettled = ({ message }) => { setTicketNotice(message); refreshTickets() }
+    const passActions = ticket.pending_transfer
+      ? <PendingTransfer portalDialog transfer={ticket.pending_transfer} timeZone={event.timezone}
+          onCancel={onCancelTransfer} onSettled={onTransferSettled} />
+      : ticket.pass_transfer_available && capabilities.ticket_transfers === true
+        ? <button type="button" className="btn-secondary min-h-11 w-full sm:w-auto" onClick={onTransfer}>{t('familyPass.transferPass')}</button>
+        : null
     return isPassParent(ticket)
-      ? <PassTicketCard key={ticket.id} ticket={ticket} event={event} />
+      ? <PassTicketCard key={ticket.id} ticket={ticket} event={event} actions={passActions} />
       : <BuyerTicketPass key={ticket.id} event={event} ticket={ticket} isPast={started && !inTonight} status={getStatusBadge(ticket)}
         orderId={inTonight ? ticket.orderId : undefined}
         canTransfer={ticket.status === 'issued' && !ticket.pending_transfer && capabilities.ticket_transfers === true && event.transfers_enabled === true && !started}
-        onTransfer={() => setTransferTarget({ ticket, event })}
-        onCancelTransfer={() => apiClient.delete(`/me/tickets/${ticket.id}/transfer`)}
-        onTransferSettled={({ message }) => { setTicketNotice(message); refreshTickets() }} />
+        onTransfer={onTransfer}
+        onCancelTransfer={onCancelTransfer}
+        onTransferSettled={onTransferSettled} />
   }
 
   const sendTransfer = ticket => async body => {
@@ -394,6 +404,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
       {transferTarget && (
         <TransferTicketDialog
           ticketLabel={t('buyerAccount.myTicketsPage.yourTicketFor', { name: transferTarget.ticket.ticket_type.name, title: transferTarget.event.title })}
+          wholePass={isPassParent(transferTarget.ticket)}
           onSend={sendTransfer(transferTarget.ticket)}
           onClose={() => setTransferTarget(null)}
         />

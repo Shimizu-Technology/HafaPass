@@ -132,9 +132,10 @@ class Api::V1::TicketsController < ApplicationController
         is_pass: true,
         pass_parent: true,
         pass_child: false,
-        pass_nights_count: sorted_children.size,
+        admissions_per_night: ticket.ticket_type.admissions_per_night,
+        pass_nights_count: sorted_children.map(&:event_id).uniq.size,
         child_tickets: sorted_children.map { |child|
-          transferred_away = child.transferred? || child.transferred_away_from?(ticket.order)
+          transferred_away = child.transferred? || (child.transferred_away_from?(ticket.order) && !admission_access?(child))
           Passes::TicketPayload.child_json(
             child,
             expose_credential: !transferred_away && (
@@ -150,6 +151,7 @@ class Api::V1::TicketsController < ApplicationController
         is_pass: true,
         pass_parent: false,
         pass_child: true,
+        **Passes::TicketPayload.child_admission_json(ticket),
         parent_ticket_id: ticket.parent_ticket_id,
         parent_pass: Passes::TicketPayload.parent_pass_summary(ticket)
       )

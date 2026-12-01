@@ -1929,6 +1929,7 @@
       "version": "system"
     },
     "events": {
+      "admission_manifest_generation": "system",
       "checkout_waiting_room_enabled": "non-personal",
       "id": "system",
       "online_door_card_enabled": "system",
@@ -3429,6 +3430,8 @@
       "translations": "pii",
       "translation_status": "system",
       "translation_requested_at": "system",
+      "admissions_per_night": "non-personal",
+      "pass_transfer_cap": "non-personal",
       "attendee_info_mode": "non-personal",
       "scanner_show_buyer": "non-personal",
       "sales_paused_at": "system",
@@ -3453,6 +3456,7 @@
       "order_id": "system",
       "order_item_id": "system",
       "parent_ticket_id": "system",
+      "pass_admission_number": "system",
       "pricing_tier_id": "system",
       "qr_code": "pii",
       "scan_credential_version": "system",

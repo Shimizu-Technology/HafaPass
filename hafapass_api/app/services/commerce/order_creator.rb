@@ -32,6 +32,8 @@ module Commerce
     class CheckoutError < StandardError
       attr_accessor :terminal_failure
     end
+    class AttendeeGroupingChanged < CheckoutError; end
+
     class PricingConflict < CheckoutError
       attr_reader :details
 
@@ -1013,8 +1015,8 @@ module Commerce
         next unless ticket_type.pass?
 
         ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).each do |included_event|
-          pass_demand_by_event[included_event] += additional_capacity_demand(selection)
-          pass_offer_credit[included_event] = offer.quantity if offer&.ticket_type_id == ticket_type.id
+          pass_demand_by_event[included_event] += additional_capacity_demand(selection) * ticket_type.admissions_per_night
+          pass_offer_credit[included_event] = offer.quantity * ticket_type.admissions_per_night if offer&.ticket_type_id == ticket_type.id
         end
       end
       committed = EventCapacity.committed_for_events([event, *pass_demand_by_event.keys], at: at)
@@ -1388,6 +1390,7 @@ module Commerce
     def validated_attendee_payloads(selections, ticket_questions)
       raise CheckoutError, "attendee_assignments must be an array" unless @attendee_assignments.is_a?(Array)
 
+      admissions_by_type = selections.to_h { |selection| [selection[:ticket_type].id, selection[:ticket_type].admissions_for_pass] }
       supplied = {}
       @attendee_assignments.each do |assignment|
         raise CheckoutError, "Each attendee entry must be an object" unless assignment.respond_to?(:key?)
@@ -1396,6 +1399,13 @@ module Commerce
         index = Integer(param_value(assignment, :index).to_s, exception: false)
         raise CheckoutError, "Each attendee entry needs a ticket type and ticket number" unless ticket_type_id && index && index >= 0
         raise CheckoutError, "Attendee details were sent twice for the same ticket" if supplied.key?([ticket_type_id, index])
+
+        if assignment.key?(:admissions_per_night) || assignment.key?("admissions_per_night")
+          grouping = Integer(param_value(assignment, :admissions_per_night).to_s, exception: false)
+          unless grouping && admissions_by_type[ticket_type_id] == grouping
+            raise AttendeeGroupingChanged, I18n.t("passes.checkout.attendee_grouping_changed")
+          end
+        end
 
         supplied[[ticket_type_id, index]] = assignment
       end
@@ -1407,9 +1417,14 @@ module Commerce
         questions = ticket_questions.select { |question| question.applies_to_ticket_type?(ticket_type.id) }
         next unless ticket_type.collects_attendee_name? || questions.any?
 
-        payloads[ticket_type.id] = Array.new(selection[:quantity]) do |index|
+        admissions = ticket_type.admissions_for_pass
+        payloads[ticket_type.id] = Array.new(selection[:quantity] * admissions) do |index|
+          primary = (index % admissions).zero?
+          next {} unless ticket_type.collects_attendee_name? || primary
+
           expected << [ticket_type.id, index]
-          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}), questions)
+          attendee_payload(ticket_type, index, supplied.fetch([ticket_type.id, index], {}),
+            primary ? questions : [], required: primary && @require_registration_answers)
         end
       end
       raise CheckoutError, "Attendee details do not match the tickets in this order" if (supplied.keys - expected).any?
@@ -1417,16 +1432,16 @@ module Commerce
       payloads
     end
 
-    def attendee_payload(ticket_type, index, assignment, questions)
+    def attendee_payload(ticket_type, index, assignment, questions, required:)
       label = "#{ticket_type.name} ticket ##{index + 1}"
       name = attendee_text(assignment, :attendee_name, label)&.squish.presence if ticket_type.collects_attendee_name?
       email = attendee_text(assignment, :attendee_email, label)&.strip&.downcase.presence if ticket_type.collects_attendee_email?
       if ticket_type.collects_attendee_name?
-        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && @require_registration_answers
+        raise CheckoutError, "Enter the attendee's full name for #{label}" if name.nil? && required
         raise CheckoutError, "The attendee name for #{label} is too long" if name && name.length > 120
       end
       if ticket_type.collects_attendee_email?
-        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && @require_registration_answers
+        raise CheckoutError, "Enter the attendee's email for #{label}" if email.nil? && required
         if email && (email.length > 254 || !email.match?(RegistrationQuestion::EMAIL_FORMAT))
           raise CheckoutError, "Enter a valid attendee email for #{label}"
         end

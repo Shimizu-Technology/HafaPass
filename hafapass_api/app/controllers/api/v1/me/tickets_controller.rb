@@ -106,7 +106,9 @@ class Api::V1::Me::TicketsController < ApplicationController
         is_pass: true,
         pass_parent: true,
         pass_child: false,
-        pass_nights_count: sorted_children.size,
+        pass_transfer_available: Passes::Transfer.block_reason(ticket).nil?,
+        admissions_per_night: ticket.ticket_type.admissions_per_night,
+        pass_nights_count: sorted_children.map(&:event_id).uniq.size,
         child_tickets: sorted_children.map { |child|
           Passes::TicketPayload.child_json(child, expose_credential: true)
         }

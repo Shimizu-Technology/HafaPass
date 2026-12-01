@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle, Loader2, AlertTriangle } from 'lucide-react'
 import apiClient from '../api/client'
@@ -11,18 +11,44 @@ export default function TicketTransferAcceptPage() {
   const [messageKey, setMessageKey] = useState('acceptingYourTicket')
   const [errorMessage, setErrorMessage] = useState(null)
 
+  const token = searchParams.get('token')
+  const requests = useRef(new Map())
+
   useEffect(() => {
-    const token = searchParams.get('token')
+    setErrorMessage(null)
     if (!token) {
       setStatus('error')
       setMessageKey('thisTransferLinkIsIncomplete')
       return
     }
 
-    apiClient.post('/me/ticket_transfers/accept', { token })
-      .then(() => { setStatus('accepted'); setMessageKey('theTicketIsNowInYourHFaPass') })
-      .catch(err => { setStatus('error'); setMessageKey('thisTransferCouldNotBeAccepted'); setErrorMessage(err.response?.data?.error || null) })
-  }, [searchParams])
+    setStatus('accepting')
+    setMessageKey('acceptingYourTicket')
+    // Reuse pending and successful requests. A failed request can be retried
+    // on a return visit even if it failed after this effect was disposed.
+    if (!requests.current.has(token)) {
+      const request = apiClient.post('/me/ticket_transfers/accept', { token }).catch(error => {
+        requests.current.delete(token)
+        throw error
+      })
+      requests.current.set(token, request)
+    }
+    let active = true
+    requests.current.get(token)
+      .then(() => {
+        if (!active) return
+        setStatus('accepted')
+        setMessageKey('theTicketIsNowInYourHFaPass')
+        setErrorMessage(null)
+      })
+      .catch(err => {
+        if (!active) return
+        setStatus('error')
+        setMessageKey('thisTransferCouldNotBeAccepted')
+        setErrorMessage(err.response?.data?.error || null)
+      })
+    return () => { active = false }
+  }, [token])
 
   return <div className="mx-auto max-w-md px-4 py-20"><div className="card p-8 text-center">
     {status === 'accepting' && <Loader2 className="mx-auto mb-4 h-10 w-10 animate-spin text-brand-500" />}

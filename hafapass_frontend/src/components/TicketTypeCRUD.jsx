@@ -53,7 +53,7 @@ const VISIBILITY_OPTIONS = [
 ]
 const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
 const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
-  door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
+  admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
 
 function TicketTypeForm({
   initial,
@@ -68,6 +68,7 @@ function TicketTypeForm({
   defaultQuantity,
   scannerQuestions,
 }) {
+  const { t } = useTranslation()
   const [form, setForm] = useState(() => initial || { ...EMPTY_FORM, quantity_available: Number.isInteger(defaultQuantity) && defaultQuantity > 0 ? String(defaultQuantity) : '' })
   const wasPass = Boolean(editingTicketType?.is_pass)
   const hasSales = Number(editingTicketType?.quantity_sold || 0) > 0
@@ -221,6 +222,13 @@ function TicketTypeForm({
       invalid('Sales end must be after sales start.', 'ticket-type-sales-end')
       return
     }
+    const admissions = Number(form.admissions_per_night)
+    const transferCap = Number(form.pass_transfer_cap)
+    if (isPass && (!Number.isInteger(admissions) || admissions < 1 || admissions > 10 ||
+      !form.pass_transfer_cap || !Number.isSafeInteger(transferCap) || transferCap < 0 || transferCap > 2147483647)) {
+      setError(t('familyPass.invalidSettings'))
+      return
+    }
     if (isPass && selectedEventIds.length === 0) {
       invalid('Select at least one included event for this multi-night pass.', 'ticket-type-is-pass')
       return
@@ -249,8 +257,12 @@ function TicketTypeForm({
         ...selectedEventIds.filter(id => !eligibleIdSet.has(id)),
       ]
       payload.included_event_ids = orderedIds
+      payload.admissions_per_night = admissions
+      payload.pass_transfer_cap = transferCap
     } else if (wasPass) {
       payload.included_event_ids = []
+      payload.admissions_per_night = 1
+      payload.pass_transfer_cap = 0
     }
     onSave(payload)
   }
@@ -310,6 +322,22 @@ function TicketTypeForm({
 
         {isPass && !assignedSeating && (
           <div className="space-y-3 border-t border-neutral-100 pt-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="pass-admissions-per-night" className="block text-sm font-medium">{t('familyPass.admissionsSetting')}</label>
+                <input id="pass-admissions-per-night" type="number" min="1" max="10" className="input mt-1"
+                  aria-describedby="pass-admissions-help" value={form.admissions_per_night} disabled={saving || hasSales}
+                  onChange={event => setForm(previous => ({ ...previous, admissions_per_night: event.target.value }))} />
+                <p id="pass-admissions-help" className="mt-1 text-xs text-neutral-600">{t('familyPass.admissionsSettingHelp')}</p>
+              </div>
+              <div>
+                <label htmlFor="pass-transfer-cap" className="block text-sm font-medium">{t('familyPass.transferCap')}</label>
+                <input id="pass-transfer-cap" type="number" min="0" className="input mt-1"
+                  aria-describedby="pass-transfer-cap-help" value={form.pass_transfer_cap} disabled={saving}
+                  onChange={event => setForm(previous => ({ ...previous, pass_transfer_cap: event.target.value }))} />
+                <p id="pass-transfer-cap-help" className="mt-1 text-xs text-neutral-600">{t('familyPass.transferCapHelp')}</p>
+              </div>
+            </div>
             {availableSeries.length > 0 && (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="flex-1 min-w-0">
@@ -700,6 +728,8 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     door_allocation: tt.door_allocation == null ? '' : String(tt.door_allocation),
                     max_per_order: tt.max_per_order ? String(tt.max_per_order) : '',
                     max_per_buyer: tt.max_per_buyer ? String(tt.max_per_buyer) : '',
+                    admissions_per_night: String(tt.admissions_per_night ?? 1),
+                    pass_transfer_cap: String(tt.pass_transfer_cap ?? 0),
                     attendee_info_mode: tt.attendee_info_mode || 'none',
                     visibility: tt.visibility || 'public',
                     door_check_mode: tt.door_check_mode || 'instant',

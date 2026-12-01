@@ -1,4 +1,21 @@
 {
+  "familyPass": {
+    "admissionsPerNight": "{{count}} admissions per night",
+    "admission": "Admission {{number}} of {{total}}",
+    "scannerAdmission": "Family pass · admission {{number}} of {{total}}",
+    "transferPass": "Transfer pass",
+    "transferExplanation": "All remaining nights and admissions will move to the recipient. Any refund goes to the original payer.",
+    "admissionsSetting": "Admissions per night",
+    "admissionsSettingHelp": "Each pass reserves this many spots on every included night (1–10).",
+    "transferCap": "Transfers allowed per pass",
+    "transferCapHelp": "Pass transfers are off by default. Enter how many completed transfers to allow, or leave 0 to keep them off.",
+    "invalidSettings": "Enter 1–10 admissions per night and a whole number of transfers (0 or more).",
+    "checkoutAdmission": "{{name}} · Pass {{pass}}, admission {{admission}}",
+    "optionalName": "Full name (optional)",
+    "optionalEmail": "Email address (optional)",
+    "schedule": "All included nights ({{count}})",
+    "viewAdmission": "View admission {{number}} for {{event}}"
+  },
   "inventoryHolds": {
     "assignedGuests_one": "{{count}} ticket reserved for a guest",
     "assignedGuests_other": "{{count}} tickets reserved for guests",

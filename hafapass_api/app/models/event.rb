@@ -235,7 +235,93 @@ class Event < ApplicationRecord
       .where("ticket_types.sales_end_at IS NULL OR ticket_types.sales_end_at > ?", at)
       .distinct
   }
+  DISCOVERABLE_REMAINING_CAPACITY = <<~SQL.squish.freeze
+    (capacity_event.max_capacity - COALESCE((
+      SELECT SUM(all_ticket_types.quantity_sold)
+      FROM ticket_types all_ticket_types
+      WHERE all_ticket_types.event_id = capacity_event.id
+    ), 0) - COALESCE((
+      SELECT SUM(event_holds.quantity)
+      FROM inventory_holds event_holds
+      WHERE event_holds.event_id = capacity_event.id
+        AND event_holds.status = 0
+        AND event_holds.expires_at > :at
+    ), 0) - COALESCE((
+      SELECT SUM(event_offers.quantity)
+      FROM waitlist_offers event_offers
+      WHERE event_offers.event_id = capacity_event.id
+        AND event_offers.status = 0
+        AND event_offers.expires_at > :at
+    ), 0) - COALESCE((
+      SELECT COUNT(*)
+      FROM seat_holds capacity_seat_holds
+      INNER JOIN seat_hold_sessions capacity_sessions
+        ON capacity_sessions.id = capacity_seat_holds.seat_hold_session_id
+      INNER JOIN event_seats capacity_event_seats
+        ON capacity_event_seats.id = capacity_seat_holds.event_seat_id
+      INNER JOIN event_seating_configurations capacity_configurations
+        ON capacity_configurations.id = capacity_event_seats.event_seating_configuration_id
+      WHERE capacity_configurations.event_id = capacity_event.id
+        AND capacity_seat_holds.status = 0
+        AND capacity_sessions.status = 0
+        AND capacity_sessions.expires_at > :at
+    ), 0) - COALESCE((
+      SELECT COUNT(*)
+      FROM tickets pass_child_tickets
+      WHERE pass_child_tickets.event_id = capacity_event.id
+        AND pass_child_tickets.parent_ticket_id IS NOT NULL
+        AND pass_child_tickets.status <> :cancelled
+    ), 0) - COALESCE((
+      SELECT SUM(pass_holds.quantity * pass_hold_types.admissions_per_night)
+      FROM inventory_holds pass_holds
+      JOIN ticket_types pass_hold_types ON pass_hold_types.id = pass_holds.ticket_type_id
+      INNER JOIN ticket_type_included_events pass_links
+        ON pass_links.ticket_type_id = pass_holds.ticket_type_id
+      WHERE pass_links.included_event_id = capacity_event.id
+        AND pass_holds.status = 0
+        AND pass_holds.expires_at > :at
+    ), 0) - COALESCE((
+      SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
+      FROM inventory_allocations JOIN ticket_types allocation_types ON allocation_types.id = inventory_allocations.ticket_type_id
+      WHERE allocation_types.event_id = capacity_event.id
+    ), 0) - COALESCE((
+      SELECT SUM((#{InventoryAllocation::COMMITTED_SQL}) * pass_allocation_types.admissions_per_night)
+      FROM inventory_allocations JOIN ticket_types pass_allocation_types ON pass_allocation_types.id = inventory_allocations.ticket_type_id
+      JOIN ticket_type_included_events allocation_links
+        ON allocation_links.ticket_type_id = inventory_allocations.ticket_type_id
+      WHERE allocation_links.included_event_id = capacity_event.id
+    ), 0) - COALESCE((
+      SELECT SUM(pass_offers.quantity * pass_offer_types.admissions_per_night)
+      FROM waitlist_offers pass_offers JOIN ticket_types pass_offer_types ON pass_offer_types.id = pass_offers.ticket_type_id
+      JOIN ticket_type_included_events offer_links ON offer_links.ticket_type_id = pass_offers.ticket_type_id
+      WHERE offer_links.included_event_id = capacity_event.id AND pass_offers.status = 0 AND pass_offers.expires_at > :at
+    ), 0))
+  SQL
+  # Built once from the constant above so the scope passes a fixed string to
+  # where. The event itself is checked through the same capacity_event alias.
+  DISCOVERABLE_CAPACITY_CONDITION = <<~SQL.squish.freeze
+    NOT EXISTS (
+      SELECT 1 FROM events capacity_event
+      WHERE capacity_event.id = events.id
+        AND capacity_event.max_capacity IS NOT NULL
+        AND #{DISCOVERABLE_REMAINING_CAPACITY} <= 0
+    )
+    AND (
+      NOT ticket_types.is_pass OR ticket_types.admissions_per_night = 1 OR NOT EXISTS (
+        SELECT 1 FROM ticket_type_included_events family_links
+        JOIN events capacity_event ON capacity_event.id = family_links.included_event_id
+        WHERE family_links.ticket_type_id = ticket_types.id
+          AND capacity_event.status NOT IN (:ineligible_statuses)
+          AND capacity_event.max_capacity IS NOT NULL
+          AND #{DISCOVERABLE_REMAINING_CAPACITY} < ticket_types.admissions_per_night
+      )
+    )
+  SQL
+  private_constant :DISCOVERABLE_REMAINING_CAPACITY, :DISCOVERABLE_CAPACITY_CONDITION
+
   scope :discoverable, ->(at = Time.current) {
+    capacity_binds = { at: at, cancelled: Ticket.statuses.fetch("cancelled"),
+      ineligible_statuses: Event.statuses.values_at(*INELIGIBLE_PASS_NIGHT_STATUSES) }
     discoverable_base(at)
       .where(<<~SQL.squish, at: at)
         (ticket_types.quantity_available - ticket_types.quantity_sold - COALESCE((
@@ -265,65 +351,8 @@ class Event < ApplicationRecord
           WHERE inventory_allocations.ticket_type_id = ticket_types.id
         ), 0) > 0)
       SQL
-      .where(<<~SQL.squish, at: at, cancelled: Ticket.statuses.fetch("cancelled"))
-        (events.max_capacity IS NULL OR events.max_capacity - COALESCE((
-          SELECT SUM(all_ticket_types.quantity_sold)
-          FROM ticket_types all_ticket_types
-          WHERE all_ticket_types.event_id = events.id
-        ), 0) - COALESCE((
-          SELECT SUM(event_holds.quantity)
-          FROM inventory_holds event_holds
-          WHERE event_holds.event_id = events.id
-            AND event_holds.status = 0
-            AND event_holds.expires_at > :at
-        ), 0) - COALESCE((
-          SELECT SUM(event_offers.quantity)
-          FROM waitlist_offers event_offers
-          WHERE event_offers.event_id = events.id
-            AND event_offers.status = 0
-            AND event_offers.expires_at > :at
-        ), 0) - COALESCE((
-          SELECT COUNT(*)
-          FROM seat_holds capacity_seat_holds
-          INNER JOIN seat_hold_sessions capacity_sessions
-            ON capacity_sessions.id = capacity_seat_holds.seat_hold_session_id
-          INNER JOIN event_seats capacity_event_seats
-            ON capacity_event_seats.id = capacity_seat_holds.event_seat_id
-          INNER JOIN event_seating_configurations capacity_configurations
-            ON capacity_configurations.id = capacity_event_seats.event_seating_configuration_id
-          WHERE capacity_configurations.event_id = events.id
-            AND capacity_seat_holds.status = 0
-            AND capacity_sessions.status = 0
-            AND capacity_sessions.expires_at > :at
-        ), 0) - COALESCE((
-          SELECT COUNT(*)
-          FROM tickets pass_child_tickets
-          WHERE pass_child_tickets.event_id = events.id
-            AND pass_child_tickets.parent_ticket_id IS NOT NULL
-            AND pass_child_tickets.status <> :cancelled
-        ), 0) - COALESCE((
-          SELECT SUM(pass_holds.quantity)
-          FROM inventory_holds pass_holds
-          INNER JOIN ticket_type_included_events pass_links
-            ON pass_links.ticket_type_id = pass_holds.ticket_type_id
-          WHERE pass_links.included_event_id = events.id
-            AND pass_holds.status = 0
-            AND pass_holds.expires_at > :at
-        ), 0) - COALESCE((
-          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
-          FROM inventory_allocations JOIN ticket_types allocation_types ON allocation_types.id = inventory_allocations.ticket_type_id
-          WHERE allocation_types.event_id = events.id
-        ), 0) - COALESCE((
-          SELECT SUM(#{InventoryAllocation::COMMITTED_SQL})
-          FROM inventory_allocations JOIN ticket_type_included_events allocation_links
-            ON allocation_links.ticket_type_id = inventory_allocations.ticket_type_id
-          WHERE allocation_links.included_event_id = events.id
-        ), 0) - COALESCE((
-          SELECT SUM(pass_offers.quantity)
-          FROM waitlist_offers pass_offers JOIN ticket_type_included_events offer_links ON offer_links.ticket_type_id = pass_offers.ticket_type_id
-          WHERE offer_links.included_event_id = events.id AND pass_offers.status = 0 AND pass_offers.expires_at > :at
-        ), 0) > 0)
-      SQL
+      .where(ticket_types: { sales_paused_at: nil })
+      .where(DISCOVERABLE_CAPACITY_CONDITION, **capacity_binds)
   }
 
   # True once a payout has reserved or sent this event's money to the organizer.
