@@ -1,3 +1,4 @@
+import { isCheckoutBusy, retryCheckoutBusy } from '../../utils/retryCheckoutBusy'
 import { estimateCheckoutLine } from '../../utils/checkoutEstimate'
 import { formatMoneyCents } from '../../utils/money'
 import OpenDoorCheckouts from './OpenDoorCheckouts'
@@ -73,6 +74,7 @@ function BoxOfficePageSession({ id, identity }) {
   const [buyerEmail, setBuyerEmail] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('door_cash')
   const [submitting, setSubmitting] = useState(false)
+  const [retryingBusy, setRetryingBusy] = useState(false)
   const [summary, setSummary] = useState(null)
   const eventLoadGeneration = useRef(0)
   const summaryLoadGeneration = useRef(0)
@@ -302,12 +304,14 @@ function BoxOfficePageSession({ id, identity }) {
         pendingSaleRef.current = sale
         setPendingSale(sale)
       }
+      const retryOptions = { current, onRetry: setRetryingBusy, budgetMs: 15_000, initialBackoffMs: 1_000 }
       if (isOnlineCard(sale.payload.payment_method)) {
-        const onlineOrder = await postOnlineCardSale(sale)
+        const onlineOrder = await retryCheckoutBusy(() => postOnlineCardSale(sale), retryOptions)
         if (current()) keepOnlineSale(sale, onlineOrder.id, onlineOrder)
         return
       }
-      const res = await requestApi('post', `/organizer/events/${id}/box_office`, sale.payload, { headers: { 'Idempotency-Key': sale.key } })
+      const res = await retryCheckoutBusy(() => requestApi('post', `/organizer/events/${id}/box_office`, sale.payload,
+        { headers: { 'Idempotency-Key': sale.key } }), retryOptions)
       if (!current()) return
       if (res.data.status === 'completed') {
         setLastOrder({ id: res.data.id, receipt: res.data.receipt, fresh: true })
@@ -333,6 +337,10 @@ function BoxOfficePageSession({ id, identity }) {
       fetchEvent() // refresh availability
     } catch (err) {
       if (!current()) return
+      if (isCheckoutBusy(err)) {
+        setSaleError({ message: t('boxOfficeCard.busyTryAgain') })
+        return
+      }
       const data = err.response?.data
       const priceChanged = data?.code === 'price_changed'
       if (onlinePayment && data?.order_id && pendingSaleRef.current) {
@@ -392,6 +400,9 @@ function BoxOfficePageSession({ id, identity }) {
             recovery /> : onlineOrderId ? <BoxOfficeCardSale key={onlineOrderId} path={`${cardSalePath}/${onlineOrderId}`}
             initial={onlineSaleInitial} requestApi={requestApi} current={current} retrySetup={restoreOnlineSetup}
             onPaid={fetchSummary} onNext={finishOnlineSale} /> : <>
+          <p role="status" className={retryingBusy ? 'text-sm text-neutral-700' : 'sr-only'}>
+            {retryingBusy ? t('boxOfficeCard.busyRetrying') : ''}
+          </p>
           {pendingSale?.recoveryRequired && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"><p>A saved sale recovery record could not be safely read. Money actions are paused. Contact support to verify the original outcome before starting or retrying a sale.</p><SupportLink subject="Recover an unreadable box office sale" className="mt-2 inline-flex min-h-11 items-center font-semibold underline">Contact support</SupportLink></div>}
           {pendingSale && !pendingSale.recoveryRequired && <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" role="status">
             <p className="font-semibold">A saved sale needs confirmation</p>

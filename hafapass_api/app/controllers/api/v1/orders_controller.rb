@@ -130,6 +130,9 @@ class Api::V1::OrdersController < ApplicationController
     end
 
     render json: response_payload, status: :created
+  rescue Commerce::CheckoutLock::Busy
+    response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+    render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
   rescue Commerce::OrderCreator::PriceChanged => e
     render_checkout_rejection(e.message, status: :conflict, code: "price_changed", **e.details)
   rescue Commerce::OrderCreator::SalesClosed => e
