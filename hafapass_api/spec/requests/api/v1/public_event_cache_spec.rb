@@ -205,20 +205,22 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       )
     end
 
-    it "does not bump the cache when cancelling or expiring a hold on a non-exhausted event" do
+    it "keeps the cache warm while the expiry job clears holds that stopped counting before any live cached page" do
       paid = create(:ticket_type, event: event, name: "Paid GA", price_cents: 2500, quantity_available: 10, max_per_order: 2)
       held_cancel = hold_paid!(paid, index: 1)
       held_expire = hold_paid!(paid, index: 2)
+
+      # A buyer cancelling a live hold returns inventory a cached page counted.
+      expect { Commerce::OrderLifecycle.cancel!(held_cancel.order) }.to change { PublicEventCache.generation }.by(1)
 
       get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
       expect(response).to have_http_status(:ok)
       get "/api/v1/events/#{event.slug}"
       expect(response).to have_http_status(:ok)
 
-      expect { Commerce::OrderLifecycle.cancel!(held_cancel.order) }.not_to(change { PublicEventCache.generation })
-
-      InventoryHold.where(order: held_expire.order).update_all(expires_at: 1.second.ago)
-      held_expire.order.update_columns(expires_at: 1.second.ago)
+      lapsed_at = (InventoryHold::PUBLIC_RELEASE_LOOKBACK + 1.second).ago
+      InventoryHold.where(order: held_expire.order).update_all(expires_at: lapsed_at)
+      held_expire.order.update_columns(expires_at: lapsed_at)
       expect { Commerce::OrderLifecycle.expire!(held_expire.order.reload) }.not_to(change { PublicEventCache.generation })
 
       # Cached listing remains warm with zero event-table queries.
@@ -231,18 +233,15 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
     end
 
-    it "does not check or bump when expiring a hold that lapsed more than PUBLIC_CACHE_TTL ago" do
+    it "does not bump when expiring a hold that lapsed more than PUBLIC_CACHE_TTL ago" do
       paid = create(:ticket_type, event: event, name: "Paid Single", price_cents: 2500, quantity_available: 1, max_per_order: 1)
       held = hold_paid!(paid, index: 3)
 
-      expect(InventoryHoldReopenRule::LOOKBACK).to be >= Api::V1::EventsController::PUBLIC_CACHE_TTL
-      lapsed_at = (InventoryHoldReopenRule::LOOKBACK + 1.second).ago
+      expect(InventoryHold::PUBLIC_RELEASE_LOOKBACK).to be > Api::V1::EventsController::PUBLIC_CACHE_TTL
+      lapsed_at = (InventoryHold::PUBLIC_RELEASE_LOOKBACK + 1.second).ago
       InventoryHold.where(order: held.order).update_all(expires_at: lapsed_at)
       held.order.update_columns(expires_at: lapsed_at)
-      allow(InventoryHoldReopenRule).to receive(:call).and_call_original
-
       expect { Commerce::OrderLifecycle.expire!(held.order.reload) }.not_to(change { PublicEventCache.generation })
-      expect(InventoryHoldReopenRule).not_to have_received(:call)
 
       get "/api/v1/events/#{event.slug}"
       expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
@@ -332,28 +331,10 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       get "/api/v1/events/#{capped_event.slug}"
       expect(response.parsed_body).to include("sold_out" => true, "purchasable" => false)
 
-      allow(InventoryHoldReopenRule).to receive(:call).and_call_original
-      # Neither hold alone filled the capacity; each hold's check sees both
-      # releases in the window (2 freed, 2 remaining), so either may bump.
-      expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by_at_least(1)
-      expect(InventoryHoldReopenRule).to have_received(:call).twice
+      expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by(1)
 
       get "/api/v1/events/#{capped_event.slug}"
       expect(response.parsed_body).to include("sold_out" => false, "purchasable" => true)
-    end
-
-    it "completes a cancellation and its provider payment cleanup when the reopen check raises" do
-      paid = create(:ticket_type, event: event, name: "Raising Check GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
-      held = hold_paid!(paid, index: 12)
-      allow_any_instance_of(InventoryHoldReopenRule).to receive(:reopened?).and_raise(TypeError, "boom")
-      allow(Rails.logger).to receive(:warn).and_call_original
-
-      expect { Commerce::OrderLifecycle.cancel!(held.order) }.not_to(change { PublicEventCache.generation })
-
-      expect(held.order.reload).to be_cancelled
-      expect(held.order.inventory_holds.pluck(:status)).to all(eq("released"))
-      expect(StripeService).to have_received(:cancel_payment_intent).once
-      expect(Rails.logger).to have_received(:warn).with(include("public_event_cache_reopen_check_failed", "TypeError"))
     end
 
     it "bumps when one transaction cancels two orders that together filled event max_capacity" do
@@ -493,54 +474,19 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       holder&.join(5)
     end
 
-    it "defers hold reopen checks until after commit so locking transactions run zero extra reads" do
-      paid = create(:ticket_type, event: event, name: "Deferred Check GA", price_cents: 2500, quantity_available: 10, max_per_order: 2)
-      held = hold_paid!(paid, index: 9)
-      hold = held.order.inventory_holds.first
-
-      queries_inside_tx = []
-      queries_after_tx = []
-      in_tx = false
-      callback = lambda do |*, payload|
-        next if payload[:name] == "SCHEMA" || payload[:cached]
-
-        sql = payload[:sql].to_s
-        next if sql.match?(/\A\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT)/i)
-
-        (in_tx ? queries_inside_tx : queries_after_tx) << sql
-      end
-
-      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
-        expect do
-          ApplicationRecord.transaction do
-            in_tx = true
-            hold.release!(reason: "spec_cancel")
-            in_tx = false
-          end
-        end.not_to(change { PublicEventCache.generation })
-      end
-
-      expect(queries_inside_tx.grep(/\ASELECT\b.*FROM "(?:ticket_types|inventory_holds|waitlist_offers|pricing_tiers|event_seating_configurations)"/i)).to be_empty
-      expect(queries_after_tx.grep(/FROM "ticket_types"/i)).not_to be_empty
-    end
-
-    it "skips hold reopen checks on rollback and keeps one unconditional bump in the same transaction" do
+    it "does not bump for a rolled-back release and coalesces a release with another change into one bump" do
       paid = create(:ticket_type, event: event, name: "Coalesced GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
       held = hold_paid!(paid, index: 10)
       hold = held.order.inventory_holds.first
 
-      allow(InventoryHoldReopenRule).to receive(:call).and_call_original
       expect do
         ApplicationRecord.transaction do
           hold.release!(reason: "rolled_back")
           raise ActiveRecord::Rollback
         end
       end.not_to(change { PublicEventCache.generation })
-      expect(InventoryHoldReopenRule).not_to have_received(:call)
       expect(hold.reload).to be_active
 
-      # The organizer edit bumps unconditionally; the hold's check then sees 5
-      # remaining against 1 freed and adds no second bump.
       writes = bump_statements do
         expect do
           ApplicationRecord.transaction do
@@ -609,7 +555,7 @@ RSpec.describe "Public event cache concurrent hold releases", type: :request, no
 
   after { clean_test_data }
 
-  it "reopens the detail page when two buyers cancel concurrently and both commit before either check runs" do
+  it "reopens the detail page when two buyers cancel concurrently" do
     profile = create(:organizer_profile)
     capped_event = create(:event, :published, organizer_profile: profile, organization: profile.organization,
       title: "Concurrent Capacity Event", starts_at: 6.days.from_now, max_capacity: 3)
@@ -621,14 +567,6 @@ RSpec.describe "Public event cache concurrent hold releases", type: :request, no
 
     get "/api/v1/events/#{capped_event.slug}"
     expect(response.parsed_body).to include("sold_out" => true, "purchasable" => false)
-
-    # Hold each thread's check until both cancellations have committed: the
-    # interleaving where each order alone frees less than what remains.
-    both_committed = Concurrent::CyclicBarrier.new(2)
-    allow(InventoryHoldReopenRule).to receive(:call).and_wrap_original do |original, hold|
-      both_committed.wait(5)
-      original.call(hold)
-    end
 
     generation = PublicEventCache.generation
     results = Queue.new
@@ -645,7 +583,6 @@ RSpec.describe "Public event cache concurrent hold releases", type: :request, no
     Timeout.timeout(15) { threads.each(&:join) }
 
     expect(Array.new(2) { results.pop }).to all(eq(:cancelled))
-    expect(InventoryHoldReopenRule).to have_received(:call).twice
     expect(PublicEventCache.generation).to be > generation
 
     get "/api/v1/events/#{capped_event.slug}"

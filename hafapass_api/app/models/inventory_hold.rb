@@ -1,14 +1,22 @@
 # frozen_string_literal: true
 
 class InventoryHold < ApplicationRecord
-  # Released or expired holds return inventory to the public pages. After the
-  # release commits, InventoryHoldReopenRule bumps PublicEventCache when a live
-  # cached response may still show that inventory as exhausted. Rails runs
-  # after_commit only for records whose transaction, savepoints included,
-  # actually committed; a hold created and released in one transaction never
-  # counted publicly (on: :update skips it).
-  after_update :note_public_inventory_freed
-  after_commit :check_public_event_cache_reopen, on: :update
+  include PublicEventCacheBuster
+
+  # Public pages stop counting a hold at expires_at (InventoryHold.current), and
+  # a cached public response is at most PUBLIC_CACHE_TTL old. So once expires_at
+  # is further back than that (plus a little clock slack), every live cached
+  # response was built after the hold stopped counting and none can still show
+  # its inventory as taken: releasing or expiring it changes nothing public.
+  # This is what keeps the cache warm while ExpireInventoryHoldsJob clears
+  # abandoned checkouts. Any other release (a buyer cancelling, an early
+  # expiry) bumps exactly as before.
+  PUBLIC_RELEASE_LOOKBACK = Api::V1::EventsController::PUBLIC_CACHE_TTL + 2.seconds
+
+  # Released or expired holds return inventory to the public pages.
+  busts_public_event_cache on: :update, condition: lambda {
+    saved_change_to_status? && (released? || expired?) && !stopped_counting_before_public_cache?
+  }
 
   belongs_to :order
   belongs_to :order_item
@@ -41,24 +49,7 @@ class InventoryHold < ApplicationRecord
 
   private
 
-  # saved_changes describes only an instance's last save, so the transition
-  # is noted here, right after the save that made it, and read after commit.
-  # The note is not cleared on rollback: a rolled-back savepoint that saved
-  # this hold again must not erase a release the parent still commits. A
-  # stale note costs at most one extra check (a fully rolled-back release
-  # restores status to active, which the commit guard rejects).
-  def note_public_inventory_freed
-    @public_inventory_freed = true if saved_change_to_status? && status_before_last_save == "active" && (released? || expired?)
-  end
-
-  # 0 queries until the guards pass; the rule itself never raises.
-  def check_public_event_cache_reopen
-    freed = @public_inventory_freed
-    @public_inventory_freed = false
-    return unless freed && (released? || expired?)
-    return unless PublicEventCache.enabled?
-    return unless InventoryHoldReopenRule.may_be_cached?(self)
-
-    InventoryHoldReopenRule.call(self)
+  def stopped_counting_before_public_cache?
+    expires_at <= PUBLIC_RELEASE_LOOKBACK.ago
   end
 end
