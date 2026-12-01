@@ -9,6 +9,11 @@ module Admissions
     MAX_LIFETIME = 24.hours
     EVENT_GRACE = 12.hours
     SCHEMA_VERSION = 2
+    # Cancellation, refund, transfer, seat exchange and buyer rotation each
+    # replace a ticket's scan credential. Recent replaced codes stay on the
+    # signed list so an offline phone refuses an old screenshot in red instead
+    # of treating it as a possibly newer sale. Older clients ignore the field.
+    PRIOR_CREDENTIAL_LIMIT = 4
 
     def self.call(**)
       new(**).call
@@ -101,6 +106,8 @@ module Admissions
           state: admission_state(ticket),
           reversed_admission_action_uuids: reversed_admissions_by_ticket.fetch(ticket.id, [])
         }
+        prior_hashes = prior_credential_hashes(ticket)
+        entry[:prior_credential_hashes] = prior_hashes if prior_hashes.any?
         if re_entry_enabled
           entry.merge!(
             occupancy_state: ticket.occupancy_state,
@@ -113,6 +120,14 @@ module Admissions
           )
         end
         entry.merge(DoorPayload.call(ticket))
+      end
+    end
+
+    def prior_credential_hashes(ticket)
+      current = ticket.scan_credential_version
+      oldest = [1, current - PRIOR_CREDENTIAL_LIMIT].max
+      (oldest...current).reverse_each.map do |version|
+        Digest::SHA256.hexdigest(TicketCredential.scan(ticket, version: version))
       end
     end
 

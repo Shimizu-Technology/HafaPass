@@ -45,18 +45,37 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     head :no_content
   end
 
+  # Door phones poll in the background with `background=1` and the digest of
+  # the list they hold. Within MANIFEST_REUSE_WINDOW of a full build, a phone
+  # that already holds the newest stored list is told "unchanged" without any
+  # lock or write, and a phone missing it is handed that stored list without a
+  # rebuild. Setup, Sync now and unknown-code checks omit `background` and
+  # always rebuild under the event lock.
+  MANIFEST_REUSE_WINDOW = 60.seconds
+
   def manifest
     return unless require_device_owner!
     return unless authorize_organization!(:scan, event: @event)
     return render_device_expired unless @device.effective?
 
+    known_digest = params[:known_digest].presence&.to_s
+    reusable = reusable_manifest if ActiveModel::Type::Boolean.new.cast(params[:background])
+    if reusable && reusable.digest == known_digest && @device.last_manifest_digest == known_digest
+      return render json: unchanged_manifest_json(reusable)
+    end
+
     manifest = nil
+    rebuilt = false
     @device.with_manifest_lock do
       return unless require_device_owner!
       return unless authorize_organization!(:scan, event: @event)
       return render_device_expired unless @device.effective?
 
-      manifest = Admissions::ManifestBuilder.call(event: @device.event, actor: current_user)
+      manifest = reusable if reusable && still_reusable?(reusable)
+      unless manifest
+        manifest = Admissions::ManifestBuilder.call(event: @device.event, actor: current_user)
+        rebuilt = true
+      end
       @device.update!(
         last_manifest_version: manifest.version,
         last_manifest_digest: manifest.digest,
@@ -64,6 +83,11 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
         last_seen_at: Time.current
       )
     end
+    record_manifest_confirmation(manifest) if rebuilt
+    return render json: unchanged_manifest_json(manifest) if manifest.digest == known_digest
+
+    # A reused list was read without its payload; load it only to hand it out.
+    manifest = AdmissionManifest.find(manifest.id) unless rebuilt
     render json: manifest_json(manifest)
   rescue Admissions::ManifestBuilder::ManifestError, Admissions::ManifestSigner::ConfigurationError => e
     render json: { error: e.message }, status: :unprocessable_entity
@@ -161,6 +185,44 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       last_sequence: device.last_sequence,
       user: { id: device.user_id, name: [device.user.first_name, device.user.last_name].compact.join(" ").presence }
     }
+  end
+
+  def manifest_confirmation_key(event_id)
+    "admissions/manifest_confirmed/#{event_id}"
+  end
+
+  # Only a full build confirms that the newest stored list still matches the
+  # tickets. Reusing a list never extends its confirmation.
+  def record_manifest_confirmation(manifest)
+    Rails.cache.write(manifest_confirmation_key(manifest.event_id),
+      { "digest" => manifest.digest, "version" => manifest.version }, expires_in: MANIFEST_REUSE_WINDOW)
+  end
+
+  # Metadata only: an unchanged poll never reads the (large) signed payload.
+  REUSABLE_MANIFEST_COLUMNS = %i[id event_id version digest key_id expires_at].freeze
+
+  def reusable_manifest
+    return unless @event.published?
+
+    confirmed = Rails.cache.read(manifest_confirmation_key(@event.id))
+    return unless confirmed.is_a?(Hash)
+
+    latest = @event.admission_manifests.select(*REUSABLE_MANIFEST_COLUMNS).order(version: :desc).first
+    latest if latest && latest.digest == confirmed["digest"] && reusable_stored_manifest?(latest)
+  end
+
+  # Under the event lock: still the newest list and still safe to hand out.
+  def still_reusable?(manifest)
+    @device.event.published? && reusable_stored_manifest?(manifest) &&
+      @device.event.admission_manifests.maximum(:version) == manifest.version
+  end
+
+  def reusable_stored_manifest?(manifest)
+    manifest.key_id == Admissions::ManifestSigner.key_id && manifest.expires_at > MANIFEST_REUSE_WINDOW.from_now
+  end
+
+  def unchanged_manifest_json(manifest)
+    { unchanged: true, digest: manifest.digest, version: manifest.version }
   end
 
   def manifest_json(manifest)
