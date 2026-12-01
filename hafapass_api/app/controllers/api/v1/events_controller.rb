@@ -435,7 +435,7 @@ module Api
       def show_with_code_json
         event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
         code = PromoCode.normalize(params[:code])
-        promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code) if code && code.length <= PromoCode::MAX_CODE_LENGTH
+        promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code) if code
         at = Time.current
         error_code = promo ? promo.unavailable_code(at: at) : "not_found"
         unlocked = error_code ? [] : promo.scoped_ticket_type_ids.select { |id| promo.unlocks?(id) }

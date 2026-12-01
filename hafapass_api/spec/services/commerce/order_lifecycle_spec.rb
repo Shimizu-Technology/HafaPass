@@ -306,6 +306,8 @@ RSpec.describe "Commerce order lifecycle" do
       result = lapsed_test_mode_order(promo_code: "LASTONE")
       other = create(:order, event: event)
       PromoRedemption.create!(promo_code: promo, order: other, discount_cents: 500, status: :finalized, finalized_at: Time.current)
+      # Finalizing that earlier use counted it, as production would have.
+      promo.update_column(:current_uses, 1)
       stub_intent(result, status: "succeeded")
 
       expect { Commerce::OrderLifecycle.expire!(result.order) }.not_to have_enqueued_job(LateCaptureRefundJob)
@@ -313,7 +315,7 @@ RSpec.describe "Commerce order lifecycle" do
       expect(result.order.reload).to be_completed
       expect(result.order.discount_cents).to eq(500)
       expect(result.order.promo_redemption).to be_finalized
-      expect(promo.reload.current_uses).to eq(1)
+      expect(promo.reload.current_uses).to eq(2)
       audit = AuditLog.find_by!(auditable: promo, action: "promo_code.over_redeemed")
       expect(audit.metadata).to include("order_id" => result.order.id, "max_uses" => 1, "uses_before" => 1)
       expect(result.order.refunds).to be_empty
@@ -326,11 +328,13 @@ RSpec.describe "Commerce order lifecycle" do
       redemption.update!(status: :released, released_at: Time.current)
       earlier = create(:order, event: event, buyer_email: "BUYER@example.com")
       PromoRedemption.create!(promo_code: promo, order: earlier, discount_cents: 500, status: :finalized, finalized_at: Time.current)
+      # Finalizing that earlier use counted it, as production would have.
+      promo.update_column(:current_uses, 1)
 
       result.order.with_lock { Commerce::OrderLifecycle.send(:finalize_promo!, result.order, late: true) }
 
       expect(redemption.reload).to have_attributes(status: "finalized", released_at: nil)
-      expect(promo.reload.current_uses).to eq(1)
+      expect(promo.reload.current_uses).to eq(2)
       audit = AuditLog.find_by!(auditable: promo, action: "promo_code.over_redeemed")
       expect(audit.metadata).to include("order_id" => result.order.id, "cap" => "max_per_buyer", "max_per_buyer" => 1, "uses_before" => 1)
     end

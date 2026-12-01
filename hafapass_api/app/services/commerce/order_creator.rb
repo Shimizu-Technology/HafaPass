@@ -643,6 +643,7 @@ module Commerce
       unless sales_open_under_lock?(at)
         raise SalesClosed.new("This event is not currently on sale", at: at)
       end
+      recheck_code_unlocks!(ticket_types, offer, at)
       tiers = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
         seat_hold = provisional_holds.find { |hold| hold.event_seat.ticket_type_id == ticket_type_id }
@@ -997,17 +998,43 @@ module Commerce
       return [] unless @enforce_buyer_limits && @promo_code_input.is_a?(String)
 
       code = PromoCode.normalize(@promo_code_input)
-      return [] unless code && code.length <= PromoCode::MAX_CODE_LENGTH
+      return [] unless code
 
       promo = event.promo_codes.find_by(code: code)
       return [] unless promo
 
       if (reason = promo.unavailable_code)
-        @code_refusal = reason == "used_up" ? "Code #{promo.code} is no longer available: it has reached its usage limit" :
-          "Promo code is no longer available"
+        @code_refusal = code_refusal_for(reason, promo)
         return []
       end
-      promo.access? ? promo.promo_code_ticket_types.pluck(:ticket_type_id) : []
+      return [] unless promo.access?
+
+      @code_unlock_promo_id = promo.id
+      promo.promo_code_ticket_types.pluck(:ticket_type_id)
+    end
+
+    def code_refusal_for(reason, promo)
+      reason == "used_up" && promo ? "Code #{promo.code} is no longer available: it has reached its usage limit" :
+        "Promo code is no longer available"
+    end
+
+    # The access code was read before this checkout waited for the event
+    # lock. If it closed meanwhile (expired, paused, used up or deleted), the
+    # hidden types it unlocked are refused with the code's own message here,
+    # before any stock or limit check could name them. A plain read: the code
+    # row is locked later, at its own rank, by locked_promo_code.
+    def recheck_code_unlocks!(ticket_types, offer, at)
+      return if @code_unlock_ids.blank? || @code_unlock_promo_id.nil?
+
+      promo = event.promo_codes.find_by(id: @code_unlock_promo_id)
+      reason = promo ? promo.unavailable_code(at: at) : "inactive"
+      return unless reason
+
+      @code_unlock_ids = []
+      @code_refusal = code_refusal_for(reason, promo)
+      ticket_types.each_value do |ticket_type|
+        raise CheckoutError, @code_refusal unless buyer_may_see?(ticket_type, offer)
+      end
     end
 
     # Public buyers never see a switched-off type, nor a hidden type unless

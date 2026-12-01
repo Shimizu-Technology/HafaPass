@@ -37,8 +37,11 @@ class PromoCode < ApplicationRecord
   CODE_FORMAT = /\A[A-Z0-9][A-Z0-9_-]*\z/
   MAX_CODE_LENGTH = 40
 
-  validates :code, presence: true, length: { maximum: MAX_CODE_LENGTH }
-  validates :code, format: { with: CODE_FORMAT, message: "can use only letters, numbers, dashes and underscores" },
+  validates :code, presence: true
+  # Codes made before these rules can be longer or use other characters; they
+  # keep working (and saving) until the organizer renames them.
+  validates :code, length: { maximum: MAX_CODE_LENGTH },
+    format: { with: CODE_FORMAT, message: "can use only letters, numbers, dashes and underscores" },
     if: -> { new_record? || will_save_change_to_code? }
   validates :code, uniqueness: { scope: :event_id, case_sensitive: false }
   validates :kind, inclusion: { in: KINDS }
@@ -71,7 +74,7 @@ class PromoCode < ApplicationRecord
   # is active, inside its window and not used up. Anything else unlocks none.
   def self.unlocked_ticket_type_ids(event, raw_code, at: Time.current)
     code = normalize(raw_code)
-    return [] unless code && code.length <= MAX_CODE_LENGTH
+    return [] unless code
 
     promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code, kind: "access")
     promo && promo.unavailable_code(at: at).nil? ? promo.scoped_ticket_type_ids : []

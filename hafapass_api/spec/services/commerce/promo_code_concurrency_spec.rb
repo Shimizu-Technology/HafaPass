@@ -122,6 +122,44 @@ RSpec.describe "Promo and access code caps under concurrent checkout", :non_tran
       .to raise_error(Commerce::OrderCreator::CheckoutError, "Code VIP is no longer available: it has reached its usage limit")
   end
 
+  # The code is read before checkout waits for the event lock. One that
+  # closes during that wait must not let the refusal name the hidden type or
+  # its stock: here 5 are asked for and only 2 exist.
+  { "expires" => ["UPDATE promo_codes SET expires_at = NOW() - INTERVAL '1 second' WHERE id = %d", "Promo code is no longer available"],
+    "is used up" => ["UPDATE promo_codes SET current_uses = max_uses WHERE id = %d",
+      "Code VIP is no longer available: it has reached its usage limit"] }.each do |change, (sql, message)|
+    it "refuses the hidden type with the code's own message when the code #{change} while checkout waits for the event lock" do
+      vip.update!(quantity_available: 2)
+      code = access_code(max_uses: 10)
+      holder = ActiveRecord::Base.connection_pool.checkout
+      holder.execute("BEGIN")
+      holder.execute("SELECT id FROM events WHERE id = #{event.id} FOR NO KEY UPDATE")
+      outcome = Queue.new
+      thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          outcome << checkout(email: "a@example.com", quantity: 5, network: "a").order
+        rescue Commerce::OrderCreator::CheckoutError => e
+          outcome << e.message
+        end
+      end
+      Timeout.timeout(15) do
+        sleep 0.02 until waiting_backends >= 1
+        holder.execute(format(sql, code.id))
+        holder.execute("COMMIT")
+        thread.join
+      end
+
+      result = outcome.pop
+      expect(result).to eq(message)
+      expect(result).not_to include("tickets available for VIP")
+      expect(code.promo_redemptions.count).to eq(0)
+    ensure
+      holder&.execute("ROLLBACK") if holder&.raw_connection&.transaction_status == PG::PQTRANS_INTRANS
+      ActiveRecord::Base.connection_pool.checkin(holder) if holder
+      thread&.kill if thread&.alive?
+    end
+  end
+
   def clean_test_data
     raise "Isolated test database required" unless ActiveRecord::Base.connection_db_config.database.end_with?("_test")
 

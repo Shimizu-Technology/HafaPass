@@ -10,6 +10,10 @@ module Api
         BULK_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789".chars.freeze
         CSV_HEADER = ["Code", "Kind", "Discount", "Ticket types", "Uses", "Max uses", "Counts", "Per buyer", "Active",
           "Starts", "Expires", "Orders", "Tickets", "Discount total", "Gross", "Net", "Refunded", "Link", "Batch"].freeze
+        # Sales totals follow docs/ROLE_MATRIX.md: only members with
+        # view_finance see them. Marketing-only members keep the counts.
+        MONEY_REPORT_KEYS = %i[discount_cents gross_cents net_cents refunded_cents].freeze
+        MONEY_CSV_COLUMNS = ["Discount total", "Gross", "Net", "Refunded"].freeze
 
         before_action :set_event
         before_action :set_promo_code, only: [:show, :update, :destroy]
@@ -132,7 +136,13 @@ module Api
           promo_codes = scope.to_a
           report = PromoCodeReport.for(promo_codes)
           rows = promo_codes.map { |pc| csv_row(pc, report.fetch(pc.id, PromoCodeReport::EMPTY)) }
-          stream_csv(filename: "#{@event.slug}-codes#{params[:batch_id].present? ? '-batch' : ''}.csv", header: CSV_HEADER, rows: rows)
+          header = CSV_HEADER
+          unless can_view_finance?
+            money_indexes = MONEY_CSV_COLUMNS.map { |column| CSV_HEADER.index(column) }
+            header = CSV_HEADER - MONEY_CSV_COLUMNS
+            rows = rows.map { |row| row.reject.with_index { |_, index| money_indexes.include?(index) } }
+          end
+          stream_csv(filename: "#{@event.slug}-codes#{params[:batch_id].present? ? '-batch' : ''}.csv", header: header, rows: rows)
         end
 
         private
@@ -196,12 +206,20 @@ module Api
           codes.to_a
         end
 
+        def can_view_finance?
+          return @can_view_finance if defined?(@can_view_finance)
+
+          @can_view_finance = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+            permission: :view_finance, event: @event)
+        end
+
         def share_url(pc)
           "#{PublicSiteUrl.event(@event)}?code=#{CGI.escape(pc.code)}"
         end
 
         def promo_code_json(pc, report)
           results = report.fetch(pc.id, PromoCodeReport::EMPTY)
+          results = results.except(*MONEY_REPORT_KEYS) unless can_view_finance?
           links = pc.promo_code_ticket_types.reject(&:marked_for_destruction?)
           {
             id: pc.id,

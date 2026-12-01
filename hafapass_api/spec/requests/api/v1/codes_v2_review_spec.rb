@@ -267,6 +267,110 @@ RSpec.describe "Codes v2 review fixes", type: :request do
     end
   end
 
+  describe "code report money by role" do
+    let(:path) { "/api/v1/organizer/events/#{event.id}/promo_codes" }
+    let!(:code) { create(:promo_code, event: event, code: "REPORT") }
+
+    before do
+      create(:order, event: event, promo_code: code, status: :completed, subtotal_cents: 2_000, discount_cents: 200,
+        service_fee_cents: 0, total_cents: 1_800)
+    end
+
+    def member_headers(role)
+      member = create(:user)
+      create(:organization_membership, organization: organization, user: member, role: role)
+      auth_headers(member).merge("X-Organization-Id" => organization.id.to_s)
+    end
+
+    it "shows marketing-only members the counts but no sales totals, in the list, one code and the CSV" do
+      headers = member_headers(:marketer)
+      get path, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.sole.fetch("report")).to eq("uses" => 1, "tickets" => 0)
+
+      get "#{path}/#{code.id}", headers: headers
+      expect(response.parsed_body.fetch("report")).to eq("uses" => 1, "tickets" => 0)
+
+      get "#{path}/export", headers: headers
+      expect(response).to have_http_status(:ok)
+      rows = CSV.parse(response.body.delete_prefix("\uFEFF"))
+      expect(rows.first).to include("Orders", "Tickets")
+      expect(rows.first).not_to include("Discount total", "Gross", "Net", "Refunded")
+      expect(rows.first.length).to eq(rows.second.length)
+      expect(rows.second).not_to include("20.00", "18.00", "2.00")
+    end
+
+    it "shows members who can also view finances (managers) the sales totals" do
+      headers = member_headers(:manager)
+      get path, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.sole.fetch("report")).to include("uses" => 1, "discount_cents" => 200, "gross_cents" => 2_000,
+        "net_cents" => 1_800, "refunded_cents" => 0)
+
+      get "#{path}/export", headers: headers
+      rows = CSV.parse(response.body.delete_prefix("\uFEFF"))
+      expect(rows.first).to include("Discount total", "Gross", "Net", "Refunded")
+      expect(rows.second.values_at(*%w[Discount\ total Gross Net].map { |column| rows.first.index(column) })).to eq(%w[2.00 20.00 18.00])
+    end
+  end
+
+  describe "codes made before the 40-character limit" do
+    let(:long) { "LEGACY-SPONSOR-CODE-FROM-BEFORE-THE-LIMIT-2026" }
+    let!(:legacy) do
+      create(:promo_code, event: event, code: "SHORT", discount_value: 10).tap { |promo| promo.update_column(:code, long) }
+    end
+
+    it "still saves edits that leave the code alone, but refuses a new or renamed code over the limit" do
+      expect(long.length).to be > PromoCode::MAX_CODE_LENGTH
+      patch "/api/v1/organizer/events/#{event.id}/promo_codes/#{legacy.id}", params: { max_uses: 25 }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(legacy.reload).to have_attributes(code: long, max_uses: 25)
+
+      patch "/api/v1/organizer/events/#{event.id}/promo_codes/#{legacy.id}", params: { code: "#{long}X" }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include("Code is too long (maximum is 40 characters)")
+      expect(build(:promo_code, event: event, code: "N" * 41)).not_to be_valid
+    end
+
+    it "resolves for buyers on the event page, in validation and at checkout" do
+      get "/api/v1/events/#{event.slug}?code=#{long.downcase}"
+      expect(response.parsed_body.fetch("applied_code")).to include("code" => long, "valid" => true)
+
+      post "/api/v1/promo_codes/validate", params: { event_id: event.id, code: long.downcase,
+        line_items: [{ ticket_type_id: ga.id, quantity: 1 }] }.to_json, headers: json_headers
+      expect(response.parsed_body).to include("valid" => true, "code" => long, "discount_cents" => 250)
+
+      checkout([[ga, 1]], promo_code: long)
+      expect(response).to have_http_status(:created)
+      expect(Order.last.promo_code).to eq(legacy)
+    end
+  end
+
+  describe "validate with malformed line items" do
+    before { create(:promo_code, event: event, code: "SAVE10", discount_value: 10) }
+
+    [["a string entry", ["x"]], ["a number entry", [5]], ["a list entry", [[1, 2]]],
+      ["an object ticket_type_id", [{ ticket_type_id: { id: 1 }, quantity: 1 }]],
+      ["a list quantity", [{ ticket_type_id: 1, quantity: [1] }]], ["a fractional quantity", [{ ticket_type_id: 1, quantity: 1.5 }]],
+      ["a missing quantity", [{ ticket_type_id: 1 }]], ["an object instead of a list", { ticket_type_id: 1, quantity: 1 }]].each do |label, items|
+      it "answers #{label} with 422, not a server error" do
+        post "/api/v1/promo_codes/validate", params: { event_id: event.id, code: "SAVE10", line_items: items }.to_json, headers: json_headers
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("error")).to be_present
+      end
+    end
+
+    it "still accepts digit strings and an empty list" do
+      post "/api/v1/promo_codes/validate", params: { event_id: event.id, code: "SAVE10",
+        line_items: [{ ticket_type_id: ga.id.to_s, quantity: "2" }] }.to_json, headers: json_headers
+      expect(response.parsed_body).to include("valid" => true, "discount_cents" => 500)
+
+      post "/api/v1/promo_codes/validate", params: { event_id: event.id, code: "SAVE10", line_items: [], subtotal_cents: 2_500 }.to_json,
+        headers: json_headers
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
   describe PromoCodeReport do
     it "leaves out test-mode card orders in production" do
       code = create(:promo_code, event: event, code: "REPORT")

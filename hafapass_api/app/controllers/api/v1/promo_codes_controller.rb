@@ -21,7 +21,12 @@ module Api
           return
         end
 
-        promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code_str) if code_str.length <= PromoCode::MAX_CODE_LENGTH
+        if (shape_error = line_items_error)
+          render json: { error: shape_error }, status: :unprocessable_entity
+          return
+        end
+
+        promo = event.promo_codes.includes(:promo_code_ticket_types).find_by(code: code_str)
         unless promo
           render json: { valid: false, error: "Invalid promo code" }, status: :ok
           return
@@ -86,6 +91,23 @@ module Api
 
       private
 
+      # line_items, when sent, must be a list of objects whose ticket_type_id
+      # and quantity are whole numbers (or digit strings).
+      def line_items_error
+        items = params[:line_items]
+        return nil if items.nil?
+        return "line_items must be a list" unless items.is_a?(Array)
+
+        well_formed = items.first(MAX_LINE_ITEMS).all? do |item|
+          item.is_a?(ActionController::Parameters) && whole_number?(item[:ticket_type_id]) && whole_number?(item[:quantity])
+        end
+        well_formed ? nil : "Each line item needs a numeric ticket_type_id and quantity"
+      end
+
+      def whole_number?(value)
+        value.is_a?(Integer) || (value.is_a?(String) && value.match?(/\A-?\d+\z/))
+      end
+
       # The code's ticket types this buyer may see: public ones and hidden
       # ones the code unlocks, never switched-off ones (as on the event page).
       def visible_scoped_ids(event, promo)
@@ -100,8 +122,6 @@ module Api
         return nil unless items.is_a?(Array) && items.any?
 
         quantities = items.first(MAX_LINE_ITEMS).each_with_object(Hash.new(0)) do |item, sums|
-          next unless item.respond_to?(:[])
-
           id = item[:ticket_type_id].to_i
           quantity = item[:quantity].to_i
           sums[id] += quantity if id.positive? && quantity.positive?
