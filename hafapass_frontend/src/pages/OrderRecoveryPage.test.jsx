@@ -50,4 +50,11 @@ describe('OrderRecoveryPage', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Please wait before requesting another access link.')
   })
+
+  it('explains the 100-order cap and how to recover an older order by reference', () => {
+    render(<MemoryRouter><OrderRecoveryPage /></MemoryRouter>)
+
+    expect(screen.getByText(/your most recent guest orders \(up to 100\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/enter an order reference to recover an older order/i)).toBeInTheDocument()
+  })
 })

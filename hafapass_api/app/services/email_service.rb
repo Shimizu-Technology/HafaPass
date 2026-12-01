@@ -65,8 +65,10 @@ class EmailService
         deliver(to: delivery.recipient, subject: subject, html: html, tag: "door_payment_link", delivery: delivery)
       when "order_recovery"
         order_ids = Array(delivery.metadata["order_ids"]).map(&:to_i).select(&:positive?)
-        if order_ids.size > 1
-          send_order_recovery_list(order_ids, recipient: delivery.recipient, delivery: delivery)
+        truncated = delivery.metadata["truncated"] == true
+        if order_ids.size > 1 || truncated
+          send_order_recovery_list(order_ids.presence || [delivery.order_id].compact,
+            recipient: delivery.recipient, delivery: delivery, truncated: truncated)
         else
           send_order_recovery(delivery.order, delivery: delivery)
         end
@@ -238,12 +240,13 @@ class EmailService
       raise
     end
 
-    def send_order_recovery_async(order_or_orders)
+    def send_order_recovery_async(order_or_orders, truncated: false)
       orders = Array(order_or_orders).compact
       return nil if orders.empty?
 
       primary = orders.first
       metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
+      metadata["truncated"] = true if truncated
       recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
       delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
         recipient: recipient, metadata: metadata)
@@ -745,7 +748,7 @@ class EmailService
       )
     end
 
-    def send_order_recovery_list(order_ids_or_orders, recipient:, delivery: nil)
+    def send_order_recovery_list(order_ids_or_orders, recipient:, delivery: nil, truncated: false)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       normalized_recipient = recipient.to_s.strip.downcase
@@ -760,12 +763,13 @@ class EmailService
         ids.filter_map { |id| by_id[id] }
       end
       return if orders.empty?
-      return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1
+      return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
-      html = build_order_recovery_list_html(orders)
+      html = build_order_recovery_list_html(orders, truncated: truncated)
+      subject = orders.size == 1 ? "Access your HåfaPass order #{orders.first.reference}" : "Access your HåfaPass orders (#{orders.size})"
       deliver(
         to: normalized_recipient,
-        subject: "Access your HåfaPass orders (#{orders.size})",
+        subject: subject,
         html: html,
         tag: "order_recovery",
         delivery: delivery,
@@ -1458,7 +1462,7 @@ class EmailService
       end
     end
 
-    def build_order_recovery_list_html(orders)
+    def build_order_recovery_list_html(orders, truncated: false)
       items_html = orders.map do |order|
         link = order_access_url(order)
         title = ERB::Util.html_escape(order.event&.title.presence || "Event")
@@ -1472,11 +1476,21 @@ class EmailService
         ITEM
       end.join("\n")
 
+      recovery_url = ERB::Util.html_escape("#{frontend_url}/orders/recover")
+      cap_notice = if truncated
+        <<~NOTE
+          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Showing your #{orders.size} most recent guest orders. To recover an older order, enter your email and its order reference at <a href="#{recovery_url}" style="color: #0e7c7b; font-weight: 600;">Find your tickets</a>.</p>
+        NOTE
+      else
+        ""
+      end
+
       email_wrapper("Order access") do
         <<~HTML
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass orders</h2>
-          <p style="color: #6b7280; margin: 0 0 20px;">Use the secure links below to view the latest payment and ticket status for your orders.</p>
+          <p style="color: #6b7280; margin: 0 0 20px;">Use the secure links below to view the latest payment and ticket status for your most recent orders.</p>
           #{items_html}
+          #{cap_notice}
           <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Each link works for at least 30 days. Request new links if they stop working.</p>
         HTML
       end

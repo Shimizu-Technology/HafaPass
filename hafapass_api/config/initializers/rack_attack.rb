@@ -212,19 +212,7 @@ class Rack::Attack
   order_recovery_email = lambda do |req|
     next unless order_recovery_request.call(req)
 
-    begin
-      body = if req.media_type == "application/json"
-        raw = req.body.read(16_385).to_s
-        req.body.rewind
-        raw.bytesize <= 16_384 ? JSON.parse(raw) : {}
-      else
-        req.params
-      end
-      email = body["buyer_email"] if body.is_a?(Hash)
-      email.strip.downcase.presence if email.is_a?(String)
-    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError
-      nil
-    end
+    OrderRecoveryParams.email(req)
   end
 
   throttle("order-recovery/ip", limit: proc { |_req| env_limit("RACK_ATTACK_ORDER_RECOVERY_PER_IP_10M", 120) }, period: 10.minutes) do |req|

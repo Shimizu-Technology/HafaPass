@@ -71,6 +71,10 @@ class MessageDeliveryJob < ApplicationJob
         delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active")
         next :done
       end
+      if (closed_reason = waitlist_offer_closed_reason(delivery))
+        release_closed_waitlist_offer!(delivery, reason: closed_reason)
+        next :done
+      end
       if waitlist_delivery?(delivery) && !delivery.event&.publicly_visible?
         delivery.update!(status: :cancelled, last_error: "Event is no longer public")
         next :done
@@ -173,6 +177,22 @@ class MessageDeliveryJob < ApplicationJob
           provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
       end
       return
+    end
+    if waitlist_offer_closed_reason(delivery)
+      cancelled = with_delivery_lock(delivery) do
+        next false if terminal?(delivery)
+        if obsolete_waitlist?(delivery)
+          delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
+            provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+          next true
+        end
+        reason = waitlist_offer_closed_reason(delivery)
+        next false unless reason
+
+        release_closed_waitlist_offer!(delivery, reason: reason, clear_lease: true, previously_unknown: previously_unknown)
+        true
+      end
+      return if cancelled
     end
 
     if delivery.suppressed_recipient? || (delivery.promotional? &&
@@ -294,6 +314,32 @@ class MessageDeliveryJob < ApplicationJob
 
       entry.notified_at.nil? || delivery.created_at < entry.notified_at
     end
+  end
+
+  def waitlist_offer_closed_reason(delivery, at: Time.current)
+    return nil unless delivery.template == "waitlist_offer"
+
+    offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
+    return nil unless offer&.active?(at: at) && offer.order_id.nil?
+    return "Event sales are closed" unless offer.event&.sales_open?(at: at)
+    return "Ticket type is not currently on sale" unless offer.ticket_type&.on_sale?(at: at)
+
+    nil
+  end
+
+  def release_closed_waitlist_offer!(delivery, reason:, clear_lease: false, previously_unknown: nil)
+    attrs = { status: :cancelled, last_error: reason, reconciled_at: Time.current }
+    if clear_lease
+      attrs.merge!(provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+    end
+    delivery.update!(attrs)
+
+    offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
+    return unless offer&.offered? && offer.order_id.nil?
+
+    offer.update!(status: :cancelled, token_version: offer.token_version + 1, cancel_reason: reason)
+    entry = offer.waitlist_entry
+    entry.update!(status: :waiting, expires_at: nil, delivery_failure: reason) if entry&.offered?
   end
 
   def current_marketing_address?(delivery)

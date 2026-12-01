@@ -88,4 +88,17 @@ RSpec.describe WaitlistOffers::Issuer do
     expect(WaitlistDelivery.retry_unconfirmed_offer!(entry)).to be(false)
     expect(offer.reload).to be_offered
   end
+
+  it "refuses to retry an unconfirmed offer when event sales are closed" do
+    event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
+    certify_organization!(event)
+    ticket = create(:ticket_type, event: event, name: "General Admission", quantity_available: 5)
+    entry = create(:waitlist_entry, event: event, ticket_type: ticket)
+    offer = described_class.call(entry: entry)
+    entry.update!(delivery_failure: WaitlistDelivery::UNCONFIRMED)
+    event.update!(sales_suspended_at: Time.current)
+
+    expect(WaitlistDelivery.retry_unconfirmed_offer!(entry)).to be(false)
+    expect(offer.reload).to be_offered
+  end
 end

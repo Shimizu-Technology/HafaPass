@@ -302,4 +302,72 @@ RSpec.describe WaitlistDelivery do
     expect(entry.reload).to be_notified
     expect(entry.delivery_failure).to eq(described_class::UNCONFIRMED)
   end
+
+  it "cancels a queued waitlist offer and returns inventory if the ticket type closes before send" do
+    ticket = create(:ticket_type, event: event, quantity_available: 3,
+      sales_start_at: 1.hour.ago, sales_end_at: 1.day.from_now)
+    offer = WaitlistOffers::Issuer.call(entry: entry, ticket_type: ticket)
+    delivery = MessageDelivery.find_by!(template: "waitlist_offer", idempotency_key: "waitlist-offer/#{offer.id}")
+    initial_version = offer.token_version
+    expect(ticket.reload.available_quantity).to eq(2)
+
+    ticket.update_columns(sales_end_at: 5.minutes.ago)
+    allow(EmailService).to receive(:send_delivery_payload)
+
+    MessageDeliveryJob.perform_now(delivery.id)
+
+    expect(EmailService).not_to have_received(:send_delivery_payload)
+    expect(delivery.reload).to be_cancelled
+    expect(delivery.last_error).to include("Ticket type is not currently on sale")
+    expect(offer.reload).to be_cancelled
+    expect(offer.token_version).to eq(initial_version + 1)
+    expect(offer.cancel_reason).to include("Ticket type is not currently on sale")
+    expect(entry.reload).to be_waiting
+    expect(entry.expires_at).to be_nil
+    expect(ticket.reload.available_quantity).to eq(3)
+  end
+
+  it "cancels a queued waitlist offer and returns inventory if event sales close before send" do
+    ticket = create(:ticket_type, event: event, quantity_available: 3)
+    offer = WaitlistOffers::Issuer.call(entry: entry, ticket_type: ticket)
+    delivery = MessageDelivery.find_by!(template: "waitlist_offer", idempotency_key: "waitlist-offer/#{offer.id}")
+    initial_version = offer.token_version
+    expect(ticket.reload.available_quantity).to eq(2)
+
+    event.update!(sales_suspended_at: Time.current)
+    allow(EmailService).to receive(:send_delivery_payload)
+
+    MessageDeliveryJob.perform_now(delivery.id)
+
+    expect(EmailService).not_to have_received(:send_delivery_payload)
+    expect(delivery.reload).to be_cancelled
+    expect(delivery.last_error).to include("Event sales are closed")
+    expect(offer.reload).to be_cancelled
+    expect(offer.token_version).to eq(initial_version + 1)
+    expect(entry.reload).to be_waiting
+    expect(entry.expires_at).to be_nil
+    expect(ticket.reload.available_quantity).to eq(3)
+  end
+
+  it "cancels a prepared waitlist offer and returns inventory if sales close during payload preparation" do
+    ticket = create(:ticket_type, event: event, quantity_available: 3,
+      sales_start_at: 1.hour.ago, sales_end_at: 1.day.from_now)
+    offer = WaitlistOffers::Issuer.call(entry: entry, ticket_type: ticket)
+    delivery = MessageDelivery.find_by!(template: "waitlist_offer", idempotency_key: "waitlist-offer/#{offer.id}")
+
+    allow(EmailService).to receive(:prepare_delivery_payload).and_wrap_original do |original, *args|
+      payload = original.call(*args)
+      ticket.update_columns(sales_end_at: 1.minute.ago)
+      payload
+    end
+    allow(EmailService).to receive(:send_delivery_payload)
+
+    MessageDeliveryJob.perform_now(delivery.id)
+
+    expect(EmailService).not_to have_received(:send_delivery_payload)
+    expect(delivery.reload).to be_cancelled
+    expect(offer.reload).to be_cancelled
+    expect(entry.reload).to be_waiting
+    expect(ticket.reload.available_quantity).to eq(3)
+  end
 end

@@ -88,7 +88,7 @@ describe('buyer account pages in another language', () => {
     await mount(<OrderRecoveryPage />)
     expect(screen.getByRole('link', { name: 'support@shimizu-technology.com' })).toHaveAttribute('href', 'mailto:support@shimizu-technology.com')
     expect(screen.getByRole('heading', { name: translated('buyerAccount.orderRecoveryPage.findYourOrder2') })).toBeInTheDocument()
-    expect(screen.queryByText('Enter the email address used at checkout and we’ll send secure links to your orders. Add an order reference to look up a single order.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Enter the email address used at checkout and we’ll send secure links to your most recent guest orders. Add an order reference to look up a specific or older order.')).not.toBeInTheDocument()
     await userEvent.type(screen.getByLabelText(translated('buyerAccount.orderRecoveryPage.orderReferenceOptional')), 'HP-2')
     await userEvent.type(screen.getByLabelText(translated('buyerAccount.orderRecoveryPage.emailAddress')), 'buyer@example.invalid')
     await userEvent.click(screen.getByRole('button', { name: translated('buyerAccount.orderRecoveryPage.emailSecureLink') }))

@@ -19,7 +19,7 @@
       "context": "Create a HåfaPass account. Buying tickets as a guest does not require an account."
     },
     "findMyTickets": {
-      "context": "Recover guest ticket orders using the purchase email (with an optional order reference). No account required."
+      "context": "Recover guest ticket orders using the purchase email (most recent orders, or enter an order reference for a specific or older order). No account required."
     }
   },
   "home": {
