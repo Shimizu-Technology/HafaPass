@@ -132,7 +132,7 @@ export async function captureOrganizationAdmissionContexts(organizationId, { isC
   return Promise.all(candidates.map(device => captureAdmissionAccessContext(device.event_id, { isCurrent })))
 }
 
-async function removeAdmissionAccess(eventId, { context, removeAuthorization }) {
+async function removeAdmissionAccess(eventId, { context, removeAuthorization, refusal = false }) {
   context ||= await captureAdmissionAccessContext(eventId)
   const current = () => context.eventId === Number(eventId) && context.owner === currentScannerOwner() && context.isCurrent()
   if (!current()) return false
@@ -149,7 +149,13 @@ async function removeAdmissionAccess(eventId, { context, removeAuthorization }) 
       if (!current()) throw manifestContextError('Scanner access changed while removing its cache')
     }
     assertCurrent()
-    if (!accessSnapshotMatches(context, device, manifest, key, journal)) {
+    // A newer ticket list saved under the same grant is not a renewal, so it
+    // cannot rescue access from a refusal of that grant. Any other change
+    // (a renewed device, key or journal) belongs to someone else.
+    const refreshedListOnly = refusal && accessDeviceIdentity(device) === context.device
+      && accessKeyIdentity(key) === context.key && accessJournalIdentity(journal) === context.journal
+      && (!manifest || manifest.owner_user_id === context.owner)
+    if (!accessSnapshotMatches(context, device, manifest, key, journal) && !refreshedListOnly) {
       throw manifestContextError('Scanner cache was replaced before its removal')
     }
     if (!removeAuthorization && device?.owner_user_id !== context.owner) {
@@ -239,6 +245,18 @@ export async function verifyManifestEnvelope(envelope, trustedKey = null) {
   )
   if (!valid) throw new Error('Scanner manifest signature is invalid')
   return true
+}
+
+// Checks a downloaded list against this phone's pinned key without saving it.
+// Background refreshes verify first and save only once no guest is mid-scan.
+export async function verifyManifestCandidate(envelope) {
+  const eventId = Number(envelope?.payload?.event?.id)
+  if (!eventId) throw new Error('Scanner manifest event is invalid')
+  const version = envelope.payload.version
+  if (!Number.isInteger(version) || version < 1) throw new Error('Scanner manifest version is invalid')
+  const trustedKey = await (await database()).get('trusted_keys', eventId)
+  await verifyManifestEnvelope(envelope, trustedKey)
+  return envelope
 }
 
 export async function saveVerifiedManifest(envelope) {
@@ -476,6 +494,12 @@ export async function invalidateManifestAccess(eventId, { context } = {}) {
 // Expiry removes access and attendee data; unacknowledged actions are retained for renewal and sync.
 export async function purgeExpiredAdmissionAccess(eventId, { context } = {}) {
   return removeAdmissionAccess(eventId, { context, removeAuthorization: true })
+}
+
+// The server refused this grant (401/403/404/410). Unlike expiry, a ticket
+// list refreshed after the request started does not keep that grant alive.
+export async function purgeRefusedAdmissionAccess(eventId, { context } = {}) {
+  return removeAdmissionAccess(eventId, { context, removeAuthorization: true, refusal: true })
 }
 
 // A shared door device must forget attendee data and authorization on account changes.

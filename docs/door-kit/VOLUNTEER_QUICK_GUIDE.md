@@ -76,7 +76,7 @@ Point the camera at the guest's QR code (phone screen, screenshot, or printed ti
 | **Blue — Exited** | Guest scanned out *(Option A only)*. Clears in about 1 second. | Let them step out. They can scan back in later. |
 | **Amber — Check ticket** | Already scanned, already inside, or waiting to re-enter. Stays until tapped. | **Do not wave them in.** Tap to dismiss, read the reason under the camera, and send them to the **Door lead**. |
 | **Amber — Can’t verify on this phone** | The QR is not on this phone’s saved ticket list, and the phone could not get a newer list (offline or weak signal). The ticket may have been bought after your list was updated. Stays until tapped. | **Do not admit yet, and do not tell the guest the ticket is fake.** Send them to the **help table** (Manager Desk), or reconnect and scan again. |
-| **Red — Do not admit** | Wrong event/day, QR not on the just-updated list, cancelled, refunded, transferred, or re-entry limit reached. Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
+| **Red — Do not admit** | Wrong event/day, QR not on the just-updated list, cancelled, refunded, transferred, re-entry limit reached, or **Old ticket code** (a screenshot of a code the buyer has since replaced). Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
 
 #### Green: Admitted
 

@@ -1,0 +1,126 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Door phones poll their signed ticket list in the background. Those polls must
+# stay cheap at large events, while setup, Sync now and unknown-code checks
+# remain exact rebuilds under the event lock.
+RSpec.describe "Scanner manifest background refresh", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:profile) { create(:organizer_profile) }
+  let(:organization) { profile.organization }
+  let(:owner) { profile.user }
+  let(:event) { create(:event, :published, organizer_profile: profile) }
+  let(:ticket_type) { create(:ticket_type, event: event) }
+  let(:order) { create(:order, event: event, buyer_name: "Mina Cruz") }
+  let!(:ticket) { create(:ticket, event: event, order: order, ticket_type: ticket_type) }
+  let(:headers) { auth_headers(owner).merge("X-Organization-Id" => organization.id.to_s) }
+  let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+
+  before { allow(Rails).to receive(:cache).and_return(cache) }
+
+  def register(identifier)
+    post "/api/v1/organizer/events/#{event.id}/scanner_devices", params: { identifier: identifier, name: identifier },
+      headers: headers
+    response.parsed_body.fetch("id")
+  end
+
+  def manifest_path(device_id)
+    "/api/v1/organizer/events/#{event.id}/scanner_devices/#{device_id}/manifest"
+  end
+
+  def download_audits(device_id)
+    AuditLog.where(auditable_type: "ScannerDevice", auditable_id: device_id, action: "scanner_device.manifest_downloaded")
+  end
+
+  it "answers an unchanged background poll without locks, rebuilds or writes" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+    device = ScannerDevice.find(device_id)
+    downloaded_at = device.manifest_downloaded_at
+
+    expect(Admissions::ManifestBuilder).not_to receive(:call)
+    expect_any_instance_of(ScannerDevice).not_to receive(:with_manifest_lock)
+    expect_any_instance_of(Event).not_to receive(:lock!)
+    expect do
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    end.not_to change { [AdmissionManifest.count, AuditLog.count] }
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to eq("unchanged" => true, "digest" => digest, "version" => 1)
+    expect(device.reload.manifest_downloaded_at).to eq(downloaded_at)
+  end
+
+  it "hands a phone the freshly confirmed stored list without rebuilding it" do
+    first = register("north")
+    second = register("south")
+    get manifest_path(first), headers: headers
+    envelope = response.parsed_body
+
+    expect(Admissions::ManifestBuilder).not_to receive(:call)
+    expect do
+      get manifest_path(second), params: { background: 1, known_digest: "stale" }, headers: headers
+    end.not_to change(AdmissionManifest, :count)
+
+    expect(response.parsed_body).to include("digest" => envelope.fetch("digest"), "signature" => envelope.fetch("signature"))
+    expect(ScannerDevice.find(second)).to have_attributes(last_manifest_digest: envelope.fetch("digest"), last_manifest_version: 1)
+    # Journal recovery relies on a download record for every list a phone held.
+    expect(download_audits(second).sole.after_data).to include("manifest_version" => 1)
+  end
+
+  it "rebuilds a background poll once the confirmation is older than the reuse window" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+    ticket.update!(attendee_name: "Changed Guest")
+
+    travel(Api::V1::Organizer::ScannerDevicesController::MANIFEST_REUSE_WINDOW + 1.second) do
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    end
+
+    expect(response.parsed_body.dig("payload", "version")).to eq(2)
+    expect(response.parsed_body.dig("payload", "tickets", 0, "attendee_name")).to eq("Changed Guest")
+  end
+
+  it "keeps Sync now and unknown-code refreshes exact inside the reuse window" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+    walk_up = create(:ticket, event: event, order: create(:order, event: event), ticket_type: ticket_type)
+
+    get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    expect(response.parsed_body).to include("unchanged" => true)
+
+    expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
+    get manifest_path(device_id), headers: headers
+    expect(response.parsed_body.dig("payload", "version")).to eq(2)
+    expect(response.parsed_body.dig("payload", "tickets").pluck("ticket_id")).to include(walk_up.id)
+  end
+
+  it "reports an unchanged rebuilt list without resending it, and records the confirmation" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+
+    travel(Api::V1::Organizer::ScannerDevicesController::MANIFEST_REUSE_WINDOW + 1.second) do
+      expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
+      expect do
+        get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+      end.not_to change(AdmissionManifest, :count)
+      expect(response.parsed_body).to eq("unchanged" => true, "digest" => digest, "version" => 1)
+      expect(download_audits(device_id).count).to eq(2)
+    end
+  end
+
+  it "refuses a revoked phone before the cheap path" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+    ScannerDevice.find(device_id).revoke!
+
+    get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    expect(response).to have_http_status(:forbidden)
+  end
+end

@@ -28,6 +28,9 @@ export function createManifestRefreshScheduler({
   let timer = null
   let inFlight = false
   let stopped = false
+  // A failed refresh or a Retry-After holds every later attempt, including
+  // ones triggered by the screen becoming visible again.
+  let backoffUntil = 0
   const dueAfter = MANIFEST_REFRESH_INTERVAL_MS - MANIFEST_REFRESH_JITTER_MS / 2
 
   const schedule = delay => {
@@ -38,6 +41,8 @@ export function createManifestRefreshScheduler({
   async function tick() {
     timer = null
     if (stopped || inFlight) return
+    const backoff = backoffUntil - now()
+    if (backoff > 0) return schedule(backoff)
     if (!canRefresh()) return schedule(nextRefreshDelay(random))
     // Sync now, an unknown-code check or device setup may have just refreshed it.
     const checked = lastCheckedAt()
@@ -50,13 +55,16 @@ export function createManifestRefreshScheduler({
     let outcome = null
     try { outcome = await refresh() } catch { outcome = null } finally { inFlight = false }
     if (stopped) return
-    schedule(Math.max(nextRefreshDelay(random), outcome?.retryAfterMs || 0))
+    const retryAfterMs = outcome?.retryAfterMs || 0
+    backoffUntil = retryAfterMs > 0 ? now() + retryAfterMs : 0
+    schedule(Math.max(nextRefreshDelay(random), retryAfterMs))
   }
 
   return {
     // Checks right away; a list that is not yet due waits for its turn.
     start() { stopped = false; schedule(0) },
-    // Returning to a visible screen refreshes a list that is due.
+    // Returning to a visible screen refreshes a list that is due, unless the
+    // server asked this phone to back off.
     trigger() { if (!stopped && !inFlight) schedule(0) },
     stop() {
       stopped = true
@@ -65,6 +73,9 @@ export function createManifestRefreshScheduler({
     },
   }
 }
+
+// Stale lists also say so in words; colour alone is not enough.
+export const LIST_OUT_OF_DATE = 'Out of date'
 
 export function formatListAge(checkedAt, now = Date.now()) {
   if (!Number.isFinite(checkedAt)) return 'List update time unknown'

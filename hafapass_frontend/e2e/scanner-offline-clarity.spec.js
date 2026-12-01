@@ -3,7 +3,8 @@ import { expect, test } from '@playwright/test'
 
 // Door phones on congested signal: a list refreshed in the background, a ticket
 // sold after the last download held in amber (not refused), a cancelled ticket
-// still refused in red, and attendee search from the saved list while offline.
+// still refused in red (so are old screenshots of replaced codes), and attendee
+// search from the saved list while offline.
 
 function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -29,8 +30,9 @@ function signedManifest(version, tickets) {
   return { payload, digest, signature, algorithm: 'PS256', key_id: hash(publicDer), public_key_spki: publicDer.toString('base64') }
 }
 
-const ticket = (id, credential, attendee, type, state = 'valid') => ({
+const ticket = (id, credential, attendee, type, state = 'valid', replaced = []) => ({
   ticket_id: id, code: `HP-T${id}`, credential_hash: hash(credential), attendee_name: attendee, ticket_type: type, state,
+  ...(replaced.length ? { prior_credential_hashes: replaced.map(hash) } : {}),
 })
 
 async function scan(page, credential) {
@@ -55,12 +57,13 @@ test('door phone refreshes in the background and tells unknown from refused whil
   await page.setViewportSize({ width: 390, height: 844 })
   await page.clock.install()
   const early = [
-    ticket(1, 'mina-secret', 'Mina Cruz', 'Adult Spectator'),
-    ticket(2, 'rosa-secret', 'Rosa Taitano', 'Child', 'cancelled'),
+    ticket(1, 'mina-secret', 'Mina Cruz', 'Adult Spectator', 'valid', ['mina-old-screenshot']),
+    ticket(2, 'rosa-secret', 'Rosa Taitano', 'Child', 'cancelled', ['rosa-before-cancel']),
     ticket(3, 'jose-secret', 'Jose Cruz', 'Adult Spectator'),
   ]
   let manifest = signedManifest(1, early)
   let manifestRequests = 0
+  const backgroundQueries = []
   const device = { id: 8, identifier: 'clarity-door', name: 'North door', effective: true, status: 'active', authorization_expires_at: new Date(Date.now() + 86_400_000).toISOString(), last_sequence: 0, user: { id: 7, name: 'Door Staff' } }
 
   await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
@@ -68,7 +71,12 @@ test('door phone refreshes in the background and tells unknown from refused whil
   await page.route('**/api/v1/me', route => json(route, { id: 7, role: 'organizer' }))
   await page.route(/\/api\/v1\/organizer\/events(?:\?.*)?$/, route => json(route, { events: [{ id: 42, title: 'Copa rehearsal', status: 'published' }], meta: {} }))
   await page.route('**/api/v1/organizer/events/42/scanner_devices', route => json(route, device, 201))
-  await page.route('**/api/v1/organizer/events/42/scanner_devices/8/manifest', route => { manifestRequests += 1; return json(route, manifest) })
+  await page.route(/\/api\/v1\/organizer\/events\/42\/scanner_devices\/8\/manifest(?:\?.*)?$/, route => {
+    manifestRequests += 1
+    const query = new URL(route.request().url()).searchParams
+    if (query.get('background')) backgroundQueries.push(Object.fromEntries(query))
+    return json(route, manifest)
+  })
   await page.route('**/api/v1/organizer/events/42/admissions', route => json(route, { counts: { admitted: 0, remaining: 3, conflicts: 0 }, permissions: {}, recent_actions: [] }))
 
   await page.goto('/dashboard/scanner?event=42')
@@ -77,9 +85,12 @@ test('door phone refreshes in the background and tells unknown from refused whil
   const afterSetup = manifestRequests
 
   // A walk-up ticket is sold at the box office after this phone downloaded its list.
+  const firstDigest = manifest.digest
   manifest = signedManifest(2, [...early, ticket(4, 'walkup-secret', 'Ana Reyes', 'Adult Spectator')])
   await page.clock.fastForward('05:00')
   await expect.poll(() => manifestRequests).toBe(afterSetup + 1)
+  // Background polls name the list the phone holds, so the server can answer cheaply.
+  expect(backgroundQueries).toEqual([{ background: '1', known_digest: firstDigest }])
   await expectManifest(page, 'Saved ticket list · version 2 · 4 tickets')
 
   // The signal drops at the door.
@@ -108,6 +119,19 @@ test('door phone refreshes in the background and tells unknown from refused whil
   await expect(page.getByRole('alertdialog', { name: 'Do not admit' })).toBeVisible()
   await expect(page.getByText('Cancelled ticket')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('red-cancelled-390.png') })
+  await dismiss(page)
+
+  // Old screenshots of replaced codes are refused in red too, never held as unknown.
+  await scan(page, 'rosa-before-cancel')
+  await expect(overlay).toHaveAttribute('data-result', 'error')
+  await expect(page.getByText('Cancelled ticket')).toBeVisible()
+  await dismiss(page)
+  await scan(page, 'mina-old-screenshot')
+  await expect(overlay).toHaveAttribute('data-result', 'error')
+  await expect(page.getByRole('alertdialog', { name: 'Do not admit' })).toBeVisible()
+  await expect(page.getByText('Old ticket code')).toBeVisible()
+  await expect(overlay).not.toContainText('Mina Cruz')
+  await page.screenshot({ path: testInfo.outputPath('red-old-code-390.png') })
   await dismiss(page)
 
   // Attendee search uses the saved list offline; Admit follows the scan rules.

@@ -132,6 +132,36 @@ describe('createManifestRefreshScheduler', () => {
     expect(refresh).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the back-off when the screen comes back into view', async () => {
+    state.checkedAt = Date.now() - 10 * MINUTE
+    const refresh = vi.fn(async () => ({ retryAfterMs: 10 * MINUTE }))
+    build({ refresh }).start()
+    await advance(0)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await advance(2 * MINUTE)
+    scheduler.trigger()
+    await advance(0)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await advance(8 * MINUTE - 1)
+    scheduler.trigger()
+    await advance(0)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await advance(1)
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the back-off after a successful refresh', async () => {
+    state.checkedAt = Date.now() - 10 * MINUTE
+    const refresh = vi.fn().mockResolvedValueOnce({ retryAfterMs: MINUTE }).mockResolvedValue(null)
+    build({ refresh }).start()
+    await advance(0)
+    await advance(MANIFEST_REFRESH_INTERVAL_MS)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    scheduler.trigger()
+    await advance(0)
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps refreshing on the interval after a failure without a retry hint', async () => {
     state.checkedAt = Date.now() - 10 * MINUTE
     const refresh = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(null)

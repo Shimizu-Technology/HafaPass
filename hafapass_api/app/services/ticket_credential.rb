@@ -9,8 +9,8 @@ class TicketCredential
       issue(ticket, purpose: DISPLAY_PURPOSE, version: ticket.display_credential_version)
     end
 
-    def scan(ticket)
-      issue(ticket, purpose: SCAN_PURPOSE, version: ticket.scan_credential_version)
+    def scan(ticket, version: ticket.scan_credential_version)
+      issue(ticket, purpose: SCAN_PURPOSE, version: version)
     end
 
     def find_display(token)

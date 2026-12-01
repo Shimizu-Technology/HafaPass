@@ -260,7 +260,7 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
         { config, status: 403, data: { error: 'Access withdrawn' }, headers: {} })) : null)
     const mounted = render(view())
     await findManifest(1)
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Attendee name or ticket number'), 'Guest')
     await user.click(screen.getByRole('button', { name: 'Search', exact: true }))
@@ -280,8 +280,8 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
     const unknown = await store.queueAdmission({ eventId, deviceId: 91, manifestVersion: 1,
       ticket: { ...ticket, ticket_id: 502 }, credentialHash: 'd'.repeat(64), source: 'offline' })
     const held = deferred()
-    const original = store.purgeExpiredAdmissionAccess
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockImplementationOnce(async (...args) => {
+    const original = store.purgeRefusedAdmissionAccess
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockImplementationOnce(async (...args) => {
       await held.promise
       return original(...args)
     })
@@ -311,8 +311,8 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
     const unknown = await store.queueAdmission({ eventId, deviceId: 91, manifestVersion: 1,
       ticket: { ...ticket, ticket_id: 502 }, credentialHash: 'd'.repeat(64), source: 'offline' })
     const held = deferred()
-    const original = store.purgeExpiredAdmissionAccess
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockImplementationOnce(async (...args) => {
+    const original = store.purgeRefusedAdmissionAccess
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockImplementationOnce(async (...args) => {
       await held.promise
       return original(...args)
     })
@@ -348,7 +348,7 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
       if (this === window[unavailable] && key.startsWith('hafapass:scanner-refusal:')) throw new Error('Synthetic marker storage failure')
       return setItem.call(this, key, value)
     })
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Attendee name or ticket number'), 'Guest')
     await user.click(screen.getByRole('button', { name: 'Search', exact: true }))
@@ -381,7 +381,7 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
       if (key.startsWith('hafapass:scanner-refusal:')) throw new Error('Synthetic marker storage failure')
       return setItem.call(this, key, value)
     })
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic storage write failure'))
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Attendee name or ticket number'), 'Guest')
     await user.click(screen.getByRole('button', { name: 'Search', exact: true }))
@@ -408,7 +408,7 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
       if (key.startsWith('hafapass:scanner-refusal:')) throw new Error('Synthetic read-only safety storage')
       return setItem.call(this, key, value)
     })
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic cache removal failure'))
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockRejectedValueOnce(new Error('Synthetic cache removal failure'))
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Attendee name or ticket number'), 'Guest')
     await user.click(screen.getByRole('button', { name: 'Search', exact: true }))

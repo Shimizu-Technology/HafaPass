@@ -4,9 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
-import { clearAllAdmissionData, clearEventAdmissionData, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
+import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
-import { MANIFEST_REFRESH_INTERVAL_MS, MANIFEST_REFRESH_JITTER_MS } from '../../utils/manifestRefresh'
+import { MANIFEST_REFRESH_INTERVAL_MS, MANIFEST_REFRESH_JITTER_MS, MANIFEST_STALE_AFTER_MS } from '../../utils/manifestRefresh'
 import ScannerPage from './ScannerPage'
 
 const camera = vi.hoisted(() => ({ constraints: [], deviceCalls: [], callbacks: [], failConstraints: null }))
@@ -35,9 +35,9 @@ const ticket = async (id, code, fields = {}) => ({
   ticket_id: id, code: `HP-T${id}`, state: 'valid', attendee_name: `Guest ${id}`, ticket_type: 'General', credential_hash: await sha256Hex(code), ...fields,
 })
 
-async function prepareOffline(tickets) {
+async function prepareOffline(tickets, options = {}) {
   await saveDevice(eventId, device)
-  await saveVerifiedManifest(await signedManifest(eventId, tickets, { expires_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }))
+  await saveVerifiedManifest(await signedManifest(eventId, tickets, { expires_at: new Date(Date.now() + 2 * 3_600_000).toISOString(), ...options }))
   window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
   render(<MemoryRouter><ScannerPage offlineOnly /></MemoryRouter>)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
@@ -112,6 +112,31 @@ describe('offline scan results', () => {
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
 
+  it('refuses a replaced code in red without naming the ticket\'s current holder', async () => {
+    await prepareOffline([await ticket(505, 'current-qr', { attendee_name: 'New Holder', prior_credential_hashes: [await sha256Hex('old-screenshot-qr')] })])
+    await enterCode('old-screenshot-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(overlay()).toHaveClass('bg-red-700')
+    expect(screen.getByText('Old ticket code')).toBeInTheDocument()
+    expect(screen.getByText(/This QR code was replaced. Ask the guest to open their current ticket/)).toBeInTheDocument()
+    expect(screen.queryByText(/New Holder/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Can’t verify on this phone')).not.toBeInTheDocument()
+    expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+    // The current code still admits.
+    await dismiss()
+    await enterCode('current-qr')
+    expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
+  })
+
+  it('refuses the old code of a cancelled ticket with the cancellation reason', async () => {
+    await prepareOffline([await ticket(506, 'cancelled-now-qr', { state: 'cancelled', prior_credential_hashes: [await sha256Hex('before-cancel-qr')] })])
+    await enterCode('before-cancel-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(screen.getByText('This QR code is no longer valid. Ask a door manager before admitting.')).toBeInTheDocument()
+    expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+  })
+
   it('keeps an already-used ticket amber with its own reason', async () => {
     await prepareOffline([await ticket(503, 'used-qr', { state: 'admitted' })])
     await enterCode('used-qr')
@@ -129,6 +154,25 @@ describe('offline scan results', () => {
     await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated 12 min ago'))
     expect(screen.getByTestId('scanner-list-age')).toHaveAttribute('data-stale', 'true')
     expect(screen.getByTestId('scanner-list-age')).toHaveClass('text-amber-950')
+    // Colour is not the only cue.
+    expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated 12 min ago · Out of date')
+    expect(screen.getByTestId('scanner-list-age-detail')).toHaveTextContent('Out of date — reconnect and tap Sync now')
+  })
+
+  it('keeps the verdict panel quiet as the list ages, and describes the overlay with the age', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    await prepareOffline([await ticket(504, 'known-qr')])
+    await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated just now'))
+    await enterCode('newer-sale-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    const age = within(overlay()).getByTestId('scanner-list-age')
+    expect(within(overlay()).getByRole('button')).toHaveAttribute('aria-describedby', age.id)
+    await dismiss()
+    const panel = screen.getByText('This ticket may be newer than this phone’s ticket list.').closest('[aria-live="assertive"]')
+    await act(async () => vi.advanceTimersByTimeAsync(5 * MINUTE))
+    await waitFor(() => expect(screen.getAllByTestId('scanner-list-age')[0]).toHaveTextContent('List updated 5 min ago'))
+    // The live region keeps the age from the moment of the scan.
+    expect(within(panel).getByTestId('scanner-list-age')).toHaveTextContent('List updated just now')
   })
 })
 
@@ -180,8 +224,8 @@ describe('offline attendee search', () => {
 describe('connected scanner', () => {
   let serverManifest
   let manifestFailure
-  async function prepareOnline(tickets) {
-    serverManifest = await signedManifest(eventId, tickets)
+  async function prepareOnline(tickets, options = {}) {
+    serverManifest = await signedManifest(eventId, tickets, options)
     manifestFailure = null
     apiClient.get.mockImplementation(url => {
       if (url === '/organizer/events') return Promise.resolve({ data: { events: [{ id: eventId, status: 'published', title: 'Clarity event' }] } })
@@ -266,10 +310,122 @@ describe('connected scanner', () => {
     await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent(/List updated [45] min ago/))
   })
 
+  const manifestRequests = () => apiClient.get.mock.calls.filter(([url]) => url.endsWith('/manifest'))
+  const openDetails = () => {
+    const details = screen.getByText('Device details', { exact: true })
+    if (!details.closest('details').open) fireEvent.click(details)
+  }
+  const advanceToRefresh = () => act(async () => vi.advanceTimersByTimeAsync(MANIFEST_REFRESH_INTERVAL_MS + MANIFEST_REFRESH_JITTER_MS))
+
+  it('keeps a scan correct when a background list arrives while the online check times out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    const door = await ticket(561, 'door-qr')
+    await prepareOnline([door], { schema_version: 2 })
+    const atSetup = manifestCalls()
+    serverManifest = await signedManifest(eventId, [door, await ticket(562, 'walk-up-qr')], { schema_version: 2, version: 2 })
+    let releaseList
+    const listHeld = new Promise(resolve => { releaseList = resolve })
+    let failScan
+    const scanHeld = new Promise((_resolve, reject) => { failScan = reject })
+    apiClient.get.mockImplementation(url => url.endsWith('/manifest') ? listHeld.then(() => ({ data: serverManifest }))
+      : Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } }))
+    const sync = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, ...rest) => url.endsWith('/scan') ? scanHeld : sync(url, ...rest))
+    await advanceToRefresh()
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
+    await enterCode('door-qr')
+    await waitFor(() => expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/scan'))).toBe(true))
+    // The background list lands while POST /scan waits on weak signal...
+    await act(async () => { releaseList(); await listHeld })
+    // Give the phone real time to verify (and, before this fix, save) that list.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 750)) })
+    // ...then the scan request times out and the phone decides offline.
+    await act(async () => { failScan(Object.assign(new Error('timeout of 3000ms exceeded'), { code: 'ECONNABORTED' })); await scanHeld.catch(() => {}) })
+    expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
+    expect(screen.queryByText('Scanner unavailable')).not.toBeInTheDocument()
+    // The admission is recorded against the list the guest was checked with.
+    await waitFor(() => expect(apiClient.post.mock.calls.some(([url, body]) => url.endsWith('/sync')
+      && body.actions.some(action => action.ticket_id === 561 && action.manifest_version === 1))).toBe(true))
+    // The new list is saved and shown once that guest is decided.
+    openDetails()
+    expect(await screen.findByText(/Saved ticket list · version 2 · 2 tickets/)).toBeInTheDocument()
+  })
+
+  it('keeps a refusal when a background list was saved after the refused request started', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    await prepareOnline([await ticket(571, 'refusal-qr', { attendee_name: 'Refusal Guest' })])
+    const atSetup = manifestCalls()
+    serverManifest = await signedManifest(eventId, [await ticket(571, 'refusal-qr', { attendee_name: 'Refusal Guest' }), await ticket(572, 'new-qr')], { version: 2 })
+    let refuseSearch
+    const searchHeld = new Promise((_resolve, reject) => { refuseSearch = reject })
+    const base = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, ...rest) => url.endsWith('/search') ? searchHeld : base(url, ...rest))
+    // A search captures the current grant, then waits on the network.
+    fireEvent.change(screen.getByLabelText('Attendee name or ticket number'), { target: { value: 'refusal' } })
+    fireEvent.submit(screen.getByLabelText('Attendee name or ticket number').closest('form'))
+    await waitFor(() => expect(apiClient.get.mock.calls.some(([url]) => url.endsWith('/search'))).toBe(true))
+    // Meanwhile a background refresh saves a newer list under the same grant.
+    await advanceToRefresh()
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
+    openDetails()
+    expect(await screen.findByText(/Saved ticket list · version 2/)).toBeInTheDocument()
+    await act(async () => {
+      refuseSearch(Object.assign(new Error('Forbidden'), { response: { status: 403, data: { error: 'Scanner access was revoked' }, headers: {} } }))
+      await searchHeld.catch(() => {})
+    })
+    expect(await screen.findByText('Scanner access was revoked')).toBeInTheDocument()
+    await waitFor(async () => expect(await loadAuthorizedScanner(eventId)).toBeNull())
+    expect(screen.queryByText(/Ticket list ready/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeDisabled()
+  })
+
+  it('asks for background lists by digest, and an unchanged reply only renews the list age', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    await prepareOnline([await ticket(581, 'same-qr')])
+    const atSetup = manifestCalls()
+    const saved = serverManifest
+    expect(manifestRequests().at(-1)[1]?.params).toBeUndefined()
+    apiClient.get.mockImplementation(url => url.endsWith('/manifest')
+      ? Promise.resolve({ data: { unchanged: true, digest: saved.digest, version: 1 } })
+      : Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } }))
+    await advanceToRefresh()
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
+    expect(manifestRequests().at(-1)[1].params).toEqual({ background: 1, known_digest: saved.digest })
+    await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated just now'))
+    openDetails()
+    expect(screen.getByText(/Saved ticket list · version 1 · 1 ticket/)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('cancels a background poll for Sync now and aborts downloads when the page closes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    await prepareOnline([await ticket(591, 'sync-qr')])
+    const atSetup = manifestCalls()
+    const synced = serverManifest
+    const held = []
+    apiClient.get.mockImplementation((url, config) => {
+      if (!url.endsWith('/manifest')) return Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } })
+      if (config?.params?.background) return new Promise((_resolve, reject) => { held.push(config); config.signal.addEventListener('abort', () => reject(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' }))) })
+      return Promise.resolve({ data: synced })
+    })
+    await advanceToRefresh()
+    await waitFor(() => expect(held).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+    await waitFor(() => expect(held[0].signal.aborted).toBe(true))
+    await waitFor(() => expect(manifestRequests().filter(([, config]) => !config?.params)).toHaveLength(atSetup + 1))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // A later poll is again a single background request; closing the page cancels it.
+    await advanceToRefresh()
+    await waitFor(() => expect(held).toHaveLength(2))
+    cleanup()
+    expect(held[1].signal.aborted).toBe(true)
+  })
+
   it('never swaps the list under a held verification', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
     const held = await ticket(551, 'verify-qr', { door_check_mode: 'verify', door_alert_label: 'CHECK ID' })
     await prepareOnline([held])
+    const atSetup = manifestCalls()
     serverManifest = await signedManifest(eventId, [held, await ticket(552, 'later-qr')], { version: 2 })
     // Hold the background download until the guest's check is on screen.
     let release
@@ -277,7 +433,7 @@ describe('connected scanner', () => {
     apiClient.get.mockImplementation(url => url.endsWith('/manifest') ? pending.then(() => ({ data: serverManifest }))
       : Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } }))
     await act(async () => vi.advanceTimersByTimeAsync(MANIFEST_REFRESH_INTERVAL_MS + MANIFEST_REFRESH_JITTER_MS))
-    await waitFor(() => expect(manifestCalls()).toBeGreaterThan(0))
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
     await enterCode('verify-qr')
     const confirm = await screen.findByRole('button', { name: 'Confirm & Admit' })
     await act(async () => { release(); await pending })

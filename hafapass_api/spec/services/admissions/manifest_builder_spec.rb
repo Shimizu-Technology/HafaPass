@@ -143,6 +143,53 @@ RSpec.describe Admissions::ManifestBuilder do
     expect(manifest.payload.to_json).not_to include("door@example.com")
   end
 
+  # Every cancellation, refund, transfer and buyer rotation replaces the scan
+  # credential. The old screenshot must still be refused offline in red.
+  it "signs recent replaced credentials so an offline phone refuses old codes" do
+    free_order = create(:order, event: event, total_cents: 0, subtotal_cents: 0, service_fee_cents: 0, buyer_name: "Free Guest")
+    cancelled = create(:ticket, event: event, order: free_order, ticket_type: ticket_type)
+    transferred = create(:ticket, event: event, order: create(:order, event: event), ticket_type: ticket_type)
+    old_codes = [ticket, cancelled, transferred].to_h { |item| [item.id, Digest::SHA256.hexdigest(item.scan_credential)] }
+
+    ticket.rotate_scan_credential!
+    Commerce::FreeTicketCancellation.call(order: free_order, tickets: [cancelled], actor: profile.user,
+      reason: "organizer_free_ticket_cancellation", idempotency_key: "spec-cancel")
+    recipient = create(:user)
+    allow(ClerkIdentity).to receive(:email_matches?).with(user: recipient, email: recipient.email).and_return(true)
+    transfer = create(:ticket_transfer, ticket: transferred, recipient_email: recipient.email)
+    TicketTransfers::Manager.accept!(token: TicketTransferCredential.issue(transfer), user: recipient)
+
+    manifest = described_class.call(event: event, actor: profile.user)
+    entries = manifest.payload.fetch("tickets").index_by { |entry| entry["ticket_id"] }
+    expect(Admissions::ManifestSigner.verify(digest: manifest.digest, signature: manifest.signature)).to be(true)
+    expect(Digest::SHA256.hexdigest(described_class.canonical_json(manifest.payload))).to eq(manifest.digest)
+
+    [ticket, cancelled, transferred].each do |item|
+      entry = entries.fetch(item.id)
+      expect(item.reload.scan_credential_version).to eq(2)
+      expect(entry["credential_hash"]).to eq(Digest::SHA256.hexdigest(item.scan_credential))
+      expect(entry["prior_credential_hashes"]).to eq([old_codes.fetch(item.id)])
+      # An old code never matches the current credential, so it can never admit.
+      expect(entry["credential_hash"]).not_to eq(old_codes.fetch(item.id))
+    end
+    expect(entries.fetch(cancelled.id)["state"]).to eq("cancelled")
+    expect(entries.fetch(transferred.id)["state"]).to eq("valid")
+    expect(entries.fetch(ticket.id)["state"]).to eq("valid")
+    untouched = create(:ticket, event: event, order: order, ticket_type: ticket_type)
+    expect(described_class.call(event: event, actor: profile.user).payload.fetch("tickets")
+      .find { |entry| entry["ticket_id"] == untouched.id }).not_to have_key("prior_credential_hashes")
+  end
+
+  it "bounds replaced credentials to the most recent versions" do
+    6.times { ticket.rotate_scan_credential! }
+    entry = described_class.call(event: event, actor: profile.user).payload.dig("tickets", 0)
+
+    expect(ticket.reload.scan_credential_version).to eq(7)
+    expect(entry["prior_credential_hashes"]).to eq([6, 5, 4, 3].map do |version|
+      Digest::SHA256.hexdigest(TicketCredential.scan(ticket, version: version))
+    end)
+  end
+
   it "signs the aggregate pending-full fence for legacy amount-only rows and clears only a definitive failure" do
     original = described_class.call(event: event, actor: profile.user)
     refund = create(:refund, order: order, amount_cents: order.total_cents, status: :pending,
