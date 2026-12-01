@@ -59,7 +59,7 @@ Fill in before doors open. Keep attendee details off public chats.
 1. Sign into HåfaPass in Safari or Chrome using **your own** staff invite.
 2. Open **Scanner** from the menu. *(The page title says **Check-in**.)*
 3. Under **Event to scan**, pick **Copa de Marianas**.
-4. Confirm you see **Online**, **Waiting to sync: 0**, and **Ticket list ready · N tickets**.
+4. Confirm you see **Online**, **List updated just now** (under Online), **Waiting to sync: 0**, and **Ticket list ready · N tickets**.
 5. Tap **Start camera** and allow camera access.
 6. Leave **Sound** turned on.
 
@@ -75,7 +75,8 @@ Point the camera at the guest's QR code (phone screen, screenshot, or printed ti
 | **Green — Admitted** | Valid ticket. Clears in about 1 second. | Welcome **one person** in. Stamp their wrist/hand now *(Option B only)*. |
 | **Blue — Exited** | Guest scanned out *(Option A only)*. Clears in about 1 second. | Let them step out. They can scan back in later. |
 | **Amber — Check ticket** | Already scanned, already inside, or waiting to re-enter. Stays until tapped. | **Do not wave them in.** Tap to dismiss, read the reason under the camera, and send them to the **Door lead**. |
-| **Red — Do not admit** | Wrong event/day, QR not found, cancelled, refunded, or re-entry limit reached. Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
+| **Amber — Can’t verify on this phone** | The QR is not on this phone’s saved ticket list, and the phone could not get a newer list (offline or weak signal). The ticket may have been bought after your list was updated. Stays until tapped. | **Do not admit yet, and do not tell the guest the ticket is fake.** Send them to the **help table** (Manager Desk), or reconnect and scan again. |
+| **Red — Do not admit** | Wrong event/day, QR not on the just-updated list, cancelled, refunded, transferred, re-entry limit reached, or **Old ticket code** (a screenshot of a code the buyer has since replaced). Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
 
 #### Green: Admitted
 
@@ -92,9 +93,18 @@ Point the camera at the guest's QR code (phone screen, screenshot, or printed ti
 ![Red full-screen Do not admit overlay with Tap to continue prompt. Demo data, all names fictional.](img/04-scanner-invalid-not-found-390.png)  
 *QR not in this event's ticket list, wrong day/event, or cancelled/refunded. Tap to dismiss and try **Find an attendee** or ask the Door lead. Demo data · all names fictional.*
 
+#### Amber: Can’t verify on this phone
+
+Each phone keeps a saved copy of the ticket list. A ticket bought after your phone last updated that list is not on it, and an offline phone cannot check it. Instead of red, the phone shows amber **Can’t verify on this phone** with how old your list is (for example **List updated 12 min ago**).
+
+1. **Do not admit yet.** The ticket may be real, so do not tell the guest it is invalid.
+2. Tap to dismiss, then try **Find an attendee** by the guest's name. If they are on your saved list, admit from there.
+3. If they are not on the list, send them to the **help table** (Manager Desk). The Door lead can check the ticket on a connected device or the backup list.
+4. If your phone gets signal again, scan the ticket again. The phone downloads the newest list first, and a ticket that is still not on it shows red.
+
 #### Offline mode (weak gym signal)
 
-If Wi-Fi or cell service drops, keep scanning. Your phone checks the saved ticket list and holds each scan in **Waiting to sync** until signal returns.
+If Wi-Fi or cell service drops, keep scanning. Your phone checks the saved ticket list and holds each scan in **Waiting to sync** until signal returns. Tickets bought after your list was last updated show amber **Can’t verify on this phone** (see above).
 
 ![Check-in screen in Offline mode showing Waiting to sync 1 and amber notices to keep scans on this device and sync when connected. Demo data, all names fictional.](img/05-scanner-offline-390.png)  
 *Offline mode with 1 scan saved on the phone. Do **not** sign out or clear browser data; tap **Sync now** once Online returns. Demo data · all names fictional.*
@@ -106,8 +116,10 @@ If Wi-Fi or cell service drops, keep scanning. Your phone checks the saved ticke
 3. Tap **Search**. *(Email addresses stay hidden for privacy.)*
 4. Match the name and ticket type, then tap **Admit**.
 
+Search also works **offline**: the phone searches names and ticket numbers in its saved ticket list and says **Results from this phone’s saved ticket list** with the list's age. Each result shows the ticket type and status (for example **Valid** or **Cancelled**), and **Admit** follows the same rules as a scan. If nobody matches, the guest may have bought after your list was updated: send them to the **help table**.
+
 ![Find an attendee lookup showing search for Avery returning Avery Lindqvist HP-T9500 Adult Spectator with Admit button and Door totals below. Demo data, all names fictional.](img/11-scanner-lookup-390.png)  
-*Online attendee search by name or ticket number. Demo data · all names fictional.*
+*Attendee search by name or ticket number (online shown; offline searches the saved list). Demo data · all names fictional.*
 
 ---
 
@@ -315,12 +327,16 @@ Scroll to **Door sales summary** at the bottom of Box office to see running tota
 
 Each scanner phone saves a signed copy of the ticket list *(also called the offline manifest)* in its browser so your lane keeps working if gym Wi-Fi or cell signal drops.
 
+While the phone is **Online** and the Check-in screen is open, it updates the saved list by itself about every 4 minutes, and right after it reconnects. It never swaps the list in the middle of a scan. The age shows under **Online / Offline mode** at the top: **List updated 3 min ago**. If the age turns bold amber (more than about 10 minutes), the phone has not been able to refresh; tap **Sync now** or move to better signal.
+
 ### When to refresh
+
+Automatic refresh covers most of the night. Still tap **Sync now**:
 
 1. **15–30 minutes before doors open** (every scanner phone).
 2. **At division breaks** (for example, before afternoon divisions and before finals).
-3. **After a burst of walk-up sales, comps, or refunds** so new and cancelled tickets reach every lane.
-4. **Right after coming back online** after an outage.
+3. **After a burst of walk-up sales, comps, or refunds** so new and cancelled tickets reach every lane right away.
+4. **Whenever the list age shows bold amber** at the top of the screen.
 
 ### How to refresh
 
@@ -329,6 +345,7 @@ Each scanner phone saves a signed copy of the ticket list *(also called the offl
 
 ### How to tell your ticket list is current
 
+- **List updated … min ago** under **Online** is a few minutes or less.
 - **Ticket list ready · N tickets** shows above the camera, with **`Access expires [date/time] · Pacific/Guam`** in the future.
 - **Waiting to sync** is **0**.
 - To check the exact version number, scroll down and tap **Device details** → look for **`Saved ticket list · version N · M tickets`**.
@@ -339,8 +356,9 @@ Each scanner phone saves a signed copy of the ticket list *(also called the offl
 2. Watch **Waiting to sync** go up — those scans are saved on your phone until it syncs.
 3. **Do not** sign out, switch accounts, clear browser history/site data, or tap **Reset trusted device** while **Waiting to sync** is above `0`.
 4. **Send confusing duplicates to the Door lead** — other offline phones cannot see your queued scans yet.
-5. As soon as **Online** comes back, tap **Sync now** and wait for **Waiting to sync** to reach **0**.
-6. If the saved ticket list expires while offline, pause that lane, leave the browser tab open so saved scans are not lost, and switch to the **Backup Attendee List** at the Manager Desk.
+5. **Amber “Can’t verify on this phone”** means the ticket is not on your saved list. Do not admit; try **Find an attendee**, then send the guest to the **help table**.
+6. As soon as **Online** comes back, tap **Sync now** and wait for **Waiting to sync** to reach **0**.
+7. If the saved ticket list expires while offline, pause that lane, leave the browser tab open so saved scans are not lost, and switch to the **Backup Attendee List** at the Manager Desk.
 
 ---
 
