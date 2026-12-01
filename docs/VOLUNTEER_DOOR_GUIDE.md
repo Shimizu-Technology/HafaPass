@@ -11,6 +11,8 @@ This guide moved to the phone-friendly **Copa de Marianas Door Kit** (with step-
 
 Rehearse with three phones before the December 28 check. Prove camera permission, valid and duplicate QR, out-of-date ticket list, manual lookup, the backup list / paper log, the chosen re-entry rule (Exit scan vs. hand stamp), cash + pay-by-card box-office flows, and offline sync.
 
+Include the **amber “Can’t verify on this phone”** drill: put one phone offline, sell a ticket at the box office, and scan it on that phone. It must show amber (not red) with **List updated N min ago**. The volunteer does not admit, tries **Find an attendee** (which searches the saved list offline), and sends the guest to the help table (Manager Desk). When the phone reconnects it downloads a fresh list right away (or tap **Sync now**), and the same ticket scans green. A cancelled ticket must still show red **Cancelled ticket** offline, and so must a screenshot of it taken before it was cancelled. A screenshot taken before the buyer refreshed or transferred their code must show red **Old ticket code**.
+
 - [Event-Day Operations](EVENT_DAY_OPERATIONS.md) — Scanner safety rules, three-device offline drill, and journal recovery
 - [Copa de Marianas 2027 Launch Readiness](COPA_2027_READINESS.md) — Launch gates and organizer action items
 - [Organizer Onboarding](ORGANIZER_ONBOARDING.md) — Event setup, spectator tiers, and payout schedule
