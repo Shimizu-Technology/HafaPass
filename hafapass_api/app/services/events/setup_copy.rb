@@ -49,7 +49,7 @@ module Events
         end
         groups.empty? || groups.any?(&:empty?)
       end
-      warnings.delete("pass_nights_unlinked") unless needs_links.any?
+      @warnings -= ["pass_nights_unlinked"] unless needs_links.any?
     end
 
     private
