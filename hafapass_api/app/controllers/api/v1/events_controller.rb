@@ -261,9 +261,12 @@ module Api
       # queues other Puma threads (including newer-generation requests or
       # unrelated keys on the same stripe): concurrent misses compute their own
       # payload immediately and only the lock holder writes to the cache.
-      # Recompute remaining TTL after building the payload so crossing a
-      # schedule boundary during construction skips caching instead of writing
-      # a non-positive TTL (which raises ArgumentError in Rails 8).
+      # Every entry carries an absolute deadline (a schedule boundary, a hold
+      # expiry, or at most PUBLIC_CACHE_TTL after the fill started) that reads
+      # enforce. InventoryHold relies on that bound to skip bumps for holds that
+      # stopped counting before any live entry was built. A deadline that has
+      # already passed by write time skips caching (a non-positive TTL raises
+      # ArgumentError in Rails 8).
       def fetch_with_deadline(cache_key, version: public_cache_version)
         cached = read_versioned_cache(cache_key, version)
         return cached unless cached.nil?
@@ -274,9 +277,9 @@ module Api
             cached = read_versioned_cache(cache_key, version)
             return cached unless cached.nil?
 
+            started = Time.current
             payload, deadline = yield(true)
-            remaining_ttl = deadline ? (deadline - Time.current) : PUBLIC_CACHE_TTL
-            write_versioned_cache(cache_key, version, payload, remaining_ttl)
+            write_versioned_cache(cache_key, version, payload, deadline || (started + PUBLIC_CACHE_TTL))
             payload
           ensure
             stripe.unlock
@@ -291,16 +294,20 @@ module Api
         cached = Rails.cache.read(cache_key)
         return unless cached.is_a?(Hash)
         return unless cached[:version] == version || newer_cache_version?(cached[:version], version)
+        # The absolute deadline, not the store's own expiry, decides freshness:
+        # a write delayed after its TTL was computed must not outlive it.
+        return unless cached[:expires_at].respond_to?(:>) && cached[:expires_at] > Time.current
 
         cached[:payload]
       end
 
-      def write_versioned_cache(cache_key, version, payload, remaining_ttl)
+      def write_versioned_cache(cache_key, version, payload, deadline)
         existing = Rails.cache.read(cache_key)
         return if existing.is_a?(Hash) && newer_cache_version?(existing[:version], version)
 
+        remaining_ttl = deadline - Time.current
         if remaining_ttl.positive?
-          Rails.cache.write(cache_key, { version: version, payload: payload }, expires_in: remaining_ttl)
+          Rails.cache.write(cache_key, { version: version, payload: payload, expires_at: deadline }, expires_in: remaining_ttl)
         elsif existing.is_a?(Hash)
           Rails.cache.delete(cache_key)
         end

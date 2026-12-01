@@ -213,24 +213,53 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       # A buyer cancelling a live hold returns inventory a cached page counted.
       expect { Commerce::OrderLifecycle.cancel!(held_cancel.order) }.to change { PublicEventCache.generation }.by(1)
 
-      get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
-      expect(response).to have_http_status(:ok)
-      get "/api/v1/events/#{event.slug}"
-      expect(response).to have_http_status(:ok)
-
+      # The hold lapsed before the cache is warmed, so the cached pages never
+      # counted it.
       lapsed_at = (InventoryHold::PUBLIC_RELEASE_LOOKBACK + 1.second).ago
       InventoryHold.where(order: held_expire.order).update_all(expires_at: lapsed_at)
       held_expire.order.update_columns(expires_at: lapsed_at)
+
+      get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("quantity_remaining" => 10)
+
       expect { Commerce::OrderLifecycle.expire!(held_expire.order.reload) }.not_to(change { PublicEventCache.generation })
 
-      # Cached listing remains warm with zero event-table queries.
+      # Both pages stay warm, with zero event-table queries, and still show the
+      # correct count.
       queries = []
       callback = ->(*, payload) { queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:cached] }
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
         get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+        expect(response).to have_http_status(:ok)
+        get "/api/v1/events/#{event.slug}"
+      end
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("quantity_remaining" => 10)
+      expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
+    end
+
+    it "refuses a cached entry past its absolute deadline even if the store would still keep it" do
+      get "/api/v1/events/#{event.slug}"
+      expect(response).to have_http_status(:ok)
+      key = memory_cache.instance_variable_get(:@data).keys.find do |candidate|
+        value = memory_cache.read(candidate)
+        value.is_a?(Hash) && value.key?(:payload)
+      end
+      entry = memory_cache.read(key)
+      expect(entry[:expires_at]).to be_within(Api::V1::EventsController::PUBLIC_CACHE_TTL + 1.second).of(Time.current)
+
+      # A write delayed after its TTL was computed: the store keeps it for a
+      # minute, but its deadline has passed.
+      memory_cache.write(key, entry.merge(expires_at: 1.second.ago), expires_in: 1.minute)
+
+      queries = []
+      callback = ->(*, payload) { queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:cached] }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        get "/api/v1/events/#{event.slug}"
       end
       expect(response).to have_http_status(:ok)
-      expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
+      expect(queries.grep(/FROM "events"/)).not_to be_empty
     end
 
     it "does not bump when expiring a hold that lapsed more than PUBLIC_CACHE_TTL ago" do
