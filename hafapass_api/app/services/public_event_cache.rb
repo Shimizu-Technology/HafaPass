@@ -9,9 +9,11 @@
 #
 # - a checkout that takes the last unit of a ticket type, price tier, event
 #   capacity or included pass night;
-# - inventory coming back (a hold released or expired, a ticket cancelled or
-#   refunded, a waitlist offer issued or ended);
-# - an organizer saving a ticket type or price tier.
+# - inventory coming back from exhaustion (a hold released or promptly expired
+#   when it reopens a sold-out ticket type, price tier, event capacity or
+#   included pass night; a ticket cancelled or refunded; a waitlist offer
+#   issued or ended);
+# - an organizer saving a ticket type, price tier or event availability field.
 #
 # Bumps run after the outermost transaction commits, so a reader that sees the
 # new generation also sees the committed inventory. Checkout never trusts this
@@ -52,6 +54,14 @@ module PublicEventCache
   # after_rollback when it rolls back; a flag whose transaction has closed is
   # ignored, so a dropped connection can never suppress later bumps. Outside a
   # transaction it bumps immediately.
+  def bump_pending_for_current_transaction?
+    transaction = ApplicationRecord.with_connection(&:current_transaction)
+    return false unless transaction.open? && transaction.joinable?
+
+    pending = ActiveSupport::IsolatedExecutionState[PENDING_BUMP_KEY]
+    pending&.open? && pending.connection.equal?(transaction.connection)
+  end
+
   def bump_after_commit!
     return unless enabled?
 

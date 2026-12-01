@@ -40,6 +40,7 @@ module Api
       SQL
 
       PUBLIC_CACHE_TTL = 15.seconds
+      CACHE_FILL_STRIPES = Array.new(64) { Mutex.new }.freeze
       MAX_SHOW_SLUG_LENGTH = 120
       MAX_CACHE_FILTER_SLUG_LENGTH = 100
       ALLOWED_PRICE_FILTERS = %w[free under_25 under_50].freeze
@@ -236,36 +237,68 @@ module Api
 
       def index_cache_key
         [
-          "public_events/v3/index",
+          "public_events/v4/index",
           request_locale.to_s,
           I18n.locale.to_s,
-          *public_cache_version,
           normalized_index_cache_params
         ]
       end
 
       def show_cache_key
         [
-          "public_events/v3/show",
+          "public_events/v4/show",
           params[:slug].to_s,
           request_locale.to_s,
           I18n.locale.to_s,
-          *public_cache_version,
           normalized_show_cache_params
         ]
       end
 
+      # Store the cache version inside the value instead of the key so version
+      # bumps overwrite the existing MemoryStore slot in place rather than
+      # leaving dead-generation entries in memory until LRU eviction.
       # Recompute remaining TTL after building the payload so crossing a
       # schedule boundary during construction skips caching instead of writing
       # a non-positive TTL (which raises ArgumentError in Rails 8).
-      def fetch_with_deadline(cache_key)
-        cached = Rails.cache.read(cache_key)
+      def fetch_with_deadline(cache_key, version: public_cache_version)
+        cached = read_versioned_cache(cache_key, version)
         return cached unless cached.nil?
 
-        payload, deadline = yield
-        remaining_ttl = deadline ? (deadline - Time.current) : PUBLIC_CACHE_TTL
-        Rails.cache.write(cache_key, payload, expires_in: remaining_ttl) if remaining_ttl.positive?
-        payload
+        CACHE_FILL_STRIPES[cache_key.hash & (CACHE_FILL_STRIPES.length - 1)].synchronize do
+          cached = read_versioned_cache(cache_key, version)
+          return cached unless cached.nil?
+
+          payload, deadline = yield
+          remaining_ttl = deadline ? (deadline - Time.current) : PUBLIC_CACHE_TTL
+          write_versioned_cache(cache_key, version, payload, remaining_ttl)
+          payload
+        end
+      end
+
+      def read_versioned_cache(cache_key, version)
+        cached = Rails.cache.read(cache_key)
+        return unless cached.is_a?(Hash)
+        return unless cached[:version] == version || newer_cache_version?(cached[:version], version)
+
+        cached[:payload]
+      end
+
+      def write_versioned_cache(cache_key, version, payload, remaining_ttl)
+        existing = Rails.cache.read(cache_key)
+        return if existing.is_a?(Hash) && newer_cache_version?(existing[:version], version)
+
+        if remaining_ttl.positive?
+          Rails.cache.write(cache_key, { version: version, payload: payload }, expires_in: remaining_ttl)
+        elsif existing.is_a?(Hash)
+          Rails.cache.delete(cache_key)
+        end
+      end
+
+      def newer_cache_version?(candidate, current)
+        return false unless candidate.is_a?(Array) && current.is_a?(Array) && candidate.length == 2 && current.length == 2
+        return false if candidate == current
+
+        candidate[1].to_i >= current[1].to_i && candidate[0].to_s >= current[0].to_s
       end
 
       # Discovery can change when a boundary is reached, including for
@@ -279,11 +312,13 @@ module Api
           PricingTier.time_based.where(starts_at: upcoming).select("starts_at AS cutoff"),
           PricingTier.time_based.where(ends_at: upcoming).select("ends_at AS cutoff")
         ].map(&:to_sql).join(" UNION ALL ")
-        Event.with_connection do |connection|
+        sql_deadline = Event.with_connection do |connection|
           connection.select_value(
             "SELECT MIN(cutoff) FROM (#{boundaries}) schedule_boundaries WHERE cutoff > #{connection.quote(at)}"
-          ) || limit
+          )
         end
+        cutoffs = [coerce_cutoff_time(sql_deadline), limit, *exhausted_hold_expiries_for(@indexed_events || [])]
+        cutoffs.compact.select { |cutoff| cutoff > at }.min
       end
 
       def show_cache_deadline(event, at)
@@ -291,14 +326,45 @@ module Api
           [ticket_type.sales_start_at, ticket_type.sales_end_at] +
             ticket_type.pricing_tiers.select(&:time_based?).flat_map { |tier| [tier.starts_at, tier.ends_at] }
         end
+        cutoffs.concat(exhausted_hold_expiries_for([event]))
         cutoffs << (at + PUBLIC_CACHE_TTL)
         cutoffs.compact.select { |cutoff| cutoff > at }.min
+      end
+
+      def exhausted_hold_expiries_for(events)
+        cutoffs = []
+        events.each do |event|
+          if event.max_capacity.present? && event_remaining_capacity(event).zero? && @event_hold_counts[event.id].positive?
+            cutoffs << @event_earliest_hold_expiry[event.id]
+          end
+          event.ticket_types.each do |ticket_type|
+            if ticket_type_available_quantity(ticket_type).zero? && @ticket_type_hold_counts[ticket_type.id].positive?
+              cutoffs << @ticket_type_earliest_hold_expiry[ticket_type.id]
+            end
+            ticket_type.pricing_tiers.each do |tier|
+              next unless tier.quantity_based?
+
+              if pricing_tier_remaining_quantity(tier).zero? && @pricing_tier_hold_counts[tier.id].positive?
+                cutoffs << @pricing_tier_earliest_hold_expiry[tier.id]
+              end
+            end
+          end
+        end
+        cutoffs.compact
+      end
+
+      def coerce_cutoff_time(value)
+        return nil if value.nil?
+        return value if value.is_a?(Time)
+
+        Time.zone.parse(value.to_s)
       end
 
       def build_index_payload(at: Time.current)
         events = filtered_events(at: at).preload(*EVENT_SERIALIZATION_PRELOADS).order(starts_at: :asc)
         pagy, paginated_events = paginate(events, items: normalized_per_page_param)
         records = paginated_events.to_a
+        @indexed_events = records
         preload_event_stats(records, at: at)
         preload_viewer_state(records)
 
@@ -472,6 +538,9 @@ module Api
         @event_hold_counts = Hash.new(0)
         @ticket_type_hold_counts = Hash.new(0)
         @pricing_tier_hold_counts = Hash.new(0)
+        @event_earliest_hold_expiry = {}
+        @ticket_type_earliest_hold_expiry = {}
+        @pricing_tier_earliest_hold_expiry = {}
         @event_waitlist_counts = Hash.new(0)
         @ticket_type_waitlist_counts = Hash.new(0)
         @pricing_tier_waitlist_counts = Hash.new(0)
@@ -517,11 +586,17 @@ module Api
         end
 
         InventoryHold.active.where(event_id: event_ids).where("expires_at > ?", at)
-          .group(:event_id, :ticket_type_id, :pricing_tier_id).sum(:quantity)
-          .each do |(event_id, ticket_type_id, pricing_tier_id), qty|
+          .group(:event_id, :ticket_type_id, :pricing_tier_id)
+          .pluck(:event_id, :ticket_type_id, :pricing_tier_id, Arel.sql("SUM(quantity)"), Arel.sql("MIN(expires_at)"))
+          .each do |event_id, ticket_type_id, pricing_tier_id, qty, min_expires_at|
+            qty = qty.to_i
+            expiry = coerce_cutoff_time(min_expires_at)
             @event_hold_counts[event_id] += qty
             @ticket_type_hold_counts[ticket_type_id] += qty
             @pricing_tier_hold_counts[pricing_tier_id] += qty if pricing_tier_id
+            record_earliest_expiry(@event_earliest_hold_expiry, event_id, expiry)
+            record_earliest_expiry(@ticket_type_earliest_hold_expiry, ticket_type_id, expiry)
+            record_earliest_expiry(@pricing_tier_earliest_hold_expiry, pricing_tier_id, expiry) if pricing_tier_id
           end
 
         WaitlistOffer.holding_inventory(at).where(event_id: event_ids)
@@ -570,6 +645,13 @@ module Api
         Ticket.connection.select_rows(sanitized_sql).each do |event_id, attendee_name|
           @attendees_preview_by_event[event_id.to_i] << anonymize_name(attendee_name)
         end
+      end
+
+      def record_earliest_expiry(map, key, expires_at)
+        return if expires_at.nil?
+
+        existing = map[key]
+        map[key] = expires_at if existing.nil? || expires_at < existing
       end
 
       def event_remaining_capacity(event)

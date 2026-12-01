@@ -5,6 +5,8 @@ require "rails_helper"
 # The public event cache stays on during a rush, so a sell-out (and inventory
 # coming back) must reach every Puma worker before the 15-second TTL ends.
 RSpec.describe "Public event cache inventory freshness", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:memory_cache) { ActiveSupport::Cache::MemoryStore.new(size: 32.megabytes) }
   let!(:organizer_profile) { create(:organizer_profile) }
   let!(:event) do
@@ -179,5 +181,186 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       end.to change { PublicEventCache.generation }.by(1)
     end
     expect(writes).to eq(1)
+  end
+
+  describe "hold release and expiry boundary behavior" do
+    before do
+      allow(StripeService).to receive(:create_payment_intent) do |order, idempotency_key:, **|
+        OpenStruct.new(id: "pi_cache_#{order.id}", client_secret: "#{idempotency_key}_secret",
+          allowed_payment_method_types: ["card"], payment_method_types: ["card"])
+      end
+      allow(StripeService).to receive(:cancel_payment_intent)
+      allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
+        OpenStruct.new(id: payment.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+    end
+
+    def hold_paid!(target_ticket_type, index:, target_event: event)
+      Commerce::OrderCreator.call(
+        event: Event.find(target_event.id),
+        line_items: [{ ticket_type_id: target_ticket_type.id, quantity: 1 }],
+        buyer_email: "paid-hold-#{index}@example.invalid",
+        buyer_name: "Paid Hold #{index}",
+        payment_required: true
+      )
+    end
+
+    it "does not bump the cache when cancelling or expiring a hold on a non-exhausted event" do
+      paid = create(:ticket_type, event: event, name: "Paid GA", price_cents: 2500, quantity_available: 10, max_per_order: 2)
+      held_cancel = hold_paid!(paid, index: 1)
+      held_expire = hold_paid!(paid, index: 2)
+
+      get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/events/#{event.slug}"
+      expect(response).to have_http_status(:ok)
+
+      expect { Commerce::OrderLifecycle.cancel!(held_cancel.order) }.not_to(change { PublicEventCache.generation })
+
+      InventoryHold.where(order: held_expire.order).update_all(expires_at: 1.second.ago)
+      held_expire.order.update_columns(expires_at: 1.second.ago)
+      expect { Commerce::OrderLifecycle.expire!(held_expire.order.reload) }.not_to(change { PublicEventCache.generation })
+
+      # Cached listing remains warm with zero event-table queries.
+      queries = []
+      callback = ->(*, payload) { queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:cached] }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+      end
+      expect(response).to have_http_status(:ok)
+      expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
+    end
+
+    it "does not bump when expiring a hold that lapsed more than PUBLIC_CACHE_TTL ago" do
+      paid = create(:ticket_type, event: event, name: "Paid Single", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 3)
+
+      lapsed_at = (Api::V1::EventsController::PUBLIC_CACHE_TTL + 5.seconds).ago
+      InventoryHold.where(order: held.order).update_all(expires_at: lapsed_at)
+      held.order.update_columns(expires_at: lapsed_at)
+
+      expect { Commerce::OrderLifecycle.expire!(held.order.reload) }.not_to(change { PublicEventCache.generation })
+
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
+        .to include("quantity_remaining" => 1, "sold_out" => false)
+    end
+
+    it "bumps when promptly expiring a hold that reopens a sold-out ticket type" do
+      paid = create(:ticket_type, event: event, name: "Paid Last", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 4)
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("sold_out" => true)
+
+      InventoryHold.where(order: held.order).update_all(expires_at: 2.seconds.ago)
+      held.order.update_columns(expires_at: 2.seconds.ago)
+
+      expect { Commerce::OrderLifecycle.expire!(held.order.reload) }.to change { PublicEventCache.generation }.by(1)
+
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
+        .to include("quantity_remaining" => 1, "sold_out" => false)
+    end
+
+    it "bumps when releasing a hold that reopens an exhausted quantity pricing tier" do
+      paid = create(:ticket_type, event: event, name: "Tiered GA", price_cents: 2500, quantity_available: 10, max_per_order: 1)
+      create(:pricing_tier, ticket_type: paid, name: "Early Bird", tier_type: :quantity_based,
+        price_cents: 1500, quantity_limit: 1, position: 0)
+
+      held = hold_paid!(paid, index: 5)
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
+        .to include("current_price_cents" => 2500)
+
+      expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by(1)
+
+      get "/api/v1/events/#{event.slug}"
+      row = response.parsed_body.fetch("ticket_types").find { |item| item["id"] == paid.id }
+      expect(row).to include("current_price_cents" => 1500)
+      expect(row.dig("active_tier", "name")).to eq("Early Bird")
+    end
+
+    it "bumps when releasing a hold that reopens full event max_capacity" do
+      capped_event = create(:event, :published, organizer_profile: organizer_profile, organization: organizer_profile.organization,
+        title: "Capped Event", starts_at: 6.days.from_now, max_capacity: 1)
+      paid = create(:ticket_type, event: capped_event, name: "Capped GA", price_cents: 2500, quantity_available: 10, max_per_order: 1)
+
+      held = hold_paid!(paid, index: 6, target_event: capped_event)
+      get "/api/v1/events/#{capped_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => true, "purchasable" => false)
+
+      expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by(1)
+
+      get "/api/v1/events/#{capped_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => false, "purchasable" => true)
+    end
+
+    it "bumps when releasing a hold that reopens a full pass-included night" do
+      pass_event = create(:event, :published, organizer_profile: organizer_profile, organization: organizer_profile.organization,
+        title: "Pass Event", starts_at: 6.days.from_now, ends_at: 8.days.from_now, max_capacity: 50)
+      night = create(:event, :published, organizer_profile: organizer_profile, organization: organizer_profile.organization,
+        title: "Bottleneck Night", starts_at: 6.days.from_now, ends_at: 6.days.from_now + 3.hours, max_capacity: 1)
+      pass_tt = create(:ticket_type, event: pass_event, name: "All-Nights Pass", price_cents: 2500,
+        quantity_available: 50, max_per_order: 1, is_pass: true)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: night, position: 0)
+
+      held = hold_paid!(pass_tt, index: 7, target_event: pass_event)
+      get "/api/v1/events/#{pass_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => true, "purchasable" => false)
+
+      expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by(1)
+
+      get "/api/v1/events/#{pass_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => false, "purchasable" => true)
+    end
+
+    it "caps cache TTL at hold expiry for sold-out events so availability refreshes as soon as the hold lapses" do
+      paid = create(:ticket_type, event: event, name: "Short Hold GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 8)
+      soon = 3.seconds.from_now
+      InventoryHold.where(order: held.order).update_all(expires_at: soon)
+      held.order.update_columns(expires_at: soon)
+
+      get "/api/v1/events/#{event.slug}"
+      expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("sold_out" => true)
+      get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+      expect(response.parsed_body.fetch("events").find { |row| row["id"] == event.id }
+        .fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("sold_out" => true)
+
+      travel 1.second do
+        queries = []
+        callback = ->(*, payload) { queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:cached] }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          get "/api/v1/events/#{event.slug}"
+        end
+        expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
+      end
+
+      travel 4.seconds do
+        get "/api/v1/events/#{event.slug}"
+        expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
+          .to include("quantity_remaining" => 1, "sold_out" => false)
+
+        get "/api/v1/events", params: { organizer: organizer_profile.organization.slug, include_sold_out: "true" }
+        expect(response.parsed_body.fetch("events").find { |row| row["id"] == event.id }
+          .fetch("ticket_types").find { |row| row["id"] == paid.id })
+          .to include("quantity_remaining" => 1, "sold_out" => false)
+      end
+    end
+
+    it "overwrites existing MemoryStore entries in place across repeated generation bumps" do
+      get "/api/v1/events"
+      get "/api/v1/events/#{event.slug}"
+      initial_size = memory_cache.instance_variable_get(:@data).size
+      expect(initial_size).to eq(2)
+
+      10.times do
+        PublicEventCache.bump!
+        get "/api/v1/events"
+        get "/api/v1/events/#{event.slug}"
+      end
+
+      expect(memory_cache.instance_variable_get(:@data).size).to eq(initial_size)
+    end
   end
 end
