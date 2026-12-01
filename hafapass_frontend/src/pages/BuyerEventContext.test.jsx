@@ -19,7 +19,7 @@ vi.mock('../components/SEO', () => ({ default: () => null }))
 vi.mock('../components/ui/ScrollReveal', () => ({ FadeUp: ({ children }) => children }))
 vi.mock('../components/StripeProvider', () => ({ default: ({ children }) => children }))
 vi.mock('../components/PaymentForm', () => ({ default: () => <p>Payment form</p> }))
-vi.mock('../utils/marketplaceAttribution', () => ({ anonymousId: () => 'audit-fixture', currentAttribution: () => ({}), captureQueryAttribution: vi.fn(), trackFunnel: vi.fn() }))
+vi.mock('../utils/marketplaceAttribution', async importOriginal => ({ ...(await importOriginal()), anonymousId: () => 'audit-fixture', currentAttribution: () => ({}), captureQueryAttribution: vi.fn(), trackFunnel: vi.fn() }))
 
 const event = (id, slug, ticketId) => ({ id, slug, title: `Event ${slug}`, description: 'Synthetic route context',
   status: 'published', purchasable: true, timezone: 'Pacific/Guam', starts_at: '2027-12-20T07:00:00Z',
@@ -195,7 +195,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
     await user.type(screen.getByLabelText('Promo code'), 'SAVE')
     await user.click(screen.getByRole('button', { name: "Apply" }))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', {
-      event_id: 42, code: 'SAVE', subtotal_cents: 5000, total_cents: 5000,
+      event_id: 42, code: 'SAVE', line_items: [{ ticket_type_id: selectedId, quantity: 2 }], subtotal_cents: 5000, total_cents: 5000,
     }))
     await user.type(screen.getByLabelText("Full name"), 'Current B Buyer')
     await user.type(screen.getByLabelText("Email address"), 'buyer@example.invalid')

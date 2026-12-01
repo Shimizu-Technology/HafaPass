@@ -44,7 +44,14 @@ const ATTENDEE_INFO_OPTIONS = [
   ['name_only', "Ask for each attendee's name"],
   ['name_and_email', "Ask for each attendee's name and email"],
 ]
-const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', sales_start_at: '', sales_end_at: '',
+// Who can buy this ticket online. Box office and guest list still see every type.
+const VISIBILITY_OPTIONS = [
+  ['public', 'Public — listed on the event page'],
+  ['hidden', 'Hidden — only with an access code'],
+  ['off', 'Off — not sold'],
+]
+const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
+const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
   door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
 
 function TicketTypeForm({
@@ -227,6 +234,7 @@ function TicketTypeForm({
       max_per_order: form.max_per_order ? parseInt(form.max_per_order, 10) : null,
       max_per_buyer: form.max_per_buyer ? parseInt(form.max_per_buyer, 10) : null,
       attendee_info_mode: form.attendee_info_mode || 'none',
+      visibility: form.visibility || 'public',
       door_check_mode: form.door_check_mode,
       door_alert_label: form.door_alert_label.trim() || null,
       door_instructions: form.door_instructions.trim() || null,
@@ -403,6 +411,18 @@ function TicketTypeForm({
             )}
           </div>
         )}
+      </div>
+
+      <div>
+        <label htmlFor="ticket-type-visibility" className="block text-sm font-medium text-neutral-700 mb-1">Who can buy online</label>
+        <select id="ticket-type-visibility" aria-describedby="ticket-type-visibility-help" value={form.visibility || 'public'} onChange={e => setForm(f => ({ ...f, visibility: e.target.value }))} className="input" disabled={saving}>
+          {VISIBILITY_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <p id="ticket-type-visibility-help" className="mt-1 text-xs text-neutral-500">
+          {form.visibility === 'hidden' ? 'Buyers never see this ticket until they open your code link or enter an access code. Create the code on the Promo codes page.'
+            : form.visibility === 'off' ? 'Nobody can buy this ticket, online or at the door, until you switch it back on.'
+              : 'Everyone sees this ticket on the event page.'}
+        </p>
       </div>
 
       <details className="group rounded-xl border border-neutral-200 bg-white px-3">
@@ -630,6 +650,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     max_per_order: tt.max_per_order ? String(tt.max_per_order) : '',
                     max_per_buyer: tt.max_per_buyer ? String(tt.max_per_buyer) : '',
                     attendee_info_mode: tt.attendee_info_mode || 'none',
+                    visibility: tt.visibility || 'public',
                     door_check_mode: tt.door_check_mode || 'instant',
                     door_alert_label: tt.door_alert_label || '',
                     door_instructions: tt.door_instructions || '',
@@ -648,6 +669,11 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     <div className="min-w-0 sm:flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{tt.name}</p>
+                        {VISIBILITY_BADGES[tt.visibility] && (
+                          <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-950">
+                            {VISIBILITY_BADGES[tt.visibility]}
+                          </span>
+                        )}
                         {tt.is_pass && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-900">
                             <Sparkles aria-hidden="true" className="h-3 w-3" />

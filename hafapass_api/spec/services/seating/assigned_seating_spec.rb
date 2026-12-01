@@ -48,6 +48,18 @@ RSpec.describe "Assigned seating lifecycle" do
     expect(map.to_json).not_to include("buyer_email", "attendee_name")
   end
 
+  it "shows switched-off seats as unavailable with no type or price, even with a code, but in full to staff" do
+    configuration = activate!
+    ticket_type.update!(visibility: "off")
+    seat_of = ->(map) { map.dig(:sections, 0, :rows, 0, :seats, 0) }
+
+    public_seat = seat_of.call(Seating::MapPresenter.call(configuration, unlocked_ticket_type_ids: [ticket_type.id]))
+    expect(public_seat).to include(status: "unavailable", ticket_type_id: nil, ticket_type_name: nil, price_cents: nil)
+
+    staff_seat = seat_of.call(Seating::MapPresenter.call(configuration, staff: true))
+    expect(staff_seat).to include(ticket_type_id: ticket_type.id, price_cents: 2500)
+  end
+
   it "prices the map from aggregate live holds instead of loading hold history per seat" do
     tier = create(:pricing_tier, ticket_type: ticket_type, tier_type: :quantity_based, quantity_limit: 1,
       price_cents: 1500, position: 0)

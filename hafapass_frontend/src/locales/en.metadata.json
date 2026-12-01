@@ -1133,6 +1133,24 @@
       },
       "enterAWholeNumber": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "accessCodeApplied": {
+        "context": "Checkout summary label for an applied access code that unlocks hidden tickets and gives no discount."
+      },
+      "codeUnlocks": {
+        "context": "Checkout note under an applied access code: the code must stay because it unlocked these tickets in the cart. Keep {{names}}."
+      },
+      "checkingCarriedCode": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "carriedCodeCheckFailed": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "retryCarriedCode": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
+      },
+      "continueWithoutCode": {
+        "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       }
     },
     "TicketTypesSection": {
@@ -2341,6 +2359,9 @@
     "questionTargetsMissing": {
       "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
     },
+    "generatedCodesNotCopied": {
+      "context": "Organizer bulk or single event clone. A generated single-use code is one of a batch of random discount or access codes, each usable once. A template is an existing event used as the source of a copy."
+    },
     "onlineDoorCardApprovalRequired": {
       "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
     },
@@ -2561,6 +2582,50 @@
     },
     "organizerActive": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
+    }
+  },
+  "eventCodes": {
+    "haveCode": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "label": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "applied": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "unlocked": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "discountAtCheckout": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "remove": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "notFound": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "inactive": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "notStarted": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "expired": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "usedUp": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "tooManyAttempts": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "lookupFailed": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
+    },
+    "retry": {
+      "context": "Buyer event page on HåfaPass (Guam ticketing). An organizer's code, typed by the buyer or opened from a link, can unlock hidden ticket types (for example a sponsor VIP presale) or give a discount. Keep {{code}}, {{names}} and {{discount}} as written."
     }
   }
 }

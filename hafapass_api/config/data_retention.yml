@@ -891,6 +891,13 @@
         "verified_emails"
       ]
     },
+    "promo_code_ticket_types": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "promo_codes": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -2847,6 +2854,13 @@
       "retention_anonymized_at": "system",
       "verified_emails": "pii"
     },
+    "promo_code_ticket_types": {
+      "id": "system",
+      "promo_code_id": "system",
+      "ticket_type_id": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "promo_codes": {
       "id": "system",
       "active": "non-personal",
@@ -2859,7 +2873,12 @@
       "expires_at": "system",
       "max_uses": "non-personal",
       "starts_at": "system",
-      "updated_at": "system"
+      "updated_at": "system",
+      "kind": "non-personal",
+      "discount_scope": "non-personal",
+      "usage_unit": "non-personal",
+      "max_per_buyer": "non-personal",
+      "batch_id": "system"
     },
     "promo_redemptions": {
       "id": "system",
@@ -2871,7 +2890,9 @@
       "promo_code_id": "system",
       "released_at": "system",
       "status": "system",
-      "updated_at": "system"
+      "updated_at": "system",
+      "units": "financial",
+      "ticket_quantity": "financial"
     },
     "promoter_commission_entries": {
       "id": "system",
@@ -3390,7 +3411,8 @@
       "translation_status": "system",
       "translation_requested_at": "system",
       "attendee_info_mode": "non-personal",
-      "scanner_show_buyer": "non-personal"
+      "scanner_show_buyer": "non-personal",
+      "visibility": "non-personal"
     },
     "tickets": {
       "id": "system",

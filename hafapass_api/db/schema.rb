@@ -2235,6 +2235,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.index ["verified_by_id"], name: "index_privacy_requests_on_verified_by_id"
   end
 
+  create_table "promo_code_ticket_types", force: :cascade do |t|
+    t.bigint "promo_code_id", null: false
+    t.bigint "ticket_type_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["promo_code_id", "ticket_type_id"], name: "index_promo_code_ticket_types_on_code_and_type", unique: true
+    t.index ["ticket_type_id"], name: "index_promo_code_ticket_types_on_ticket_type_id"
+  end
+
   create_table "promo_codes", force: :cascade do |t|
     t.boolean "active", default: true, null: false
     t.string "code", null: false
@@ -2247,10 +2256,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.integer "max_uses"
     t.datetime "starts_at"
     t.datetime "updated_at", null: false
+    t.string "kind", default: "promo", null: false
+    t.string "discount_scope", default: "order", null: false
+    t.string "usage_unit", default: "orders", null: false
+    t.integer "max_per_buyer"
+    t.string "batch_id"
     t.index ["event_id", "code"], name: "index_promo_codes_on_event_id_and_code", unique: true
     t.index ["event_id"], name: "index_promo_codes_on_event_id"
     t.check_constraint "current_uses >= 0", name: "promo_codes_uses_nonnegative"
+    t.check_constraint "discount_scope::text = ANY (ARRAY['order'::character varying::text, 'ticket'::character varying::text])", name: "promo_codes_discount_scope_valid"
+    t.check_constraint "discount_value >= 0", name: "promo_codes_discount_nonnegative"
+    t.check_constraint "kind::text = ANY (ARRAY['promo'::character varying::text, 'access'::character varying::text])", name: "promo_codes_kind_valid"
+    t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "promo_codes_max_per_buyer_positive"
     t.check_constraint "max_uses IS NULL OR max_uses > 0", name: "promo_codes_max_uses_positive"
+    t.check_constraint "usage_unit::text = ANY (ARRAY['orders'::character varying::text, 'tickets'::character varying::text])", name: "promo_codes_usage_unit_valid"
   end
 
   create_table "promo_redemptions", force: :cascade do |t|
@@ -2263,11 +2282,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.datetime "released_at"
     t.integer "status", default: 0, null: false
     t.datetime "updated_at", null: false
+    t.integer "units", default: 1, null: false
+    t.integer "ticket_quantity", default: 0, null: false
     t.index ["order_id"], name: "index_promo_redemptions_on_order_id", unique: true
     t.index ["promo_code_id", "status"], name: "index_promo_redemptions_on_promo_code_id_and_status"
     t.index ["promo_code_id"], name: "index_promo_redemptions_on_promo_code_id"
     t.check_constraint "discount_cents >= 0", name: "promo_redemptions_discount_nonnegative"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "promo_redemptions_status_valid"
+    t.check_constraint "ticket_quantity >= 0", name: "promo_redemptions_ticket_quantity_nonnegative"
+    t.check_constraint "units > 0", name: "promo_redemptions_units_positive"
   end
 
   create_table "promoter_commission_entries", force: :cascade do |t|
@@ -2992,6 +3015,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.string "door_alert_label", limit: 120
     t.text "door_instructions"
     t.boolean "scanner_show_buyer", default: false, null: false
+    t.string "visibility", default: "public", null: false
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"
@@ -3002,6 +3026,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
     t.check_constraint "quantity_available > 0", name: "ticket_types_quantity_positive"
     t.check_constraint "quantity_sold <= quantity_available", name: "ticket_types_sold_within_capacity"
     t.check_constraint "quantity_sold >= 0", name: "ticket_types_sold_nonnegative"
+    t.check_constraint "visibility::text = ANY (ARRAY['public'::character varying::text, 'hidden'::character varying::text, 'off'::character varying::text])", name: "ticket_types_visibility_valid"
   end
 
   create_table "tickets", force: :cascade do |t|
@@ -3532,6 +3557,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_152200) do
   add_foreign_key "privacy_requests", "users", column: "executed_by_id", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", column: "verified_by_id", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", on_delete: :nullify
+  add_foreign_key "promo_code_ticket_types", "promo_codes"
+  add_foreign_key "promo_code_ticket_types", "ticket_types"
   add_foreign_key "promo_codes", "events"
   add_foreign_key "promo_redemptions", "orders", on_delete: :restrict
   add_foreign_key "promo_redemptions", "promo_codes", on_delete: :restrict

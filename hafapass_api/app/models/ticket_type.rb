@@ -8,7 +8,7 @@ class TicketType < ApplicationRecord
 
   audits_operations :ticket_type,
     fields: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
-      attendee_info_mode door_check_mode scanner_show_buyer],
+      attendee_info_mode door_check_mode scanner_show_buyer visibility],
     observe: %w[name description door_alert_label door_instructions]
 
   include Translatable
@@ -28,6 +28,9 @@ class TicketType < ApplicationRecord
   has_many :seat_holds, through: :event_seats
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
+  # Deleting a type a code names would widen a scoped code to every type, so
+  # the organizer removes it from those codes first (kept_by_codes).
+  has_many :promo_code_ticket_types
 
   # A blank per-order limit means this many for public online checkout; staff
   # sales (box office, guest list) treat blank as unlimited. See OrderCreator.
@@ -36,6 +39,10 @@ class TicketType < ApplicationRecord
   # name on every ticket.
   ATTENDEE_INFO_MODES = %w[none name_only name_and_email].freeze
   DOOR_CHECK_MODES = %w[instant verify].freeze
+  # "public" is listed and sold to everyone. "hidden" is sold online only to a
+  # buyer with an access code that unlocks it (staff sales still see it).
+  # "off" is not sold anywhere until it is switched back on.
+  VISIBILITIES = %w[public hidden off].freeze
   MINIMUM_CARD_TOTAL_MESSAGE = "Ticket price must leave the buyer paying at least $0.50 per ticket including fees " \
     "(the smallest card payment). Set it to $0.00 for a free ticket, raise the price, or have buyers pay the fees."
 
@@ -48,6 +55,9 @@ class TicketType < ApplicationRecord
   validates :door_allocation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
+  validates :visibility, inclusion: { in: VISIBILITIES }
+
+  scope :publicly_listed, -> { where(visibility: "public") }
   validates :door_alert_label, length: { maximum: 120 }, allow_nil: true
   validates :door_instructions, length: { maximum: 400 }, allow_nil: true
   validates :scanner_show_buyer, inclusion: { in: [true, false] }
@@ -57,6 +67,9 @@ class TicketType < ApplicationRecord
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
+  # Prepended so the check runs before any dependent: :destroy association
+  # deletes rows.
+  before_destroy :kept_by_codes, prepend: true
 
   delegate :machine_translation_eligible?, to: :event
 
@@ -167,8 +180,21 @@ class TicketType < ApplicationRecord
     [door_allocation - door_sold_quantity - door_held_quantity, 0].max
   end
 
+  def publicly_listed?
+    visibility == "public"
+  end
+
+  def hidden?
+    visibility == "hidden"
+  end
+
+  def switched_off?
+    visibility == "off"
+  end
+
   def on_sale?(at: Time.current)
-    (sales_start_at.nil? || sales_start_at <= at) &&
+    !switched_off? &&
+      (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
   end
 
@@ -194,6 +220,17 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def kept_by_codes
+    codes = PromoCode.joins(:promo_code_ticket_types).where(promo_code_ticket_types: { ticket_type_id: id })
+      .order(:code).pluck(:code)
+    return if codes.empty?
+
+    listed = codes.first(5).join(", ") + (codes.length > 5 ? " and #{codes.length - 5} more" : "")
+    errors.add(:base, :named_by_codes,
+      message: "Remove this ticket type from #{"code".pluralize(codes.length)} #{listed} before deleting it")
+    throw :abort
+  end
 
   def lock_settled_inventory_allocations
     if inventory_allocations.unsettled.exists?

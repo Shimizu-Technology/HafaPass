@@ -850,29 +850,46 @@ module Commerce
       end
 
       # A late completion's hold lapsed, so another buyer may have taken the
-      # code's last use meanwhile. The buyer already paid the discounted price:
-      # complete anyway (one use over max_uses) and leave an audit note rather
-      # than refund a paid order over a promo count.
+      # code's last use meanwhile, and an expired order's redemption was
+      # already released. The buyer paid the discounted price: complete anyway,
+      # count the use again (toward max_uses and max_per_buyer), and leave an
+      # audit note when that went over either cap rather than refund a paid
+      # order over a code count.
       def finalize_promo!(order, late: false)
         redemption = order.promo_redemption
-        return unless redemption&.reserved?
+        return unless redemption&.reserved? || (late && redemption&.released?)
 
         promo = redemption.promo_code
+        # docs/LOCKING.md rank 6: after the order's inventory rows.
         promo.lock!
-        if late && promo.max_uses
-          others = promo.promo_redemptions.where.not(id: redemption.id)
-          used = others.finalized.count + others.reserved.joins(:order)
-            .where(orders: { status: Order.statuses[:pending] }).where("orders.expires_at > ?", Time.current).count
-          if used >= promo.max_uses
-            AuditLogger.record!(action: "promo_code.over_redeemed", auditable: promo,
-              organization: order.event.organization, event: order.event, outcome: "succeeded",
-              deduplication_key: "promo_code:#{promo.id}:over_redeemed:order:#{order.id}",
-              metadata: { order_id: order.id, max_uses: promo.max_uses, uses_before: used,
-                note: "Payment finished after the hold expired; the buyer paid the discounted price, so the order was completed" })
-          end
+        record_over_redemption!(order, promo, redemption) if late
+        promo.increment!(:current_uses, redemption.units)
+        redemption.update!(status: :finalized, finalized_at: Time.current, released_at: nil)
+      end
+
+      def record_over_redemption!(order, promo, redemption)
+        others = promo.promo_redemptions.where.not(id: redemption.id)
+        if promo.max_uses
+          used = others.finalized.sum(:units) + others.reserved.joins(:order)
+            .where(orders: { status: Order.statuses[:pending] }).where("orders.expires_at > ?", Time.current).sum(:units)
+          exceeded = :max_uses if used + redemption.units > promo.max_uses
         end
-        promo.increment!(:current_uses)
-        redemption.update!(status: :finalized, finalized_at: Time.current)
+        if !exceeded && promo.max_per_buyer
+          # A released redemption is not capacity-consuming, but a still-reserved
+          # one (completed late before the expiry job ran) is, so take it out to
+          # leave only the buyer's other uses.
+          buyer_used = promo.buyer_units(email: order.buyer_email, user: order.user)
+          buyer_used -= redemption.units if redemption.reserved?
+          exceeded = :max_per_buyer if buyer_used + redemption.units > promo.max_per_buyer
+        end
+        return unless exceeded
+
+        AuditLogger.record!(action: "promo_code.over_redeemed", auditable: promo,
+          organization: order.event.organization, event: order.event, outcome: "succeeded",
+          deduplication_key: "promo_code:#{promo.id}:over_redeemed:order:#{order.id}",
+          metadata: { order_id: order.id, cap: exceeded.to_s, max_uses: promo.max_uses, max_per_buyer: promo.max_per_buyer,
+            uses_before: exceeded == :max_uses ? used : buyer_used, units: redemption.units,
+            note: "Payment finished after the hold expired; the buyer paid the discounted price, so the order was completed" }.compact)
       end
 
       # Marks the order's pending payments cancelled in one statement. Each

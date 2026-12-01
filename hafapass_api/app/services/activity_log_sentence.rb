@@ -109,7 +109,9 @@ class ActivityLogSentence
       discount = if value("discount_value")
         value("discount_type") == "percentage" ? "#{value('discount_value')}% off" : "#{money(value('discount_value'))} off"
       end
-      "#{actor} #{entry.action.split('.').last} promo code #{subject}#{discount && " (#{discount})"}."
+      "#{actor} #{entry.action.split('.').last} #{value('kind') == 'access' ? 'access' : 'promo'} code #{subject}#{discount && " (#{discount})"}."
+    when "promo_code.bulk_generated"
+      "#{actor} generated #{value('code_count') || 'a batch of'} single-use codes#{event_name && " for #{event_name}"}."
     when /\Acampaign\./
       verb = definition[:template].sub(/\.$/, "").sub(/a campaign/, "campaign #{subject}")
       "#{actor} #{verb.sub(/\A./, &:downcase)}#{value('recipient_count') && " (#{value('recipient_count')} recipients)"}."

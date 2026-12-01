@@ -1009,6 +1009,7 @@ module Api
                 door_available_quantity: tt.door_available_quantity(public_quantity: available),
                 max_per_order: tt.max_per_order,
                 max_per_buyer: tt.max_per_buyer,
+                visibility: tt.visibility,
                 attendee_info_mode: tt.attendee_info_mode,
                 door_check_mode: tt.door_check_mode,
                 door_alert_label: tt.door_alert_label,

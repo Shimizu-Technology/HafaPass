@@ -152,6 +152,7 @@ module Commerce
       # the event lock that every successful checkout needs.
       reject_exhausted_ticket_types!
       prepare_registration_input unless @checkout_attempt&.order_id
+      @code_unlock_ids = prefetch_code_unlocks
 
       Passes::Locking.with_lock_retry do
         order = nil
@@ -187,6 +188,8 @@ module Commerce
         end
         lock_guest_list_entry!
         offer = claimable_waitlist_offer!
+        # Kept for the code check: a staff-issued offer may name a hidden type.
+        @claimed_offer = offer
         selections, at = locked_selections!(offer: offer)
         LivePilot.enforce_inventory_cap!(
           event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
@@ -276,7 +279,7 @@ module Commerce
         admission&.update!(order: order, consumed_at: Time.current)
         ticket_holds = create_ledger!(order, selections, catalog_selections, totals, expires_at)
         claim_seat_hold!(order)
-        reserve_promo!(order, totals[:promo_code], totals[:discount_cents], expires_at)
+        reserve_promo!(order, totals, expires_at)
         record_registration!(order)
         record_referral!(order, promoter)
         record_acquisition!(order)
@@ -484,6 +487,8 @@ module Commerce
       by_id = snapshot.ticket_types.index_by(&:id)
       ticket_types = ids.sort.map { |id| by_id[id] }
       return if ticket_types.any?(&:nil?)
+      # A hidden type reports "not found" or its code's answer from the locked path.
+      return if ticket_types.any?(&:hidden?)
 
       exhausted = ticket_types.each do |ticket_type|
         return unless ticket_type.on_sale?(at: at)
@@ -687,7 +692,9 @@ module Commerce
       # session, including checkouts with several ticket types.
       ticket_types = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = event.ticket_types.lock.find_by(id: ticket_type_id)
-        raise CheckoutError, "Ticket type #{ticket_type_id} not found for this event" unless ticket_type
+        unless ticket_type && buyer_may_see?(ticket_type, offer)
+          raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
+        end
 
         [ticket_type_id, ticket_type]
       end
@@ -700,6 +707,7 @@ module Commerce
       if offer && !offer.active?(at: at)
         raise CheckoutError, "This waitlist offer is invalid or expired"
       end
+      recheck_code_unlocks!(ticket_types, offer, at)
       allocations = locked_allocations(ticket_types.keys, at: at)
       tiers = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
@@ -1025,8 +1033,8 @@ module Commerce
       platform_fee_cents = selections.sum { |selection| selection[:fee_quote].platform_fee_cents * selection[:quantity] }
       buyer_fee_cents = selections.sum { |selection| selection[:fee_quote].buyer_fee_cents * selection[:quantity] }
       organizer_fee_cents = platform_fee_cents - buyer_fee_cents
-      promo_code = locked_promo_code(ticket_subtotal_cents)
-      discount_cents = promo_code ? promo_code.calculate_discount(ticket_subtotal_cents) : 0
+      code = locked_promo_code(selections)
+      discount_cents = code ? code[:line_discounts].sum : 0
 
       {
         subtotal_cents: subtotal_cents,
@@ -1037,7 +1045,10 @@ module Commerce
         organizer_fee_cents: organizer_fee_cents,
         discount_cents: discount_cents,
         total_cents: [subtotal_cents + buyer_fee_cents - discount_cents, 0].max,
-        promo_code: promo_code,
+        promo_code: code&.fetch(:promo),
+        promo_line_discounts: code&.fetch(:line_discounts),
+        promo_units: code&.fetch(:units),
+        promo_ticket_quantity: code&.fetch(:ticket_quantity),
         # Read once with the fee terms so the order's fee and its processing
         # bearer always come from the same settings snapshot. Orders created
         # without a service fee (box office, comps, guest list) earn no fee to
@@ -1049,24 +1060,133 @@ module Commerce
       }
     end
 
-    def locked_promo_code(subtotal_cents)
+    # Read before any lock: the hidden ticket types the buyer's code unlocks
+    # right now (an access code that is active, open and not used up). It only
+    # decides whether a hidden type is "not found" to this buyer, so a paused
+    # or used-up code cannot probe a hidden type's stock, limits or sale
+    # window; locked_promo_code rechecks the code under its row lock. Reading
+    # here keeps the event-lock critical section unchanged. A code that exists
+    # but cannot be used answers with its own refusal (@code_refusal) for any
+    # type the buyer cannot see, which says nothing about hidden types.
+    def prefetch_code_unlocks
+      return [] unless @enforce_buyer_limits && @promo_code_input.is_a?(String)
+
+      code = PromoCode.normalize(@promo_code_input)
+      return [] unless code
+
+      promo = event.promo_codes.find_by(code: code)
+      return [] unless promo
+
+      if (reason = promo.unavailable_code)
+        @code_refusal = code_refusal_for(reason, promo)
+        return []
+      end
+      return [] unless promo.access?
+
+      @code_unlock_promo_id = promo.id
+      promo.promo_code_ticket_types.pluck(:ticket_type_id)
+    end
+
+    def code_refusal_for(reason, promo)
+      reason == "used_up" && promo ? "Code #{promo.code} is no longer available: it has reached its usage limit" :
+        "Promo code is no longer available"
+    end
+
+    # The access code was read before this checkout waited for the event
+    # lock. If it closed meanwhile (expired, paused, used up, deleted, renamed
+    # or turned into a promo code), the hidden types it unlocked are refused
+    # with the code's own message here, before any stock or limit check could
+    # name them; if its ticket types changed, the current list applies. A
+    # plain read: the code row is locked later, at its own rank, by
+    # locked_promo_code.
+    def recheck_code_unlocks!(ticket_types, offer, at)
+      return if @code_unlock_ids.blank? || @code_unlock_promo_id.nil?
+
+      promo = event.promo_codes.find_by(id: @code_unlock_promo_id)
+      reason = if promo.nil? || !promo.access? || promo.code != PromoCode.normalize(@promo_code_input)
+        "inactive"
+      else
+        promo.unavailable_code(at: at)
+      end
+      if reason
+        @code_unlock_ids = []
+        @code_refusal = code_refusal_for(reason, promo)
+      elsif ticket_types.each_value.any? { |ticket_type| ticket_type.hidden? && offer&.ticket_type_id != ticket_type.id }
+        @code_unlock_ids = promo.promo_code_ticket_types.pluck(:ticket_type_id)
+      end
+      ticket_types.each do |ticket_type_id, ticket_type|
+        next if buyer_may_see?(ticket_type, offer)
+
+        raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
+      end
+    end
+
+    # Public buyers never see a switched-off type, nor a hidden type unless
+    # their code unlocks it (or a staff-issued waitlist offer names it). Staff
+    # sales see every type and get the on-sale answer for a switched-off one.
+    def buyer_may_see?(ticket_type, offer)
+      return true unless @enforce_buyer_limits
+      return false if ticket_type.switched_off?
+      return true unless ticket_type.hidden?
+
+      offer&.ticket_type_id == ticket_type.id || @code_unlock_ids.include?(ticket_type.id)
+    end
+
+    # docs/LOCKING.md rank 6: the code row is locked after every ticket type,
+    # tier, seat and catalog row, so its caps and per-buyer counts are read
+    # while no other checkout or completion can change them.
+    def locked_promo_code(selections)
       return if promo_code_id.blank? && @promo_code_input.blank?
       raise CheckoutError, PROMO_CODE_REQUIRED unless @promo_code_input.is_a?(String) && @promo_code_input.strip.present?
 
       # Same normalization as PromoCode#normalize_code and the validate endpoint.
       promo = event.promo_codes.lock.find_by(code: @promo_code_input.strip.upcase)
       promo = nil if promo && promo_code_id.present? && promo.id.to_s != promo_code_id.to_s
-      unless promo&.usable? && (!promo.max_uses || promo.reserved_and_finalized_uses < promo.max_uses) &&
-          promo.calculate_discount(subtotal_cents).positive?
-        raise CheckoutError, "Promo code is no longer available"
-      end
+      raise CheckoutError, "Promo code is no longer available" unless promo&.window_open?
 
-      promo
+      unavailable = "Code #{promo.code} is no longer available: it has reached its usage limit"
+      raise CheckoutError, unavailable if promo.max_uses && promo.current_uses >= promo.max_uses
+
+      lines = selections.map do |selection|
+        { ticket_type_id: selection[:ticket_type].id, unit_price_cents: selection[:unit_price_cents], quantity: selection[:quantity] }
+      end
+      if @enforce_buyer_limits
+        selections.each do |selection|
+          ticket_type = selection[:ticket_type]
+          next unless ticket_type.hidden? && !promo.unlocks?(ticket_type.id)
+          next if @claimed_offer&.ticket_type_id == ticket_type.id
+
+          raise CheckoutError, "Code #{promo.code} does not unlock #{ticket_type.name}"
+        end
+      end
+      ticket_quantity = promo.eligible_ticket_quantity(lines)
+      raise CheckoutError, "Code #{promo.code} does not apply to the selected tickets" if ticket_quantity.zero?
+
+      units = promo.units_for(ticket_quantity)
+      if promo.max_uses
+        remaining = [promo.max_uses - promo.reserved_and_finalized_uses, 0].max
+        if units > remaining
+          raise CheckoutError, unavailable if remaining.zero? || !promo.counts_tickets?
+
+          raise CheckoutError, "Only #{remaining} #{"ticket".pluralize(remaining)} left with code #{promo.code}"
+        end
+      end
+      if promo.max_per_buyer
+        used = promo.buyer_units(email: buyer_email, user: user)
+        if used + units > promo.max_per_buyer
+          noun = promo.counts_tickets? ? "ticket".pluralize(promo.max_per_buyer) : "order".pluralize(promo.max_per_buyer)
+          raise CheckoutError, "Code #{promo.code} allows #{promo.max_per_buyer} #{noun} per buyer"
+        end
+      end
+      line_discounts = promo.line_discounts(lines)
+      raise CheckoutError, "Promo code is no longer available" if promo.promo? && line_discounts.sum.zero?
+
+      { promo: promo, line_discounts: line_discounts, units: units, ticket_quantity: ticket_quantity }
     end
 
     def create_ledger!(order, selections, catalog_selections, totals, expires_at)
       ticket_subtotals = selections.map { |selection| selection[:unit_price_cents] * selection[:quantity] }
-      discounts = MoneyAllocator.call(totals[:discount_cents], ticket_subtotals)
+      discounts = totals[:promo_line_discounts] || Array.new(selections.length, 0)
       # Each line carries exactly its own tickets' fees, so a refund of one
       # ticket type returns the fee that was advertised and charged on it.
       buyer_fees = selections.map { |selection| selection[:fee_quote].buyer_fee_cents * selection[:quantity] }
@@ -1380,13 +1500,17 @@ module Commerce
       value if value&.match?(/\A[a-zA-Z0-9._-]+\z/)
     end
 
-    def reserve_promo!(order, promo_code, discount_cents, expires_at)
-      return unless promo_code && discount_cents.positive?
+    # Every coded order reserves its units, including an access code with no
+    # discount, so its caps count it.
+    def reserve_promo!(order, totals, expires_at)
+      return unless totals[:promo_code]
 
       order.create_promo_redemption!(
-        promo_code: promo_code,
+        promo_code: totals[:promo_code],
         status: :reserved,
-        discount_cents: discount_cents,
+        discount_cents: totals[:discount_cents],
+        units: totals[:promo_units],
+        ticket_quantity: totals[:promo_ticket_quantity],
         expires_at: expires_at
       )
     end

@@ -50,6 +50,28 @@ describe('SeatSelector', () => {
     expect(screen.queryByText(/service fee/)).not.toBeInTheDocument()
   })
 
+  it('loads and holds seats with the applied code, and never shows a locked seat a price', async () => {
+    const locked = { ...map, sections: map.sections.map(section => ({ ...section, rows: section.rows.map(row => ({ ...row,
+      seats: [row.seats[0], { id: 12, label: '2', display_label: 'Main floor · Row A · Seat 2', price_cents: null, all_in_price_cents: null,
+        ticket_type_id: null, ticket_type_name: null, status: 'unavailable', accessibility_kind: 'standard',
+        requires_accessibility_attestation: false, obstructed_view: false }] })) })) }
+    apiClient.get.mockResolvedValue({ data: locked })
+    const onReserved = vi.fn()
+    const { unmount } = render(<SeatSelector event={{ slug: 'guam-show' }} code="VIP" onReserved={onReserved} />)
+
+    const lockedSeat = await screen.findByRole('button', { name: 'Main floor, row A, seat 2, unavailable' })
+    expect(lockedSeat).toBeDisabled()
+    expect(apiClient.get).toHaveBeenCalledWith('/events/guam-show/seating', { params: { code: 'VIP' } })
+    fireEvent.click(screen.getByRole('button', { name: /Main floor, row A, seat 1/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reserve selected seats' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/events/guam-show/seat_holds', expect.objectContaining({ code: 'VIP' })))
+    unmount()
+
+    render(<SeatSelector event={{ slug: 'guam-show' }} source="box_office" code="VIP" onReserved={vi.fn()} />)
+    await screen.findByRole('button', { name: /Main floor, row A, seat 1/ })
+    expect(apiClient.get).toHaveBeenLastCalledWith('/events/guam-show/seating', { params: { source: 'box_office' } })
+  })
+
   it('reserves keyboard-selectable seats and returns grouped ticket lines', async () => {
     const onReserved = vi.fn()
     render(<SeatSelector event={{ slug: 'guam-show' }} onReserved={onReserved} />)
