@@ -629,9 +629,12 @@ module Api
 
         # The pause reason names the cancelled night; a member who cannot see
         # every night in the pass gets the generic reason instead.
-        def visible_pause_reason(ticket_type, visible_links)
+        # The stored reason names the cancelled night, which may no longer be
+        # one of the pass's included nights, so only members who can see every
+        # event in the organization get it; everyone else gets a generic one.
+        def visible_pause_reason(ticket_type)
           reason = ticket_type.sales_pause_reason
-          return reason if reason.blank? || visible_links.length == ticket_type.ticket_type_included_events.size
+          return reason if reason.blank? || org_wide_event_viewer?
 
           Passes::NightRefunds::GENERIC_PAUSE_REASON
         end
@@ -1016,7 +1019,7 @@ module Api
                 quantity_remaining: available,
                 on_sale: tt.on_sale?,
                 sales_paused_at: tt.sales_paused_at,
-                sales_pause_reason: visible_pause_reason(tt, sorted_links),
+                sales_pause_reason: visible_pause_reason(tt),
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
                 door_allocation: tt.door_allocation,

@@ -588,6 +588,22 @@ RSpec.describe "Pro-rated pass refunds: review findings", type: :request do
         .to include("Night 1")
     end
 
+    it "keeps the cancelled night's title from a scoped member after that night leaves the pass" do
+      cancel(nights.first)
+      pass_tt.ticket_type_included_events.find_by!(included_event: nights.first).destroy!
+      member = create(:user)
+      create(:organization_membership, organization: org, user: member, role: :box_office)
+      ([pass_event] + nights.drop(1)).each do |event|
+        create(:event_staff_assignment, organization: org, event: event, user: member, role: :manager)
+      end
+
+      get "/api/v1/organizer/events/#{pass_event.id}", headers: auth_headers(member).merge("X-Organization-Id" => org.id.to_s)
+      expect(response).to have_http_status(:ok)
+      reason = response.parsed_body.fetch("ticket_types").find { |type| type["id"] == pass_tt.id }["sales_pause_reason"]
+      expect(reason).to eq(Passes::NightRefunds::GENERIC_PAUSE_REASON)
+      expect(response.body).not_to include(nights.first.title)
+    end
+
     it "answers a second concurrent manual card return with a conflict and leaves the recorded item alone" do
       order = buy_pass
       order.update_columns(payment_method: "door_card", created_at: 1.hour.ago)
