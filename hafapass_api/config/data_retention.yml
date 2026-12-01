@@ -37,7 +37,21 @@
       "action": "anonymize",
       "pii_columns": [
         "payload"
-      ]
+      ],
+      "superseded_rule": {
+        "period": "7_days",
+        "trigger": "event_ended_at",
+        "action": "delete",
+        "keeps": [
+          "latest_per_event",
+          "device_referenced",
+          "active_device_lease_window",
+          "admission_action_referenced",
+          "rehearsal_review_referenced",
+          "recovery_evidence_referenced",
+          "legal_hold_protected"
+        ]
+      }
     },
     "annual_tax_report_settings": {
       "category": "tax/TIN",

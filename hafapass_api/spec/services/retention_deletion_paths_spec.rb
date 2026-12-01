@@ -35,6 +35,9 @@ RSpec.describe "Deletion path inventory" do
       [/child\.delete\b/, 1, "guarded under child lock by RetentionGuard"],
       [/order\.delete\b/, 1, "guarded under order lock by RetentionGuard"]
     ],
+    "services/admissions/manifest_pruner.rb" => [
+      [/AdmissionManifest\.connection\.delete\(/, 1, "guarded by LegalHold.with_retention_lock, retention window, latest/device/action/recovery exclusions, and SKIP LOCKED"]
+    ],
     "services/privacy_request_processor.rb" => [
       [/pass\.destroy!/, 1, "guarded under pass lock by RetentionGuard"],
       [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"],
