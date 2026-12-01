@@ -72,6 +72,62 @@ RSpec.describe ExpireInventoryHoldsJob do
     end
   end
 
+  describe "lookups that keep timing out" do
+    let(:event) { create(:event, :published, starts_at: 5.days.from_now) }
+    let(:ticket_type) { create(:ticket_type, event: event, price_cents: 2500, quantity_available: 10) }
+
+    before do
+      SiteSetting.instance.update!(payment_mode: "test")
+      allow(StripeService).to receive_messages(payment_enabled?: true, card_only_intent?: true)
+      allow(StripeService).to receive(:create_payment_intent) do
+        OpenStruct.new(id: "pi_rotate_#{SecureRandom.hex(4)}", client_secret: "secret")
+      end
+      allow(StripeService).to receive(:cancel_payment_intent).and_return(OpenStruct.new(status: "canceled"))
+      stub_const("Commerce::OrderLifecycle::PROVIDER_CHECK_TIMEOUT", 0.2.seconds)
+    end
+
+    def lapsed_order(index)
+      order = Commerce::OrderCreator.call(event: event, line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        buyer_email: "rotate-#{index}@example.com", buyer_name: "Rotate Buyer").order
+      order.update_columns(expires_at: 1.minute.ago)
+      order.inventory_holds.update_all(expires_at: 1.minute.ago)
+      order
+    end
+
+    it "starts each run at a rotating point so timed-out orders can't hold back a responsive one" do
+      stuck = 2.times.map { |index| lapsed_order(index) }
+      responsive = lapsed_order(2)
+      stuck_intents = stuck.map { |order| order.payments.last.provider_payment_id }
+      allow(StripeService).to receive(:retrieve_payment_intent) do |payment|
+        sleep 1 if stuck_intents.include?(payment.provider_payment_id)
+        OpenStruct.new(id: payment.provider_payment_id, status: "requires_payment_method", livemode: false)
+      end
+
+      # Scanning from the lowest id, one batch per run would only ever reach
+      # the stuck orders. A run that starts after them reaches the responsive one.
+      allow(Random).to receive(:rand).and_return(2)
+      described_class.perform_now(Time.current, budget: 0, concurrency: 1)
+
+      expect(responsive.reload).to be_expired
+      expect(stuck.map { |order| order.reload.status }).to all(eq("pending"))
+    end
+
+    it "releases a lapsed seat order whose lookup times out instead of keeping the seat reserved" do
+      order = lapsed_order(3)
+      event.update!(venue: create(:venue))
+      configuration = create(:event_seating_configuration, event: event)
+      configuration.seat_hold_sessions.create!(token_digest: Digest::SHA256.hexdigest("seat-#{order.id}"),
+        status: :claimed, order: order, expires_at: 1.minute.ago)
+      allow(StripeService).to receive(:retrieve_payment_intent) { sleep 1 }
+      allow(Rails.logger).to receive(:warn).and_call_original
+
+      expect { Commerce::OrderLifecycle.expiry_provider_check(order.reload, at: Time.current) }
+        .not_to raise_error
+      expect(Rails.logger).to have_received(:warn)
+        .with(a_string_including('"event":"order_expiry_payment_check_failed"', '"outcome":"released_with_follow_up"'))
+    end
+  end
+
   describe "a batch of lapsed paid orders" do
     let(:event) { create(:event, :published, starts_at: 5.days.from_now) }
     let(:ticket_type) { create(:ticket_type, event: event, price_cents: 2500, quantity_available: 10) }
@@ -398,18 +454,14 @@ RSpec.describe ExpireInventoryHoldsJob do
       backlog = 3.times.map { |index| lapsed_order(index + 1) }
       run_at = due_at + 1.second
 
-      # The backlog spends the whole expiry budget, and expiry never runs follow-ups.
-      described_class.perform_now(run_at, budget: 0)
-      expect(backlog.map { |order| order.reload.status }).to all(eq("pending"))
-      expect(payment.reload.provider_cancel_due_at).to eq(due_at)
-      expect(cancel_calls.size).to eq(1)
+      # No expiry budget: the follow-up still runs, and runs before expiry.
+      described_class.perform_now(run_at, budget: 0, concurrency: 1)
 
-      ProviderCancelFollowUpJob.perform_now(run_at)
-
-      expect(cancel_calls.map(&:first)).to eq([intent_id(released), intent_id(released)])
+      expect(cancel_calls.map(&:first).first(2)).to eq([intent_id(released), intent_id(released)])
       expect(payment.reload.provider_cancel_due_at).to be_nil
       expect(released.reconciliation_exceptions.sole).to be_resolved
-      expect(backlog.map { |order| order.reload.status }).to all(eq("pending"))
+      # Expiry then starts only its one guaranteed batch.
+      expect(backlog.count { |order| order.reload.expired? }).to eq(1)
     end
 
     it "ignores a stale run's failure after another run took over its lease and Stripe confirmed the cancel" do

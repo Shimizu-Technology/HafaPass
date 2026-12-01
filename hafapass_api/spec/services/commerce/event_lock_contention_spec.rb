@@ -556,7 +556,7 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
     per_buyer = Integer(ENV.fetch("EVENT_LOCK_PROFILE_CHECKOUTS", "6"))
     latencies = Queue.new
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    with_simulated_rtt(rtt) do
+    results = with_simulated_rtt(rtt) do
       run_concurrently(buyers, timeout: 300) do |index|
         per_buyer.times do |round|
           began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -568,6 +568,8 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
     end
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
     samples = Array.new(latencies.size) { latencies.pop }.sort
+    expect(Array(results).grep(Exception)).to be_empty
+    expect(samples.size).to eq(buyers * per_buyer)
     puts format("\nPaid checkout + resume, %d buyers x %d, Stripe %d ms, effective RTT %.2f ms: " \
       "%.1f checkouts/s, p50 %d ms, p95 %d ms", buyers, per_buyer, latency * 1000, effective_rtt_ms,
       samples.size / elapsed, samples[samples.size / 2] * 1000, samples[(samples.size * 0.95).ceil - 1] * 1000)
@@ -739,7 +741,9 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
   end
 
   def clean_test_data
-    raise "Isolated test database required" unless ActiveRecord::Base.connection_db_config.database.end_with?("_test")
+    unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
+      raise "Isolated test database required"
+    end
 
     connection = ActiveRecord::Base.connection
     connection.execute("SET lock_timeout = '5s'")

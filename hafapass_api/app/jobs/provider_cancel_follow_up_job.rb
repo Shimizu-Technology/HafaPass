@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 # Retries PaymentIntent cancels that failed or never ran after an order was
-# released (Commerce::ProviderCancelFollowUp). It runs every minute as its own
-# recurring job with its own budget, so a backlog of lapsed orders in
-# ExpireInventoryHoldsJob can never starve it: a released buyer whose payment
-# Stripe still holds is cancelled, or refunded if it captured, on schedule.
+# released (Commerce::ProviderCancelFollowUp). ExpireInventoryHoldsJob runs it
+# inline at the start of every run, in its own slice of time, so a backlog of
+# lapsed orders can never starve it: a released buyer whose payment Stripe
+# still holds is cancelled, or refunded if it captured, every minute. It is not
+# scheduled separately: one job per minute on the default queue keeps the
+# worker, the scheduler's task list and the Stripe request rate as before.
 #
 # Each payment is claimed with a compare-and-set lease before any Stripe call,
 # so overlapping runs (a slow run and the next minute's) never work the same
@@ -16,15 +18,17 @@ class ProviderCancelFollowUpJob < ApplicationJob
 
   # Stop starting new batches after this long. A started batch ends within its
   # provider timeouts (5 s lookups, 10 s cancels), well inside the 2 minute
-  # ProviderCancelFollowUp::LEASE.
-  RUN_BUDGET = 40.seconds
+  # ProviderCancelFollowUp::LEASE. At four payments per batch of about 1 s,
+  # this clears roughly 40 payments a run; normally none are due.
+  RUN_BUDGET = 10.seconds
   # Due payments considered per run. Normally none are due.
   LIMIT = 200
 
   # Payments whose Stripe calls run at once: each makes up to two calls of
-  # about 250-300 ms, so four threads stay near 15 requests a second. Stripe
-  # allows about 25 a second per endpoint (test mode: about 25 in total, shared
-  # with ExpireInventoryHoldsJob), so this is capped at four; set
+  # about 250-300 ms, so four threads stay near 15 requests a second. It runs
+  # before expiry's own Stripe calls, never alongside them. Stripe allows about
+  # 25 a second per endpoint (test mode: about 25 in total), so this is capped
+  # at four; set
   # PROVIDER_CANCEL_FOLLOW_UP_CONCURRENCY lower for test-mode load runs.
   DEFAULT_PROVIDER_CONCURRENCY = 4
   MAX_PROVIDER_CONCURRENCY = 4
@@ -62,14 +66,21 @@ class ProviderCancelFollowUpJob < ApplicationJob
 
       to_cancel << check if Commerce::ProviderCancelFollowUp.settle!(check)
     rescue StandardError => e
-      report_failure(payment, e)
+      report_failure(payment, e, check)
     end
     in_parallel(to_cancel) { |check| Commerce::ProviderCancelFollowUp.cancel!(check) }
-      .each_with_index { |(_, error), index| report_failure(to_cancel[index].payment, error) if error }
+      .each_with_index { |(_, error), index| report_failure(to_cancel[index].payment, error, to_cancel[index]) if error }
   end
 
-  def report_failure(payment, error)
+  # An unexpected error still gets the lease-guarded backoff and the finance
+  # exception, instead of retrying every LEASE with no record.
+  def report_failure(payment, error, check = nil)
     Sentry.capture_exception(error)
     Rails.logger.error({ event: "provider_cancel_follow_up_error", payment_id: payment.id, error_class: error.class.name }.to_json)
+    return unless check
+
+    Commerce::ProviderCancelFollowUp.failed!(payment, error, attempt: check.attempt, lease: check.lease)
+  rescue StandardError => e
+    Rails.logger.error({ event: "provider_cancel_follow_up_error", payment_id: payment.id, error_class: e.class.name }.to_json)
   end
 end

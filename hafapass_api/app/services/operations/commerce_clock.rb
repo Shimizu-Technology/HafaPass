@@ -11,7 +11,6 @@ module Operations
 
     def tick(at: Time.current)
       ExpireInventoryHoldsJob.perform_later(at)
-      ProviderCancelFollowUpJob.perform_later
       ExpireSeatHoldsJob.perform_later(at)
       if @next_fee_sweep_at.nil? || at >= @next_fee_sweep_at
         SweepPendingStripeFeesJob.perform_later

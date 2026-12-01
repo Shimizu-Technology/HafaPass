@@ -3,13 +3,16 @@
 require "rails_helper"
 
 RSpec.describe ProviderCancelFollowUpJob do
-  it "is its own every-minute recurring task, apart from hold expiry" do
+  it "runs inline in every hold expiry run, not as its own recurring task" do
     schedule = YAML.safe_load(Rails.root.join("config/recurring.yml").read, aliases: true)
-
     %w[production staging development test].each do |environment|
-      expect(schedule.fetch(environment).fetch("provider_cancel_follow_up"))
-        .to eq("class" => "ProviderCancelFollowUpJob", "schedule" => "every minute")
+      expect(schedule.fetch(environment).values.map { |task| task["class"] }).not_to include("ProviderCancelFollowUpJob")
     end
+
+    runner = instance_double(described_class, perform: nil)
+    allow(described_class).to receive(:new).and_return(runner)
+    ExpireInventoryHoldsJob.perform_now(Time.current, budget: 0, concurrency: 16)
+    expect(runner).to have_received(:perform).with(anything, concurrency: 4)
   end
 
   describe ".provider_concurrency" do

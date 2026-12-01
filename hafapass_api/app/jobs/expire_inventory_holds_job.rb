@@ -21,9 +21,8 @@ class ExpireInventoryHoldsJob < ApplicationJob
   # thread, in the same lock order as before, so the extra threads only run
   # short reads and single-row payment bookkeeping (the cancel follow-up
   # columns, an exception when a cancel fails), never a lock above the
-  # payment. Stripe test mode allows about 25 requests a second in total
-  # (shared with ProviderCancelFollowUpJob), so keep this low on test-mode
-  # load runs.
+  # payment. Stripe test mode allows about 25 requests a second in total,
+  # so keep this low on test-mode load runs.
   DEFAULT_PROVIDER_CONCURRENCY = 4
   MAX_PROVIDER_CONCURRENCY = 16
 
@@ -32,31 +31,40 @@ class ExpireInventoryHoldsJob < ApplicationJob
     value.match?(/\A[1-9]\d*\z/) ? [value.to_i, MAX_PROVIDER_CONCURRENCY].min : DEFAULT_PROVIDER_CONCURRENCY
   end
 
+  # Each run first retries cancels that failed or never ran
+  # (ProviderCancelFollowUpJob, inline, in its own ProviderCancelFollowUpJob::
+  # RUN_BUDGET slice), so an expiry backlog can never starve a refund. Then it
+  # expires due orders until `budget` after the run started.
+  #
   # The budget is checked before each batch. A batch already started is
   # bounded by its provider timeouts: lookups run in parallel and each stops
   # at OrderLifecycle::PROVIDER_CHECK_TIMEOUT (5 s), the releases are short
   # database transactions, and the cancels run in parallel and each stops at
-  # EXPIRY_PROVIDER_CANCEL_TIMEOUT (10 s; a timed-out cancel is retried by
-  # ProviderCancelFollowUpJob). So a run ends within about budget + 15 s,
-  # and an overlapping next run is safe (only a locked recheck that still
-  # sees the order pending releases it). Cancels that failed or never ran are
-  # retried by ProviderCancelFollowUpJob, which has its own budget, so this
-  # job's backlog never delays them.
+  # EXPIRY_PROVIDER_CANCEL_TIMEOUT (10 s; a timed-out cancel is retried by the
+  # next run's follow-ups). So a run ends within about budget + 15 s, and an
+  # overlapping next run is safe (only a locked recheck that still sees the
+  # order pending releases it; follow-ups claim each payment with a lease).
   def perform(now = Time.current, budget: RUN_BUDGET, concurrency: self.class.provider_concurrency)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     over_budget = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) - started >= budget.to_f }
+    follow_up_cancels(now, concurrency)
     due = Order.pending.where(expires_at: ..now)
-    last_started_id = nil
     deferred = 0
     @lookups_deferred = 0
-    due.find_in_batches(batch_size: concurrency) do |orders|
-      if over_budget.call
-        deferred = due.where("orders.id > ?", last_started_id || 0).count
+    # Start each run at a random point in the due orders and wrap around, so
+    # orders whose Stripe lookups keep timing out (and stay pending) can't
+    # use up every run's budget ahead of the same later orders. The first
+    # batch always starts, so every run makes progress however long the
+    # follow-ups took.
+    ids = rotated(due.order(:id).pluck(:id))
+    ids.each_slice(concurrency).with_index do |slice, index|
+      if index.positive? && over_budget.call
+        deferred = ids.size - (index * concurrency)
         break
       end
 
-      expire_batch(orders, now)
-      last_started_id = orders.last.id
+      orders = Order.where(id: slice).index_by(&:id)
+      expire_batch(slice.filter_map { |id| orders[id] }, now)
     end
     if deferred.positive?
       Rails.logger.warn({ event: "order_expiry_budget_exhausted", deferred_orders: deferred,
@@ -101,6 +109,18 @@ class ExpireInventoryHoldsJob < ApplicationJob
     end.each_with_index do |(_, error), index|
       report_failure(cancellations[index].first, error) if error
     end
+  end
+
+  def rotated(ids)
+    ids.empty? ? ids : ids.rotate(Random.rand(ids.size))
+  end
+
+  def follow_up_cancels(now, concurrency)
+    ProviderCancelFollowUpJob.new.perform(now,
+      concurrency: [concurrency, ProviderCancelFollowUpJob.provider_concurrency].min)
+  rescue StandardError => e
+    Sentry.capture_exception(e)
+    Rails.logger.error({ event: "provider_cancel_follow_up_run_failed", error_class: e.class.name }.to_json)
   end
 
   def report_failure(order, error)

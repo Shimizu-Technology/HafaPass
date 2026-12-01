@@ -397,7 +397,11 @@ module Commerce
 
         [payment, intent]
       rescue Stripe::StripeError, StripeService::PaymentError, IOError, Timeout::Error => e
-        deferred = order.expires_at > at - PROVIDER_CHECK_DEFER_LIMIT
+        # Ticket holds stop counting at expires_at, so deferring blocks no
+        # buyer. An assigned seat stays reserved until its hold is released,
+        # so a seat order is released now; ProviderCancelFollowUp then cancels
+        # its intent, or completes and refunds it if Stripe shows a capture.
+        deferred = order.expires_at > at - PROVIDER_CHECK_DEFER_LIMIT && order.seat_hold_session.nil?
         Rails.logger.warn({ event: "order_expiry_payment_check_failed", order_id: order.id, error_class: e.class.name,
           outcome: deferred ? "deferred" : "released_with_follow_up" }.to_json)
         raise ProviderCheckUnavailable, "Payment status unavailable (#{e.class.name})" if deferred

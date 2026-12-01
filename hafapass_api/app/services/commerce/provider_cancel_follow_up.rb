@@ -6,7 +6,7 @@ module Commerce
   # Finishes a released order's PaymentIntent cancel that failed (a Stripe
   # 429, a timeout) or never ran (the process stopped between the release's
   # commit and the cancel). The release stamps payments.provider_cancel_due_at
-  # in its own UPDATE; a successful cancel clears it. ProviderCancelFollowUpJob
+  # in its own UPDATE; a successful cancel clears it. ExpireInventoryHoldsJob
   # retries every due payment, with backoff, until Stripe reports the intent
   # cancelled or succeeded:
   #
@@ -133,11 +133,20 @@ module Commerce
       # The intent is cancelled or its success recorded: nothing left to do.
       # Returns false, writing nothing, when the caller no longer owns the
       # payment (see Leases above).
+      #
+      # Open cancel failures are resolved before the stamp is cleared: if
+      # resolving raises, the payment stays due and the next run (which reads
+      # the cancelled intent and sends no second cancel) finishes it. Resolving
+      # is true whoever owns the payment, since Stripe confirmed the cancel.
+      # (No transaction: holding the payment row while the exception's audit
+      # share-locks the order would invert event -> order -> payment.)
       def settled!(payment, resolve: false, lease: nil)
+        return stale(payment, lease&.attempt || 0, "settled") unless owned(payment, lease).where.not(provider_cancel_due_at: nil).exists?
+
+        resolve_cancel_failures!(payment) if resolve
         cleared = owned(payment, lease).where.not(provider_cancel_due_at: nil).update_all(provider_cancel_due_at: nil)
         return stale(payment, lease&.attempt || 0, "settled") if cleared.zero?
 
-        resolve_cancel_failures!(payment) if resolve
         true
       end
 
@@ -146,8 +155,16 @@ module Commerce
       # that may still be live) and reports to Sentry; retries only log.
       # Writes nothing when the caller no longer owns the payment.
       def failed!(payment, error, attempt:, lease: nil)
-        next_at = Time.current + backoff(attempt) if eligible?(payment)
+        next_at = (Time.current + backoff(attempt)).floor(6) if eligible?(payment)
         if next_at && owned(payment, lease).update_all(provider_cancel_due_at: next_at, provider_cancel_attempts: attempt).zero?
+          return stale(payment, attempt, "failed")
+        end
+
+        # A run that stalled past its next attempt may have been taken over and
+        # settled meanwhile: only the current owner opens the exception. (Not
+        # under a payment row lock: the exception's foreign key share-locks the
+        # order, which ranks above the payment.)
+        if next_at && !Lease.new(due_at: next_at.floor(6), attempt: attempt).scope(payment.id).exists?
           return stale(payment, attempt, "failed")
         end
 
