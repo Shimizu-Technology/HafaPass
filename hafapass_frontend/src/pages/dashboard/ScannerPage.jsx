@@ -11,6 +11,7 @@ import {
   RotateCcw, Search, ShieldCheck, Smartphone, StopCircle, Users, Volume2, VolumeX, XCircle,
 } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { WORKSPACE_WIDTHS } from '../../utils/workspace'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../../api/client'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventTime'
@@ -452,8 +453,11 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const bindingRevision = useSyncExternalStore(subscribeScannerBinding, scannerBindingRevision)
   const bindingOwnerRef = useRef(currentScannerOwner())
   const withdrawalRef = useRef(scannerWithdrawalRevision())
+  const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
+  const [joinBannerDismissed, setJoinBannerDismissed] = useState(false)
+  const joinInviteBanner = !joinBannerDismissed ? location.state?.joinedViaScannerInvite : null
   const requestedEventId = searchParams.get('event')
   // Attendees page "Check in" hands over a ticket number (HP-T123). The scanner
   // only runs the lookup; staff still press Admit so the admission goes through
@@ -2194,10 +2198,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
   // The DOM follows the phone order: event, door status, camera, door totals,
   // then the remaining tools. From the sm breakpoint explicit grid placement
-  // restores the two-column desktop arrangement (rows 1-3 header, 4-6 status,
-  // notices and tool links, 7-10 the camera and side column).
+  // restores the two-column desktop arrangement (rows 1-3 header, 4 join banner,
+  // 5-7 status, notices and tool links, 8-12 the camera and side column).
   return (
-    <div className={`mx-auto flex w-full min-w-0 ${WORKSPACE_WIDTHS.standard} flex-col gap-3 px-4 py-4 sm:grid sm:px-6 lg:px-8 sm:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] sm:gap-x-4 sm:gap-y-0 sm:py-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,.65fr)] lg:grid-rows-[repeat(8,auto)_1fr_auto] lg:gap-x-6`}>
+    <div className={`mx-auto flex w-full min-w-0 ${WORKSPACE_WIDTHS.standard} flex-col gap-3 px-4 py-4 sm:grid sm:px-6 lg:px-8 sm:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] sm:gap-x-4 sm:gap-y-0 sm:py-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,.65fr)] lg:grid-rows-[repeat(9,auto)_1fr_auto] lg:gap-x-6`}>
       <div className={`${isExitScanMode ? 'order-1 sm:order-none ' : ''}sm:col-start-1 sm:row-start-1 sm:min-w-0 sm:max-w-2xl sm:self-end`}>
         <div className="flex items-center justify-between gap-3 sm:flex-col-reverse sm:items-start sm:gap-0">
           <h1 className="font-display text-2xl font-bold text-neutral-950 sm:text-3xl">Check-in</h1>
@@ -2205,6 +2209,20 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </div>
         {selectedEvent && <p className="mt-2 hidden break-words text-base font-semibold text-neutral-900 sm:block">{selectedEvent.title}</p>}
       </div>
+      {joinInviteBanner && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 sm:col-start-1 sm:col-span-2 sm:row-start-4 sm:mt-3">
+          <p className="flex items-center gap-2 font-medium">
+            <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-700" />
+            {t(joinInviteBanner.alreadyJoined ? 'scannerInvites.joinAlreadyBanner' : 'scannerInvites.joinSuccessBanner', {
+              event: joinInviteBanner.eventTitle || selectedEvent?.title || '',
+              time: joinInviteBanner.expiresAt ? formatEventDateTime(joinInviteBanner.expiresAt, joinInviteBanner.timezone || eventTimezone) : '',
+            })}
+          </p>
+          <button type="button" onClick={() => setJoinBannerDismissed(true)} className="min-h-11 px-2 text-xs font-semibold text-emerald-900 underline">
+            {t('scannerInvites.dismiss')}
+          </button>
+        </div>
+      )}
       <div className={`${isExitScanMode ? 'order-2 sm:order-none ' : ''}sm:col-start-2 sm:row-start-2`}>
         {!offlineOnly && eventListLoading && <p role="status" className="mb-2 text-sm">Loading events…</p>}
         {!offlineOnly && eventListError && <p role="alert" className="mb-2 text-sm text-red-800">{eventListError} <button type="button" className="min-h-11 underline" onClick={() => setEventListRetry(value => value + 1)}>Retry event search</button></p>}
@@ -2216,7 +2234,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </select>
       </div>
 
-      <div className={`${isExitScanMode ? 'order-4 sm:order-none ' : ''}grid gap-2 sm:col-span-2 sm:row-start-4 sm:mb-4 sm:mt-5 ${liveHeadcount != null ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-4'}`} aria-label="Check-in status">
+      <div className={`${isExitScanMode ? 'order-4 sm:order-none ' : ''}grid gap-2 sm:col-span-2 sm:row-start-5 sm:mb-4 sm:mt-5 ${liveHeadcount != null ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-4'}`} aria-label="Check-in status">
         <div className={`flex flex-col justify-center rounded-xl border p-2 sm:block sm:p-3 ${online ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
           <p className="flex flex-col items-start gap-1 text-xs font-semibold sm:flex-row sm:items-center sm:gap-2 sm:text-sm">{online ? <ShieldCheck className={liveHeadcount != null ? 'h-4 w-4 shrink-0' : 'h-4 w-4'} /> : <CloudOff className={liveHeadcount != null ? 'h-4 w-4 shrink-0' : 'h-4 w-4'} />}{online ? 'Online' : 'Offline mode'}</p>
           {ready && <p className="mt-1 text-[11px] leading-tight sm:text-xs"><ListAge checkedAt={listCheckedAt} staleClassName="font-bold text-amber-950" /></p>}
@@ -2241,7 +2259,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </button>
       </div>
 
-      <div className={`${isExitScanMode ? 'order-5 sm:order-none ' : ''}flex flex-col gap-3 empty:hidden sm:col-span-2 sm:row-start-5 sm:block`}>
+      <div className={`${isExitScanMode ? 'order-5 sm:order-none ' : ''}flex flex-col gap-3 empty:hidden sm:col-span-2 sm:row-start-6 sm:block`}>
         {headcountByDay.length > 1 && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs sm:mb-4" aria-label="Tickets inside by day">
             <span className="font-semibold text-neutral-700">By day:</span>
@@ -2280,7 +2298,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         {setupBusy && <div role="status" className="flex items-center gap-2 rounded-xl border bg-white p-4 text-sm sm:mb-5"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Preparing this device and verifying its ticket list…</div>}
       </div>
 
-      <div className={`${isExitScanMode ? 'order-3 sm:order-none ' : ''}flex flex-col gap-3 sm:col-span-2 sm:row-start-7 sm:mb-5 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-span-3`}>
+      <div className={`${isExitScanMode ? 'order-3 sm:order-none ' : ''}flex flex-col gap-3 sm:col-span-2 sm:row-start-8 sm:mb-5 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-span-3`}>
         {isExitScanMode && (
           <div
             data-testid="re-entry-mode-toggle"
@@ -2354,7 +2372,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>
 
       {dashboard && (
-        <section className={`${isExitScanMode ? 'order-8 sm:order-none ' : ''}rounded-2xl border border-neutral-200 bg-white p-3 sm:col-span-2 sm:row-start-10 sm:mb-5 sm:self-start sm:p-5 lg:col-span-1 lg:col-start-2 lg:row-start-8`}>
+        <section className={`${isExitScanMode ? 'order-8 sm:order-none ' : ''}rounded-2xl border border-neutral-200 bg-white p-3 sm:col-span-2 sm:row-start-11 sm:mb-5 sm:self-start sm:p-5 lg:col-span-1 lg:col-start-2 lg:row-start-9`}>
           <div className="mb-1 flex items-center justify-between sm:mb-4"><h2 className="font-semibold">Door totals</h2><button onClick={downloadDoorList} disabled={!online || downloading} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-brand-800 disabled:opacity-50" aria-label="Download emergency door list" title="Download emergency door list">{downloading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}</button></div>
           <p className="mb-3 text-xs text-neutral-600">Server totals at the last sync. Issued includes tickets blocked from entry. These totals do not measure saleable stock or tickets inside; offline scans are pending.</p>
           <div className="grid grid-cols-2 gap-2 sm:gap-3">
@@ -2366,13 +2384,13 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       )}
 
 
-      <nav aria-label="Check-in tools" className={`${isExitScanMode ? 'order-6 sm:order-none ' : ''}flex flex-wrap gap-x-5 gap-y-1 text-sm font-semibold text-brand-800 sm:col-span-2 sm:row-start-6 sm:mb-4`}>
+      <nav aria-label="Check-in tools" className={`${isExitScanMode ? 'order-6 sm:order-none ' : ''}flex flex-wrap gap-x-5 gap-y-1 text-sm font-semibold text-brand-800 sm:col-span-2 sm:row-start-7 sm:mb-4`}>
         <a href="#scanner-camera" className="inline-flex min-h-11 items-center underline underline-offset-4">Use camera</a>
         <a href="#manual-ticket-entry" className="inline-flex min-h-11 items-center underline underline-offset-4">Enter QR code</a>
         <a href="#attendee-lookup" className="inline-flex min-h-11 items-center underline underline-offset-4">Find attendee</a>
       </nav>
 
-      <div className={`${isExitScanMode ? 'order-7 sm:order-none ' : ''}flex flex-col gap-3 sm:col-span-2 sm:row-start-8 sm:mb-6 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-start-10 lg:mb-0`}>
+      <div className={`${isExitScanMode ? 'order-7 sm:order-none ' : ''}flex flex-col gap-3 sm:col-span-2 sm:row-start-9 sm:mb-6 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-start-11 lg:mb-0`}>
         <section id="manual-ticket-entry" className="scroll-mt-24 rounded-2xl border border-neutral-200 bg-white p-5">
           <h2 className="font-semibold text-neutral-950">Enter a ticket QR code</h2>
           <p id="manual-ticket-help" className="mb-3 text-sm text-neutral-700">Paste the QR code or link from the ticket. Some tickets ask you to check details before admitting. For a ticket number such as HP-T123, use attendee lookup below.</p>
@@ -2425,7 +2443,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>}
       {!offlineOnly && <div className={`${isExitScanMode ? 'order-9 sm:order-none ' : ''}empty:hidden sm:col-start-2 sm:row-start-3`}><OperationalPagination meta={eventMeta} page={listing.page} onPage={listing.goToPage} busy={eventListLoading} label="Event pages" /></div>}
 
-      <section className={`${isExitScanMode ? 'order-10 sm:order-none ' : ''}rounded-xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-9 sm:mb-5 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-7`}>
+      <section className={`${isExitScanMode ? 'order-10 sm:order-none ' : ''}rounded-xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-10 sm:mb-5 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-8`}>
         <div className="flex items-start gap-3"><Smartphone aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-brand-800" /><div className="min-w-0 break-words">
           <h2 className="font-semibold text-neutral-950">{device?.name || (ready ? 'Device ready' : 'Device not ready')}</h2>
           <p className="mt-2 text-sm text-neutral-700">{ready ? 'This device is ready to scan. Sync saved scans while connected.' : 'Connect and choose an assigned event to prepare this device for scanning.'}</p>
@@ -2466,7 +2484,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </section>
       )}
       {dashboard?.permissions?.can_reverse && (
-        <section className={`${isExitScanMode ? 'order-12 sm:order-none ' : ''}rounded-2xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-11 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-9 lg:row-span-2`}>
+        <section className={`${isExitScanMode ? 'order-12 sm:order-none ' : ''}rounded-2xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-12 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-10 lg:row-span-2`}>
           <h2 className="mb-3 font-semibold">Recent admissions</h2>
           <div className="space-y-2">
             {dashboard.recent_actions.filter(action => action.kind === 'admit' && action.result === 'accepted').slice(0, 8).map(action => {

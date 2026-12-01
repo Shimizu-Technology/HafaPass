@@ -3,7 +3,7 @@
 require "rails_helper"
 require "csv"
 
-RSpec.describe "Event re-entry, live headcount, lead override, and reports", type: :request do
+RSpec.describe "Event re-entry, live headcount, lead override, and reports", :post_rollout_scan_access, type: :request do
   include ActiveSupport::Testing::TimeHelpers
 
   let(:profile) { create(:organizer_profile) }

@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe RuntimeRecoveryJob do
+  include ActiveSupport::Testing::TimeHelpers
+
   around do |example|
     previous_profile = ENV["HAFAPASS_RUNTIME"]
     previous_adapter = ActiveJob::Base.queue_adapter
@@ -213,6 +215,115 @@ RSpec.describe RuntimeRecoveryJob do
     expect(jobs.first.arguments["arguments"]).to eq([mailing.id])
     described_class.perform_now
     expect(jobs.count).to eq(1)
+  end
+
+  it "runs idempotent post-deploy scan continuity backfill with a one-time boot+grace cutoff without touching updated_at or non-effective rows, and stops after the 24h window" do
+    profile = create(:organizer_profile, :verified)
+    org = profile.organization
+    event = create(:event, :published, organizer_profile: profile)
+
+    manager = create(:user)
+    manager_membership = create(:organization_membership, organization: org, user: manager, role: :manager,
+      status: :active, accepted_at: 2.hours.ago)
+    revoked_membership = create(:organization_membership, organization: org, user: create(:user), role: :manager,
+      status: :revoked, invited_email: "revoked-backfill@example.com")
+
+    door_user = create(:user)
+    create(:organization_membership, organization: org, user: door_user, role: :scanner, status: :active, accepted_at: 2.hours.ago)
+    assignment = create(:event_staff_assignment, organization: org, event: event, user: door_user, role: :scanner)
+    revoked_assignment = create(:event_staff_assignment, organization: org, event: event, user: manager, role: :scanner, status: :revoked)
+
+    volunteer = create(:user)
+    _link, raw_token = ScannerInvites::Manager.create!(event: event, actor: profile.user)
+    redemption = ScannerInvites::Manager.join!(token: raw_token, user: volunteer).fetch(:redemption)
+
+    admin = create(:user, :admin)
+    device = create(:scanner_device, organization: org, event: event, user: manager)
+
+    # Simulate old-release rows created before rollout cutoff with missing continuity columns
+    OrganizationMembership.where(id: manager_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+    EventStaffAssignment.where(id: assignment.id).update_all(scan_access_started_at: nil)
+    EventScannerInviteRedemption.where(id: redemption.id).update_all(scan_access_started_at: nil)
+    User.where(id: admin.id).update_all(admin_since: nil)
+    ScannerDevice.where(id: device.id).update_all(authorization_started_at: nil)
+
+    manager_updated_at = manager_membership.reload.updated_at
+    assignment_updated_at = assignment.reload.updated_at
+    redemption_updated_at = redemption.reload.updated_at
+    admin_updated_at = admin.reload.updated_at
+    device_updated_at = device.reload.updated_at
+
+    first_run_at = Time.current.change(usec: 0) + 10.minutes
+    expected_cutoff = first_run_at + Admissions::ScanAccessBackfill::DEFAULT_ROLLOUT_GRACE_SECONDS.seconds
+    travel_to(first_run_at) do
+      described_class.perform_now
+    end
+
+    cutoff = SiteSetting.pick(:scan_access_tracking_started_at)
+    expect(cutoff).to be_within(1.second).of(expected_cutoff)
+
+    # Keep row timestamps independent of the cutoff, which sync applies to queued scans.
+    expect(manager_membership.reload.active_since).to eq(manager_membership.accepted_at)
+    expect(manager_membership.scan_access_started_at).to eq(manager_membership.accepted_at)
+    expect(manager_membership.updated_at).to eq(manager_updated_at)
+
+    expect(assignment.reload.scan_access_started_at).to eq(assignment.created_at)
+    expect(assignment.updated_at).to eq(assignment_updated_at)
+
+    expect(redemption.reload.scan_access_started_at).to eq(redemption.joined_at)
+    expect(redemption.updated_at).to eq(redemption_updated_at)
+
+    expect(admin.reload.admin_since).to eq(admin_updated_at)
+    expect(admin.updated_at).to eq(admin_updated_at)
+
+    expect(device.reload.authorization_started_at).to eq(device.created_at)
+    expect(device.updated_at).to eq(device_updated_at)
+
+    # An old-code write during the rollout overlap keeps its original timestamp too.
+    overlap_staff = create(:user, email: "overlap-backfill@example.com")
+    travel_to(first_run_at + 5.minutes) do
+      overlap_membership = create(:organization_membership, organization: org, user: overlap_staff, role: :manager,
+        status: :active, accepted_at: first_run_at + 5.minutes)
+      OrganizationMembership.where(id: overlap_membership.id).update_all(active_since: nil, scan_access_started_at: nil)
+
+      expect(Admissions::ScanAccessBackfill.call).to include(memberships_active_since: 1, memberships_scan_access: 1)
+      expect(overlap_membership.reload.active_since).to eq(overlap_membership.accepted_at)
+      expect(overlap_membership.scan_access_started_at).to eq(overlap_membership.accepted_at)
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(cutoff)
+    end
+
+    # Non-effective rows stay NULL
+    expect(revoked_membership.reload.active_since).to be_nil
+    expect(revoked_membership.scan_access_started_at).to be_nil
+    expect(revoked_assignment.reload.scan_access_started_at).to be_nil
+
+    # Subsequent runs are idempotent (0 updates) and NEVER move scan_access_tracking_started_at
+    travel_to(first_run_at + 1.hour) do
+      expect(Admissions::ScanAccessBackfill.call).to eq(
+        memberships_active_since: 0,
+        memberships_scan_access: 0,
+        assignments: 0,
+        redemptions: 0,
+        admins: 0,
+        devices: 0
+      )
+      expect(SiteSetting.pick(:scan_access_tracking_started_at)).to eq(cutoff)
+      expect(Admissions::ScanAccessBackfill.ensure_tracking_started_at!).to eq(cutoff)
+    end
+
+    # Custom HAFAPASS_SCAN_ACCESS_ROLLOUT_GRACE_SECONDS is honored on fresh initialization
+    SiteSetting.update_all(scan_access_tracking_started_at: nil)
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_SCAN_ACCESS_ROLLOUT_GRACE_SECONDS" => "300"))
+    custom_boot = first_run_at + 2.hours
+    expect(Admissions::ScanAccessBackfill.ensure_tracking_started_at!(now: custom_boot)).to eq(custom_boot + 300.seconds)
+
+    # Past the 24h post-boot window, RuntimeRecoveryJob skips the backfill
+    expect(Admissions::ScanAccessBackfill.within_post_boot_window?(
+      monotonic_now: Admissions::ScanAccessBackfill::BOOT_MONOTONIC + 25.hours.to_i
+    )).to be(false)
+    allow(Admissions::ScanAccessBackfill).to receive(:within_post_boot_window?).and_return(false)
+    expect(Admissions::ScanAccessBackfill).not_to receive(:call)
+    described_class.perform_now
   end
 end
 

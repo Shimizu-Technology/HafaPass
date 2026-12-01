@@ -8,6 +8,7 @@ class Event < ApplicationRecord
 
   # Source identity is transient, supplied by the clone operation before save.
   attr_accessor :audit_clone_source, :audit_sales_note
+  before_save :stamp_suspension_lifted_at
   after_update :audit_sales_suspension_change
 
   audits_operations :event,
@@ -49,6 +50,8 @@ class Event < ApplicationRecord
   has_many :event_updates, dependent: :restrict_with_error
   has_many :event_changes, dependent: :restrict_with_error
   has_many :event_staff_assignments, dependent: :restrict_with_error
+  has_many :event_scanner_invite_links, dependent: :restrict_with_error
+  has_many :event_scanner_invite_redemptions, dependent: :restrict_with_error
   has_many :settlements, dependent: :restrict_with_error
   has_many :payouts, dependent: :restrict_with_error
   has_many :balance_adjustments, dependent: :restrict_with_error
@@ -1123,9 +1126,19 @@ class Event < ApplicationRecord
     AuditLogger.record!(action: sales_suspended_at ? "event.sales_suspended" : "event.sales_resumed",
       auditable: self, event: self,
       before_data: { sales_suspended_at: sales_suspended_at_before_last_save,
-        sales_suspension_reason: sales_suspension_reason_before_last_save },
-      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason },
+        sales_suspension_reason: sales_suspension_reason_before_last_save }.compact,
+      after_data: { sales_suspended_at: sales_suspended_at, sales_suspension_reason: sales_suspension_reason }.compact,
       metadata: { note: audit_sales_note }.compact)
+  end
+
+  def stamp_suspension_lifted_at
+    return if new_record? || will_save_change_to_suspension_lifted_at?
+
+    # Only archived and cancelled events cut off volunteer scanning.
+    return unless will_save_change_to_status? &&
+      %w[archived cancelled].include?(status_in_database) && !archived? && !cancelled?
+
+    self.suspension_lifted_at = Time.current
   end
 
   def operational_audit_action(operation)

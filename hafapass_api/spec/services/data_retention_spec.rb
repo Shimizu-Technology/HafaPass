@@ -109,6 +109,7 @@ RSpec.describe DataRetention do
           attrs["order_id"] = baseline_order.id if %w[message_deliveries support_notes].include?(table)
           attrs["wire_body_digest"] = Digest::SHA256.hexdigest(attrs.fetch("outbound_wire_body")) if
             table == "message_deliveries"
+          attrs["token_digest"] = Digest::SHA256.hexdigest(sentinel) if table == "event_scanner_invite_links"
           id = model.insert_all!([attrs], returning: %w[id]).rows.first.first
           model.find(id)
         end
@@ -127,6 +128,26 @@ RSpec.describe DataRetention do
         expect(row.reload.holder_user_id).to be_nil if table == "tickets"
       end
     end
+  end
+
+  it "redacts scanner invite link labels while preserving grant and audit identity" do
+    owner = create(:user)
+    profile = create(:organizer_profile, :verified, user: owner)
+    event = create(:event, :published, organization: profile.organization, organizer_profile: profile,
+      starts_at: 1.hour.from_now, ends_at: 4.hours.from_now)
+    link, raw_token = ScannerInvites::Manager.create!(event: event, actor: owner, label: "Maria Cruz Gate")
+    volunteer = create(:user)
+    outcome = ScannerInvites::Manager.join!(token: raw_token, user: volunteer)
+    original_digest = link.token_digest
+
+    described_class.anonymize!(link)
+    link.reload
+
+    expect(link.label).to be_nil
+    expect(link.retention_anonymized_at).to be_present
+    expect(link.token_digest).to eq(original_digest)
+    expect(link.uses_count).to eq(1)
+    expect(outcome.fetch(:redemption).reload.user_id).to eq(volunteer.id)
   end
 
   it "uses the end of the calendar year for the seven-year clock" do

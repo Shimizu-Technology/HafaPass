@@ -47,14 +47,22 @@ module Admissions
           if device.persisted? && (device.status_revoked? || device.revoked_at.present?)
             raise RegistrationError, "This scanner device was revoked; ask the event manager for access"
           end
+          now = Time.current
+          lapsed = device.persisted? && (device.authorization_expires_at.nil? || device.authorization_expires_at <= now)
+          started_at = if device.new_record? || lapsed
+            now
+          else
+            device.authorization_started_at || device.created_at || now
+          end
           device.assign_attributes(
             organization: event.organization,
             user: user,
             name: name,
             status: :active,
+            authorization_started_at: started_at,
             authorization_expires_at: expires_at,
             revoked_at: nil,
-            last_seen_at: Time.current
+            last_seen_at: now
           )
           device.save!
           AuditLogger.record!(
@@ -65,8 +73,9 @@ module Admissions
             after_data: {
               event_id: event.id,
               name: device.name,
+              authorization_started_at: device.authorization_started_at,
               authorization_expires_at: device.authorization_expires_at
-            },
+            }.compact,
             request: request
           )
         end
@@ -86,21 +95,30 @@ module Admissions
       hard_limit = [event_limit, now + MAX_AUTHORIZATION].min
       return hard_limit if user.admin?
 
-      membership = event.organization.organization_memberships.effective(now).find_by(user: user)
-      return now unless membership
+      membership = event.organization.organization_memberships.find_by(user: user)
+      return now if membership&.status_revoked?
 
       path_expirations = []
-      membership_permissions = OrganizationAuthorization::PERMISSIONS.fetch(membership.role.to_sym, [])
-      unless OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(membership.role)
-        path_expirations << [hard_limit, membership.expires_at].compact.min if membership_permissions.include?(:scan)
+      if membership&.effective?(at: now)
+        membership_permissions = OrganizationAuthorization::PERMISSIONS.fetch(membership.role.to_sym, [])
+        unless OrganizationAuthorization::ASSIGNMENT_REQUIRED_ROLES.include?(membership.role)
+          path_expirations << [hard_limit, membership.expires_at].compact.min if membership_permissions.include?(:scan)
+        end
+
+        event.event_staff_assignments.effective(now).where(user: user).find_each do |assignment|
+          permissions = OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(assignment.role.to_sym, [])
+          next unless permissions.include?(:scan)
+
+          path_expirations << [hard_limit, membership.expires_at, assignment.expires_at].compact.min
+        end
       end
 
-      event.event_staff_assignments.effective(now).where(user: user).find_each do |assignment|
-        permissions = OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS.fetch(assignment.role.to_sym, [])
-        next unless permissions.include?(:scan)
-
-        path_expirations << [hard_limit, membership.expires_at, assignment.expires_at].compact.min
+      if ScannerInvites::Manager.event_eligible_for_link?(event)
+        event.event_scanner_invite_redemptions.effective(now).where(user: user).find_each do |redemption|
+          path_expirations << [hard_limit, redemption.expires_at].compact.min
+        end
       end
+
       path_expirations.max || now
     end
   end

@@ -1,5 +1,6 @@
 class OrganizerProfile < ApplicationRecord
   VERIFICATION_DETAILS = %w[business_name business_description verification_phone verification_link verification_request_note].freeze
+  before_save :stamp_suspension_lifted_at
 
   def verification_details
     attributes.slice(*VERIFICATION_DETAILS)
@@ -87,5 +88,18 @@ class OrganizerProfile < ApplicationRecord
 
   def ready_to_publish_paid_events?
     ready_to_publish_free_events? && organization.payout_ready?
+  end
+
+  private
+
+  def stamp_suspension_lifted_at
+    return if new_record? || !will_save_change_to_verification_status?
+    return if will_save_change_to_suspension_lifted_at?
+    return unless ScannerInvites::Manager.profile_reinstated_for_links?(
+      previous_status: verification_status_in_database,
+      current_status: verification_status
+    )
+
+    self.suspension_lifted_at = Time.current
   end
 end

@@ -6,27 +6,28 @@ class Api::V1::Admin::OrganizerProfilesController < Api::V1::Admin::BaseControll
 
   def update
     profile = OrganizerProfile.find(params[:id])
+    organization = profile.organization
+    organization.lock!("FOR NO KEY UPDATE")
     profile.lock!
-    before_data = profile_json(profile)
+    before_data = profile_json(profile).merge(suspension_lifted_at: profile.suspension_lifted_at)
     previous_status = profile.verification_status
-    profile.with_lock do
-      if %w[verified rejected].include?(params[:verification_status].to_s) && profile.verification_status_pending? &&
-          params[:verification_request_version].to_s != profile.verification_request_version.to_s
-        raise StaleVerificationRequest
-      end
-      apply_verification!(profile) if params[:verification_status].present?
-      profile.verification_notes = params[:verification_notes] if params.key?(:verification_notes)
-      profile.verification_notes = nil if profile.verification_status_verified? && !params.key?(:verification_notes)
-      profile.save!
+
+    if %w[verified rejected].include?(params[:verification_status].to_s) && profile.verification_status_pending? &&
+        params[:verification_request_version].to_s != profile.verification_request_version.to_s
+      raise StaleVerificationRequest
     end
+    apply_verification!(profile) if params[:verification_status].present?
+    profile.verification_notes = params[:verification_notes] if params.key?(:verification_notes)
+    profile.verification_notes = nil if profile.verification_status_verified? && !params.key?(:verification_notes)
+    profile.save!
 
     AuditLogger.record!(
       action: "organizer.verification_updated",
       auditable: profile,
       actor: current_user,
-      organization: profile.organization,
+      organization: organization,
       before_data: before_data,
-      after_data: profile_json(profile),
+      after_data: profile_json(profile).merge(suspension_lifted_at: profile.suspension_lifted_at),
       request: request
     )
 

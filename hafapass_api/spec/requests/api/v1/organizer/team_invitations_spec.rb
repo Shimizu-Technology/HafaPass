@@ -208,5 +208,42 @@ RSpec.describe "Organizer team invitations and ownership", type: :request do
       delete "/api/v1/organizer/events/#{other_event.id}/staff_invitations/#{membership_id}", headers: headers_for(owner)
       expect(response).to have_http_status(:not_found)
     end
+
+    it "refuses to cancel an event staff invitation once accepted instead of revoking the member without cascade" do
+      verified_profile = create(:organizer_profile, :verified)
+      verified_org = verified_profile.organization
+      verified_owner = verified_profile.user
+      verified_event = create(:event, :published, organizer_profile: verified_profile)
+
+      invitee = create(:user, email: "accepted-door@example.com")
+      allow(ClerkIdentity).to receive(:verified_email_addresses).and_return([])
+      allow(ClerkIdentity).to receive(:verified_email_addresses).with(invitee.clerk_id).and_return([invitee.email])
+
+      # Invitee also holds an active volunteer scanner invite redemption
+      _link, raw_token = ScannerInvites::Manager.create!(event: verified_event, actor: verified_owner, label: "Volunteer Gate")
+      redemption = ScannerInvites::Manager.join!(token: raw_token, user: invitee).fetch(:redemption)
+
+      post "/api/v1/organizer/events/#{verified_event.id}/staff_assignments",
+        params: { email: invitee.email, role: "scanner" },
+        headers: auth_headers(verified_owner).merge("X-Organization-Id" => verified_org.id.to_s)
+      expect(response).to have_http_status(:created)
+      membership_id = response.parsed_body.dig("invitation", "membership_id")
+      invite_token = response.parsed_body.dig("invitation", "invitation_token")
+
+      OrganizationInvitation.accept!(token: invite_token, user: invitee)
+      membership = OrganizationMembership.find(membership_id)
+      assignment = verified_event.event_staff_assignments.find_by!(user: invitee, role: :scanner)
+      expect(membership).to be_status_active
+
+      delete "/api/v1/organizer/events/#{verified_event.id}/staff_invitations/#{membership_id}",
+        headers: auth_headers(verified_owner).merge("X-Organization-Id" => verified_org.id.to_s)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to include("already accepted")
+      expect(membership.reload).to be_status_active
+      expect(assignment.reload).to be_status_active
+      expect(redemption.reload).to be_status_active
+      expect(AuditLog.where(action: "event_staff.invitation_revoked", auditable_id: membership_id)).not_to exist
+    end
   end
 end

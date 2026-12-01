@@ -4,6 +4,7 @@ class User < ApplicationRecord
   has_many :organization_memberships, dependent: :restrict_with_error
   has_many :organizations, through: :organization_memberships
   has_many :event_staff_assignments, dependent: :restrict_with_error
+  has_many :event_scanner_invite_redemptions, dependent: :restrict_with_error
   has_many :scanner_devices, dependent: :restrict_with_error
   has_many :admission_actions, foreign_key: :actor_user_id, dependent: :restrict_with_error,
     inverse_of: :actor_user
@@ -67,6 +68,8 @@ class User < ApplicationRecord
 
   enum :role, { attendee: 0, organizer: 1, admin: 2, support: 3 }
 
+  before_save :sync_admin_since
+
   STAFF_ROLE_RANK = { "attendee" => 0, "organizer" => 0, "support" => 1, "admin" => 2 }.freeze
 
   def staff?
@@ -88,4 +91,24 @@ class User < ApplicationRecord
   end
 
   validates :clerk_id, presence: true, uniqueness: true
+
+  private
+
+  def sync_admin_since
+    return if will_save_change_to_admin_since?
+
+    now = Time.current
+    unless admin?
+      self.admin_since = nil
+      return
+    end
+
+    if new_record?
+      self.admin_since = now
+    elsif role_in_database != "admin"
+      self.admin_since = now
+    elsif admin_since.nil?
+      self.admin_since = updated_at_in_database || created_at || now
+    end
+  end
 end

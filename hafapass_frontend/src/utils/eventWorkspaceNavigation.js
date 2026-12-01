@@ -33,7 +33,7 @@ export function navigationFor(event, capabilities) {
           : has('manage_events'),
       },
     ] },
-    { label: 'Team', icon: UserRoundCog, links: [{ label: 'Event team', to: `${base}/team`, allowed: has('manage_staff') }] },
+    { label: 'Team', icon: UserRoundCog, links: [{ label: 'Event team', to: `${base}/team`, allowed: has('manage_staff') || has('manage_scanner_invites') }] },
     { label: 'Reports', icon: ChartNoAxesColumn, links: [
       { label: 'Reports', to: `${base}/reports`, allowed: has('view_finance') || has('view_attendees') },
     ] },

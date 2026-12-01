@@ -9,6 +9,8 @@ class Organization < ApplicationRecord
   has_many :events, dependent: :restrict_with_error
   has_many :event_series, dependent: :restrict_with_error
   has_many :event_staff_assignments, dependent: :restrict_with_error
+  has_many :event_scanner_invite_links, dependent: :restrict_with_error
+  has_many :event_scanner_invite_redemptions, dependent: :restrict_with_error
   has_many :connected_accounts, dependent: :restrict_with_error
   belongs_to :payout_connected_account, class_name: "ConnectedAccount", optional: true
   validate :payout_destination_belongs_to_organization
@@ -33,6 +35,7 @@ class Organization < ApplicationRecord
   validate :certified_marketing_address_is_postal
 
   before_validation :generate_slug, if: -> { slug.blank? || name_changed? }
+  before_save :stamp_suspension_lifted_at
 
   def payout_account
     account = connected_accounts.find_by(id: payout_connected_account_id)
@@ -78,5 +81,13 @@ class Organization < ApplicationRecord
       suffix += 1
     end
     self.slug = candidate
+  end
+
+  def stamp_suspension_lifted_at
+    return if new_record? || !will_save_change_to_status?
+    return if will_save_change_to_suspension_lifted_at?
+    return unless status_in_database != "active" && status_active?
+
+    self.suspension_lifted_at = Time.current
   end
 end

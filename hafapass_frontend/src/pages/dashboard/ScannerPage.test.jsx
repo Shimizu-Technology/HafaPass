@@ -812,4 +812,46 @@ describe('scanner recovery and camera ownership', () => {
     db.close()
   })
 
+  it('places the volunteer join status banner on its own sm grid row without overlapping instructions or event pagination', async () => {
+    const eventId = 92001
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/organizer/events'
+        ? { events: [{ id: eventId, status: 'published', title: 'Marianas Open' }], meta: { page: 1, total_pages: 2 } }
+        : { counts: {}, permissions: {}, recent_actions: [] },
+    }))
+    apiClient.post.mockResolvedValue({
+      data: { id: 91, identifier: 'banner-test', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() },
+    })
+
+    testingRender(
+      <MemoryRouter initialEntries={[{
+        pathname: '/dashboard/scanner',
+        search: `?event=${eventId}`,
+        state: {
+          joinedViaScannerInvite: {
+            eventTitle: 'Marianas Open',
+            expiresAt: '2027-01-30T10:00:00Z',
+            timezone: 'Pacific/Guam',
+            alreadyJoined: false,
+          },
+        },
+      }]}>
+        <ScannerPage />
+      </MemoryRouter>,
+    )
+
+    const banner = (await screen.findByText(/Marianas Open/)).closest('[role="status"]')
+    expect(banner).not.toBeNull()
+    expect(banner.className).toContain('sm:col-start-1')
+    expect(banner.className).toContain('sm:col-span-2')
+    expect(banner.className).toContain('sm:row-start-4')
+
+    const statusStrip = screen.getByLabelText('Check-in status')
+    expect(statusStrip.className).toContain('sm:row-start-5')
+
+    const instructions = screen.getByText('Scan a ticket, check the result, then welcome the guest.').closest('div')
+    expect(instructions.className).toContain('sm:row-start-2')
+    expect(instructions.className).toContain('sm:row-span-2')
+  })
+
 })

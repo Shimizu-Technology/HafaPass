@@ -198,7 +198,7 @@ RSpec.describe "Private event previews", type: :request do
     expect([response.status, response.body]).to eq(hidden_response)
   end
 
-  it "keeps existing buyer records, receipts, tickets, QR codes and scanning after suspension" do
+  it "keeps existing buyer records, receipts, tickets, QR codes and scanning after suspension", :post_rollout_scan_access do
     buyer = create(:user)
     profile.update!(verification_status: :verified)
     order = create(:order, event: event, user: buyer, subtotal_cents: 0, service_fee_cents: 0, total_cents: 0)

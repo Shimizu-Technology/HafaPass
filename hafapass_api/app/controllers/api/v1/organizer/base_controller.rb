@@ -5,11 +5,23 @@ class Api::V1::Organizer::BaseController < ApplicationController
 
   private
 
+  def allow_scanner_link_context?
+    false
+  end
+
   def current_organization
     @current_organization ||= OrganizationContext.resolve(
       user: current_user,
-      requested_id: request.headers["X-Organization-Id"].presence || params[:organization_id].presence
+      requested_id: request.headers["X-Organization-Id"].presence || params[:organization_id].presence,
+      allow_scanner_link: allow_scanner_link_context?
     )
+  end
+
+  def effective_organization_member?
+    return @effective_organization_member if defined?(@effective_organization_member)
+
+    @effective_organization_member = current_user.admin? ||
+      (current_organization.present? && current_organization.organization_memberships.effective.exists?(user: current_user))
   end
 
   def current_organizer_profile

@@ -161,9 +161,19 @@ class AuditActions
         "event_staff.invitation_revoked" => "Revoked an event staff invitation."
       }
 
+    define registry, area: "event_staff", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      snapshots: %w[event_id label role status max_uses uses_count expires_at revoked_at target_user_id target_name],
+      metadata: %w[event_scanner_invite_link_id event_scanner_invite_redemption_id revoked_devices_count], actions: {
+        "scanner_invite_link.created" => "Created a volunteer scanner invite link.",
+        "scanner_invite_link.revoked" => "Revoked a volunteer scanner invite link.",
+        "scanner_invite_link.joined" => "Joined as a door scanner via invite link.",
+        "scanner_invite_link.volunteer_revoked" => "Revoked a volunteer scanner joined via invite link."
+      }
+
     define registry, area: "verification", audience: %w[org_owner],
       tenant: true, event_required: false,
-      snapshots: %w[verification_status verification_requested_at verification_request_version verified_at], metadata: %w[], actions: {
+      snapshots: %w[verification_status verification_requested_at verification_request_version verified_at suspension_lifted_at], metadata: %w[], actions: {
         "organizer.verification_requested" => "Requested organizer verification.",
         "organizer.verification_request_updated" => "Updated an organizer verification request.",
         "organizer.verification_updated" => "Updated organizer verification status."
