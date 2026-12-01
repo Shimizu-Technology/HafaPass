@@ -314,6 +314,54 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       expect(response.parsed_body).to include("sold_out" => false, "purchasable" => true)
     end
 
+    it "bumps once when cancelling a multi-ticket-type order whose combined holds filled event max_capacity" do
+      capped_event = create(:event, :published, organizer_profile: organizer_profile, organization: organizer_profile.organization,
+        title: "Two Type Capped Event", starts_at: 6.days.from_now, max_capacity: 2)
+      general = create(:ticket_type, event: capped_event, name: "General", price_cents: 2500, quantity_available: 10, max_per_order: 2)
+      reserved = create(:ticket_type, event: capped_event, name: "Reserved", price_cents: 4500, quantity_available: 10, max_per_order: 2)
+      held = Commerce::OrderCreator.call(
+        event: Event.find(capped_event.id),
+        line_items: [{ ticket_type_id: general.id, quantity: 1 }, { ticket_type_id: reserved.id, quantity: 1 }],
+        buyer_email: "two-types@example.invalid", buyer_name: "Two Types", payment_required: true
+      )
+      expect(held.order.inventory_holds.active.count).to eq(2)
+
+      get "/api/v1/events/#{capped_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => true, "purchasable" => false)
+
+      checks = []
+      allow(InventoryHoldReopenCheck).to receive(:new).and_wrap_original do |original|
+        original.call.tap do |check|
+          allow(check).to receive(:reopens?).and_call_original
+          checks << check
+        end
+      end
+      writes = bump_statements do
+        expect { Commerce::OrderLifecycle.cancel!(held.order) }.to change { PublicEventCache.generation }.by(1)
+      end
+      expect(writes).to eq(1)
+      # Both holds join one check for the order, evaluated once after commit.
+      expect(checks.size).to eq(1)
+      expect(checks.first).to have_received(:reopens?).once
+
+      get "/api/v1/events/#{capped_event.slug}"
+      expect(response.parsed_body).to include("sold_out" => false, "purchasable" => true)
+    end
+
+    it "completes a cancellation and its provider payment cleanup when the reopen check raises" do
+      paid = create(:ticket_type, event: event, name: "Raising Check GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
+      held = hold_paid!(paid, index: 12)
+      allow_any_instance_of(InventoryHoldReopenCheck).to receive(:reopens?).and_raise(TypeError, "boom")
+      allow(Rails.logger).to receive(:warn).and_call_original
+
+      expect { Commerce::OrderLifecycle.cancel!(held.order) }.not_to(change { PublicEventCache.generation })
+
+      expect(held.order.reload).to be_cancelled
+      expect(held.order.inventory_holds.pluck(:status)).to all(eq("released"))
+      expect(StripeService).to have_received(:cancel_payment_intent).once
+      expect(Rails.logger).to have_received(:warn).with(include("public_event_cache_reopen_check_failed", "TypeError"))
+    end
+
     it "caps cache TTL at hold expiry for sold-out events so availability refreshes as soon as the hold lapses" do
       paid = create(:ticket_type, event: event, name: "Short Hold GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
       held = hold_paid!(paid, index: 8)
@@ -433,13 +481,22 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       held = hold_paid!(paid, index: 10)
       hold = held.order.inventory_holds.first
 
-      expect(InventoryHold).not_to receive(:reopened_exhausted_inventory?)
+      checks = []
+      allow(InventoryHoldReopenCheck).to receive(:new).and_wrap_original do |original|
+        original.call.tap do |check|
+          allow(check).to receive(:reopens?).and_call_original
+          checks << check
+        end
+      end
       expect do
         ApplicationRecord.transaction do
           hold.release!(reason: "rolled_back")
           raise ActiveRecord::Rollback
         end
       end.not_to(change { PublicEventCache.generation })
+      expect(checks.size).to eq(1)
+      expect(checks.first).not_to have_received(:reopens?)
+      expect(hold.reload).to be_active
 
       # Hold release followed by an unconditional bump in the same transaction
       # skips the hold's reopen check and emits a single generation bump.
