@@ -1870,6 +1870,9 @@
     "questionTargetsMissing": {
       "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
     },
+    "onlineDoorCardApprovalRequired": {
+      "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
+    },
     "catalogUnavailable": {
       "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
     },

@@ -120,9 +120,33 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
       expect(Event.find(response.parsed_body.fetch("id"))).to have_attributes(fields)
     end
 
+    it "preserves translated content and its source digests but requires fresh door card approval" do
+      title_digest = Translatable.digest(source_event.title)
+      source_event.update!(supported_locales: %w[en ja],
+        localized_content: { ja: { title: "大会" } },
+        translations: { title: { _digest: title_digest, ja: "大会" } },
+        online_door_card_enabled: true)
+      ticket_type.update!(translations: { name: { _digest: Translatable.digest(ticket_type.name), ja: "一般入場" } })
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.fetch("warnings")).to include("online_door_card_approval_required")
+      cloned = Event.find(response.parsed_body.fetch("id"))
+      fields = %w[supported_locales translations localized_content localized_content_sources]
+      expect(cloned.attributes.slice(*fields)).to eq(source_event.attributes.slice(*fields))
+      expect(cloned.stale_localized_content).to eq("ja" => ["title"])
+      expect(cloned.ticket_types.sole.translations).to eq(ticket_type.translations)
+      expect(cloned).not_to be_online_door_card_enabled
+    end
+
     it "copies a pass as an unlinked pass and warns the organizer" do
       night = create(:event, organizer_profile: organizer_profile, organization: organization)
       ticket_type.ticket_type_included_events.create!(included_event: night, position: 0)
+      ticket_type.update!(price_cents: 0)
+      policy = PolicyRegistry.organizer_agreement
+      organizer_profile.update!(verification_status: :verified, verified_at: Time.current,
+        policy_accepted_at: Time.current, policy_version: policy[:version], policy_digest: policy[:digest])
 
       post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
 
@@ -130,6 +154,22 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
       json = response.parsed_body
       expect(json.fetch("warnings")).to eq(["pass_nights_unlinked"])
       expect(json.fetch("ticket_types").sole).to include("is_pass" => true, "included_event_ids" => [])
+      cloned = Event.find(json.fetch("id"))
+      cloned.update!(starts_at: 2.days.from_now, ends_at: 3.days.from_now)
+      # A regular ticket must not mask an unconfigured pass in the same event.
+      create(:ticket_type, :free, event: cloned)
+
+      blocker = include("code" => "pass_included_nights", "complete" => false, "required_to_publish" => true)
+      get "/api/v1/organizer/events/#{cloned.id}", headers: headers
+      expect(response.parsed_body.fetch("publish_checklist")).to include(blocker)
+
+      post "/api/v1/organizer/events/#{cloned.id}/publish", headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("publish_checklist").reject { |item| item.fetch("complete") }).to contain_exactly(blocker)
+
+      cloned.ticket_types.find_by!(is_pass: true).ticket_type_included_events.create!(included_event: night, position: 0)
+      post "/api/v1/organizer/events/#{cloned.id}/publish", headers: headers
+      expect(response).to have_http_status(:ok)
     end
 
     it "forces transfers_enabled to false when ticket_transfers capability is disabled" do
@@ -188,7 +228,7 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
       expect(memberships.last(2).map(&:role)).to eq(%w[regular_night regular_night])
     end
 
-    it "links copied pass types to included night copies in the original pass order" do
+    it "links pass nights in template order and sorts repeated copies by start time" do
       first_night, last_night = create_list(:event, 2, organizer_profile: organizer_profile, organization: organization)
       ticket_type.ticket_type_included_events.create!(included_event: first_night, position: 0)
       ticket_type.ticket_type_included_events.create!(included_event: last_night, position: 1)
@@ -198,18 +238,38 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
         occurrences: [
           { title: "Season passes", series_role: "pass_sale", starts_at: "2027-06-01T08:00", ends_at: "2027-06-02T18:00" },
           { title: "Final night", source_event_id: last_night.id, starts_at: "2027-07-01T18:00", ends_at: "2027-07-01T22:00" },
+          { title: "Second night", source_event_id: first_night.id, starts_at: "2027-06-04T18:00", ends_at: "2027-06-04T22:00" },
           { title: "First night", source_event_id: first_night.id, starts_at: "2027-06-03T18:00", ends_at: "2027-06-03T22:00" }
         ]
       }, headers: headers, as: :json
 
       expect(response).to have_http_status(:created)
       json = response.parsed_body
-      passes, final, first = json.fetch("events")
+      passes, final, second, first = json.fetch("events")
       expect(json.fetch("warnings")).to be_empty
       expect(passes.fetch("ticket_types").sole).to include(
-        "is_pass" => true, "included_event_ids" => [first.fetch("id"), final.fetch("id")]
+        "is_pass" => true, "included_event_ids" => [first.fetch("id"), second.fetch("id"), final.fetch("id")]
       )
       expect(series.event_series_memberships.find_by!(event_id: passes.fetch("id"))).to be_pass_sale
+    end
+
+    it "blocks a bulk-copied pass when none of its included nights are in the batch" do
+      night = create(:event, organizer_profile: organizer_profile, organization: organization)
+      ticket_type.ticket_type_included_events.create!(included_event: night, position: 0)
+
+      post "/api/v1/organizer/events/#{source_event.id}/bulk_clone", params: {
+        event_series_id: series.id,
+        occurrences: [
+          { title: "Season passes", series_role: "pass_sale", starts_at: "2027-06-01T08:00", ends_at: "2027-06-02T18:00" }
+        ]
+      }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:created)
+      json = response.parsed_body
+      expect(json.fetch("warnings")).to include("pass_nights_unlinked")
+      expect(json.fetch("events").sole.fetch("publish_checklist")).to include(
+        include("code" => "pass_included_nights", "complete" => false, "required_to_publish" => true)
+      )
     end
 
     it "rejects an occurrence template from another organization" do

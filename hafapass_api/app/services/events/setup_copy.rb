@@ -5,9 +5,9 @@ module Events
     EVENT_FIELDS = %w[title description short_description cover_image_url page_customization venue_id venue_name
       venue_address venue_city timezone category age_restriction max_capacity fee_policy buyer_fee_percent
       re_entry_mode re_entry_max_count re_entry_cutoff_time re_entry_cooldown_minutes show_attendees
-      organizer_profile_id organization_id].freeze
+      organizer_profile_id organization_id supported_locales translations localized_content localized_content_sources].freeze
     TICKET_FIELDS = %w[name description price_cents quantity_available door_allocation max_per_order max_per_buyer
-      attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass].freeze
+      attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass translations].freeze
 
     attr_reader :warnings
 
@@ -33,6 +33,7 @@ module Events
         copy_catalog!
         copy_promos!
         warnings << "pass_nights_unlinked" if @pass_types.any?
+        warnings << "online_door_card_approval_required" if @source.online_door_card_enabled?
       end
       @destination
     end
@@ -44,7 +45,7 @@ module Events
         groups = links.map { |link| destinations_by_source.fetch(link.included_event_id, []) }
         # A repeated template can supply several regular nights. Include all
         # its copies in occurrence order, without linking to the source.
-        groups.flatten.each_with_index do |event, position|
+        groups.flat_map { |group| group.sort_by(&:starts_at) }.each_with_index do |event, position|
           ticket_type.ticket_type_included_events.create!(included_event: event, position: position)
         end
         groups.empty? || groups.any?(&:empty?)

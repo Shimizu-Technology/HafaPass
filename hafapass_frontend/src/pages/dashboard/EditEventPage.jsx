@@ -550,7 +550,7 @@ function EditEventSession({ id, identity }) {
 
       {hasUnsavedChanges && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">You have unsaved changes. Save changes before publishing. Preview shows the last saved event in a new tab; the live preview below shows your draft.</p>}
 
-      <CloneWarnings warnings={state?.cloneOrganizationId === identity.organizationId ? state?.cloneWarnings : undefined} />
+      <CloneWarnings warnings={state?.cloneOrganizationId === identity.organizationId ? state?.cloneWarnings?.filter(code => code !== 'pass_nights_unlinked') : undefined} />
       <CloneWarnings warnings={recurrenceWarnings} />
 
       {/* Publish Button for Draft Events */}

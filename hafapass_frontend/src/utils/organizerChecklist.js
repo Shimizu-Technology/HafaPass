@@ -7,6 +7,7 @@ const organizerSteps = {
   schedule: ['Set a future start and an end time', '#starts_at'],
   timezone: ['Confirm the event time zone', '#starts_at'],
   tickets: ['Add at least one ticket type', '#ticket-types'],
+  pass_included_nights: [null, '#ticket-types'],
   capacity: ['Set capacity and ticket quantities that fit', '#max_capacity'],
   sales_window: ['Set valid ticket sales dates', '#ticket-types'],
   payout: ['Complete Tax information and How you get paid in Settings, then wait for finance approval.', '/dashboard/settings'],
@@ -24,7 +25,7 @@ const completeLabels = {
 export function organizerChecklist(checklist) {
   return checklist.filter(item => organizerSteps[item.code]).map(item => ({
     ...item,
-    label: item.complete && completeLabels[item.code] ? completeLabels[item.code] : organizerSteps[item.code][0],
+    label: item.complete && completeLabels[item.code] ? completeLabels[item.code] : organizerSteps[item.code][0] ?? item.label,
     href: organizerSteps[item.code][1],
     requestVerification: item.code === 'organizer_verified' && !item.complete,
   }))

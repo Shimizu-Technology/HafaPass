@@ -138,4 +138,8 @@ Bulk event cloning creates every new event and its ticket types before linking
 passes within the same transaction. The destination events are uncommitted
 inserts and cannot be reached by checkout or pass editors. Pass links use the
 normal join-model validations and reference only destination events. Reading
-source templates and their links takes no pass event row locks.
+source templates and their links takes no pass event row locks. Repeated copies
+of a night template are linked in start-time order within that template’s pass
+position. An unlinked pass blocks publication through the normal event lifecycle
+checklist. A source event’s approval for online card payments at the door does
+not transfer to a copy.

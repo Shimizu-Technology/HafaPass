@@ -101,6 +101,21 @@ RSpec.describe "Api::V1::Organizer::Events Clone & Recurrence", type: :request d
       end
     end
 
+    it "keeps an unlinked recurring pass draft blocked on its saved checklist" do
+      night = create(:event, organizer_profile: organizer_profile)
+      pass = create(:ticket_type, event: event)
+      pass.ticket_type_included_events.create!(included_event: night, position: 0)
+
+      post "/api/v1/organizer/events/#{event.id}/generate_recurrences", params: { count: 1 }, headers: headers
+
+      expect(response).to have_http_status(:created)
+      json = response.parsed_body
+      expect(json.fetch("warnings")).to include("pass_nights_unlinked")
+      expect(json.fetch("events").sole.fetch("publish_checklist")).to include(
+        include("code" => "pass_included_nights", "complete" => false, "required_to_publish" => true)
+      )
+    end
+
     it "caps at 12 instances" do
       post "/api/v1/organizer/events/#{event.id}/generate_recurrences",
         params: { count: 20 }, headers: headers

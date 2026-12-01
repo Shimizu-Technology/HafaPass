@@ -181,12 +181,18 @@ describe('event editor context ownership with the real router', () => {
     expect(apiClient.put.mock.calls[0][1].venue_city).toBe('')
   })
 
-  it('shows the unlinked-pass warning on the cloned draft', async () => {
-    apiClient.post.mockResolvedValueOnce({ data: { id: 22, warnings: ['pass_nights_unlinked'] } })
+  it('shows the saved pass blocker when opening a draft directly and clears it after fixing inventory', async () => {
+    const label = 'Add at least one included night to each pass ticket type.'
+    rows[22].publish_checklist = [{ code: 'pass_included_nights', label, complete: false }]
     mount()
-    await userEvent.click(await screen.findByRole('button', { name: 'Clone', exact: true }))
-    await screen.findByDisplayValue('Beta event')
-    expect(screen.getByText(/Link the missing nights to the new pass/)).toBeVisible()
+    await beta()
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', '#ticket-types')
+    expect(screen.getByRole('button', { name: 'Publish event' })).toBeDisabled()
+
+    rows[22].publish_checklist = [{ code: 'tickets', complete: true }]
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh saved inventory' }))
+    await waitFor(() => expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Publish event' })).toBeEnabled()
   })
 
   it('does not navigate Beta away when an old Alpha clone completes', async () => {

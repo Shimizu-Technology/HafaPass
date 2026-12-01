@@ -24,6 +24,9 @@
 # must be quoted to be interpreted as strings. For example:
 #
 #     en:
+  events:
+    publish_checklist:
+      pass_included_nights: "Add at least one included night to each pass ticket type."
 #       "yes": yup
 #       enabled: "ON"
 
