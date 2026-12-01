@@ -131,6 +131,36 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     end
   end
 
+  it "refreshes a warm background manifest immediately after a whole-pass transfer" do
+    transfer_owner = create(:user)
+    recipient = create(:user)
+    sale_event = create(:event, :published, organizer_profile: profile, transfers_enabled: true)
+    pass_type = create(:ticket_type, event: sale_event, admissions_per_night: 2, pass_transfer_cap: 1, price_cents: 0)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: event, position: 0)
+    sale = Commerce::OrderCreator.call(event: sale_event, user: transfer_owner, buyer_name: "Original Holder",
+      buyer_email: transfer_owner.email, payment_required: false,
+      line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }]).order
+    parent = sale.tickets.find_by!(parent_ticket_id: nil)
+
+    device_id = register("family-pass-refresh")
+    get manifest_path(device_id), headers: headers
+    before = response.parsed_body.fetch("payload").fetch("tickets").select { |entry| entry["pass_admission_number"] }
+    expect(before.pluck("pass_admission_number")).to contain_exactly(1, 2)
+    digest = response.parsed_body.fetch("digest")
+
+    allow(ClerkIdentity).to receive(:verified_email_addresses).with(recipient.clerk_id).and_return([recipient.email])
+    transfer = TicketTransfers::Manager.create!(ticket: parent, recipient_email: recipient.email,
+      recipient_name: "New Holder", initiated_by: transfer_owner)
+    TicketTransfers::Manager.accept!(token: TicketTransferCredential.issue(transfer), user: recipient)
+
+    get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("digest")).not_to eq(digest)
+    after = response.parsed_body.fetch("payload").fetch("tickets").select { |entry| entry["pass_admission_number"] }
+    expect(after.pluck("attendee_name")).to eq(["New Holder", "New Holder"])
+    expect(after.pluck("credential_hash") & before.pluck("credential_hash")).to be_empty
+  end
+
   it "refuses a revoked phone before the cheap path" do
     device_id = register("north")
     get manifest_path(device_id), headers: headers

@@ -28,6 +28,22 @@ RSpec.describe WaitlistOffers::Issuer do
       .to raise_error(described_class::OfferError, "No inventory is available for this waitlist entry")
   end
 
+  it "reserves the number of entire family passes that fit on the included night" do
+    event = create(:event, :published)
+    certify_organization!(event)
+    night = create(:event, :published, organizer_profile: event.organizer_profile, max_capacity: 5)
+    type = create(:ticket_type, event: event, admissions_per_night: 4, quantity_available: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: type, included_event: night, position: 0)
+    entry = create(:waitlist_entry, event: event, ticket_type: type, quantity: 2)
+
+    offer = described_class.call(entry: entry)
+
+    expect(offer.quantity).to eq(1)
+    expect(EventCapacity.committed_for_events([event, night])).to eq(event.id => 1, night.id => 4)
+    expect(EventCapacity.pass_committed_by_event_ids([night.id])).to eq(night.id => 4)
+    expect(EventCapacity.remaining_for(night)).to eq(1)
+  end
+
   it "skips off-sale ticket types (ended or opening later) and picks an on-sale ticket type" do
     event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
     certify_organization!(event)

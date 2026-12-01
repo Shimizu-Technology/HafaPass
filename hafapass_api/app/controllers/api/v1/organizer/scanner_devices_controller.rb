@@ -71,13 +71,15 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     end
 
     manifest = nil
+    manifest_generation = nil
     rebuilt = false
     @device.with_manifest_lock do
       return unless require_device_owner!
       return unless authorize_organization!(:scan, event: @event)
       return render_device_expired unless @device.effective?
 
-      manifest = reusable if reusable && still_reusable?(reusable)
+      manifest_generation = @device.event.admission_manifest_generation
+      manifest = reusable if reusable && still_reusable?(reusable, manifest_generation)
       unless manifest
         manifest = Admissions::ManifestBuilder.call(event: @device.event, actor: current_user)
         rebuilt = true
@@ -89,7 +91,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
         last_seen_at: Time.current
       )
     end
-    record_manifest_confirmation(manifest) if rebuilt
+    record_manifest_confirmation(manifest, manifest_generation) if rebuilt
     return render json: unchanged_manifest_json(manifest) if manifest.digest == known_digest
 
     # A reused list was read without its payload; load it only to hand it out.
@@ -212,14 +214,14 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     }
   end
 
-  def manifest_confirmation_key(event_id)
-    "admissions/manifest_confirmed/#{event_id}"
+  def manifest_confirmation_key(event_id, generation)
+    "admissions/manifest_confirmed/#{event_id}/#{generation}"
   end
 
   # Only a full build confirms that the newest stored list still matches the
   # tickets. Reusing a list never extends its confirmation.
-  def record_manifest_confirmation(manifest)
-    Rails.cache.write(manifest_confirmation_key(manifest.event_id),
+  def record_manifest_confirmation(manifest, generation)
+    Rails.cache.write(manifest_confirmation_key(manifest.event_id, generation),
       { "digest" => manifest.digest, "version" => manifest.version }, expires_in: MANIFEST_REUSE_WINDOW)
   end
 
@@ -229,7 +231,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   def reusable_manifest
     return unless @event.published?
 
-    confirmed = Rails.cache.read(manifest_confirmation_key(@event.id))
+    confirmed = Rails.cache.read(manifest_confirmation_key(@event.id, @event.admission_manifest_generation))
     return unless confirmed.is_a?(Hash)
 
     latest = @event.admission_manifests.select(*REUSABLE_MANIFEST_COLUMNS).order(version: :desc).first
@@ -237,8 +239,8 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   end
 
   # Under the event lock: still the newest list and still safe to hand out.
-  def still_reusable?(manifest)
-    @device.event.published? && reusable_stored_manifest?(manifest) &&
+  def still_reusable?(manifest, generation)
+    generation == @event.admission_manifest_generation && @device.event.published? && reusable_stored_manifest?(manifest) &&
       @device.event.admission_manifests.maximum(:version) == manifest.version
   end
 

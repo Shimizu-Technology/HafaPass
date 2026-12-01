@@ -6,8 +6,6 @@ require "ostruct"
 # Pro-rated pass refunds on real PostgreSQL connections (docs/LOCKING.md).
 # Two cancelled nights of one pass, and a cancelled night against the buyer's
 # own refund of the pass, must never return more than the pass price.
-# Multi-night passes cannot be transferred (TicketTransfers::Manager), so a
-# transfer cannot race a night's refund.
 RSpec.describe "Pass night refund concurrency", :non_transactional do
   self.use_transactional_tests = false
 
@@ -27,6 +25,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
 
   before do
     clean_test_data
+    allow(EmailService).to receive(:send_ticket_transfer_async)
     allow(EmailService).to receive(:send_order_confirmation_async)
     allow(EmailService).to receive(:send_refund_notification_async)
     allow(StripeService).to receive(:payment_enabled?).and_return(true)
@@ -46,7 +45,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
     expect(ActiveRecord::Base.connection_pool.stat[:busy]).to be <= 1
   end
 
-  def setup_pass(nights_count:, price_cents: 5001)
+  def setup_pass(nights_count:, price_cents: 5001, admissions: 1)
     owner = create(:user)
     profile = create(:organizer_profile, user: owner)
     org = profile.organization
@@ -56,7 +55,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       create(:event, :published, organizer_profile: profile, organization: org, title: "Night #{number}",
         max_capacity: 50, starts_at: (number + 1).days.from_now, ends_at: (number + 1).days.from_now + 3.hours)
     end
-    ticket_type = create(:ticket_type, event: pass_event, name: "Race Pass", price_cents: price_cents, quantity_available: 20)
+    ticket_type = create(:ticket_type, event: pass_event, name: "Race Pass", price_cents: price_cents, quantity_available: 20, admissions_per_night: admissions)
     nights.each_with_index do |night, index|
       TicketTypeIncludedEvent.create!(ticket_type: ticket_type, included_event: night, position: index)
     end
@@ -75,7 +74,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
   # Runs holder_work inside a transaction that first takes the organization
   # with holder_lock, waits until the worker's connection is blocked behind it,
   # then finishes holder_work and commits. Returns both outcomes.
-  def race(org:, holder_lock:, holder_work:, worker_work:)
+  def race(org:, holder_lock:, holder_work:, worker_work:, holder_actor: nil)
     holding = Queue.new
     worker_pid = Queue.new
     results = Queue.new
@@ -83,6 +82,7 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
       ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
         connection.transaction do
           connection.execute("SET LOCAL lock_timeout = '8s'")
+          User.find(holder_actor.id).lock!("FOR NO KEY UPDATE") if holder_actor
           connection.select_value("SELECT id FROM organizations WHERE id = #{org.id.to_i} #{holder_lock}")
           holding << true
           pid = worker_pid.pop(timeout: DEADLINE) || raise("worker never started")
@@ -204,6 +204,124 @@ RSpec.describe "Pass night refund concurrency", :non_transactional do
     expect(outcome[:worker].amount_cents).to eq(price - (price / 3))
     expect(returned(data[:order])).to eq(price)
     expect(run.pass_items.sole.reload).to have_attributes(status: "refunded", amount_cents: price / 3)
+  end
+
+  context "when a whole-pass transfer races another writer" do
+    let(:recipient) { create(:user, email: "recipient@example.com") }
+    before { ScanAccessTrackingTestHelper.initialize_cutoff! }
+
+    def pending_pass(nights_count: 2, admissions: 3)
+      data = setup_pass(nights_count: nights_count, admissions: admissions)
+      data[:parent].ticket_type.update!(pass_transfer_cap: 1)
+      data[:parent].update!(holder_user: data[:owner], holder_email: data[:owner].email)
+      allow(ClerkIdentity).to receive(:verified_email_addresses).with(recipient.clerk_id).and_return([recipient.email])
+      transfer = TicketTransfers::Manager.create!(ticket: data[:parent], recipient_email: recipient.email,
+        initiated_by: data[:owner])
+      data.merge(transfer: transfer, token: TicketTransferCredential.issue(transfer))
+    end
+
+    def accept_pass(data)
+      TicketTransfers::Manager.accept!(token: data[:token], user: recipient)
+    end
+
+    [true, false].each do |transfer_first|
+      it "voids every admission for the cancelled night and refunds the payer when #{transfer_first ? 'transfer' : 'cancellation'} wins" do
+        data = pending_pass
+        first, second = data[:nights]
+        send_pass = -> { accept_pass(data).status }
+        cancel_night = -> { cancel(first, data[:owner]); "cancelled" }
+        holder, worker = transfer_first ? [send_pass, cancel_night] : [cancel_night, send_pass]
+
+        outcome = race(org: data[:org], holder_lock: transfer_first ? "FOR NO KEY UPDATE" : "FOR UPDATE",
+          holder_work: holder, worker_work: worker)
+        expect(outcome.values).to contain_exactly("accepted", "cancelled")
+
+        EventCancellationRefundJob.perform_now(first.reload.event_cancellation_refund_run.id)
+        order = data[:order].reload
+        expect(order.buyer_email).to eq("race@example.com")
+        expect(order.refunds.where(reason: Passes::NightRefunds::REASON).sole.amount_cents)
+          .to eq(data[:parent].price_share_cents / 2)
+        expect(order.tickets.where(event: first).pluck(:holder_user_id, :status))
+          .to eq(Array.new(3, [recipient.id, "cancelled"]))
+        expect(order.tickets.where(event: second).pluck(:holder_user_id, :status))
+          .to eq(Array.new(3, [recipient.id, "issued"]))
+      end
+    end
+
+    %w[online offline].each do |source|
+      [true, false].each do |transfer_first|
+        it "serializes #{source} admission and transfer when #{transfer_first ? 'transfer' : 'admission'} wins" do
+          data = pending_pass
+          night = data[:nights].first
+          # Move doors forward after sending the invite. Its signed token is
+          # still valid, so acceptance must recheck the event under the lock.
+          unless transfer_first
+            night.update!(doors_open_at: 1.minute.ago)
+            expect { accept_pass(data) }.to raise_error(TicketTransfers::Manager::TransferError, /door opening/)
+          end
+          scanner = create(:scanner_device, event: night, organization: data[:org], user: data[:owner])
+          manifest = Admissions::ManifestBuilder.call(event: scanner.event, actor: data[:owner])
+          child = data[:parent].child_tickets.find_by!(event: scanner.event, pass_admission_number: 2)
+          scanned_name = child.attendee_name
+          input = {
+            action_uuid: "pass-#{source}", kind: "admit", source: source, sequence: 1,
+            manifest_version: manifest.version, occurred_at: Time.current.iso8601(6),
+            ticket_id: child.id, credential_hash: Digest::SHA256.hexdigest(child.scan_credential)
+          }
+          send_pass = -> { accept_pass(data) }
+          # Match reconciler's actor-before-organization lock order in the
+          # harness when admission holds the organization first.
+          scan = -> {
+            Admissions::Reconciler.call(device: scanner, actor: User.find(data[:owner].id), actions: [input]).sole.action
+          }
+          holder, worker = transfer_first ? [send_pass, scan] : [scan, send_pass]
+          outcome = race(org: data[:org], holder_lock: "FOR NO KEY UPDATE",
+            holder_work: holder, worker_work: worker, holder_actor: transfer_first ? nil : data[:owner])
+
+          if transfer_first
+            expect(outcome[:holder]).to be_accepted
+            expected_result = source == "offline" ? "conflict" : "rejected"
+            expect(outcome[:worker]).to have_attributes(result: expected_result, reason_code: "credential_revoked")
+            if source == "offline"
+              expect(outcome[:worker].metadata).to include("offline_conflict" => true)
+              expect(outcome[:worker].attendee_snapshot).to include("attendee_name" => scanned_name)
+              expect(child.reload.attendee_name).not_to eq(scanned_name)
+            end
+            expect(child.reload).to be_issued
+          else
+            expect(outcome[:holder]).to be_result_accepted
+            expect(outcome[:worker]).to be_a(TicketTransfers::Manager::TransferError)
+            expect(outcome[:worker].message).to include("door opening")
+            expect(data[:transfer].reload).to be_pending
+            expect(child.reload).to be_checked_in
+          end
+        end
+      end
+    end
+
+    [true, false].each do |transfer_first|
+      it "serializes an administrative whole-pass refund when #{transfer_first ? 'transfer' : 'refund'} wins" do
+        data = pending_pass
+        send_pass = -> { accept_pass(data) }
+        refund_pass = -> {
+          Commerce::RefundCreator.call(order: Order.find(data[:order].id), tickets: [Ticket.find(data[:parent].id)],
+            reason: "requested_by_customer", requested_by: User.find(data[:owner].id), idempotency_key: "race-pass-refund",
+            admin_initiated: true)
+        }
+        holder, worker = transfer_first ? [send_pass, refund_pass] : [refund_pass, send_pass]
+        outcome = race(org: data[:org], holder_lock: "FOR NO KEY UPDATE", holder_work: holder, worker_work: worker)
+
+        expect(outcome[transfer_first ? :worker : :holder]).to be_a(Refund).and(be_succeeded)
+        if transfer_first
+          expect(outcome[:holder]).to be_accepted
+        else
+          expect(outcome[:worker]).to be_a(TicketTransfers::Manager::TransferError)
+          expect(data[:transfer].reload).to be_pending
+        end
+        expect(data[:order].tickets.reload).to all(be_cancelled)
+        expect(returned(data[:order])).to eq(data[:parent].price_share_cents)
+      end
+    end
   end
 
   describe "resume pass sales racing a night cancellation" do

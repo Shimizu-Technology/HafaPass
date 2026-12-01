@@ -7,7 +7,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 // One send flow for every place a holder can transfer a ticket. `onSend`
 // performs the request and rejects with the API error so the form keeps the
 // typed address for a retry.
-export default function TransferTicketDialog({ ticketLabel, onSend, onClose }) {
+export default function TransferTicketDialog({ ticketLabel, wholePass = false, onSend, onClose }) {
   const { t } = useTranslation()
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
@@ -48,8 +48,9 @@ export default function TransferTicketDialog({ ticketLabel, onSend, onClose }) {
 
   return <Dialog key="form" labelledBy="transfer-ticket-title" onClose={onClose} busy={sending} className="max-w-md">
     <form onSubmit={submit} noValidate>
-      <h2 id="transfer-ticket-title" className="text-lg font-semibold text-neutral-900">{t('buyerAccount.transferTicketDialog.transfer', { ticketLabel: ticketLabel })}</h2>
+      <h2 id="transfer-ticket-title" className="text-lg font-semibold text-neutral-900">{wholePass ? t('familyPass.transferPass') : t('buyerAccount.transferTicketDialog.transfer', { ticketLabel })}</h2>
       <p className="mt-1 text-sm text-neutral-600">{t('buyerAccount.transferTicketDialog.theRecipientSignsInWithThisEmailTo')}</p>
+      {wholePass && <p className="mt-2 text-sm text-neutral-700">{t('familyPass.transferExplanation')}</p>}
       <label htmlFor="transfer-recipient-email" className="mt-5 block text-sm font-medium text-neutral-700">{t('buyerAccount.transferTicketDialog.recipientEmail')}</label>
       <input ref={emailRef} id="transfer-recipient-email" type="email" inputMode="email" autoComplete="email" className={`input mt-1 ${error ? 'input-error' : ''}`} value={email} onChange={event => { setEmail(event.target.value); setError(null) }} aria-invalid={Boolean(error)} aria-describedby={error ? 'transfer-ticket-error' : undefined} disabled={sending} required />
       <label htmlFor="transfer-recipient-name" className="mt-4 block text-sm font-medium text-neutral-700"><Trans t={t} i18nKey="buyerAccount.transferTicketDialog.recipientNameLabel" components={{ optional: <span className="font-normal text-neutral-500" /> }} /></label>

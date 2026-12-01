@@ -202,7 +202,8 @@ class OrderPresenter
         is_pass: true,
         pass_parent: true,
         pass_child: false,
-        pass_nights_count: children.size,
+        admissions_per_night: ticket.ticket_type.admissions_per_night,
+        pass_nights_count: children.map(&:event_id).uniq.size,
         child_tickets: children.map { |child|
           child_transferred = transferred_away || child.transferred_away_from?(order)
           Passes::TicketPayload.child_json(child, expose_credential: !child_transferred, transferred_away: child_transferred)

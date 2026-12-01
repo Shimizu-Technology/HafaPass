@@ -57,6 +57,23 @@ selling event. Checkout credits its own offer during availability checks and fli
 claimed just before creating the order. This counts the offer once during the transfer
 from offer reservation to order reservation.
 
+A family pass reserves one pass unit on the selling event and its configured
+admission count on each included night. Current holds, waitlist offers and
+allocations use that multiplier before issuance. Each child then occupies one
+night seat. Admission count cannot change once there are sales or reservations.
+Adding a night and syncing holders checks capacity for all missing admissions
+before issuing any. Refunds use the parent and its purchase-time night basis.
+
+Whole-pass acceptance closes before doors open for the first included night,
+or its start if earlier. This includes cancelled purchase-basis nights. Any
+child admission also closes transfers, including an
+admission later reversed. A synced bonus night also participates in the cutoff.
+The cap counts accepted transfers. Both transfer creation and acceptance apply
+the current cap and cutoff. A cancelled child remains cancelled when its pass
+changes holders. A late offline admit with a revoked credential and a time
+before an accepted transfer is saved as a conflict in the door journal. It
+does not change admission state.
+
 ## Path order
 
 | Path | Lock order |
@@ -66,6 +83,7 @@ from offer reservation to order reservation.
 | Checkout without offer | Checkout attempt → organization (`FOR KEY SHARE`) → event → ticket types → tiers → seat session → catalog items (ascending ID) → promoter (when `referral_code` present) → code row (when the order carries a code); new order, holds and code redemption are created under the event lock. Catalog-only checkouts omit ticket types, tiers, seat session, and event capacity queries; unlimited donation-only checkouts also bypass `CheckoutWaitingRooms::Admission`. |
 | Multi-night pass checkout and box office cash sale | Checkout attempt (when keyed) → organization (`FOR KEY SHARE` on checkout without waitlist offer and on `Commerce::CashSaleCreator`; `FOR UPDATE` with waitlist offer) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → ticket types → tiers. |
 | Multi-night pass completion, cancellation, failure, or expiry (`Commerce::OrderLifecycle.lock_event_context!`) | Without a claimed offer: all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` (no organization lock, matching single-event no-offer lifecycle) → order → payment and holds → ticket types → tiers. With a claimed offer: organization (`FOR UPDATE`) → all involved events locked in ascending ID order with `FOR NO KEY UPDATE` → order → payment and holds → advisory → offer → entry → ticket types → tiers. |
+| Whole-pass transfer create, accept, cancel or expiry | Organization (`FOR NO KEY UPDATE`) → selling event and the order's related nights in ascending ID order (`FOR NO KEY UPDATE`) → order → parent and child tickets in ascending ID order → transfer. Acceptance rechecks the transfer cap, first-night cutoff, scan history, and refund state under those locks. It rotates credentials on the whole group and increments the already-locked nights' manifest generations in the same transaction. The organization serializes this path with online admission, offline sync, night cancellations and pass refunds. The original order owns all refunds. |
 | Multi-night pass holder sync (`sync_pass_holders`) | Organization (`FOR NO KEY UPDATE`) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → active pass orders sorted by ID → active (`issued`) parent tickets sorted by ID. Capacity is verified across every included night before any child ticket is issued; insufficient capacity rolls back with zero partial issuance. |
 | Box office cash sale | Checkout attempt (when keyed) → organization (`FOR KEY SHARE`) → event (or sorted pass events) (`FOR NO KEY UPDATE`) under `Commerce::CheckoutLock.with_timeout` → ticket types → tiers → seat session; completion stays under the organization and event lock(s) using `cash_sale_context_locked: true` and the reduced-query path. A duplicate cash request that finds an active lease before reservation briefly waits for the journal outcome without holding any locks. A stalled owner remains subject to lease takeover and rejection fencing. |
 | Box office cash sale with sell-and-admit (`admit_now: true`, single-night non-verify events at admitting locations within the door admission window) | Under `Commerce::CheckoutLock.with_timeout`: checkout attempt (when keyed) → actor (`FOR NO KEY UPDATE`) → organization (`FOR NO KEY UPDATE`) → event (`FOR UPDATE`) → ticket types → tiers → seat session → newly created order → tickets (sorted by ID). Matches `Admissions::Reconciler` and `Ticket#with_entry_lock` so atomic admission never upgrades or inverts parent locks against a concurrent scanner sync. `Admissions::BoxOfficeAdmitter` verifies `:scan` permission once, locks order and tickets once in ascending ID order, and invokes `Ticket#check_in!(..., context_locked: true, skip_wallet_sync: true)` so per-ticket lock work is minimal; headcount cache invalidation runs after commit. Two-connection lock-order spec (both interleavings, negative control, and offline same-ticket sync): `box_office_admit_lock_order_spec.rb`. |

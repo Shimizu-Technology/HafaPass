@@ -777,7 +777,7 @@ module Api
             @extra_included_event_remaining&.fetch(included.id, Float::INFINITY)
           end
         end
-        remaining_values.min
+        remaining_values.min&.then { |remaining| remaining.finite? ? remaining / ticket_type.admissions_per_night : remaining }
       end
 
       def serialized_included_events(ticket_type)
@@ -975,6 +975,7 @@ module Api
               max_per_order: tt.max_per_order,
               max_per_buyer: tt.max_per_buyer,
               attendee_info_mode: tt.attendee_info_mode,
+              admissions_per_night: tt.admissions_for_pass,
               sales_start_at: tt.sales_start_at,
               sales_end_at: tt.sales_end_at,
               is_pass: tt.is_pass?,

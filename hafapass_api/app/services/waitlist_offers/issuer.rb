@@ -46,7 +46,8 @@ module WaitlistOffers
             raise OfferError, "All included nights for this pass have been cancelled" if selected.pass? && nights.empty?
 
             remaining = EventCapacity.remaining_for_events([entry.event, *nights], at: at)
-            quantity = [entry.quantity, selected.checkout_available_quantity(at: at), *remaining.values].min
+            available_passes = remaining.map { |id, seats| id == entry.event.id ? seats : seats / selected.admissions_per_night }
+            quantity = [entry.quantity, selected.checkout_available_quantity(at: at), *available_passes].min
             raise OfferError, "No inventory is available for this waitlist entry" unless quantity.positive?
 
             tier = selected.active_pricing_tier(at: at)
