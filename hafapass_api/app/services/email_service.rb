@@ -72,6 +72,8 @@ class EmailService
         change = EventChange.find(delivery.metadata.fetch("event_change_id"))
         effective_order = resolve_pass_event_change_target(delivery, change)&.fetch(:order) || delivery.order
         send_pass_event_change_notification(change, effective_order, delivery: delivery)
+      when "event_update"
+        send_event_update(delivery)
       when "refund_notification"
         send_refund_notification(delivery.order, delivery: delivery)
       when "guest_list"
@@ -242,96 +244,36 @@ class EmailService
       raise
     end
 
-    # Buyers of every paid or free completed order hear about the change, and
-    # so does each current holder of a transferred ticket, once per change.
-    # Schedule and venue notices wait so a quick correction sends one email
-    # (see EventChange::NOTICE_COALESCE_WINDOW); cancellations go at once.
     def send_event_change_notifications_async(change)
       return unless change && EventChange::TYPES.include?(change.change_type)
 
-      wait = change.change_type == "cancelled" ? nil : EventChange::NOTICE_COALESCE_WINDOW
-      orders = change.event.orders.where(status: [:completed, :partially_refunded])
-      notified = orders.pluck(:buyer_email).to_set { |email| email.to_s.strip.downcase }
-      orders.find_each do |order|
-        queue_event_change_delivery(change, order: order, recipient: order.buyer_email,
-          idempotency_key: "event-change/#{change.id}/#{order.id}", metadata: { event_change_id: change.id }, wait: wait)
+      recipients = EventNotices::Recipients.new(change.event, cancellation: change.change_type == "cancelled",
+        cutoff: change.occurred_at).call
+      recipients.each do |email, target|
+        pass = target.audience.start_with?("pass_")
+        metadata = { event_change_id: change.id, audience: target.audience }
+        metadata[:pass_event_id] = target.order.event_id if pass
+        delivery = create_delivery(order: target.order, ticket: target.ticket, event: change.event,
+          template: pass ? "pass_event_change" : "event_change", recipient: email, metadata: metadata,
+          idempotency_key: "event-change/#{change.id}/#{Digest::SHA256.hexdigest(email)}")
+        job = change.notice_at.future? ? MessageDeliveryJob.set(wait_until: change.notice_at) : MessageDeliveryJob
+        job.perform_later(delivery.id)
       end
-      Ticket.where(order_id: orders.select(:id), status: :issued).where.not(holder_user_id: nil)
-        .includes(:order).order(:id).find_each do |ticket|
-        email = ticket.holder_email.to_s.strip.downcase
-        next if email.blank? || !ticket.transferred_away_from?(ticket.order) || notified.include?(email)
+    end
 
-        notified << email
-        queue_event_change_delivery(change, order: ticket.order, ticket: ticket, recipient: email,
-          idempotency_key: "event-change/#{change.id}/holder/#{Digest::SHA256.hexdigest(email).first(32)}",
-          metadata: { event_change_id: change.id, audience: "holder" }, wait: wait)
-      end
-
-      # Pass buyers and distinct pass holders/attendees with active child tickets
-      # on this included night receive an informational notice without single-night
-      # refund/accept CTAs, deduped against direct night buyers/holders above.
-      # Skip lost-dispute / retained passes and orders whose ticket access is blocked.
-      pass_children = eligible_pass_event_change_children(change)
-      eligible_pass_tickets = []
-      pass_children.includes(order: :disputes).order(:id).find_each do |ticket|
-        next if ticket.order.ticket_access_blocked?
-
-        eligible_pass_tickets << ticket
-      end
-
-      # Always notify the pass buyer with their order access link (in buyer locale).
-      eligible_pass_tickets.each do |ticket|
-        order = ticket.order
-        buyer_email = order.buyer_email.to_s.strip.downcase
-        next if buyer_email.blank? || notified.include?(buyer_email)
-
-        notified << buyer_email
-        queue_event_change_delivery(change, order: order, recipient: buyer_email,
-          template: "pass_event_change",
-          idempotency_key: "event-change/#{change.id}/pass-buyer/#{Digest::SHA256.hexdigest(buyer_email)[0, 32]}",
-          metadata: { event_change_id: change.id, audience: "pass_buyer", pass_event_id: order.event_id }, wait: wait)
-      end
-
-      # Notify each distinct pass holder / attendee whose email differs from the
-      # buyer without any order access URL or guest token (in English).
-      eligible_pass_tickets.each do |ticket|
-        order = ticket.order
-        candidate_emails = if ticket.transferred_away_from?(order)
-          [ticket.holder_email]
-        else
-          [ticket.holder_email, ticket.attendee_email]
-        end
-        candidate_emails.each do |raw_email|
-          email = raw_email.to_s.strip.downcase
-          next if email.blank? || notified.include?(email)
-
-          notified << email
-          queue_event_change_delivery(change, order: order, ticket: ticket, recipient: email,
-            template: "pass_event_change",
-            idempotency_key: "event-change/#{change.id}/pass-holder/#{Digest::SHA256.hexdigest(email)[0, 32]}",
-            metadata: { event_change_id: change.id, audience: "pass_holder", pass_event_id: order.event_id }, wait: wait)
-        end
+    def send_event_update_notifications_async(update)
+      EventNotices::Recipients.new(update.event, cutoff: update.created_at).call.each do |email, target|
+        delivery = create_delivery(order: target.order, ticket: target.ticket, event: update.event,
+          requested_by: update.actor_user, template: "event_update", recipient: email,
+          metadata: { event_update_id: update.id },
+          idempotency_key: "event-update/#{update.id}/#{Digest::SHA256.hexdigest(email)}")
+        MessageDeliveryJob.perform_later(delivery.id)
       end
     end
 
     def eligible_pass_event_change_children(change)
-      eligible_parent_ids = Ticket.left_outer_joins(:inventory_retention)
-        .where.not(status: :cancelled)
-        .where(ticket_inventory_retentions: { id: nil })
-        .select(:id)
-      pass_children = change.event.tickets
-        .left_outer_joins(:inventory_retention)
-        .where.not(parent_ticket_id: nil)
-        .where(parent_ticket_id: eligible_parent_ids)
-        .where(ticket_inventory_retentions: { id: nil })
-        .joins(:order)
-        .where(orders: { status: Order.statuses.values_at("completed", "partially_refunded") })
-      if change.change_type == "cancelled"
-        pass_children.where(status: %i[issued checked_in])
-          .or(pass_children.where(status: :cancelled, cancellation_reason: "event_cancelled"))
-      else
-        pass_children.where(status: :issued)
-      end
+      EventNotices::Recipients.new(change.event, cancellation: change.change_type == "cancelled",
+        cutoff: change.occurred_at).pass_children
     end
 
     def pass_event_change_eligible?(delivery, change)
@@ -396,29 +338,9 @@ class EmailService
     private :fallback_pass_event_change_target
 
     def pass_holder_matches_recipient?(ticket, order, recipient)
-      emails = if ticket.transferred_away_from?(order)
-        [ticket.holder_email]
-      else
-        [ticket.holder_email, ticket.attendee_email]
-      end
-      emails.any? { |raw| raw.to_s.strip.downcase == recipient }
+      EventNotices::Recipients.holder_emails(ticket, order).any? { |raw| raw.to_s.strip.downcase == recipient }
     end
     private :pass_holder_matches_recipient?
-
-    def queue_event_change_delivery(change, order:, recipient:, idempotency_key:, metadata:, wait:, ticket: nil, template: "event_change")
-      delivery = nil
-      delivery = create_delivery(order: order, ticket: ticket, event: change.event, template: template,
-        recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
-      (wait ? MessageDeliveryJob.set(wait: wait) : MessageDeliveryJob).perform_later(delivery.id)
-    rescue StandardError => e
-      raise unless delivery
-
-      record_enqueue_failure(delivery, e)
-      Rails.logger.error(
-        "[EventChangeNotification] Unable to queue change=#{change.id} order=#{order.id}: #{e.class}"
-      )
-    end
-    private :queue_event_change_delivery
 
     def send_refund_notification_async(order, refund:)
       unless refund.order_id == order.id && refund.succeeded?
@@ -739,7 +661,7 @@ class EmailService
       # A transferred ticket's holder has no order link or refund choice, and
       # their language is unknown, so English.
       holder = delivery&.metadata.to_h["audience"] == "holder"
-      recipient = holder ? delivery.recipient : order.buyer_email
+      recipient = delivery&.recipient.presence || order.buyer_email
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
           build_event_cancelled_html(change, order, holder: holder)
@@ -765,6 +687,22 @@ class EmailService
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "pass_event_change", delivery: delivery, order_id: order.id)
+    end
+
+    def send_event_update(delivery)
+      update = EventUpdate.find(delivery.metadata.fetch("event_update_id"))
+      in_locale(AppLocale::DEFAULT) do
+        subject = safe_subject(t("event_update.subject", event: update.event.title))
+        html = email_wrapper(subject) do
+          <<~HTML
+            <h2>#{h(subject)}</h2>
+            <p>#{ht("event_update.from", organizer: update.organizer_name)}</p>
+            <p>#{h(update.body).gsub("\n", "<br>")}</p>
+            <p><a href="#{h(PublicSiteUrl.event(update.event))}">#{ht("event_update.view_event")}</a></p>
+          HTML
+        end
+        deliver(to: delivery.recipient, subject: subject, html: html, tag: "event_update", delivery: delivery)
+      end
     end
 
     # ── Individual Ticket Email ─────────────────────────────────────

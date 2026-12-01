@@ -32,7 +32,7 @@ RSpec.describe MessageDeliveryJob do
     expect(EmailService).not_to have_received(:send_delivery_payload)
   end
 
-  it "sends transactional mail after a waitlist complaint" do
+  it "keeps essential transactional mail deliverable but suppresses event notices after a complaint" do
     complaint = create(:message_delivery, order: delivery.order, event: delivery.order.event,
       recipient: delivery.recipient.upcase, template: "waitlist_notification", status: :complained)
     expect(complaint).to be_complained
@@ -46,9 +46,9 @@ RSpec.describe MessageDeliveryJob do
         recipient: delivery.recipient, template: template,
         metadata: template == "event_change" ? { event_change_id: change.id } : {})
       described_class.new.perform(message.id)
-      expect(message.reload).to be_sent
+      expect(message.reload.status).to eq(template == "event_change" ? "suppressed" : "sent")
     end
-    expect(EmailService).to have_received(:send_delivery_payload).exactly(4).times
+    expect(EmailService).to have_received(:send_delivery_payload).exactly(3).times
   end
 
   it "keeps a marketing unsubscribe scoped to commercial templates" do

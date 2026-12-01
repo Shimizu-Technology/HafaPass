@@ -32,7 +32,7 @@ class MessageDelivery < ApplicationRecord
     "order_confirmation" => :transactional, "fulfillment_resend" => :transactional,
     "door_payment_link" => :transactional,
     "ticket_delivery" => :transactional, "order_recovery" => :transactional,
-    "event_change" => :transactional, "pass_event_change" => :transactional,
+    "event_change" => :transactional, "pass_event_change" => :transactional, "event_update" => :transactional,
     "refund_notification" => :transactional,
     "refund_reconciliation_digest" => :transactional, "guest_list" => :transactional,
     "ticket_transfer" => :transactional, "event_reminder" => :transactional,
@@ -44,7 +44,12 @@ class MessageDelivery < ApplicationRecord
     "audience_mailing" => :commercial, "audience_test" => :commercial,
     "platform_confirmation" => :transactional, "waitlist_offer" => :commercial, "communication_campaign" => :commercial
   }.freeze
+  EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update].freeze
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze
+
+  def blocks_complaints?
+    promotional? || EVENT_NOTICE_TEMPLATES.include?(template)
+  end
 
   def promotional?
     channel == "email" && PROMOTIONAL_TEMPLATES.include?(template)
@@ -140,7 +145,7 @@ class MessageDelivery < ApplicationRecord
     blocked, complained = self.class.recipient_block_history(
       self.class.where("LOWER(recipient) = ?", recipient.to_s.strip.downcase)
     )
-    blocked = blocked.or(complained) if promotional?
+    blocked = blocked.or(complained) if blocks_complaints?
     blocked.where.not(id: id).exists?
   end
 
@@ -157,7 +162,7 @@ class MessageDelivery < ApplicationRecord
     deliveries.each_with_object(Set.new) do |delivery, suppressed|
       key = delivery.recipient.to_s.strip.downcase
       ids = blocker_ids.fetch(key, [])
-      ids += complaint_ids.fetch(key, []) if delivery.promotional?
+      ids += complaint_ids.fetch(key, []) if delivery.blocks_complaints?
       suppressed << delivery.id if ids.any? { |other_id| other_id != delivery.id }
     end
   end

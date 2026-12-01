@@ -1,4 +1,72 @@
 {
+  "eventUpdates": {
+    "urgent": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "title": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "write": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "loading": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "historyError": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "retry": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "empty": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "older": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "queued": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "recipientCount_one": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "recipientCount_other": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "confirmTitle": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "from": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "message": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "guidance": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "edit": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "cancel": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "processing": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "send": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "preview": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "failed": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    },
+    "buyerHeading": {
+      "context": "Transactional event notices on HåfaPass. Event organizers send short logistics updates to buyers and ticket holders. Keep the organizer and event placeholders."
+    }
+  },
   "nav": {
     "hostEvent": {
       "context": "Call to action for event organizers: create and sell tickets for your own event on HåfaPass. HåfaPass sells tickets to local events on Guam: concerts, festivals, nightlife, food and drink, classes and community gatherings. 'Event' means a listed gathering or activity, including concerts, festivals, classes, sports and community events. The organizer is the person or business hosting the event and selling its tickets."

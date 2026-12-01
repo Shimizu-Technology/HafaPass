@@ -87,6 +87,7 @@ class Api::V1::TicketsController < ApplicationController
       status: ticket.status,
       checked_in_at: ticket.checked_in_at,
       event_change_refund_contact_support: event_change_refund_contact_support?(ticket),
+      latest_event_update: latest_event_update_json(ticket),
       admission_allowed: ticket.admission_allowed?,
       wallet_availability: {
         apple: Wallet::ApplePassGenerator.enabled?,
@@ -155,6 +156,19 @@ class Api::V1::TicketsController < ApplicationController
     end
 
     json
+  end
+
+  def latest_event_update_json(ticket)
+    return unless ticket.issued? || ticket.checked_in?
+
+    nights = if ticket.pass_parent?
+      ticket.child_tickets.select do |child|
+        (child.issued? || child.checked_in?) && !child.transferred_away_from?(ticket.order)
+      end.map(&:event_id)
+    else
+      []
+    end
+    EventUpdate.latest_for(ticket.event_id, included_event_ids: nights)
   end
 
   def event_change_refund_contact_support?(ticket)

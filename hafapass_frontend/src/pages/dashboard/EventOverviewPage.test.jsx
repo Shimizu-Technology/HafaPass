@@ -42,6 +42,35 @@ beforeEach(() => {
 })
 
 describe('event overview', () => {
+  it('shows the eligible recipient count and sends only after confirmation', async () => {
+    const user = userEvent.setup()
+    const endpoint = '/organizer/events/37/event_updates'
+    const body = 'The match starts at 8 PM.'
+    const update = { id: 5, body, created_at: base.starts_at, recipient_count: 3, organizer_name: 'Island events' }
+    let history = []
+    apiClient.post.mockImplementation(path => {
+      if (path.endsWith('/preview')) return Promise.resolve({ data: { ...update, confirmation_token: 'signed' } })
+      history = [update]
+      return Promise.resolve({ data: update })
+    })
+    mount({ ...base, can_manage_event_updates: true }, {
+      '/organizer/events/37/stats': {},
+      [endpoint]: () => Promise.resolve({ data: { updates: history, can_send: true } }),
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Write an event update' }))
+    await user.type(screen.getByLabelText('Message'), body)
+    await user.click(screen.getByRole('button', { name: 'Preview update' }))
+    const preview = await screen.findByRole('dialog', { name: 'Confirm event update' })
+    expect(within(preview).getByText('3 recipients')).toBeVisible()
+    expect(within(preview).getByText(body)).toBeVisible()
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+    await user.click(within(preview).getByRole('button', { name: 'Send event update' }))
+    expect(await screen.findByText('Event update queued for delivery.')).toBeVisible()
+    expect(within(screen.getByRole('region', { name: 'Event updates' })).getByText(body)).toBeVisible()
+    expect(apiClient.post).toHaveBeenLastCalledWith(endpoint, { body, confirmation_token: 'signed' }, expect.anything())
+  })
+
   it('links to activity with the event filter for an authorized organization teammate', async () => {
     mount(base, { '/organizer/events/37/stats': {} }, { id: 1, name: 'Island events', role: 'manager', permissions: { view_activity_events: true } })
     expect(await screen.findByRole('link', { name: 'View activity' })).toHaveAttribute('href', '/dashboard/settings/activity?event_id=37')

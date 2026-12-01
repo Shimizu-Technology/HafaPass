@@ -41,6 +41,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); clearAuth?.(); clearAuth = null })
 
 describe('event editor context ownership with the real router', () => {
+  it.each([false, true])('sends an urgency flag on postponement only if selected (%s)', async urgent => {
+    rows[11].status = 'published'
+    apiClient.post.mockResolvedValueOnce({ data: { ...rows[11], status: 'postponed' } })
+    mount()
+    await userEvent.click(await screen.findByRole('button', { name: 'Postpone', exact: true }))
+    const option = screen.getByRole('checkbox', { name: 'Send the change notice immediately' })
+    expect(option).not.toBeChecked()
+    await userEvent.type(screen.getByLabelText(/Reason/), 'Power outage')
+    if (urgent) await userEvent.click(option)
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, postpone' }))
+    expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/postpone',
+      { reason: 'Power outage', ...(urgent ? { urgent_notice: true } : {}) }, expect.anything())
+  })
+
   it('explains that a sold event must be finalized before archiving and shows the refusal', async () => {
     rows[11] = { ...rows[11], status: 'completed' }
     apiClient.post.mockRejectedValueOnce({ response: { data: { error: "Finalize this event's statement before archiving it. Archived events cannot be finalized or paid out." } } })

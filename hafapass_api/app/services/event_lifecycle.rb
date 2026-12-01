@@ -32,7 +32,7 @@ class EventLifecycle
   end
 
   def initialize(event:, action:, actor:, reason: nil, at: Time.current, expected_refund_count: nil,
-    expected_refund_total_cents: nil, completed_before: nil)
+    expected_refund_total_cents: nil, completed_before: nil, urgent_notice: false)
     @event = event
     @action = action.to_sym
     @actor = actor
@@ -41,6 +41,7 @@ class EventLifecycle
     @expected_refund_count = expected_refund_count
     @expected_refund_total_cents = expected_refund_total_cents
     @completed_before = completed_before
+    @urgent_notice = urgent_notice
   end
 
   def call
@@ -80,7 +81,7 @@ class EventLifecycle
           cancel_pass_child_tickets!
           refund_run = EventCancellationRefunds.prepare!(event: event, actor: actor)
         end
-        EmailService.send_event_change_notifications_async(buyer_change) if buyer_change
+        buyer_change&.dispatch_notice!
       end
     end
 
@@ -193,6 +194,7 @@ class EventLifecycle
       actor_user: actor,
       change_type: action == :postpone ? "postponed" : "cancelled",
       reason: reason,
+      urgent: @urgent_notice,
       before_data: before_data,
       after_data: event_snapshot,
       occurred_at: at
@@ -206,7 +208,8 @@ class EventLifecycle
       ends_at: event.ends_at&.iso8601,
       doors_open_at: event.doors_open_at&.iso8601,
       venue_name: event.venue_name,
-      venue_address: event.venue_address
+      venue_address: event.venue_address,
+      venue_city: event.venue_city
     }
   end
 end

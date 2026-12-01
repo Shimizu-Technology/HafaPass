@@ -1,7 +1,7 @@
 require "rails_helper"
 
 RSpec.describe "OG Meta Endpoints", type: :request do
-  let(:organizer_profile) { create(:organizer_profile) }
+  let(:organizer_profile) { create(:organizer_profile, :verified) }
   let(:event) do
     create(:event,
       title: "Beach Party 2026",
@@ -39,6 +39,29 @@ RSpec.describe "OG Meta Endpoints", type: :request do
       expect(body).to include('Beach Party 2026 · From $27.25 (includes fees)')
       expect(body.scan('From $27.25 (includes fees)').length).to be >= 4
       expect(body).to include("#{PublicSiteUrl.base}/events/#{event.slug}")
+    end
+
+    %w[postponed cancelled].each do |status|
+      it "describes a previously published #{status} event without a sale price" do
+        event.update!(status: status, published_at: 1.day.ago)
+        create(:ticket_type, event: event, price_cents: 2500)
+        get "/og/events/#{event.slug}"
+
+        expect(response).to have_http_status(:ok)
+        expect(response.body).to include(%(property="og:title" content="#{status.capitalize}: #{event.title}"))
+        expect(response.body).not_to include("From $")
+      end
+    end
+
+    it "keeps unpublished cancellations and unverified published events hidden" do
+      event.update!(status: :cancelled, published_at: nil)
+      get "/og/events/#{event.slug}"
+      expect(response).to have_http_status(:not_found)
+
+      event.update!(status: :postponed, published_at: 1.day.ago)
+      organizer_profile.update!(verification_status: :unverified)
+      get "/og/events/#{event.slug}"
+      expect(response).to have_http_status(:not_found)
     end
 
     it "returns 404 for non-existent event" do

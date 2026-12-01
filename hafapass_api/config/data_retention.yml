@@ -247,6 +247,13 @@
       "action": "keep",
       "pii_columns": []
     },
+    "event_notice_dispatches": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "dispatch_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "event_price_zones": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -326,6 +333,16 @@
       "pii_columns": [
         "metadata",
         "reason"
+      ]
+    },
+    "event_updates": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": [
+        "body",
+        "organizer_name"
       ]
     },
     "event_waivers": {
@@ -1615,7 +1632,8 @@
       "event_id": "system",
       "occurred_at": "system",
       "reason": "pii",
-      "updated_at": "system"
+      "updated_at": "system",
+      "urgent": "non-personal"
     },
     "event_day_rehearsal_reviews": {
       "id": "system",
@@ -1648,6 +1666,13 @@
       "event_id": "system",
       "updated_at": "system",
       "user_id": "system"
+    },
+    "event_notice_dispatches": {
+      "id": "system",
+      "dispatch_at": "system",
+      "dispatched_at": "system",
+      "event_change_id": "system",
+      "event_update_id": "system"
     },
     "event_price_zones": {
       "id": "system",
@@ -1751,6 +1776,17 @@
       "occurred_at": "system",
       "reason": "pii",
       "to_status": "system",
+      "updated_at": "system"
+    },
+    "event_updates": {
+      "id": "system",
+      "actor_user_id": "system",
+      "body": "pii",
+      "confirmation_key": "system",
+      "created_at": "system",
+      "event_id": "system",
+      "organizer_name": "pii",
+      "recipient_count": "non-personal",
       "updated_at": "system"
     },
     "event_waivers": {

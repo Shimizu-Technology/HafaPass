@@ -42,6 +42,10 @@ class OrganizationAuthorization
     new(**).allowed?
   end
 
+  def self.manage_event_updates?(user:, organization:)
+    organization.organization_memberships.effective.where(user: user, role: %i[owner manager]).exists?
+  end
+
   def self.org_wide_event_viewer?(user:, organization:)
     return true if user.admin?
 

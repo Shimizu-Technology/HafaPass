@@ -3,7 +3,7 @@
 class RuntimeRecoveryJob < ApplicationJob
   # These jobs are domain-idempotent or only retrieve provider evidence. Never
   # reinterpret an arbitrary failed charge/refund/payout as permission to POST.
-  SAFE_INTERRUPTED_JOBS = %w[MessageDeliveryJob StripeProcessingFeeJob SweepPendingStripeFeesJob
+  SAFE_INTERRUPTED_JOBS = %w[MessageDeliveryJob DispatchEventNoticeJob StripeProcessingFeeJob SweepPendingStripeFeesJob
     ExpireInventoryHoldsJob ExpireSeatHoldsJob EventReminderJob CommunicationCampaignJob AudienceMailingJob
     PurgeMarketplaceAnalyticsJob RuntimeRetentionJob RuntimeRecoveryJob].freeze
   INTERRUPTED_ERRORS = %w[SolidQueue::Processes::ProcessPrunedError SolidQueue::Processes::ThreadTerminatedError
@@ -13,11 +13,17 @@ class RuntimeRecoveryJob < ApplicationJob
   def perform
     return unless RuntimeConfiguration.solid_queue?
 
-    SolidQueue::FailedExecution.joins(:job).where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
+    failures = SolidQueue::FailedExecution.joins(:job)
+    interrupted = failures.where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)
-      .limit(BATCH_SIZE).each do |failure|
-      failure.retry
-    end
+    # A pre-upgrade worker can claim this new job during a rolling deploy.
+    unknown_dispatch = failures.where(solid_queue_jobs: { class_name: "DispatchEventNoticeJob" })
+      .where("error::jsonb ->> 'exception_class' = ?", "ActiveJob::UnknownJobClassError")
+    interrupted.or(unknown_dispatch).limit(BATCH_SIZE).each(&:retry)
+
+    EventNoticeDispatch.where(dispatched_at: nil, dispatch_at: ..Time.current)
+      .where(no_pending_job_sql("DispatchEventNoticeJob", "jsonb_build_array(event_notice_dispatches.id)"))
+      .order(:dispatch_at, :id).limit(BATCH_SIZE).each(&:enqueue_dispatch)
 
     MessageDelivery.where(status: [:queued, :failed], provider_id: [nil, ""])
       .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", Time.current)

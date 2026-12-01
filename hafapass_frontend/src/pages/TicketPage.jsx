@@ -1,3 +1,4 @@
+import LatestEventUpdate from '../components/LatestEventUpdate'
 import { TicketTop, TicketStub } from '../components/Ticket'
 import { approvedImageUrl, focalPosition } from '../utils/eventPageDesign'
 import useTranslatedContent from '../hooks/useTranslatedContent'
@@ -410,6 +411,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
     return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
         <SEO title={t('pageTitles.ticket')} noIndex />
         <div className="w-full max-w-md">
+          <LatestEventUpdate update={ticket.latest_event_update} />
           <PassTicketCard ticket={ticket} event={event} orderId={orderId} showSummaryBanner />
           <AddToHomeScreenInstructions />
         </div>
@@ -437,6 +439,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
       <SEO title={t('pageTitles.ticket')} noIndex />
       <div className={`w-full max-w-[380px] sm:max-w-sm${enter && !reducedMotion ? ' ticket-card-enter' : ''}`}>
+        <LatestEventUpdate update={ticket.latest_event_update} />
         {['postponed', 'cancelled'].includes(event.status) && (
           <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <strong className="capitalize">{t('buyerAccount.ticketPage.event', { status: t(`buyerAccount.ticketPage.eventStatus.${event.status}`, { defaultValue: event.status }) })}</strong>{t('buyerAccount.ticketPage.keepThisTicketAndWatchYourEmailFor')}</div>

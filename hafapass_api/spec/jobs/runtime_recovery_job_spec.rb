@@ -42,6 +42,30 @@ RSpec.describe RuntimeRecoveryJob do
     expect(jobs.count).to eq(1)
   end
 
+  it "recovers a committed event notice whose after-commit enqueue was lost" do
+    change = order.event.event_changes.create!(change_type: "cancelled", occurred_at: 1.minute.ago)
+    # Insert the committed row without running its normal enqueue callback.
+    id = EventNoticeDispatch.insert_all!([{ event_change_id: change.id, dispatch_at: 1.minute.ago }]).rows.sole.sole
+
+    2.times { described_class.perform_now }
+    jobs = SolidQueue::Job.where(class_name: "DispatchEventNoticeJob")
+    expect(jobs.sole.arguments["arguments"]).to eq([id])
+  end
+
+  it "requeues dispatches claimed by an older worker that did not have the job class" do
+    change = order.event.event_changes.create!(change_type: "cancelled", occurred_at: Time.current)
+    change.dispatch_notice!
+    job = SolidQueue::Job.find_by!(class_name: "DispatchEventNoticeJob")
+    job.ready_execution.destroy!
+    SolidQueue::FailedExecution.create!(job: job, error: {
+      exception_class: "ActiveJob::UnknownJobClassError", message: "Fixture old worker"
+    })
+
+    described_class.perform_now
+    expect(job.reload.ready_execution).to be_present
+    expect(job.failed_execution).to be_nil
+  end
+
   it "keeps the original unknown acceptance payload/key but does not replay after the provider fence expires" do
     delivery = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
       recipient: order.buyer_email, provider: "resend", idempotency_key: "immutable-key", attempts: 1,

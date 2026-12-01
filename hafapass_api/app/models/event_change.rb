@@ -5,6 +5,7 @@ class EventChange < ApplicationRecord
 
   belongs_to :event
   belongs_to :actor_user, class_name: "User", optional: true
+  has_one :notice_dispatch, class_name: "EventNoticeDispatch", dependent: :restrict_with_error
   has_many :event_change_responses, dependent: :restrict_with_error
 
   # venue_changed notifies buyers without a self-serve refund; the policy
@@ -23,7 +24,19 @@ class EventChange < ApplicationRecord
   validates :change_type, inclusion: { in: TYPES }
   validates :occurred_at, presence: true
 
-  attr_readonly :event_id, :actor_user_id, :change_type, :reason, :before_data, :after_data, :occurred_at
+  attr_readonly :event_id, :actor_user_id, :change_type, :reason, :before_data, :after_data, :occurred_at, :urgent
+
+  def dispatch_notice!
+    create_notice_dispatch!(dispatch_at: notice_at)
+  end
+
+  def notice_at
+    immediate_notice? ? occurred_at : occurred_at + NOTICE_COALESCE_WINDOW
+  end
+
+  def immediate_notice?
+    urgent? || change_type == "cancelled"
+  end
 
   NOTICE_TIME_KEYS = %w[starts_at doors_open_at ends_at].freeze
   NOTICE_VENUE_KEYS = %w[venue_name venue_address venue_city].freeze
@@ -48,7 +61,7 @@ class EventChange < ApplicationRecord
   end
 
   def superseded_notice?
-    return false if change_type == "cancelled"
+    return false if immediate_notice?
 
     later_changes.where(occurred_at: ...(occurred_at + NOTICE_COALESCE_WINDOW)).exists?
   end
@@ -60,6 +73,7 @@ class EventChange < ApplicationRecord
     return burst if change_type == "cancelled"
 
     earlier_changes.where.not(change_type: "cancelled").order(occurred_at: :desc, id: :desc).each do |previous|
+      break if previous.immediate_notice?
       break unless burst.last.occurred_at - previous.occurred_at < NOTICE_COALESCE_WINDOW
 
       burst << previous

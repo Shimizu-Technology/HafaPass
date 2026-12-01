@@ -14,7 +14,7 @@ RSpec.describe "Event links", type: :request do
   end
 
   let(:user) { create(:user, :organizer) }
-  let!(:organizer_profile) { create(:organizer_profile, user: user) }
+  let!(:organizer_profile) { create(:organizer_profile, :verified, user: user) }
   let(:organization) { organizer_profile.organization }
   let(:org_headers) { auth_headers(user).merge("X-Organization-Id" => organization.id.to_s) }
   let!(:event) do

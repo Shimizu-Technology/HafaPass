@@ -2,7 +2,7 @@
 
 Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its email templates, `MessageDeliveryJob`, and the organizer campaign sender. `ApplicationMailer` is an unused stub; delivery goes through Resend. Classification follows the message's primary purpose, not its job or template name. The [FTC CAN-SPAM guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business) distinguishes commercial content from purchase and relationship notices.
 
-`MessageDelivery::EMAIL_TEMPLATE_CLASSIFICATION` is the shared send-time classification. A spec checks every row below against that source. Marketing unsubscribe and spam complaints block commercial templates only. Hard bounces and provider-level invalid-address suppression block every template.
+`MessageDelivery::EMAIL_TEMPLATE_CLASSIFICATION` is the shared send-time classification. A spec checks every row below against that source. Marketing unsubscribe blocks commercial templates. Spam complaints also block event change notices and operational event updates. Hard bounces and provider-level invalid-address suppression block every template.
 
 | Template | Classification | Primary purpose |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its emai
 | `order_recovery` | Transactional | Restores access to an existing order. |
 | `event_change` | Transactional | Reports a material change to a purchased event. |
 | `pass_event_change` | Transactional | Notifies multi-night pass holders of a schedule, venue, or cancellation change to an included night. |
+| `event_update` | Transactional | Conveys a short, organizer-authored operational change to a ticketed event. |
 | `refund_notification` | Transactional | Reports an actual refund. |
 | `refund_reconciliation_digest` | Transactional/relationship | Gives platform staff a refund operations digest. |
 | `guest_list` | Transactional/relationship | Confirms a specific guest-list admission. |
@@ -32,6 +33,13 @@ Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its emai
 | `communication_campaign` | Commercial | Organizer-authored promotional content sent to opted-in buyers. |
 
 The FTC describes the transactional/relationship categories narrowly. A waitlist request is not a completed or agreed purchase, so both messages are treated as commercial even though the recipient requested event-specific availability. They use the same organizer identity, certified address, visible unsubscribe, and one-click headers as campaigns. Joining a waitlist records a dated, event-specific request with the buyer address, event, source IP, and user agent. A request made after an earlier organizer marketing opt-out authorizes alerts and offers for that event only. A later organizer opt-out stops them. Provider suppression still applies immediately.
+
+Operational updates are limited to published or postponed events that have
+not ended. Owners and managers preview the audience count and confirm up to
+five messages per rolling 24 hours per event. The composer accepts plain text
+and adds only the canonical event link. The audit log stores the submitted
+text and the confirmed count. This channel is for logistics and schedule
+updates only. Promotional email must use the consent-filtered campaign tool.
 
 ## Commercial campaign controls
 

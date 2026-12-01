@@ -1,0 +1,24 @@
+en:
+  activerecord:
+    errors:
+      models:
+        event_update:
+          attributes:
+            body:
+              links: "must be plain text without links. The event page link is added automatically."
+              sensitive: "must not contain sensitive information or control characters."
+  event_updates:
+    share:
+      postponed: "Postponed: %{title}"
+      cancelled: "Cancelled: %{title}"
+    errors:
+      forbidden: "Only the organizer's owner or a manager can send event updates."
+      unavailable: "Updates are available for published or postponed events that have not ended."
+      no_recipients: "No eligible ticket holders can receive this update."
+      preview_required: "Preview the update again before sending. The text, recipients, or confirmation may have changed."
+      rate_limit: "This event has reached its five-update limit for the last 24 hours."
+  emails:
+    event_update:
+      subject: "Event update: %{event}"
+      from: "From %{organizer}"
+      view_event: "View event"
