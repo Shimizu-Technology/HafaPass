@@ -94,6 +94,104 @@ describe('CheckoutWaitingRoomPage', () => {
     expect(await screen.findByText('You’re number 1 in line.')).toBeInTheDocument()
   })
 
+  it('resets the saved minimum position on automatic rejoin after a room toggle', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: { status: 'waiting', title: 'Copa', generation: 1, entry_id: 10, position: 5, poll_after: 15 } })
+    openRoom()
+    expect(await screen.findByText('You’re number 5 in line.')).toBeInTheDocument()
+
+    // Room toggled off and back on -> GET returns rejoin with place_lost: false, page silently POSTs.
+    apiClient.get.mockResolvedValueOnce({ data: { status: 'rejoin', place_lost: false } })
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        status: 'waiting',
+        title: 'Copa',
+        generation: 2,
+        entry_id: 5000,
+        position: null,
+        position_band: { min: 2500, max: 5000 },
+        admissions_per_second: 3,
+        poll_after: 15,
+      },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('About 2,500–5,000 people are ahead of you.')).toBeInTheDocument()
+    expect(screen.getByText('Estimated wait: about 14–28 minutes.')).toBeInTheDocument()
+    expect(screen.queryByText('You’re number 5 in line.')).not.toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards a saved minimum position when room generation or entry id changes without an intermediate rejoin', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: { status: 'waiting', title: 'Copa', generation: 1, entry_id: 10, position: 5, poll_after: 15 } })
+    const { unmount } = openRoom()
+    expect(await screen.findByText('You’re number 5 in line.')).toBeInTheDocument()
+
+    unmount()
+    apiClient.get.mockResolvedValueOnce({ data: { status: 'waiting', title: 'Copa', generation: 2, entry_id: 420, position: 300, poll_after: 15 } })
+    openRoom()
+    expect(await screen.findByText('You’re number 300 in line.')).toBeInTheDocument()
+  })
+
+  it('shows deep-queue bands with wait estimates and keeps them monotonic until place is lost', async () => {
+    const deep = (band, extra = {}) => ({
+      data: {
+        status: 'waiting',
+        title: 'Copa',
+        generation: 1,
+        entry_id: 8000,
+        position: null,
+        position_band: band,
+        admissions_per_second: 3,
+        poll_after: 15,
+        ...extra,
+      },
+    })
+
+    // Open-ended band before sales open.
+    apiClient.get.mockResolvedValueOnce(deep({ min: 10000, max: null }, { sales_open_at: '2099-01-04T00:00:00Z' }))
+    openRoom()
+    expect(await screen.findByText('More than 10,000 people are ahead of you.')).toBeInTheDocument()
+    expect(screen.getByText('Estimated wait once sales open: more than 55 minutes.')).toBeInTheDocument()
+
+    // Moves forward into 2,500–5,000 once sales are open.
+    apiClient.get.mockResolvedValueOnce(deep({ min: 2500, max: 5000 }))
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('About 2,500–5,000 people are ahead of you.')).toBeInTheDocument()
+    expect(screen.getByText('Estimated wait: about 14–28 minutes.')).toBeInTheDocument()
+
+    // Server reports a worse band (absent buyers returned within grace): UI stays at 2,500–5,000.
+    apiClient.get.mockResolvedValueOnce(deep({ min: 5000, max: 10000 }))
+    fireEvent(window, new Event('focus'))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('status')).toHaveTextContent('About 2,500–5,000 people are ahead of you.')
+
+    // Open-ended 1,000+ tightens to 1,000–2,500 and never loosens back to 1,000+.
+    apiClient.get.mockResolvedValueOnce(deep({ min: 1000, max: null }))
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('More than 1,000 people are ahead of you.')).toBeInTheDocument()
+    expect(screen.getByText('Estimated wait: more than 5 minutes.')).toBeInTheDocument()
+
+    apiClient.get.mockResolvedValueOnce(deep({ min: 1000, max: 2500 }))
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('About 1,000–2,500 people are ahead of you.')).toBeInTheDocument()
+
+    apiClient.get.mockResolvedValueOnce(deep({ min: 1000, max: null }))
+    fireEvent(window, new Event('focus'))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('status')).toHaveTextContent('About 1,000–2,500 people are ahead of you.')
+
+    // Reaching exact position never regresses back to a deep band.
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', title: 'Copa', generation: 1, entry_id: 8000, position: 980, position_band: null, admissions_per_second: 3, poll_after: 15 },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('You’re number 980 in line.')).toBeInTheDocument()
+
+    apiClient.get.mockResolvedValueOnce(deep({ min: 1000, max: 2500 }))
+    fireEvent(window, new Event('focus'))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('status')).toHaveTextContent('You’re number 980 in line.')
+  })
+
   it('resets the minimum position after a lost place and explicit rejoin', async () => {
     apiClient.get.mockResolvedValueOnce(waiting(2))
     openRoom()
@@ -132,7 +230,7 @@ describe('CheckoutWaitingRoomPage', () => {
     expect(apiClient.get).toHaveBeenCalledTimes(1)
   })
 
-  it('disables Try again with a live countdown during a Retry-After window and retries when it ends', async () => {
+  it('marks Try again aria-disabled with a live countdown during a Retry-After window, keeps focus, and retries when it ends', async () => {
     vi.useFakeTimers()
     apiClient.get
       .mockRejectedValueOnce({ response: { status: 503, headers: { 'retry-after': '8' }, data: { code: 'checkout_busy' } } })
@@ -141,18 +239,23 @@ describe('CheckoutWaitingRoomPage', () => {
 
     await act(async () => { await Promise.resolve() })
     const button = screen.getByRole('button', { name: 'Try again' })
-    expect(button).toBeDisabled()
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByText('Please wait 8 seconds before trying again. We’ll retry automatically when the wait ends.')).toBeInTheDocument()
     expect(button).toHaveAccessibleDescription('Please wait 8 seconds before trying again. We’ll retry automatically when the wait ends.')
 
-    // Clicking while disabled does not fire a poll.
+    // Focus stays on the button and clicking while aria-disabled does not fire a poll.
+    button.focus()
+    expect(button).toHaveFocus()
     fireEvent.click(button)
+    expect(button).toHaveFocus()
     expect(apiClient.get).toHaveBeenCalledTimes(1)
 
-    // Countdown ticks down every second.
+    // Countdown ticks down every second while focus remains on the button.
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
     expect(screen.getByText('Please wait 5 seconds before trying again. We’ll retry automatically when the wait ends.')).toBeInTheDocument()
-    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveFocus()
 
     // When Retry-After finishes, automatic retry succeeds and clears the cooldown.
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
@@ -161,7 +264,7 @@ describe('CheckoutWaitingRoomPage', () => {
     expect(screen.queryByText(/Please wait .* before trying again/)).not.toBeInTheDocument()
   })
 
-  it('disables Rejoin the line with a countdown when rejoin hits a Retry-After window', async () => {
+  it('keeps focus on Rejoin the line with aria-disabled and a countdown when rejoin hits a Retry-After window', async () => {
     vi.useFakeTimers()
     apiClient.get.mockResolvedValueOnce({ data: { status: 'rejoin', place_lost: true } })
     apiClient.post
@@ -173,14 +276,25 @@ describe('CheckoutWaitingRoomPage', () => {
 
     await act(async () => { await Promise.resolve() })
     const button = screen.getByRole('button', { name: 'Rejoin the line' })
-    expect(button).toBeEnabled()
+    expect(button).not.toBeDisabled()
+    expect(button).not.toHaveAttribute('aria-disabled')
 
+    button.focus()
+    expect(button).toHaveFocus()
     fireEvent.click(button)
     await act(async () => { await Promise.resolve() })
 
     expect(screen.getByRole('alert')).toHaveTextContent('Too many people are connecting from your network')
-    expect(screen.getByRole('button', { name: 'Rejoin the line' })).toBeDisabled()
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveFocus()
+    expect(button).toHaveAccessibleDescription('Please wait 6 seconds before trying again. We’ll retry automatically when the wait ends.')
     expect(screen.getByText('Please wait 6 seconds before trying again. We’ll retry automatically when the wait ends.')).toBeInTheDocument()
+
+    // Clicking during cooldown is ignored.
+    fireEvent.click(button)
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+    expect(button).toHaveFocus()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
     expect(apiClient.post).toHaveBeenCalledTimes(2)

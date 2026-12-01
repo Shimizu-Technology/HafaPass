@@ -7,9 +7,27 @@ import {
   clearWaitingRoomAdmission,
   clearWaitingRoomBestPosition,
   saveWaitingRoomAdmission,
-  updateWaitingRoomBestPosition,
+  updateWaitingRoomProgress,
   waitingRoomVisitorId,
 } from '../utils/checkoutWaitingRoom'
+
+function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
+  if (!band || !Number.isFinite(rate) || rate <= 0) return null
+  const suffix = beforeSalesOpen ? 'AfterOpen' : ''
+  if (band.max) {
+    const minMinutes = Math.max(1, Math.round(band.min / rate / 60))
+    const maxMinutes = Math.max(minMinutes, Math.ceil(band.max / rate / 60))
+    if (minMinutes === maxMinutes) {
+      return t(`checkoutWaitingRoom.estimatedWaitAbout${suffix}`, { count: minMinutes })
+    }
+    return t(`checkoutWaitingRoom.estimatedWaitRange${suffix}`, { min: minMinutes, max: maxMinutes })
+  }
+  const minMinutes = Math.floor(band.min / rate / 60)
+  if (minMinutes >= 1) {
+    return t(`checkoutWaitingRoom.estimatedWaitMoreThan${suffix}`, { count: minMinutes })
+  }
+  return t(`checkoutWaitingRoom.estimatedWaitAbout${suffix}`, { count: 1 })
+}
 
 export default function CheckoutWaitingRoomPage() {
   const { slug } = useParams()
@@ -76,6 +94,7 @@ export default function CheckoutWaitingRoomPage() {
       try {
         let { data } = rejoin ? await apiClient.post(path, {}, config) : await apiClient.get(path, config)
         if (!rejoin && !needsRejoin && data.status === 'rejoin' && !data.place_lost && !abort.signal.aborted) {
+          clearWaitingRoomBestPosition(slug)
           const joined = await apiClient.post(path, {}, config)
           data = joined.data
         }
@@ -112,8 +131,8 @@ export default function CheckoutWaitingRoomPage() {
 
         needsRejoin = false
         setPlaceLost(false)
-        const position = updateWaitingRoomBestPosition(slug, data.position)
-        setEntry({ ...data, position })
+        const progress = updateWaitingRoomProgress(slug, data)
+        setEntry({ ...data, ...progress })
         // An older API can omit the interval during a rolling deploy.
         const delay = typeof data.poll_after === 'number' ? data.poll_after : 2 + Math.random()
         timer = setTimeout(() => { void poll() }, delay * 1_000)
@@ -163,6 +182,31 @@ export default function CheckoutWaitingRoomPage() {
 
   const retryCoolingDown = retrySeconds > 0
   const showAction = placeLost || error === 'pollError'
+  const numberFormatter = new Intl.NumberFormat(i18n.resolvedLanguage)
+  const statusText = (() => {
+    if (placeLost) return t('checkoutWaitingRoom.placeLost')
+    if (entry) {
+      if (entry.position) {
+        return t('checkoutWaitingRoom.position', { position: entry.position })
+      }
+      if (entry.position_band) {
+        if (entry.position_band.max) {
+          return t('checkoutWaitingRoom.positionBand', {
+            min: numberFormatter.format(entry.position_band.min),
+            max: numberFormatter.format(entry.position_band.max),
+          })
+        }
+        return t('checkoutWaitingRoom.positionMoreThan', {
+          min: numberFormatter.format(entry.position_band.min),
+        })
+      }
+      return t('checkoutWaitingRoom.inLine')
+    }
+    return !error ? t('checkoutWaitingRoom.joining') : ''
+  })()
+  const waitEstimateLabel = !placeLost && entry && !entry.position
+    ? formatBandWaitEstimate(entry.position_band, entry.admissions_per_second, Boolean(salesOpenLabel), t)
+    : null
 
   return (
     <div className="mx-auto max-w-lg px-4 py-10 sm:py-16">
@@ -171,12 +215,11 @@ export default function CheckoutWaitingRoomPage() {
         <h1 className="font-display text-3xl font-semibold text-neutral-950">{t('checkoutWaitingRoom.title')}</h1>
         {eventTitle && <p className="mt-2 break-words text-neutral-700">{eventTitle}</p>}
         <p role="status" className="mt-6 text-lg font-semibold tabular-nums text-neutral-950">
-          {placeLost && t('checkoutWaitingRoom.placeLost')}
-          {!placeLost && entry && (entry.position
-            ? t('checkoutWaitingRoom.position', { position: entry.position })
-            : t('checkoutWaitingRoom.inLine'))}
-          {!placeLost && !entry && !error && t('checkoutWaitingRoom.joining')}
+          {statusText}
         </p>
+        {waitEstimateLabel && (
+          <p className="mt-1 text-sm font-medium tabular-nums text-neutral-800">{waitEstimateLabel}</p>
+        )}
         <p className="mt-2 text-sm text-neutral-700">{t('checkoutWaitingRoom.description')}</p>
         {salesOpenLabel && <p className="mt-2 text-sm font-medium text-neutral-900">
           {t('checkoutWaitingRoom.salesOpenAt', { date: salesOpenLabel })}
@@ -190,10 +233,13 @@ export default function CheckoutWaitingRoomPage() {
         {showAction && (
           <button
             type="button"
-            className="btn-secondary mt-2 min-h-11 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={retryCoolingDown}
+            className="btn-secondary mt-2 min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+            aria-disabled={retryCoolingDown || undefined}
             aria-describedby={retryCoolingDown ? retryNoticeId : undefined}
-            onClick={() => { void refresh.current?.(placeLost) }}
+            onClick={() => {
+              if (retryCoolingDown) return
+              void refresh.current?.(placeLost)
+            }}
           >
             {t(placeLost ? 'checkoutWaitingRoom.rejoin' : 'checkoutWaitingRoom.tryAgain')}
           </button>

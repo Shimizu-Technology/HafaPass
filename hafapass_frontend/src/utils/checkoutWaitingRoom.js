@@ -54,25 +54,95 @@ function bestPositionKey(slug) {
   return `hafapass.waiting-room.best-position.${slug}`
 }
 
-export function getWaitingRoomBestPosition(slug) {
+function progressScope(generation, entryId) {
+  const validGeneration = Number.isInteger(generation) && generation >= 1
+  const validEntryId = Number.isInteger(entryId) && entryId >= 1
+  return validGeneration && validEntryId ? `${generation}:${entryId}` : null
+}
+
+function normalizeBand(band) {
+  if (!band || typeof band !== 'object') return null
+  const min = band.min
+  const max = band.max ?? null
+  if (!Number.isInteger(min) || min < 1) return null
+  if (max !== null && (!Number.isInteger(max) || max < min)) return null
+  return { min, max }
+}
+
+function isBetterBand(candidate, current) {
+  if (!candidate) return false
+  if (!current) return true
+  if (candidate.min !== current.min) return candidate.min < current.min
+  return (candidate.max ?? Infinity) < (current.max ?? Infinity)
+}
+
+function parseStoredProgress(raw) {
+  if (raw === null || raw === undefined) return null
+  const asNum = Number(raw)
+  if (Number.isInteger(asNum) && asNum >= 1) {
+    return { scope: null, position: asNum, band: null }
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    const scope = typeof parsed.scope === 'string' && parsed.scope.length > 0 ? parsed.scope : null
+    const position = Number.isInteger(parsed.position) && parsed.position >= 1 ? parsed.position : null
+    const band = normalizeBand(parsed.band)
+    if (position === null && band === null) return null
+    return { scope, position, band }
+  } catch {
+    return null
+  }
+}
+
+export function getWaitingRoomProgress(slug) {
   try {
     const raw = sessionStorage.getItem(bestPositionKey(slug))
-    const stored = raw === null ? null : Number(raw)
-    if (Number.isInteger(stored) && stored >= 1) return stored
     if (raw === null) return null
+    return parseStoredProgress(raw)
   } catch { /* fall back to in-memory map when storage is blocked */ }
-  const cached = bestPositions.get(slug)
-  return Number.isInteger(cached) && cached >= 1 ? cached : null
+  return bestPositions.get(slug) || null
+}
+
+export function updateWaitingRoomProgress(slug, { generation, entry_id: entryId, position, position_band: positionBand } = {}) {
+  const incomingScope = progressScope(generation, entryId)
+  const stored = getWaitingRoomProgress(slug)
+  const sameEntry = !stored || !incomingScope || stored.scope === incomingScope
+  const current = sameEntry ? stored : null
+
+  const validPosition = Number.isInteger(position) && position >= 1 ? position : null
+  const validBand = normalizeBand(positionBand)
+
+  let nextPosition = current?.position ?? null
+  let nextBand = current?.band ?? null
+
+  if (validPosition !== null) {
+    nextPosition = nextPosition === null ? validPosition : Math.min(nextPosition, validPosition)
+    nextBand = null
+  } else if (nextPosition === null && validBand && isBetterBand(validBand, nextBand)) {
+    nextBand = validBand
+  }
+
+  const next = nextPosition !== null || nextBand !== null
+    ? { scope: incomingScope ?? current?.scope ?? null, position: nextPosition, band: nextBand }
+    : null
+
+  if (next) {
+    bestPositions.set(slug, next)
+    try { sessionStorage.setItem(bestPositionKey(slug), JSON.stringify(next)) } catch { /* keep progress in memory */ }
+  } else if (!sameEntry) {
+    clearWaitingRoomBestPosition(slug)
+  }
+
+  return { position: next?.position ?? null, position_band: next?.band ?? null }
+}
+
+export function getWaitingRoomBestPosition(slug) {
+  return getWaitingRoomProgress(slug)?.position ?? null
 }
 
 export function updateWaitingRoomBestPosition(slug, position) {
-  const current = getWaitingRoomBestPosition(slug)
-  const valid = Number.isInteger(position) && position >= 1
-  if (!valid) return current
-  const next = current === null ? position : Math.min(current, position)
-  bestPositions.set(slug, next)
-  try { sessionStorage.setItem(bestPositionKey(slug), String(next)) } catch { /* keep position in memory */ }
-  return next
+  return updateWaitingRoomProgress(slug, { position }).position
 }
 
 export function clearWaitingRoomBestPosition(slug) {

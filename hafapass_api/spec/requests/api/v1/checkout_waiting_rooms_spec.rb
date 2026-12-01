@@ -213,19 +213,95 @@ RSpec.describe "Checkout waiting rooms", type: :request do
       # Buyer 2 is at the frontier and still gets an exact position.
       expect(visit(2)).to include("status" => "waiting", "position" => 2)
 
-      # Buyers past the frontier skip the position COUNT query entirely.
+      # Buyers past the frontier skip the position COUNT query entirely and receive a position band.
       statements = []
       recorder = ->(*args) { statements << args.last[:sql] }
       ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
-        expect(visit(3)).to include("status" => "waiting", "position" => nil)
-        expect(visit(4)).to include("status" => "waiting", "position" => nil)
+        expect(visit(3)).to include("status" => "waiting", "position" => nil,
+          "position_band" => { "min" => 2, "max" => nil }, "admissions_per_second" => 1)
+        expect(visit(4)).to include("status" => "waiting", "position" => nil,
+          "position_band" => { "min" => 2, "max" => nil }, "admissions_per_second" => 1)
       end
       expect(statements.grep(/COUNT\(\*\) FILTER/i)).to be_empty
 
       # Once sales open and buyer 1 is admitted, the frontier advances so buyer 3 gets an exact position.
       travel 30.seconds
-      expect(visit(3)).to include("status" => "waiting", "position" => 2)
+      expect(visit(3)).to include("status" => "waiting", "position" => 2, "position_band" => nil)
       expect(room.reload.position_frontier_id).to eq(entries[2].id)
+    end
+  end
+
+  it "records multi-depth frontiers and reports approximate bands for deep buyers without extra queries" do
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_SCAN_LIMIT", 2)
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_FRONTIER_DEPTHS", [2, 5, 10, 20])
+    freeze_time do
+      ticket_type.update!(sales_start_at: 30.seconds.from_now)
+      configure(rate: 3)
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 1.minute.from_now)
+      (1..12).each { |visitor| visit(visitor, join: true) }
+
+      room.update!(next_admission_at: nil)
+      expect(visit(1)).to include("status" => "waiting", "position" => 1, "position_band" => nil,
+        "generation" => room.generation, "admissions_per_second" => 3)
+
+      entries = room.current_entries.waiting.order(:id).to_a
+      expect(room.reload.position_frontier_id).to eq(entries[1].id)
+      expect(room.position_frontiers).to eq(
+        "2" => entries[1].id,
+        "5" => entries[4].id,
+        "10" => entries[9].id
+      )
+
+      statements = []
+      recorder = ->(*args) { statements << args.last[:sql] }
+      ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
+        expect(visit(3)).to include("position" => nil, "position_band" => { "min" => 2, "max" => 5 },
+          "generation" => room.generation, "entry_id" => entries[2].id)
+        expect(visit(5)).to include("position" => nil, "position_band" => { "min" => 2, "max" => 5 })
+        expect(visit(6)).to include("position" => nil, "position_band" => { "min" => 5, "max" => 10 })
+        expect(visit(10)).to include("position" => nil, "position_band" => { "min" => 5, "max" => 10 })
+        expect(visit(11)).to include("position" => nil, "position_band" => { "min" => 10, "max" => nil })
+        expect(visit(12)).to include("position" => nil, "position_band" => { "min" => 10, "max" => nil })
+      end
+      expect(statements.grep(/COUNT\(\*\) FILTER/i)).to be_empty
+    end
+  end
+
+  it "resets cached frontiers when toggling the waiting room off or on, but keeps them on rate-only updates" do
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_SCAN_LIMIT", 2)
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_FRONTIER_DEPTHS", [2, 5])
+    freeze_time do
+      ticket_type.update!(sales_start_at: 30.seconds.from_now)
+      configure(rate: 2)
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 1.minute.from_now)
+      (1..6).each { |visitor| visit(visitor, join: true) }
+
+      room.update!(next_admission_at: nil)
+      visit(1)
+      entries = room.current_entries.waiting.order(:id).to_a
+      expect(room.reload.position_frontier_id).to eq(entries[1].id)
+      expect(room.position_frontiers).to eq("2" => entries[1].id, "5" => entries[4].id)
+
+      # Rate-only change leaves frontiers intact.
+      configure(enabled: true, rate: 5)
+      expect(room.reload.position_frontier_id).to eq(entries[1].id)
+      expect(room.position_frontiers).to eq("2" => entries[1].id, "5" => entries[4].id)
+
+      # Disabling resets frontiers.
+      configure(enabled: false, rate: 5)
+      expect(room.reload.position_frontier_id).to be_nil
+      expect(room.position_frontiers).to eq({})
+
+      # Re-enabling starts a new generation with empty frontiers even if stale values were written.
+      initial_generation = room.generation
+      room.update_columns(position_frontier_id: entries[1].id, position_frontiers: { "2" => entries[1].id })
+      configure(enabled: true, rate: 3)
+      expect(room.reload.generation).to eq(initial_generation + 1)
+      expect(room.position_frontier_id).to be_nil
+      expect(room.position_frontiers).to eq({})
+      expect(visit(1, join: true)).to include("status" => "waiting", "position" => 1, "generation" => initial_generation + 1)
     end
   end
 

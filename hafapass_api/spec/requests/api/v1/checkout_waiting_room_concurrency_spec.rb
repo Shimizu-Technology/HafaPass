@@ -157,6 +157,46 @@ RSpec.describe "Waiting room admission concurrency", :non_transactional, type: :
     expect(returning_entry.reload.retired_at).to be_nil
   end
 
+  it "does not overwrite a retired entry when a returning buyer races with issuer retirement" do
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS").and_return("120")
+    room
+    original_seen_at = 90.seconds.ago.change(usec: 0)
+    entry = room.current_entries.create!(
+      visitor_digest: Digest::SHA256.hexdigest("a" * 64),
+      ip_digest: "test-network",
+      last_seen_at: original_seen_at
+    )
+
+    started = Queue.new
+    contender = nil
+    while_holding_transaction(-> {
+      locked = CheckoutWaitingRoomEntry.lock("FOR NO KEY UPDATE").find(entry.id)
+      locked.update!(retired_at: Time.current)
+    }) do
+      contender = Thread.new do
+        ApplicationRecord.connection_pool.with_connection(prevent_permanent_checkout: true) do
+          started << ApplicationRecord.connection.select_value("SELECT pg_backend_pid()")
+          queue("a").status
+        end
+      end
+      pid = Timeout.timeout(5) { started.pop }
+      Timeout.timeout(5) do
+        loop do
+          expect(contender).to be_alive
+          break if ApplicationRecord.connection.select_value("SELECT cardinality(pg_blocking_pids(#{Integer(pid)}))").positive?
+
+          Thread.pass
+        end
+      end
+    end
+
+    result = Timeout.timeout(5) { contender.value }
+    expect(result).to include(status: "rejoin", place_lost: true)
+    expect(entry.reload.retired_at).to be_present
+    expect(entry.last_seen_at).to eq(original_seen_at)
+  end
+
   def queue(visitor, network: "test-network")
     CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor * 64, ip_digest: network)
   end

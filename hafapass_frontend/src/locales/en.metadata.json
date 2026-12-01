@@ -2075,6 +2075,42 @@
     "position": {
       "context": "The buyer’s current FIFO position in the online checkout queue. Keep the position interpolation."
     },
+    "positionBand": {
+      "context": "Approximate range of people ahead of a buyer deep in the online checkout queue. Keep min and max interpolations."
+    },
+    "positionMoreThan": {
+      "context": "Lower-bound count of people ahead of a buyer deep in the online checkout queue. Keep the min interpolation."
+    },
+    "estimatedWaitRange": {
+      "context": "Rough wait-time range in minutes based on the waiting room admission rate. Keep min and max interpolations."
+    },
+    "estimatedWaitAbout_one": {
+      "context": "Rough wait-time estimate of about one minute based on the waiting room admission rate."
+    },
+    "estimatedWaitAbout_other": {
+      "context": "Rough wait-time estimate in minutes based on the waiting room admission rate."
+    },
+    "estimatedWaitMoreThan_one": {
+      "context": "Lower-bound wait-time estimate of more than one minute based on the waiting room admission rate."
+    },
+    "estimatedWaitMoreThan_other": {
+      "context": "Lower-bound wait-time estimate in minutes based on the waiting room admission rate."
+    },
+    "estimatedWaitRangeAfterOpen": {
+      "context": "Rough wait-time range in minutes after ticket sales open, based on the waiting room admission rate."
+    },
+    "estimatedWaitAboutAfterOpen_one": {
+      "context": "Rough wait-time estimate of about one minute after ticket sales open."
+    },
+    "estimatedWaitAboutAfterOpen_other": {
+      "context": "Rough wait-time estimate in minutes after ticket sales open."
+    },
+    "estimatedWaitMoreThanAfterOpen_one": {
+      "context": "Lower-bound wait-time estimate of more than one minute after ticket sales open."
+    },
+    "estimatedWaitMoreThanAfterOpen_other": {
+      "context": "Lower-bound wait-time estimate in minutes after ticket sales open."
+    },
     "description": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },

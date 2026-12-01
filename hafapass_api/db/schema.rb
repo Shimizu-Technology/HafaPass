@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_151000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_151100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -442,6 +442,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_151000) do
     t.bigint "head_entry_id"
     t.datetime "sales_open_at"
     t.bigint "position_frontier_id"
+    t.jsonb "position_frontiers", default: {}, null: false
     t.index ["event_id"], name: "index_checkout_waiting_rooms_on_event_id", unique: true
     t.check_constraint "admissions_per_second >= 1 AND admissions_per_second <= 30", name: "checkout_waiting_room_rate"
   end
