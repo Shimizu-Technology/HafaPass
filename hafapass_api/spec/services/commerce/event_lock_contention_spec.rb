@@ -462,6 +462,41 @@ RSpec.describe "Commerce event lock contention", :non_transactional do
       webhook&.kill if webhook&.alive?
     end
 
+    it "records a cancel failure order-first, so it waits behind an order -> payment lifecycle path instead of deadlocking" do
+      order = paid_checkout(1)
+      payment = order.payments.order(:id).last
+      payment.update_columns(provider_cancel_due_at: 5.minutes.ago, provider_cancel_attempts: 0)
+      holding = Queue.new
+      release = Queue.new
+      # The lifecycle path holds the order, then (after failed! has started)
+      # takes the payment. failed! locking the payment first would deadlock.
+      lifecycle = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Commerce::OrderLifecycle.with_order_lock!(Order.find(order.id)) do
+            holding << true
+            Timeout.timeout(10) { release.pop }
+            Payment.find(payment.id).lock!
+          end
+        end
+      end
+      Timeout.timeout(10) { holding.pop }
+
+      failing = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Commerce::ProviderCancelFollowUp.failed!(Payment.find(payment.id), Stripe::RateLimitError.new("slow"), attempt: 0)
+        end
+      end
+      sleep 0.3
+      expect(failing).to be_alive # waiting on the order, holding no payment lock
+      release << true
+      Timeout.timeout(10) { [lifecycle.value, failing.value] }
+
+      expect(ReconciliationException.where(payment_id: payment.id, code: "provider_payment_cancel_failed").count).to eq(1)
+    ensure
+      release&.push(true)
+      [lifecycle, failing].compact.each { |thread| thread.kill if thread.alive? }
+    end
+
     it "never lets a newer run slip between a failure's lease update and its exception insert" do
       order = paid_checkout(1)
       payment = order.payments.order(:id).last
