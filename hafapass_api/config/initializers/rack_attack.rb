@@ -203,20 +203,41 @@ class Rack::Attack
   end
 
   # Recovery is intentionally enumeration-safe, but still expensive because it may queue email.
-  throttle("order-recovery/ip", limit: 5, period: 10.minutes) do |req|
-    req.ip if req.path == "/api/v1/order_lookup" && req.post?
+  # Key on IP + normalized email under a generous NAT/venue-Wi-Fi IP ceiling so a queue of
+  # buyers behind shared Wi-Fi or Guam carrier NAT isn't blocked, while keeping a tight
+  # per-email ceiling so one inbox cannot be spammed across IPs.
+  order_recovery_request = lambda do |req|
+    req.post? && req.path.to_s.downcase.match?(%r{\A/api/v1/order_lookup(?:\.[a-z0-9]+)?/*\z})
+  end
+  order_recovery_email = lambda do |req|
+    next unless order_recovery_request.call(req)
+
+    begin
+      body = if req.media_type == "application/json"
+        raw = req.body.read(16_385)
+        req.body.rewind
+        raw.bytesize <= 16_384 ? JSON.parse(raw) : {}
+      else
+        req.params
+      end
+      email = body["buyer_email"] if body.is_a?(Hash)
+      email.strip.downcase.presence if email.is_a?(String)
+    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError
+      nil
+    end
+  end
+
+  throttle("order-recovery/ip", limit: proc { |_req| env_limit("RACK_ATTACK_ORDER_RECOVERY_PER_IP_10M", 120) }, period: 10.minutes) do |req|
+    req.ip if order_recovery_request.call(req)
+  end
+
+  throttle("order-recovery/ip-email", limit: 5, period: 10.minutes) do |req|
+    email = order_recovery_email.call(req)
+    "#{req.ip}:#{email}" if email
   end
 
   throttle("order-recovery/email", limit: 3, period: 10.minutes) do |req|
-    if req.path == "/api/v1/order_lookup" && req.post?
-      begin
-        raw = req.body.read
-        req.body.rewind
-        JSON.parse(raw)["buyer_email"]&.strip&.downcase
-      rescue JSON::ParserError, IOError
-        nil
-      end
-    end
+    order_recovery_email.call(req)
   end
 
   guest_privacy_create = lambda do |req|

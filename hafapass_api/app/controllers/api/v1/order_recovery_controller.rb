@@ -3,33 +3,65 @@
 class Api::V1::OrderRecoveryController < ApplicationController
   skip_before_action :authenticate_user!
 
+  RECOVERY_COOLDOWN = 2.minutes
+  MAX_RECOVERY_ORDERS = 25
+  GENERIC_RESPONSE = {
+    message: "If those details match an order, a secure access link has been sent."
+  }.freeze
+
   def create
     reference = params[:reference].to_s.strip.upcase
     email = params[:buyer_email].to_s.strip.downcase
-    order = Order.where(reference: reference).where("LOWER(buyer_email) = ?", email).first
 
-    queue_recovery(order) if order && order.user_id.nil?
+    if email.present?
+      orders = find_recoverable_orders(email: email, reference: reference)
+      queue_recovery(orders, email: email) if orders.any?
+    end
 
-    render json: { message: "If those details match an order, a secure access link has been sent." }, status: :accepted
+    render json: GENERIC_RESPONSE, status: :accepted
   end
 
   private
 
-  def recovery_allowed?(order)
-    !order.message_deliveries.where(template: "order_recovery")
+  def find_recoverable_orders(email:, reference:)
+    scope = Order.where(user_id: nil).where("LOWER(BTRIM(buyer_email)) = ?", email)
+    if reference.present?
+      scope.where(reference: reference).limit(1).to_a
+    else
+      scope.where.not(status: :expired)
+        .includes(:event)
+        .order(created_at: :desc, id: :desc)
+        .limit(MAX_RECOVERY_ORDERS)
+        .to_a
+    end
+  end
+
+  def recovery_allowed_for_email?(email)
+    !MessageDelivery.where(template: "order_recovery")
       .where(status: [:queued, :sent])
-      .where(created_at: 2.minutes.ago..)
+      .where("LOWER(recipient) = ?", email)
+      .where(created_at: RECOVERY_COOLDOWN.ago..)
       .exists?
   end
 
-  def queue_recovery(order)
-    order.with_lock do
-      return unless recovery_allowed?(order)
+  def queue_recovery(orders, email:)
+    Order.transaction do
+      locked = orders.sort_by(&:id).map(&:lock!)
+      return unless recovery_allowed_for_email?(email)
 
-      # Knowing a reference and email must not revoke the buyer's existing
-      # links. Rotate only to restore access after an explicit revocation.
-      GuestOrderAccess.issue!(order, rotate: order.guest_access_revoked_at.present?)
-      EmailService.send_order_recovery_async(order)
+      locked.each do |order|
+        # Knowing an email (or reference + email) must not revoke the buyer's existing
+        # links. Rotate only to restore access after an explicit revocation.
+        GuestOrderAccess.issue!(order, rotate: order.guest_access_revoked_at.present?)
+      end
+
+      if locked.size == 1
+        EmailService.send_order_recovery_async(locked.first)
+      else
+        locked_by_id = locked.index_by(&:id)
+        ordered = orders.filter_map { |order| locked_by_id[order.id] }
+        EmailService.send_order_recovery_async(ordered)
+      end
     end
   rescue StandardError => e
     # Recovery must remain enumeration-safe even when the mail queue is
