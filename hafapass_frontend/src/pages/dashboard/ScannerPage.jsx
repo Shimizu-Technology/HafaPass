@@ -16,7 +16,10 @@ import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventT
 import {
   applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, currentScannerOwner, clearEventAdmissionData, loadAuthorizedScanner, loadPendingDeviceIdentity, localScanState, queueAdmission, queueExit,
   queuedActions, queueReversal, loadDevice, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex, purgeExpiredAdmissionAccess, verifyLegacyJournalOwner,
+  manifestDownloadedAt,
 } from '../../utils/admissionStore'
+import { createManifestRefreshScheduler, formatListAge, isListStale } from '../../utils/manifestRefresh'
+import { MANIFEST_STATUS_LABELS, manifestAdmissionAvailable, searchManifestTickets } from '../../utils/offlineAttendeeSearch'
 import { evaluateLocalReEntry, formatGateTime, formatReEntryFeedback, serviceDayString } from '../../utils/reEntryRules'
 import { scannerBindingRevision, scannerWithdrawalRevision, subscribeScannerBinding } from '../../utils/scannerAccountBinding'
 import useScreenWakeLock from '../../hooks/useScreenWakeLock'
@@ -146,6 +149,7 @@ function defaultScannerEvent(events, now = Date.now()) {
 const SCANNER_DEFAULT_LOOKUP_DEADLINE_MS = 4000
 const SCAN_PREVIEW_TIMEOUT_MS = 3000
 const UNKNOWN_REFRESH_INTERVAL_MS = 5000
+const REAR_CAMERA_CONSTRAINTS = { video: { facingMode: { ideal: 'environment' } } }
 const scannerPolicyMessages = {
   refused: 'Reconnect and verify scanner access before scanning.',
   authorizationExpired: 'This scanner authorization expired. Reconnect before scanning.',
@@ -266,7 +270,34 @@ export const SAME_CREDENTIAL_QUIET_MS = 5000
 export const OVERLAY_TAP_GUARD_MS = 400
 export const SCAN_RESULT_MESSAGE_ID = 'scan-result-message'
 
-function ScanResultOverlay({ id, type, ticket, headline: customHeadline, subtext, badge, onDismiss, onGesture }) {
+// How current this phone's saved ticket list is. It re-renders itself every
+// half minute so the age stays true without re-rendering the whole scanner.
+function ListAge({ checkedAt, className = '', staleClassName = '', testId = 'scanner-list-age' }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [checkedAt])
+  const stale = isListStale(checkedAt, now)
+  return <span data-testid={testId} data-stale={stale} className={`${className} ${stale ? staleClassName : ''}`}>{formatListAge(checkedAt, now)}</span>
+}
+
+// A code missing from a list that may be out of date is not proof the ticket is
+// invalid: credentials are hash-only, so a ticket sold after this phone's last
+// download cannot be checked here. Hold the guest rather than refusing them.
+function unverifiableTicketResult(listCheckedAt, latency) {
+  return {
+    type: 'warning',
+    headline: 'Can’t verify on this phone',
+    message: 'Don’t admit yet. Send the guest to the help table, or reconnect and scan again.',
+    detail: 'This ticket may be newer than this phone’s ticket list.',
+    listCheckedAt,
+    latency,
+  }
+}
+
+function ScanResultOverlay({ id, type, ticket, headline: customHeadline, subtext, badge, listCheckedAt, onDismiss, onGesture }) {
   const dialogRef = useRef(null)
   const buttonRef = useRef(null)
   const headlineId = useId()
@@ -335,6 +366,7 @@ function ScanResultOverlay({ id, type, ticket, headline: customHeadline, subtext
         <span id={headlineId} className="font-display text-4xl font-bold sm:text-6xl">{headline}</span>
         {customHeadline && subtext && <span className="max-w-lg text-xl font-bold sm:text-2xl">{subtext}</span>}
         {customHeadline && ticket?.attendee_name && <span className="max-w-lg text-lg font-semibold opacity-90">{ticket.attendee_name}</span>}
+        {listCheckedAt !== undefined && <ListAge checkedAt={listCheckedAt} className="rounded-full bg-neutral-950/10 px-4 py-1 text-lg font-bold" />}
         <span aria-hidden="true" className="text-lg font-semibold">Tap to continue</span>
       </button>
     </div>
@@ -359,6 +391,7 @@ function ResultPanel({ result, className = '', panelRef, canOverride = false, on
         <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
           <p id={SCAN_RESULT_MESSAGE_ID} className="text-lg font-bold">{result.message}</p>
           {result.detail && <p className="mt-1 text-sm">{result.detail}</p>}
+          {result.listCheckedAt !== undefined && <p className="mt-1 text-sm font-semibold"><ListAge checkedAt={result.listCheckedAt} /></p>}
           {result.ticket && (
             <p className="mt-2 text-sm font-medium">
               {result.ticket.attendee_name} · {result.ticket.ticket_type} · {result.ticket.code}
@@ -431,6 +464,8 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const [manualCode, setManualCode] = useState('')
   const [searchQuery, setSearchQuery] = useState(requestedLookup)
   const [searchResults, setSearchResults] = useState([])
+  const [searchFromSavedList, setSearchFromSavedList] = useState(false)
+  const [listCheckedAt, setListCheckedAt] = useState(null)
   const [searching, setSearching] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [scanning, setScanning] = useState(false)
@@ -471,6 +506,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const cameraGenerationRef = useRef(0)
   const currentManifestRef = useRef(manifest)
   currentManifestRef.current = manifest
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+  const setupBusyRef = useRef(setupBusy)
+  setupBusyRef.current = setupBusy
+  const listCheckedAtRef = useRef(listCheckedAt)
+  listCheckedAtRef.current = listCheckedAt
+  // A background list that arrived mid-scan waits here until that scan ends.
+  const deferredManifestRef = useRef(null)
   const visitRef = useRef(location.key)
   visitRef.current = location.key
   const searchRequestRef = useRef(null)
@@ -575,6 +618,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setManualCode('')
     setSearchQuery('')
     setSearchResults([])
+    setSearchFromSavedList(false)
     setPendingCount(0)
     setScanDirection('admit')
     setError(null)
@@ -634,7 +678,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (ref.current !== request.controller) ref.current?.abort()
       }
       setDevice(null); setManifest(null); setRecoveryDevice(null); setDashboard(null)
-      setSearchResults([]); setSearchQuery(''); setManualCode(''); setScanResult(null)
+      setSearchResults([]); setSearchFromSavedList(false); setSearchQuery(''); setManualCode(''); setScanResult(null)
       setSearching(false); setDownloading(false); setSetupBusy(false)
       setError('Scanner access is being checked. Admission is paused; saved scans remain on this device.')
       let removed = false
@@ -676,7 +720,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     for (const ref of [searchRequestRef, scanRequestRef, downloadRequestRef, dashboardRequestRef, directEventAccessRef]) ref.current?.abort()
     setDevice(null); setManifest(null); setRecoveryDevice(null); setDashboard(null)
     setEvents([]); setResolvedEvent(null); setEventMeta(null)
-    setSearchResults([]); setSearchQuery(''); setManualCode(''); setScanResult(null)
+    setSearchResults([]); setSearchFromSavedList(false); setSearchQuery(''); setManualCode(''); setScanResult(null)
     setSearching(false); setDownloading(false); setSetupBusy(false)
     // Persist every refusal before the first storage yield. The journals and
     // their device identities remain available for authorized recovery.
@@ -724,7 +768,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     }
   }, [online, beginPrivateRead, handlePrivateReadError])
 
-  const downloadManifest = useCallback(async (selectedEventId, selectedDevice) => {
+  const downloadManifest = useCallback(async (selectedEventId, selectedDevice, { background = false } = {}) => {
     const owner = currentScannerOwner()
     const generation = setupGenerationRef.current
     const current = () => mountedRef.current && owner === currentScannerOwner()
@@ -755,7 +799,12 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       throw verificationError
     }
     // The store may retain a newer signed manifest over a delayed network response.
-    if (current()) { currentManifestRef.current = verified; setManifest(verified) }
+    // A background refresh never swaps the list under a scan or verification.
+    if (current()) {
+      if (background && (credentialInFlightRef.current || verificationRef.current)) {
+        deferredManifestRef.current = { manifest: verified, eventId: String(selectedEventId), generation }
+      } else { currentManifestRef.current = verified; setManifest(verified) }
+    }
     return verified
   }, [])
 
@@ -972,6 +1021,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setManifest(null)
     setDashboard(null)
     setSearchResults([])
+    setSearchFromSavedList(false)
     try {
       const pendingIdentity = await loadPendingDeviceIdentity(selectedEventId)
       await refreshPending(selectedEventId, pendingIdentity ? { id: pendingIdentity.device_id } : null)
@@ -1215,7 +1265,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     if (navigator.vibrate) navigator.vibrate(success ? 80 : [100, 60, 100])
   }, [alertKey, playScanSound, scanResult?.alertType, scanResult?.soundKind])
   const overlay = scanResult?.alertType && scanResult.feedbackId !== dismissedFeedback
-    ? { id: scanResult.feedbackId, type: scanResult.alertType, headline: scanResult.headline, subtext: scanResult.headline ? scanResult.message : null, badge: scanResult.badge } : null
+    ? { id: scanResult.feedbackId, type: scanResult.alertType, headline: scanResult.headline, subtext: scanResult.headline ? scanResult.message : null, badge: scanResult.badge, listCheckedAt: scanResult.listCheckedAt } : null
   const verification = scanResult?.verification
   useLayoutEffect(() => {
     if (!verification || !device || !manifest) verificationRef.current = null
@@ -1514,6 +1564,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       if (!current() || currentManifestRef.current?.digest !== manifest.digest) return
       let ticket = ticketsByHash.get(hash)
       let scanManifest = manifest
+      let listJustChecked = false
       if (!ticket && online) {
         const scope = JSON.stringify([owner, eventId, device.id])
         if (unknownRefreshRef.current.scope === scope && Date.now() < unknownRefreshRef.current.after) {
@@ -1526,10 +1577,22 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           scanManifest = await downloadManifest(eventId, device)
         } catch (refreshError) {
           unknownRefreshRef.current.after = Date.now() + retryDelayMs(refreshError)
+          // A weak signal is not a verdict on the ticket; refusals and bad lists still are.
+          const status = refreshError.response?.status
+          const unreachable = !refreshError.response || status >= 500 || status === 408 || status === 429
+          if (unreachable && !refreshError.scannerAccessRefused && !refreshError.manifestInvalid && !refreshError.manifestContextChanged) {
+            if (current()) showResult(unverifiableTicketResult(listCheckedAtRef.current, performance.now() - startedAt))
+            return
+          }
           throw refreshError
         }
         if (!current() || !scanManifest || currentManifestRef.current?.digest !== scanManifest.digest) return
+        listJustChecked = true
         ticket = scanManifest.payload.tickets.find(entry => entry.credential_hash === hash)
+      }
+      if (!ticket && !listJustChecked) {
+        showResult(unverifiableTicketResult(listCheckedAtRef.current, performance.now() - startedAt))
+        return
       }
       if (!ticket) {
         showResult({ type: 'error', message: 'Invalid ticket', detail: 'This QR code is not in the verified ticket list for this event.',
@@ -1607,7 +1670,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setScanning(true)
     try {
       if ('BarcodeDetector' in window) {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } })
+        const stream = await navigator.mediaDevices.getUserMedia(REAR_CAMERA_CONSTRAINTS)
         if (generation !== cameraGenerationRef.current) { stream.getTracks().forEach(track => track.stop()); return }
         streamRef.current = stream
         videoRef.current.srcObject = stream
@@ -1621,9 +1684,18 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       } else {
         const { BrowserQRCodeReader } = await import('@zxing/browser')
         const reader = new BrowserQRCodeReader()
-        const controls = await reader.decodeFromVideoDevice(undefined, videoRef.current, result => {
+        const onDecode = result => {
           if (result && generation === cameraGenerationRef.current) handleDecoded(result.getText())
-        })
+        }
+        let controls
+        try {
+          // Asking for no particular device opens the front camera on some
+          // iPhones; prefer the rear camera like the BarcodeDetector path.
+          controls = await reader.decodeFromConstraints(REAR_CAMERA_CONSTRAINTS, videoRef.current, onDecode)
+        } catch (constraintFailure) {
+          if (constraintFailure.name === 'NotAllowedError' || generation !== cameraGenerationRef.current) throw constraintFailure
+          controls = await reader.decodeFromVideoDevice(undefined, videoRef.current, onDecode)
+        }
         if (generation !== cameraGenerationRef.current) { controls.stop(); return }
         zxingControlsRef.current = controls
       }
@@ -1674,13 +1746,113 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     return () => { active = false; window.clearTimeout(timer) }
   }, [device, eventId, manifest, stopCamera])
 
+  // Each verified list (even an unchanged one) records when this phone last
+  // confirmed it with the server. That time is what door staff see.
+  useEffect(() => {
+    if (!eventId || !manifest) { setListCheckedAt(null); return undefined }
+    let active = true
+    const generated = Date.parse(manifest.payload?.generated_at || '')
+    const fallback = Number.isFinite(generated) ? generated : NaN
+    manifestDownloadedAt(eventId, manifest.digest).catch(() => null)
+      .then(downloadedAt => { if (active) setListCheckedAt(previous => downloadedAt ?? previous ?? fallback) })
+    return () => { active = false }
+  }, [eventId, manifest])
+
+  // A list that arrived during a scan or verification replaces the shown list
+  // once that guest is decided, unless access or a newer list replaced it first.
+  useEffect(() => {
+    const deferred = deferredManifestRef.current
+    if (!deferred || credentialBusy || verification) return
+    deferredManifestRef.current = null
+    const shown = currentManifestRef.current
+    if (!shown || deferred.eventId !== eventIdRef.current || deferred.generation !== setupGenerationRef.current) return
+    if (Number(shown.payload?.version) > Number(deferred.manifest.payload?.version)) return
+    currentManifestRef.current = deferred.manifest
+    setManifest(deferred.manifest)
+  }, [credentialBusy, verification])
+
+  const refreshListInBackground = useCallback(async () => {
+    const selectedEventId = eventIdRef.current
+    const selectedDevice = deviceRef.current
+    if (!selectedEventId || !selectedDevice || selectedDevice.owner_user_id !== currentScannerOwner()) return null
+    try {
+      await downloadManifest(selectedEventId, selectedDevice, { background: true })
+      return null
+    } catch (refreshError) {
+      if (refreshError.manifestContextChanged || eventIdRef.current !== selectedEventId) return null
+      if (refreshError.scannerAccessRefused) {
+        if (refreshError.scannerAccessPurged) setError(refreshError.response?.data?.error || 'Scanner authorization was refused. Saved scans remain available to the original staff account after access is restored.')
+        return null
+      }
+      if (refreshError.manifestInvalid) {
+        setDevice(null)
+        setManifest(null)
+        setError(refreshError.message)
+        return null
+      }
+      // Weak signal, rate limits and server trouble keep the saved list; its
+      // growing age on screen is the signal, not an error banner.
+      return { retryAfterMs: retryDelayMs(refreshError) }
+    }
+  }, [downloadManifest])
+
+  // Refresh the saved list quietly while this screen is visible and online.
+  // Reconnecting re-runs device setup, which downloads a fresh list first.
+  const listCheckedKnown = listCheckedAt !== null
+  useEffect(() => {
+    if (!online || !eventId || !device?.id || !manifestReady || !listCheckedKnown) return undefined
+    const scope = JSON.stringify([currentScannerOwner(), eventId, device.id])
+    const scheduler = createManifestRefreshScheduler({
+      refresh: refreshListInBackground,
+      canRefresh: () => onlineRef.current && document.visibilityState !== 'hidden'
+        && Boolean(currentManifestRef.current && deviceRef.current),
+      isBusy: () => Boolean(credentialInFlightRef.current || verificationRef.current || syncingRef.current || setupBusyRef.current),
+      // The unknown-code pause and sync back-off also hold background requests.
+      pausedUntil: () => Math.max(syncRetryAfterRef.current,
+        unknownRefreshRef.current.scope === scope ? unknownRefreshRef.current.after : 0),
+      lastCheckedAt: () => listCheckedAtRef.current,
+    })
+    scheduler.start()
+    const onVisible = () => { if (document.visibilityState === 'visible') scheduler.trigger() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      scheduler.stop()
+    }
+  }, [online, eventId, device?.id, manifestReady, listCheckedKnown, refreshListInBackground])
+
   const runSearch = event => {
     event.preventDefault()
     searchAttendees(searchQuery)
   }
 
+  // Offline, names and ticket numbers are found in this phone's signed list.
+  // Results carry the list's status; Admit still runs every scan rule.
+  const searchSavedList = query => {
+    const savedList = currentManifestRef.current
+    if (!savedList || String(savedList.payload?.event?.id) !== eventIdRef.current) return false
+    const reEntryOn = (savedList.payload.event?.re_entry_mode || 'off') !== 'off'
+    setSearchResults(searchManifestTickets(savedList.payload.tickets, query).map(ticket => ({
+      id: ticket.ticket_id,
+      attendee_name: ticket.attendee_name,
+      code: ticket.code || `HP-T${ticket.ticket_id}`,
+      ticket_type: ticket.ticket_type,
+      status: ticket.state,
+      status_label: MANIFEST_STATUS_LABELS[ticket.state],
+      admission_allowed: manifestAdmissionAvailable(ticket, reEntryOn),
+    })))
+    setSearchFromSavedList(true)
+    return true
+  }
+
   const searchAttendees = async query => {
-    if (!eventId || !online || query.trim().length < 2) return
+    if (!eventId || query.trim().length < 2) return
+    if (!online) {
+      searchRequestRef.current?.abort()
+      setError(null)
+      if (!searchSavedList(query.trim())) setSearchResults([])
+      return
+    }
     const request = beginPrivateRead(searchRequestRef, eventId)
     setSearching(true)
     setError(null)
@@ -1689,8 +1861,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       context = await captureAdmissionAccessContext(request.selectedEventId, { isCurrent: request.current })
       if (!request.current()) return
       const response = await apiClient.get(`/organizer/events/${request.selectedEventId}/admissions/search`, { ...request.config, params: { q: query.trim() } })
-      if (request.current()) setSearchResults(response.data)
+      if (request.current()) { setSearchResults(response.data); setSearchFromSavedList(false) }
     } catch (searchError) {
+      // A request lost to weak signal falls back to the saved list.
+      if (!searchError.response && request.current() && searchSavedList(query.trim())) return
       await handlePrivateReadError(searchError, request, context, 'Attendee search failed. Please retry.')
     } finally {
       if (request.current()) setSearching(false)
@@ -1891,8 +2065,9 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>
 
       <div className={`${isExitScanMode ? 'order-4 sm:order-none ' : ''}grid gap-2 sm:col-span-2 sm:row-start-4 sm:mb-4 sm:mt-5 ${liveHeadcount != null ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-4'}`} aria-label="Check-in status">
-        <div className={`flex items-center rounded-xl border p-2 sm:block sm:p-3 ${online ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+        <div className={`flex flex-col justify-center rounded-xl border p-2 sm:block sm:p-3 ${online ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
           <p className="flex flex-col items-start gap-1 text-xs font-semibold sm:flex-row sm:items-center sm:gap-2 sm:text-sm">{online ? <ShieldCheck className={liveHeadcount != null ? 'h-4 w-4 shrink-0' : 'h-4 w-4'} /> : <CloudOff className={liveHeadcount != null ? 'h-4 w-4 shrink-0' : 'h-4 w-4'} />}{online ? 'Online' : 'Offline mode'}</p>
+          {ready && <p className="mt-1 text-[11px] leading-tight sm:text-xs"><ListAge checkedAt={listCheckedAt} staleClassName="font-bold text-amber-950" /></p>}
         </div>
         {liveHeadcount != null && (
           <div className="rounded-xl border border-brand-200 bg-brand-50/70 p-2 sm:p-3">
@@ -1936,6 +2111,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         {!online && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 sm:mb-4">{ready ? (isExitScanMode ? 'Offline scans stay on this device. Offline exit scans keep tickets marked inside at other gates until this phone reconnects and syncs.' : 'Offline scans stay on this device. Other gates may have newer admissions. Sync when connected.') : 'Connect to prepare this device before scanning. Offline check-in needs saved event access and a verified ticket list.'}</p>}
         {ready && <section aria-label="Ticket list readiness" className="rounded-xl border border-neutral-200 bg-white p-3 sm:mb-5 sm:p-4">
           <p className="font-semibold text-neutral-950">Ticket list ready · {manifest.payload.tickets.length} {manifest.payload.tickets.length === 1 ? 'ticket' : 'tickets'}</p>
+          <p className="mt-1 text-sm font-semibold text-neutral-800"><ListAge checkedAt={listCheckedAt} testId="scanner-list-age-detail" staleClassName="text-amber-950" />{online ? ' · refreshes automatically while online' : ''}</p>
           <p className="mt-1 text-sm text-neutral-700">{expiryLabel ? `Access expires ${expiryLabel} · ${eventTimezone}` : 'Reconnect to verify the access expiry.'}</p>
         </section>}
         {membershipRequired && <section role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-700 sm:mb-5">
@@ -2059,16 +2235,23 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
         <section id="attendee-lookup" className="scroll-mt-24 rounded-2xl border border-neutral-200 bg-white p-5">
           <h2 className="font-semibold text-neutral-950">Find an attendee</h2>
-          <p id="attendee-lookup-help" className="mb-3 text-sm text-neutral-700">Search online by name or HåfaPass ticket number. Email addresses stay private.{!online && ' Reconnect to use this search.'}</p>
+          <p id="attendee-lookup-help" className="mb-3 text-sm text-neutral-700">{online
+            ? 'Search online by name or HåfaPass ticket number. Email addresses stay private.'
+            : ready ? 'Offline: searches names and ticket numbers in this phone’s saved ticket list. Email addresses stay private.'
+              : 'Search by name or HåfaPass ticket number. Email addresses stay private. Reconnect to use this search.'}</p>
           <label htmlFor="attendee-query" className="mb-1 block text-sm font-medium text-neutral-800">Attendee name or ticket number</label>
           <form onSubmit={runSearch} className="flex flex-col gap-2 sm:flex-row">
-            <input value={searchQuery} onChange={event => setSearchQuery(event.target.value)} id="attendee-query" className="input min-w-0 flex-1" aria-describedby="attendee-lookup-help" placeholder="Name or HP-T123" disabled={!online} />
-            <button className="btn-secondary flex items-center gap-2" disabled={!online || searching || searchQuery.trim().length < 2}><Search className="h-4 w-4" /> Search</button>
+            <input value={searchQuery} onChange={event => setSearchQuery(event.target.value)} id="attendee-query" className="input min-w-0 flex-1" aria-describedby="attendee-lookup-help" placeholder="Name or HP-T123" disabled={!online && !ready} />
+            <button className="btn-secondary flex items-center gap-2" disabled={(!online && !ready) || searching || searchQuery.trim().length < 2}><Search className="h-4 w-4" /> Search</button>
           </form>
+          {searchFromSavedList && <p role="status" className="mt-3 text-sm text-amber-950">
+            {searchResults.length ? 'Results from this phone’s saved ticket list.' : 'No match in this phone’s saved ticket list. A newer ticket may not be on it yet; send the guest to the help table.'}{' '}
+            <ListAge checkedAt={listCheckedAt} className="font-semibold" />
+          </p>}
           <div className="mt-3 space-y-2">
             {searchResults.map(ticket => (
               <div key={ticket.id} className="flex flex-col items-start justify-between gap-3 rounded-xl bg-neutral-50 p-3 text-sm sm:flex-row sm:items-center">
-                <div className="min-w-0 break-words"><p className="font-semibold text-neutral-950">{ticket.attendee_name || 'Guest'} · {ticket.code}</p><p className="text-neutral-700">{ticket.ticket_type} · {LOOKUP_STATUS_LABELS[ticket.status] || ticket.status?.replaceAll('_', ' ') || 'Status unavailable'}</p>
+                <div className="min-w-0 break-words"><p className="font-semibold text-neutral-950">{ticket.attendee_name || 'Guest'} · {ticket.code}</p><p className="text-neutral-700">{ticket.ticket_type} · {ticket.status_label || LOOKUP_STATUS_LABELS[ticket.status] || ticket.status?.replaceAll('_', ' ') || 'Status unavailable'}</p>
                   <p className="mt-1 text-neutral-700">{ticket.admission_allowed ? 'Available for check-in' : 'Entry unavailable — ask a door manager'}</p>
                   {ticket.admission_allowed && !ticketsById.has(Number(ticket.id)) && <p className="mt-1 text-amber-900">Sync the ticket list before admitting this guest.</p>}
                 </div>
@@ -2156,6 +2339,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           headline={overlay.headline}
           subtext={overlay.subtext}
           badge={overlay.badge}
+          listCheckedAt={overlay.listCheckedAt}
           onDismiss={setDismissedFeedback}
           onGesture={primeSound}
         />

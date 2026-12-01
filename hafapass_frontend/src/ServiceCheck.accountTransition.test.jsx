@@ -10,7 +10,7 @@ import { signedManifest } from './test/manifestFixture'
 const state = vi.hoisted(() => ({ status: 'available', loaded: true, owner: 'staff-a', retry: vi.fn(), getToken: vi.fn() }))
 const camera = vi.hoisted(() => ({ stops: [] }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {
-  decodeFromVideoDevice() { const stop = vi.fn(); camera.stops.push(stop); return Promise.resolve({ stop }) }
+  decodeFromConstraints() { const stop = vi.fn(); camera.stops.push(stop); return Promise.resolve({ stop }) }
 } }))
 vi.mock('./hooks/useBackendAvailability', () => ({ useBackendAvailability: () => ({ status: state.status, retry: state.retry }) }))
 vi.mock('@clerk/clerk-react', () => ({

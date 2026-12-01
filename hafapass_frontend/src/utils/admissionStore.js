@@ -347,6 +347,16 @@ export async function loadUsableManifest(eventId) {
   return record.envelope
 }
 
+// When this phone last confirmed the saved list with the server. An unchanged
+// list keeps its signed generation time, so the download time is what tells
+// door staff how current their list is.
+export async function manifestDownloadedAt(eventId, digest) {
+  const record = await (await database()).get('manifests', Number(eventId))
+  if (!record || record.owner_user_id !== currentScannerOwner() || record.envelope?.digest !== digest) return null
+  const downloadedAt = Date.parse(record.downloaded_at)
+  return Number.isFinite(downloadedAt) ? downloadedAt : null
+}
+
 export async function saveDevice(eventId, device, { isCurrent = () => true, context } = {}) {
   // Capture the initiating actor before even opening storage. An old response
   // must never acquire the new actor merely because the open completes later.
