@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import EventWorkspace from '../../components/EventWorkspace'
 import Dialog from '../../components/Dialog'
 import { useState, useEffect, useCallback, useRef } from 'react'
@@ -20,6 +21,7 @@ const uncertainResponse = error => !error.response || error.response.status >= 5
 const errorMessage = (error, fallback) => error.response?.data?.errors?.join(', ') || error.response?.data?.error || fallback
 
 function GuestListSession({ eventId, identity }) {
+  const { t } = useTranslation()
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${eventId}/guest-list`)
   const pendingLoad = useRef(null)
   const loadGeneration = useRef(0)
@@ -38,13 +40,15 @@ function GuestListSession({ eventId, identity }) {
   const [ticketTypes, setTicketTypes] = useState([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: '' })
+  const [form, setForm] = useState({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: '', inventory_allocation_id: '' })
   const validQuantity = form.quantity !== '' && Number.isInteger(Number(form.quantity))
     && Number(form.quantity) >= 1 && Number(form.quantity) <= 10
+  const availableHolds = (event?.inventory_allocations || []).filter(hold =>
+    String(hold.ticket_type_id) === String(form.ticket_type_id) && hold.remaining_quantity > 0)
   const saving = activeMutation === 'add_guest'
   const clearPrivateState = useCallback(() => {
     setConfirmation(null); setEvent(null); setEntries([]); setTicketTypes([]); setShowForm(false)
-    setForm({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: '' })
+    setForm({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: '', inventory_allocation_id: '' })
   }, [])
 
   const fetchData = useCallback(async () => {
@@ -142,9 +146,10 @@ function GuestListSession({ eventId, identity }) {
   const handleCreate = submitEvent => {
     submitEvent.preventDefault()
     if (!validQuantity) return
-    const payload = { ...form, quantity: Number(form.quantity) }
+    const { inventory_allocation_id: holdId, ...guest } = form
+    const payload = { ...guest, quantity: Number(form.quantity), ...(holdId ? { inventory_allocation_id: holdId } : {}) }
     performMutation('add_guest', config => apiClient.post(`/organizer/events/${eventId}/guest_list`, payload, config), () => {
-      setForm(draft => ({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: draft.ticket_type_id }))
+      setForm(draft => ({ guest_name: '', guest_email: '', guest_phone: '', notes: '', quantity: '1', ticket_type_id: draft.ticket_type_id, inventory_allocation_id: '' }))
       setShowForm(false); setNotice('Guest added. Any notification is handled separately.')
     })
   }
@@ -204,10 +209,17 @@ function GuestListSession({ eventId, identity }) {
       </div>
       <div>
        <label htmlFor="guest-ticket_type_id" className="block text-sm font-medium text-neutral-700 mb-1.5">Ticket type</label>
-       <select id="guest-ticket_type_id" value={form.ticket_type_id} onChange={e => setForm({...form, ticket_type_id: parseInt(e.target.value, 10) || ''})} className="input min-w-0 max-w-full">
+       <select id="guest-ticket_type_id" value={form.ticket_type_id} onChange={e => setForm({...form, ticket_type_id: parseInt(e.target.value, 10) || '', inventory_allocation_id: ''})} className="input min-w-0 max-w-full">
         {ticketTypes.map(tt => <option key={tt.id} value={tt.id}>{tt.name}</option>)}
        </select>
       </div>
+      {availableHolds.length > 0 && <div>
+       <label htmlFor="guest-hold" className="block text-sm font-medium text-neutral-700 mb-1.5">{t('inventoryHolds.guestHold')}</label>
+       <select id="guest-hold" value={form.inventory_allocation_id} onChange={e => setForm({ ...form, inventory_allocation_id: e.target.value })} className="input min-w-0 max-w-full">
+        <option value="">{t('inventoryHolds.noHold')}</option>
+        {availableHolds.map(hold => <option key={hold.id} value={hold.id}>{t('inventoryHolds.guestHoldOption', { name: hold.name, count: hold.remaining_quantity })}</option>)}
+       </select>
+      </div>}
       <div>
        <label htmlFor="guest-quantity" className="block text-sm font-medium text-neutral-700 mb-1.5">Quantity</label>
        <input type="number" min="1" max="10" step="1" required inputMode="numeric" id="guest-quantity" value={form.quantity} onChange={e => setForm({...form, quantity: e.target.value})} aria-invalid={!validQuantity} aria-describedby="guest-quantity-help" className="input min-w-0 max-w-full" />

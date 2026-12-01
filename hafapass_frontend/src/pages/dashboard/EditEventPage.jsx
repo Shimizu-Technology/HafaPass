@@ -8,6 +8,7 @@ import { AlertTriangle, Clock3, Trash2, XCircle, CheckCircle2, Eye, Copy, Refres
 import EventAccessNotice from '../../components/EventAccessNotice'
 import apiClient from '../../api/client'
 import PageDesignEditor, { DescriptionToolbar } from '../../components/PageDesignEditor'
+import InventoryHolds from '../../components/InventoryHolds'
 import TicketTypeCRUD from '../../components/TicketTypeCRUD'
 import FeePolicyPanel from '../../components/FeePolicyPanel'
 import ReEntrySettings from '../../components/admissions/ReEntrySettings'
@@ -215,6 +216,7 @@ function EditEventSession({ id, identity }) {
       const res = await apiClient.get(`/organizer/events/${id}`, request.config)
       if (!canApply()) return
       setEvent(saved => ({ ...saved, ticket_types: res.data.ticket_types || [], scanner_questions: res.data.scanner_questions || [],
+        inventory_allocations: res.data.inventory_allocations || [],
         // A successful event save owns newer readiness and access metadata.
         // Still apply ticket data without reviving its pre-save checklist.
         ...(savedGeneration === eventSaveGeneration.current ? {
@@ -1001,6 +1003,8 @@ function EditEventSession({ id, identity }) {
           <button type="button" onClick={refreshInventory} className="mt-2 min-h-11 font-semibold underline underline-offset-2">Retry ticket list</button>
         </div>}
         <TicketTypeCRUD beginRequest={beginRequest} remainingCapacity={remainingTicketCapacity} eventId={id} ticketTypes={event?.ticket_types || []} scannerQuestions={event?.scanner_questions || []} onRefresh={refreshInventory} eventTimezone={event?.timezone} assignedSeating={Boolean(event?.assigned_seating)} />
+        {event && !event.assigned_seating && <InventoryHolds event={event} ticketTypes={event.ticket_types || []}
+          beginRequest={beginRequest} onRefresh={refreshInventory} />}
       </section>}
 
       {/* Danger Zone — HP-28 */}

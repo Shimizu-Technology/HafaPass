@@ -172,3 +172,19 @@ Record the actual physical rehearsal and its named operator. The [Gate G evidenc
 - [ ] Cash handling/variance procedure approved.
 - [ ] BOH/Clover merchant, app, device, OAuth, sandbox certification, and live transaction gates complete—or card remains disabled.
 - [ ] Reconciliation queue is empty before settlement closeout.
+
+
+## Reserve a retail allotment for Deal Depot
+
+1. In the event editor, add Deal Depot as a box office sales location. Leave admission at that location off for a retail counter that sells tickets before customers arrive at the venue.
+2. Open Ticket types, then Holds. Choose **Create hold**, select the general-admission ticket type, choose **Box office**, and select **Deal Depot** as the location. Enter the number of tickets to set aside. A hold with no location is shared by every box office.
+3. In Box office, select Deal Depot and check the remaining held count. Sales at Deal Depot use that location's hold first, then any shared box office hold, then inventory available for general sale. Online checkout uses general inventory only.
+4. Use **Release tickets** to put unused inventory back on sale. An optional auto-release time uses the event's time zone and is checked every minute. Pending payments and tickets assigned to guests stay reserved. If a pending payment expires later, the next sweep releases those tickets from a due hold. Releases also trigger the usual waitlist notifications.
+
+The existing door allocation setting caps total box office sales and pending sales for the ticket type across all locations. It still applies to sales from holds. Leave it blank if you want a location hold to set aside inventory without imposing an additional sales cap.
+
+Before renaming or removing a sales location, move its active holds to another location or release their unused tickets. Pending payments and guest assignments must settle before a hold can be fully released. Use **Delete hold** for a hold with no issued tickets, checkout draws, or guest list entries. Deletion returns its remaining inventory to general sale and is recorded in the activity log.
+
+If a refund, cancellation, or voided comp releases an issued ticket, it goes back to general sale. An admitted ticket kept in inventory after a refund still counts as issued.
+
+The event analytics Holds section shows each hold's total, issued, returned, net issued, released, and remaining quantities. Net issued is the issued count minus returns. The Sales by Price Window CSV adds a row per hold for organizers who manage inventory. In the attendee sales CSV, select the hold columns to include these summaries. The rows show current hold balances outside the order status and payment-channel filters. The series report counts held admission spots on each affected event, including the nights covered by a held pass.

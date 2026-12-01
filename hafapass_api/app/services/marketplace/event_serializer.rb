@@ -6,11 +6,22 @@ module Marketplace
       new(event, purchasable: purchasable, fee_terms: fee_terms, locale: locale).call
     end
 
-    def initialize(event, purchasable:, fee_terms: nil, locale: AppLocale::DEFAULT)
+    def self.for_events(events, fee_terms:, locale:, check_capacity: false)
+      at = Time.current
+      allocations = EventCapacity.direct_allocations_by_type(events.map(&:id), at: at)
+      events.to_h do |event|
+        [event.id, new(event, purchasable: check_capacity ? nil : event.organizer_sales_verified?, fee_terms: fee_terms,
+          locale: locale, allocations: allocations, at: at).call]
+      end
+    end
+
+    def initialize(event, purchasable:, fee_terms: nil, locale: AppLocale::DEFAULT, allocations: nil, at: Time.current)
       @event = event
       @locale = locale
       @purchasable = purchasable
       @fee_terms = fee_terms
+      @allocations = allocations
+      @at = at
     end
 
     def call
@@ -74,7 +85,7 @@ module Marketplace
         all_in_price_cents: fee.all_in_price_cents,
         service_fee_cents: fee.buyer_fee_cents,
         price_cents: type.price_cents,
-        quantity_remaining: type.available_quantity,
+        quantity_remaining: type.available_quantity(at: @at, allocated_quantity: @allocations&.fetch(type.id, 0)),
         on_sale: event.sales_open? && type.on_sale?
       }
     end

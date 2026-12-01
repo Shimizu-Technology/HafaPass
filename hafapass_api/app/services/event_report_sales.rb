@@ -53,6 +53,7 @@ class EventReportSales
 
   def remaining_capacity
     ids = types.keys
+    allocations = EventCapacity.direct_allocations_by_type(@event.id)
     holds = InventoryHold.current.where(ticket_type_id: ids).group(:ticket_type_id).sum(:quantity)
     waitlist = WaitlistOffer.holding_inventory.where(ticket_type_id: ids).group(:ticket_type_id).sum(:quantity)
     seats = SeatHold.status_active.joins(:seat_hold_session, :event_seat).where(event_seats: { ticket_type_id: ids })
@@ -60,7 +61,7 @@ class EventReportSales
       .where("seat_hold_sessions.expires_at > ?", Time.current).group("event_seats.ticket_type_id").count
     types.transform_values do |type|
       id = type.id
-      [type.quantity_available - type.quantity_sold - holds.fetch(id, 0) - waitlist.fetch(id, 0) - seats.fetch(id, 0), 0].max
+      [type.quantity_available - type.quantity_sold - holds.fetch(id, 0) - waitlist.fetch(id, 0) - seats.fetch(id, 0) - allocations.fetch(id, 0), 0].max
     end
   end
 

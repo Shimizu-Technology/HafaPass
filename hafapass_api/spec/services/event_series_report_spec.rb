@@ -20,6 +20,25 @@ RSpec.describe EventSeriesReport, type: :service do
     )
   end
 
+  it "reports held pass spots on each affected event without counting them as sold" do
+    pass_event = create(:event, :published, organizer_profile: profile)
+    night = create(:event, :published, organizer_profile: profile)
+    type = create(:ticket_type, event: pass_event)
+    TicketTypeIncludedEvent.create!(ticket_type: type, included_event: night, position: 0)
+    create(:event_series_membership, event_series: series, event: pass_event, role: :pass_sale, position: 0)
+    create(:event_series_membership, event_series: series, event: night, role: :regular_night, position: 1)
+    hold = type.inventory_allocations.build
+    manager = InventoryAllocationManager.new(hold)
+    manager.save!(name: "Family passes", quantity: 5, purpose: "team")
+    manager.release!(quantity: 2)
+
+    report = described_class.call(series)
+
+    expect(report.fetch(:events).map { |row| row.values_at(:event_id, :held_tickets_count, :tickets_issued_count) })
+      .to eq([[pass_event.id, 3, 0], [night.id, 3, 0]])
+    expect(report.dig(:groups, :combined, :held_tickets_count)).to eq(6)
+  end
+
   def create_paid_order!(
     event:,
     ticket_type:,

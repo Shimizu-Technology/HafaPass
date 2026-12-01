@@ -207,6 +207,7 @@
     {
       "key": "inventory",
       "label": "Ticket types & prices",
+      "note": "Owners, managers and assigned event managers can manage general-admission holds.",
       "values": {
         "owner": "Yes",
         "manager": "Yes",
@@ -256,6 +257,7 @@
     {
       "key": "door_sales",
       "label": "Door sales",
+      "note": "Box office sales use eligible holds for the selected location.",
       "values": {
         "owner": "Yes",
         "manager": "Yes",
