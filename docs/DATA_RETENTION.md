@@ -5,6 +5,7 @@
 | Record class | Clock starts | Proposed period | Expiry action | Reason to confirm |
 |---|---|---|---|---|
 | Completed orders, payments, refunds, disputes, payouts, settlements, fees, tax and audit records | End of the calendar year of completion, payment, certification, or creation as configured | 7 years after year end | Remove personal fields; keep amounts, status, identifiers and accounting links | Accounting, tax, chargeback and audit evidence. CPA and counsel must confirm the exact records and start dates. |
+| Event changes, operational updates and notice dispatch history | Change, update or scheduled dispatch time as configured | 7 years after year end | Keep the operational record for review | Update text and organizer name are classified as personal data. Dispatch rows hold record IDs and timestamps only. Individual delivery addresses and payloads follow the message delivery anonymization rule. |
 | Buyer details on a completed order, tickets and answers | End of the completed order's year | Up to the financial retention point | Anonymize | Order totals and admission evidence remain useful without buyer contact information. A verified deletion request can anonymize earlier if there is no hold or unresolved money operation. |
 | Organizer tax/TIN and payout identity | End of the year of certification or payout | 7 years after year end | Anonymize tax identity and payee snapshots; keep transaction totals | W-9 and payout evidence may have different legal periods. Confirm with CPA. |
 | Marketing withdrawal proof | Withdrawal time | 3 years | Delete | Retain evidence of the opt-out for three years. A deletion request also creates a permanent HMAC email suppression digest so later transactional and marketing sends to that address are blocked without retaining the address. |
@@ -39,3 +40,14 @@ The admin privacy queue shows what a request will anonymize, delete, retain, and
 - Confirm whether other jurisdictions require additional access, deletion, or breach procedures for remote buyers.
 
 See [`docs/COUNSEL_REVIEW_PACKET.md`](COUNSEL_REVIEW_PACKET.md) for the broader legal and accounting questions. This schedule does not amend the live policy register or approve the proposed periods.
+
+
+### Operational event update redaction
+
+After verifying the privacy request and identifying the update, an administrator
+can call `PATCH /api/v1/admin/event_updates/:id/redact`. This replaces the
+update body and its queued audit snapshot with `[removed]`, preserves the
+original record and recipient counts, and records who performed the redaction.
+The worker skips future attempts to send a redacted update. Previously sent
+copies are outside the app’s control. Frozen transport evidence retains its
+existing delivery-record retention and privacy rules.

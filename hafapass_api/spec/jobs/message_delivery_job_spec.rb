@@ -32,12 +32,12 @@ RSpec.describe MessageDeliveryJob do
     expect(EmailService).not_to have_received(:send_delivery_payload)
   end
 
-  it "sends transactional mail after a waitlist complaint" do
+  it "allows essential transactional mail, including cancellation notices, after a complaint" do
     complaint = create(:message_delivery, order: delivery.order, event: delivery.order.event,
       recipient: delivery.recipient.upcase, template: "waitlist_notification", status: :complained)
     expect(complaint).to be_complained
-    change = delivery.order.event.event_changes.create!(change_type: "rescheduled", occurred_at: Time.current,
-      before_data: { starts_at: 2.days.from_now.iso8601 }, after_data: { starts_at: 3.days.from_now.iso8601 })
+    change = delivery.order.event.event_changes.create!(change_type: "cancelled", occurred_at: Time.current,
+      before_data: { status: "published" }, after_data: { status: "cancelled" })
     allow(EmailService).to receive(:prepare_delivery_payload).and_return({ "subject" => "Update", "html" => "Update" })
     allow(EmailService).to receive(:send_delivery_payload).and_return({ simulated: true })
 
@@ -49,6 +49,17 @@ RSpec.describe MessageDeliveryJob do
       expect(message.reload).to be_sent
     end
     expect(EmailService).to have_received(:send_delivery_payload).exactly(4).times
+  end
+
+  it "applies notice complaints only to broadcasts, for both single and batched suppression checks" do
+    create(:message_delivery, recipient: delivery.recipient, template: "event_change", status: :complained)
+    candidates = %w[event_change pass_event_change event_update communication_campaign].map do |template|
+      create(:message_delivery, template: template, recipient: delivery.recipient)
+    end
+
+    blocked = candidates.select { |item| %w[event_update communication_campaign].include?(item.template) }
+    expect(candidates.select(&:suppressed_recipient?)).to match_array(blocked)
+    expect(MessageDelivery.suppressed_recipient_ids(candidates)).to eq(blocked.map(&:id).to_set)
   end
 
   it "keeps a marketing unsubscribe scoped to commercial templates" do

@@ -66,6 +66,9 @@ module Api
           return render json: scanner_event_json(@event) if scanner_only_event_view?(@event)
 
           json = event_json(@event, include_ticket_types: true)
+          json[:can_manage_event_updates] = OrganizationAuthorization.manage_event_updates?(
+            user: current_user, organization: current_organization
+          )
           json[:checkout_waiting_room_enabled] = @event.checkout_waiting_room_enabled?
           if @event.checkout_waiting_room_enabled?
             json[:checkout_waiting_room_rate] = CheckoutWaitingRoom.find_by(event: @event)&.admissions_per_second
@@ -164,11 +167,12 @@ module Api
                 actor_user: current_user,
                 change_type: change_type,
                 reason: change_reason,
+                urgent: urgent_notice?,
                 before_data: before_data,
                 after_data: event_change_snapshot(@event),
                 occurred_at: Time.current
               )
-              EmailService.send_event_change_notifications_async(event_change)
+              event_change.dispatch_notice!
             end
           end
           if updated
@@ -709,6 +713,7 @@ module Api
 
         def transition_event(action)
           EventLifecycle.call(event: @event, action: action, actor: current_user, reason: params[:reason],
+            urgent_notice: urgent_notice?,
             expected_refund_count: action == :cancel ? params[:refund_count].to_i : nil,
             expected_refund_total_cents: action == :cancel ? params[:refund_total_cents].to_i : nil)
           render json: event_json(@event.reload, include_ticket_types: true)
@@ -752,6 +757,10 @@ module Api
           when "update", "slug_availability", "retranslate" then [:edit_event_content]
           else [:manage_events]
           end
+        end
+
+        def urgent_notice?
+          ActiveModel::Type::Boolean.new.cast(params[:urgent_notice]) == true
         end
 
         def event_params

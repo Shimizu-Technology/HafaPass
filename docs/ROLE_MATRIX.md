@@ -51,6 +51,7 @@ Event assignments scope door staff and event-only managers to specific events (`
 - Managers can't cancel events or move money.
 - Finance sees buyer contact details in refunds and finance exports, but does not get the attendee contact list.
 - Event assignments add access for this event only.
+- Only organization owners and managers can send operational event updates or view their history.
 - Scanner phones that are offline keep working until they reconnect or for up to 24 hours. Removing access stops them as soon as they reconnect.
 - **Create, edit & publish events:** Event managers can edit and publish assigned events; creating events requires an organization Manager or Owner role.
 - **Edit event page content only:** Marketers can change page content, but cannot publish events or change their schedule.

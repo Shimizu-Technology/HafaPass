@@ -1,14 +1,15 @@
 # frozen_string_literal: true
 
 class OrderPresenter
-  def self.call(order, include_tickets: order.completed?, guest_access_token: nil)
-    new(order, include_tickets: include_tickets, guest_access_token: guest_access_token).call
+  def self.call(order, include_tickets: order.completed?, guest_access_token: nil, include_event_update: false)
+    new(order, include_tickets: include_tickets, guest_access_token: guest_access_token, include_event_update: include_event_update).call
   end
 
-  def initialize(order, include_tickets:, guest_access_token:)
+  def initialize(order, include_tickets:, guest_access_token:, include_event_update: false)
     @order = order
     @include_tickets = include_tickets
     @guest_access_token = guest_access_token
+    @include_event_update = include_event_update
   end
 
   def call
@@ -52,6 +53,7 @@ class OrderPresenter
       event: event_json,
       seller: SellerIdentity.for_event(order.event).as_json,
       latest_event_change: latest_event_change_json,
+      latest_event_update: latest_event_update_json,
       cancellation_refund: cancellation_refund_json,
       order_items: ordered_order_items.map { |item| order_item_json(item) },
       tickets: include_tickets ? top_level_tickets.map { |ticket| ticket_json(ticket) } : []
@@ -108,6 +110,13 @@ class OrderPresenter
       cover_image_url: event.cover_image_url,
       image_asset_host: S3Service.public_asset_host
     }
+  end
+
+  def latest_event_update_json
+    return unless @include_event_update && (order.completed? || order.partially_refunded?)
+
+    nights = order.tickets.where.not(parent_ticket_id: nil).where(status: %i[issued checked_in]).distinct.pluck(:event_id)
+    EventUpdate.latest_for(order.event_id, included_event_ids: nights)
   end
 
   def latest_event_change_json

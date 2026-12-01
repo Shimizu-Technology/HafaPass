@@ -190,6 +190,12 @@ class AuditActions
 
     define registry, area: "events", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
+      snapshots: %w[body recipient_count], metadata: %w[], actions: {
+        "event.update_queued" => "Queued an operational event update."
+      }
+
+    define registry, area: "events", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
       snapshots: %w[organizer_sales_suspended_at], metadata: %w[], actions: {
         "seating.organizer_sales_suspended" => "Paused assigned-seat sales for the organizer.",
         "seating.organizer_sales_resumed" => "Resumed assigned-seat sales for the organizer."
@@ -204,6 +210,7 @@ class AuditActions
     define registry, area: "events", audience: %w[admin_only],
       tenant: true, event_required: true,
       snapshots: %w[], metadata: %w[], actions: {
+        "event.update_body_redacted" => "Removed the text of an operational event update.",
         "event.policy_hold_placed" => "Placed an event policy hold.",
         "event.policy_hold_lifted" => "Released an event policy hold."
       }

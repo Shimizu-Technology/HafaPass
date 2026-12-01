@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedules, retention & exports", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include ActiveJob::TestHelper
 
   let(:owner) { create(:user) }
   let(:profile) { create(:organizer_profile, user: owner) }
@@ -446,7 +447,25 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       night_1_tt
     end
 
-    it "sends informational pass_event_change emails with deterministic idempotency keys, deduping, and NO refund/accept CTAs" do
+    it "includes an operational update for an included night on a pass buyer's order" do
+      buyer = create(:user)
+      pass_order, = create_paid_pass_order(buyer: buyer)
+      path = "/api/v1/organizer/events/#{night_1.id}/event_updates"
+      body = "Doors open at 7 PM."
+      post "#{path}/preview", params: { body: body }, headers: owner_headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("recipient_count")).to eq(1)
+      token = response.parsed_body.fetch("confirmation_token")
+      post path, params: { body: body, confirmation_token: token }, headers: owner_headers, as: :json
+      expect(response).to have_http_status(:accepted)
+
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
+      expect(MessageDelivery.find_by!(template: "event_update", event: night_1).recipient).to eq(buyer.email)
+      get "/api/v1/orders/#{pass_order.id}", headers: auth_headers(buyer)
+      expect(response.parsed_body.fetch("latest_event_update")).to include("body" => body, "event_title" => night_1.title)
+    end
+
+    it "sends informational pass_event_change emails per order without refund or accept CTAs" do
       pass_order, = create_paid_pass_order(email: "pass-only@example.com", name: "Pass Only")
       both_order, = create_paid_pass_order(email: "Both@Example.com", name: "Both Holder")
 
@@ -471,6 +490,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       # Configured pass_event.ends_at stays preserved while effective_ends_at tracks rescheduled Night 1
       expect(pass_event.reload.ends_at).to be_within(1.second).of(original_pass_end)
@@ -479,17 +499,16 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       change = night_1.event_changes.last
       expect(change.change_type).to eq("rescheduled")
 
-      # Direct buyer gets event_change, pass-only buyer gets pass_event_change, shared email is deduped!
+      # The shared email gets a direct notice and the notice for its pass order.
       direct_deliveries = MessageDelivery.where(template: "event_change", event: night_1, recipient: "both@example.com")
       expect(direct_deliveries.count).to eq(1)
       expect(direct_deliveries.sole.order_id).to eq(direct_order.id)
 
       pass_deliveries = MessageDelivery.where(template: "pass_event_change", event: night_1)
-      expect(pass_deliveries.count).to eq(1)
-      delivery = pass_deliveries.sole
+      expect(pass_deliveries.pluck(:order_id)).to contain_exactly(pass_order.id, both_order.id)
+      delivery = pass_deliveries.find_by!(order_id: pass_order.id)
       expect(delivery.recipient).to eq("pass-only@example.com")
-      expect(MessageDelivery.where(template: "pass_event_change", event: night_1, recipient: "both@example.com")).to be_empty
-      expected_key = "event-change/#{change.id}/pass-buyer/#{Digest::SHA256.hexdigest('pass-only@example.com')[0, 32]}"
+      expected_key = "event-change/#{change.id}/order/#{pass_order.id}"
       expect(delivery.idempotency_key).to eq(expected_key)
       expect(delivery.metadata["audience"]).to eq("pass_buyer")
 
@@ -522,6 +541,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         headers: owner_headers,
         as: :json
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
       expect(pass_event.reload.ends_at).to be_within(1.second).of(original_pass_end)
       expect(pass_event.effective_ends_at).to be_within(1.second).of(late_night.ends_at)
     end
@@ -552,6 +572,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       night_1_version_before = night_1_child.scan_credential_version
 
       EventLifecycle.call(event: night_1, action: :cancel, actor: owner, reason: "Gym roof leak")
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       # Direct Night 1 order is in EventCancellationRefundRun; pass order is NOT
       run = night_1.reload.event_cancellation_refund_run
@@ -585,6 +606,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       expect(admitted_child.reload).to be_checked_in
 
       EventLifecycle.call(event: night_1, action: :cancel, actor: owner, reason: "Mid-game power outage")
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       # Admitted ticket stays checked_in (not cancelled) while both buyer and distinct holder receive cancellation notices
       expect(admitted_child.reload).to be_checked_in
@@ -644,6 +666,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: new_start.iso8601, ends_at: (new_start + 3.hours).iso8601, change_reason: "Rain delay" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       change = night_1.event_changes.last
       deliveries = MessageDelivery.where(template: "pass_event_change", event: night_1).index_by(&:recipient)
@@ -653,11 +676,11 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       attendee_delivery = deliveries.fetch("guest-attendee@example.com")
       expect(buyer_delivery.metadata["audience"]).to eq("pass_buyer")
       expect(buyer_delivery.idempotency_key).to eq(
-        "event-change/#{change.id}/pass-buyer/#{Digest::SHA256.hexdigest('guest-buyer@example.com')[0, 32]}"
+        "event-change/#{change.id}/order/#{guest_order.id}"
       )
       expect(attendee_delivery.metadata["audience"]).to eq("pass_holder")
       expect(attendee_delivery.idempotency_key).to eq(
-        "event-change/#{change.id}/pass-holder/#{Digest::SHA256.hexdigest('guest-attendee@example.com')[0, 32]}"
+        "event-change/#{change.id}/#{Digest::SHA256.hexdigest('guest-attendee@example.com')}"
       )
 
       buyer_html = EmailService.prepare_delivery_payload(buyer_delivery).fetch("html")
@@ -674,6 +697,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
 
       # Single-night cancel also keeps guest order token strictly on the buyer email
       EventLifecycle.call(event: night_2, action: :cancel, actor: owner, reason: "Power outage")
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
       cancel_deliveries = MessageDelivery.where(template: "pass_event_change", event: night_2).index_by(&:recipient)
       expect(cancel_deliveries.keys).to contain_exactly("guest-buyer@example.com", "guest-attendee@example.com")
 
@@ -750,6 +774,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: new_start.iso8601, ends_at: (new_start + 3.hours).iso8601, change_reason: "Weather shift" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       recipients = MessageDelivery.where(template: "pass_event_change", event: night_1).pluck(:recipient)
       expect(recipients).to eq(["healthy-pass@example.com"])
@@ -778,6 +803,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: new_start.iso8601, ends_at: new_end.iso8601, change_reason: "Storm move" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       expect(pass_event.reload.ends_at).to be_within(1.second).of(original_pass_end)
       expect(pass_event.effective_ends_at).to be_within(1.second).of(new_end)
@@ -792,6 +818,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: far_start.iso8601, ends_at: far_end.iso8601, change_reason: "Typhoon delay" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
       expect(pass_event.reload.ends_at).to be_within(1.second).of(original_pass_end)
       expect(pass_event.effective_ends_at).to be_within(1.second).of(far_end)
 
@@ -801,6 +828,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: earlier_start.iso8601, ends_at: earlier_end.iso8601, change_reason: "Moved back earlier" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
       expect(pass_event.reload.ends_at).to be_within(1.second).of(original_pass_end)
       expect(pass_event.effective_ends_at).to be_within(1.second).of(earlier_end)
     end
@@ -814,6 +842,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: new_start.iso8601, ends_at: (new_start + 3.hours).iso8601, change_reason: "Schedule shift" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       unattempted = MessageDelivery.find_by!(template: "pass_event_change", event: night_1, recipient: "refunded-in-window@example.com")
       replayed = MessageDelivery.find_by!(template: "pass_event_change", event: night_1, recipient: "replayed-fan@example.com")
@@ -835,7 +864,7 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       expect(replayed.reload).to be_sent
     end
 
-    it "preserves a deduplicated pass_event_change notice by switching to another eligible order for the same recipient and audience" do
+    it "rechecks each buyer order and can reassign a deduplicated holder notice" do
       with_locales_enabled(%w[en ko])
       order_a, = create_paid_pass_order(buyer: nil, email: "multi-pass-buyer@example.com", name: "Multi Pass Buyer")
       order_b, = create_paid_pass_order(buyer: nil, email: "multi-pass-buyer@example.com", name: "Multi Pass Buyer")
@@ -864,11 +893,12 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
         params: { starts_at: new_start.iso8601, ends_at: (new_start + 3.hours).iso8601, change_reason: "Weather delay" },
         headers: owner_headers
       expect(response).to have_http_status(:ok)
+      perform_enqueued_jobs(only: DispatchEventNoticeJob)
 
       buyer_deliveries = MessageDelivery.where(template: "pass_event_change", event: night_1, recipient: "multi-pass-buyer@example.com")
-      expect(buyer_deliveries.count).to eq(1)
-      buyer_delivery = buyer_deliveries.sole
-      expect(buyer_delivery.order_id).to eq(order_a.id)
+      expect(buyer_deliveries.pluck(:order_id)).to contain_exactly(order_a.id, order_b.id)
+      refunded_delivery = buyer_deliveries.find_by!(order_id: order_a.id)
+      buyer_delivery = buyer_deliveries.find_by!(order_id: order_b.id)
 
       holder_deliveries = MessageDelivery.where(template: "pass_event_change", event: night_1, recipient: "shared-holder@example.com")
       expect(holder_deliveries.count).to eq(1)
@@ -880,8 +910,11 @@ RSpec.describe "Multi-night passes lifecycle, refunds, disputes, storm reschedul
       expect(cross_delivery.order_id).to eq(cross_buyer_order.id)
       expect(cross_delivery.metadata["audience"]).to eq("pass_buyer")
 
-      # Refund order A before MessageDeliveryJob runs -> delivery switches to order B and sends with order B's access link & locale
+      # Refunding order A cancels its delivery. Order B keeps its own link and locale.
       Commerce::RefundCreator.call(order: order_a, reason: "requested_by_customer", requested_by: owner, idempotency_key: "refund-multi-a")
+      MessageDeliveryJob.perform_now(refunded_delivery.id)
+      expect(refunded_delivery.reload).to be_cancelled
+      expect(refunded_delivery.order_id).to eq(order_a.id)
       MessageDeliveryJob.perform_now(buyer_delivery.id)
       buyer_delivery.reload
       expect(buyer_delivery).to be_sent

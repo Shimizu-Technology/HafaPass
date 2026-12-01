@@ -63,6 +63,14 @@ class MessageDeliveryJob < ApplicationJob
         delivery.update!(status: :cancelled, last_error: "Recipient no longer holds an eligible pass for this event")
         next :done
       end
+      if withdrawn_event_update?(delivery)
+        delivery.update!(status: :cancelled, last_error: "The update was removed or event sales are suspended")
+        next :done
+      end
+      if obsolete_event_notice_recipient?(delivery)
+        delivery.update!(status: :cancelled, last_error: "Recipient no longer has an eligible order or ticket for this event")
+        next :done
+      end
       if reversed_event_change?(delivery)
         delivery.update!(status: :cancelled, last_error: "The event change was reversed before this notice was sent")
         next :done
@@ -171,6 +179,14 @@ class MessageDeliveryJob < ApplicationJob
       WaitlistDelivery.reconcile_failure!(delivery)
       return
     end
+    if withdrawn_event_update?(delivery)
+      with_delivery_lock(delivery) do
+        delivery.update!(status: :cancelled, last_error: "The update was removed or event sales are suspended",
+          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+      end
+      return
+    end
+
     if obsolete_waitlist?(delivery)
       with_delivery_lock(delivery) do
         delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
@@ -416,6 +432,41 @@ class MessageDeliveryJob < ApplicationJob
       change.event_id != delivery.event_id
     else
       change.event_id != delivery.order&.event_id
+    end
+  end
+
+  def withdrawn_event_update?(delivery)
+    return false unless delivery.template == "event_update"
+
+    EventUpdate.where(id: delivery.metadata["event_update_id"], body: EventUpdate::REDACTED_BODY).exists? ||
+      delivery.event&.reload&.sales_suspended?
+  end
+
+  def obsolete_event_notice_recipient?(delivery)
+    return false unless delivery.attempts.zero? && delivery.outbound_payload.blank? && delivery.provider_attempted_at.nil?
+
+    email = delivery.recipient
+    case delivery.template
+    when "event_update"
+      update = EventUpdate.find_by(id: delivery.metadata["event_update_id"], event_id: delivery.event_id)
+      !update || !EventNotices::Recipients.new(update.event, cutoff: update.created_at, recipient: email, broadcast: true).call.key?(email)
+    when "event_change"
+      audience = delivery.metadata["audience"]
+      # Old buyer deliveries are keyed per order and lack an audience.
+      return false unless %w[buyer holder].include?(audience)
+
+      change = EventChange.find(delivery.metadata.fetch("event_change_id"))
+      key = audience == "buyer" ? EventNotices::Recipients.buyer_key(delivery.order_id) : email
+      target = EventNotices::Recipients.new(change.event, cancellation: change.change_type == "cancelled",
+        cutoff: change.occurred_at, recipient: email).call[key]
+      return true unless target && target.audience == audience
+
+      if delivery.order_id != target.order.id || delivery.ticket_id != target.ticket&.id
+        delivery.update!(order: target.order, ticket: target.ticket)
+      end
+      false
+    else
+      false
     end
   end
 

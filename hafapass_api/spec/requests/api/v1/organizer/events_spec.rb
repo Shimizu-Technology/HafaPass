@@ -1,6 +1,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Organizer::Events", type: :request do
+  include ActiveJob::TestHelper
   let(:user) { create(:user, :organizer) }
   let!(:organizer_profile) { create(:organizer_profile, user: user) }
   let(:headers) { auth_headers(user) }
@@ -383,7 +384,6 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
 
     it "records and notifies a valid published-event reschedule" do
       event.update!(status: :published, published_at: Time.current)
-      allow(EmailService).to receive(:send_event_change_notifications_async)
       new_start = event.starts_at + 1.hour
 
       put "/api/v1/organizer/events/#{event.id}", params: {
@@ -396,13 +396,13 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       expect(response).to have_http_status(:ok)
       change = event.reload.event_changes.last
       expect(change).to have_attributes(change_type: "rescheduled", reason: "Venue requested a later start")
-      expect(EmailService).to have_received(:send_event_change_notifications_async).with(change)
+      expect(change.notice_dispatch.dispatch_at).to be_within(0.1.seconds).of(change.occurred_at + 10.minutes)
+      expect(DispatchEventNoticeJob).to have_been_enqueued.with(change.notice_dispatch.id).at(change.notice_dispatch.dispatch_at)
     end
 
     it "requires a reason for a venue change and records a venue_changed notice" do
       event.update!(status: :published, published_at: Time.current, venue_name: "Old Hall",
         venue_address: "1 Old Road", venue_city: "Hagåtña")
-      allow(EmailService).to receive(:send_event_change_notifications_async)
 
       put "/api/v1/organizer/events/#{event.id}", params: { venue_name: "New Hall", venue_address: "2 New Road" },
         headers: headers
@@ -418,7 +418,8 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       expect(change).to have_attributes(change_type: "venue_changed", reason: "The old hall flooded")
       expect(change.before_data).to include("venue_name" => "Old Hall", "venue_address" => "1 Old Road")
       expect(change.after_data).to include("venue_name" => "New Hall", "venue_address" => "2 New Road")
-      expect(EmailService).to have_received(:send_event_change_notifications_async).with(change)
+      expect(change.notice_dispatch.dispatch_at).to be_within(0.1.seconds).of(change.occurred_at + 10.minutes)
+      expect(DispatchEventNoticeJob).to have_been_enqueued.with(change.notice_dispatch.id).at(change.notice_dispatch.dispatch_at)
     end
 
     it "does not treat resubmitted venue details or draft venue edits as buyer-visible changes" do
@@ -435,49 +436,39 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       expect(draft.reload.event_changes).to be_empty
     end
 
-    it "journals every buyer notification inside the reschedule transaction" do
+    it "commits an urgent reschedule before dispatching any buyer deliveries" do
       event.update!(status: :published, published_at: Time.current)
       orders = [create(:order, event: event), create(:order, event: event, buyer_email: "second@example.invalid")]
-      original_transaction_depth = Event.connection.open_transactions
-      allow(MessageDelivery).to receive(:find_or_create_by!).and_wrap_original do |original, *arguments, &block|
-        expect(Event.connection.open_transactions).to be > original_transaction_depth
-        original.call(*arguments, &block)
-      end
       new_start = (event.starts_at + 1.hour).change(usec: 0)
 
       put "/api/v1/organizer/events/#{event.id}", params: {
         starts_at: new_start.iso8601, ends_at: (new_start + 4.hours).iso8601,
-        change_reason: "Fixture reschedule"
-      }, headers: headers
+        change_reason: "Fixture reschedule", urgent_notice: true
+      }, headers: headers, as: :json
 
       expect(response).to have_http_status(:ok)
       expect(event.reload.starts_at).to eq(new_start)
       change = event.event_changes.find_by!(change_type: "rescheduled")
+      expect(change).to be_urgent
       deliveries = MessageDelivery.where(template: "event_change", event: event)
+      expect(deliveries).to be_empty
+      expect(DispatchEventNoticeJob).to have_been_enqueued.with(change.notice_dispatch.id).at(:no_wait)
+      2.times { DispatchEventNoticeJob.perform_now(change.notice_dispatch.id) }
       expect(deliveries.pluck(:order_id)).to match_array(orders.map(&:id))
-      expect(deliveries.pluck(:idempotency_key)).to match_array(orders.map { |order| "event-change/#{change.id}/#{order.id}" })
     end
 
-    it "rolls back the saved schedule, change and earlier buyer journal if a later journal fails" do
+    it "rolls the schedule and change back if the notice outbox cannot be written" do
       event.update!(status: :published, published_at: Time.current)
-      2.times { create(:order, event: event) }
       original_start = event.starts_at
-      journal_attempts = 0
-      allow(MessageDelivery).to receive(:find_or_create_by!).and_wrap_original do |original, *arguments, &block|
-        journal_attempts += 1
-        raise StandardError, "journal unavailable" if journal_attempts == 2
-
-        original.call(*arguments, &block)
-      end
+      allow_any_instance_of(EventChange).to receive(:dispatch_notice!).and_raise(StandardError, "outbox unavailable")
 
       expect {
         put "/api/v1/organizer/events/#{event.id}", params: {
           starts_at: (original_start + 1.hour).iso8601, ends_at: (original_start + 5.hours).iso8601,
           change_reason: "Fixture reschedule"
         }, headers: headers
-      }.to raise_error(StandardError, "journal unavailable")
+      }.to raise_error(StandardError, "outbox unavailable")
 
-      expect(journal_attempts).to eq(2)
       expect(event.reload.starts_at).to eq(original_start)
       expect(event.event_changes).to be_empty
       expect(MessageDelivery.where(template: "event_change", event: event)).to be_empty

@@ -32,7 +32,7 @@ class MessageDelivery < ApplicationRecord
     "order_confirmation" => :transactional, "fulfillment_resend" => :transactional,
     "door_payment_link" => :transactional,
     "ticket_delivery" => :transactional, "order_recovery" => :transactional,
-    "event_change" => :transactional, "pass_event_change" => :transactional,
+    "event_change" => :transactional, "pass_event_change" => :transactional, "event_update" => :transactional,
     "refund_notification" => :transactional,
     "refund_reconciliation_digest" => :transactional, "guest_list" => :transactional,
     "ticket_transfer" => :transactional, "event_reminder" => :transactional,
@@ -44,7 +44,12 @@ class MessageDelivery < ApplicationRecord
     "audience_mailing" => :commercial, "audience_test" => :commercial,
     "platform_confirmation" => :transactional, "waitlist_offer" => :commercial, "communication_campaign" => :commercial
   }.freeze
+  EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update].freeze
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze
+
+  def blocks_complaints?
+    promotional? || template == "event_update"
+  end
 
   def promotional?
     channel == "email" && PROMOTIONAL_TEMPLATES.include?(template)
@@ -140,12 +145,13 @@ class MessageDelivery < ApplicationRecord
     blocked, complained = self.class.recipient_block_history(
       self.class.where("LOWER(recipient) = ?", recipient.to_s.strip.downcase)
     )
-    blocked = blocked.or(complained) if promotional?
+    complained = complained.where(template: EVENT_NOTICE_TEMPLATES) if template == "event_update"
+    blocked = blocked.or(complained) if blocks_complaints?
     blocked.where.not(id: id).exists?
   end
 
-  # Batched suppressed_recipient? for a set of loaded deliveries: two queries
-  # however many rows there are. Returns the ids whose recipient is blocked.
+  # Batched suppressed_recipient? for a set of loaded deliveries. The number
+  # of queries is bounded regardless of batch size. Returns blocked delivery IDs.
   def self.suppressed_recipient_ids(deliveries)
     keys = deliveries.map { |delivery| delivery.recipient.to_s.strip.downcase }.uniq
     return Set.new if keys.empty?
@@ -153,17 +159,19 @@ class MessageDelivery < ApplicationRecord
     blocked, complained = recipient_block_history(where("LOWER(recipient) IN (?)", keys))
     group = ->(scope) { scope.pluck(Arel.sql("LOWER(recipient)"), :id).group_by(&:first).transform_values { |rows| rows.map(&:last) } }
     blocker_ids = group.call(blocked)
-    complaint_ids = group.call(complained)
+    complaint_ids = group.call(complained) if deliveries.any?(&:promotional?)
+    notice_complaint_ids = group.call(complained.where(template: EVENT_NOTICE_TEMPLATES)) if deliveries.any? { |delivery| delivery.template == "event_update" }
     deliveries.each_with_object(Set.new) do |delivery, suppressed|
       key = delivery.recipient.to_s.strip.downcase
       ids = blocker_ids.fetch(key, [])
       ids += complaint_ids.fetch(key, []) if delivery.promotional?
+      ids += notice_complaint_ids.fetch(key, []) if delivery.template == "event_update"
       suppressed << delivery.id if ids.any? { |other_id| other_id != delivery.id }
     end
   end
 
   # Rows in +history+ that suppress a recipient: [blocks every message, blocks
-  # promotional messages only (complaints)].
+  # commercial messages and some broadcasts (complaints)].
   def self.recipient_block_history(history)
     # Local cancellation/propagated suppression is not provider evidence.
     transient_bounces = MessageProviderEvent.where(event_type: "email.bounced")

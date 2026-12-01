@@ -44,6 +44,7 @@ class Event < ApplicationRecord
   has_many :guest_list_entries, dependent: :destroy
   has_many :waitlist_entries, dependent: :destroy
   has_many :event_state_changes, dependent: :restrict_with_error
+  has_many :event_updates, dependent: :restrict_with_error
   has_many :event_changes, dependent: :restrict_with_error
   has_many :event_staff_assignments, dependent: :restrict_with_error
   has_many :event_scanner_invite_links, dependent: :restrict_with_error
