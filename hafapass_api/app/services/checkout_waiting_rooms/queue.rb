@@ -9,10 +9,73 @@ module CheckoutWaitingRooms
     DEFAULT_NETWORK_LIMIT = 1_000
     DEFAULT_RETURN_GRACE = 15.minutes
     POSITION_SCAN_LIMIT = 1_000
+    STALE_RETIRE_SCAN_LIMIT = 1_000
     NETWORK_LIMIT_CODE = "waiting_room_network_limit"
     ACTIVE_VISITOR_INDEX = :checkout_waiting_room_current_visitor
 
     class NetworkLimit < StandardError; end
+
+    def self.return_grace
+      seconds = Integer(ENV["HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS"], exception: false)
+      seconds && seconds >= PRESENCE_TTL.to_i ? seconds.seconds : DEFAULT_RETURN_GRACE
+    end
+
+    def self.compute_position_frontier_id(room)
+      room.current_entries.waiting.order(:id).offset(POSITION_SCAN_LIMIT - 1).limit(1).pick(:id)
+    end
+
+    def self.retire_stale_entries!(room, at: Time.current, limit: STALE_RETIRE_SCAN_LIMIT)
+      cutoff = at - return_grace
+      head = room.current_entries.waiting.order(:id).limit(limit).select(:id, :last_seen_at, :created_at)
+      candidate_ids = CheckoutWaitingRoomEntry.from(head, :head)
+        .where("COALESCE(last_seen_at, created_at) <= ?", cutoff)
+        .pluck(:id)
+      return 0 if candidate_ids.empty?
+
+      locked_ids = room.current_entries.waiting.where(id: candidate_ids)
+        .where("COALESCE(last_seen_at, created_at) <= ?", cutoff)
+        .order(:id).lock("FOR NO KEY UPDATE SKIP LOCKED").ids
+      return 0 if locked_ids.empty?
+
+      room.current_entries.where(id: locked_ids).update_all(retired_at: at, updated_at: at)
+    end
+
+    def self.sweep_stale_entries!(room, at: Time.current, batch_size: STALE_RETIRE_SCAN_LIMIT, max_batches: 50)
+      cutoff = at - return_grace
+      retired_total = 0
+      cursor_id = 0
+
+      max_batches.times do
+        batch = room.current_entries.waiting.where("id > ?", cursor_id).order(:id).limit(batch_size)
+          .pluck(:id, :last_seen_at, :created_at)
+        break if batch.empty?
+
+        cursor_id = batch.last[0]
+        stale_ids = batch.filter_map do |id, last_seen_at, created_at|
+          id if (last_seen_at || created_at) <= cutoff
+        end
+        next if stale_ids.empty?
+
+        CheckoutWaitingRoomEntry.transaction(requires_new: true) do
+          locked_ids = room.current_entries.waiting.where(id: stale_ids)
+            .where("COALESCE(last_seen_at, created_at) <= ?", cutoff)
+            .order(:id).lock("FOR NO KEY UPDATE SKIP LOCKED").ids
+          next if locked_ids.empty?
+
+          retired_total += room.current_entries.where(id: locked_ids).update_all(retired_at: at, updated_at: at)
+        end
+      end
+
+      if retired_total.positive?
+        CheckoutWaitingRoom.transaction(requires_new: true) do
+          locked_room = CheckoutWaitingRoom.where(id: room.id, generation: room.generation)
+            .lock("FOR NO KEY UPDATE SKIP LOCKED").first
+          locked_room&.update!(position_frontier_id: compute_position_frontier_id(locked_room))
+        end
+      end
+
+      retired_total
+    end
 
     def initialize(event:, visitor_id:, ip_digest:)
       @event = event
@@ -29,11 +92,11 @@ module CheckoutWaitingRooms
       now = Time.current
       entry = current_entry(room)
       entry = join!(room) if join && needs_entry?(entry, now)
-      return rejoin(entry) if needs_entry?(entry, now)
+      return rejoin(room, entry) if needs_entry?(entry, now)
 
       if entry.admitted_at.nil?
         entry = refresh_presence(room, entry, now)
-        return rejoin(entry) if needs_entry?(entry, now)
+        return rejoin(room, entry) if needs_entry?(entry, now)
 
         if entry.admitted_at.nil? && (room.next_admission_at.nil? || room.next_admission_at <= now)
           room, entry = issue_due(room, entry)
@@ -48,7 +111,7 @@ module CheckoutWaitingRooms
         result("waiting", position: position, poll_after: poll_after(position || POSITION_SCAN_LIMIT, room),
           sales_open_at: room.sales_open_at&.iso8601(3))
       else
-        rejoin(entry)
+        rejoin(room, entry)
       end
     end
 
@@ -79,13 +142,14 @@ module CheckoutWaitingRooms
       entry.retired_at.present? || entry.last_presence_at <= at - return_grace
     end
 
-    def rejoin(entry)
-      result("rejoin", place_lost: entry.present?)
+    def rejoin(room, entry)
+      place_lost = entry.present? ||
+        room.current_entries.where(visitor_digest: visitor_digest).where.not(retired_at: nil).exists?
+      result("rejoin", place_lost: place_lost)
     end
 
     def return_grace
-      seconds = Integer(ENV["HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS"], exception: false)
-      seconds && seconds >= PRESENCE_TTL.to_i ? seconds.seconds : DEFAULT_RETURN_GRACE
+      self.class.return_grace
     end
 
     def join!(room)
@@ -150,6 +214,8 @@ module CheckoutWaitingRooms
     end
 
     def position_in_room(room, entry, now)
+      return nil if room.position_frontier_id && entry.id > room.position_frontier_id
+
       # Bound the scan even if many abandoned entries remain in the FIFO index.
       ahead = room.current_entries.waiting.where(id: ...entry.id).order(id: :desc)
         .limit(POSITION_SCAN_LIMIT).select(:last_seen_at, :created_at)
@@ -178,17 +244,20 @@ module CheckoutWaitingRooms
 
     def issue_under_lock!(room, current_event)
       at = Time.current
+      self.class.retire_stale_entries!(room, at: at)
       current_event.ticket_types.load
       open, opens_at = sale_window(current_event, at)
       unless open
-        room.update!(sales_open_at: opens_at, next_admission_at: [opens_at, at + 5.seconds].compact.min)
+        room.update!(sales_open_at: opens_at, next_admission_at: [opens_at, at + 5.seconds].compact.min,
+          position_frontier_id: self.class.compute_position_frontier_id(room))
         return []
       end
 
       ids = room.current_entries.waiting.recently_seen(at - PRESENCE_TTL).order(:id)
         .limit(room.admissions_per_second).lock("FOR NO KEY UPDATE SKIP LOCKED").ids
       room.current_entries.where(id: ids).update_all(admitted_at: at, expires_at: at + ADMISSION_TTL, updated_at: at)
-      room.update!(next_admission_at: at + 1.second, sales_open_at: nil)
+      room.update!(next_admission_at: at + 1.second, sales_open_at: nil,
+        position_frontier_id: self.class.compute_position_frontier_id(room))
       ids
     end
 

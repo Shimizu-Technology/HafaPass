@@ -1,5 +1,6 @@
 const visitorKey = 'hafapass.waiting-room.visitor'
 const admissions = new Map()
+const bestPositions = new Map()
 let visitorId
 
 export const waitingRoomPath = slug => `/events/${encodeURIComponent(slug)}/waiting-room`
@@ -47,4 +48,34 @@ export function saveWaitingRoomAdmission(slug, { admission_token, expires_at, ex
 export function clearWaitingRoomAdmission(slug) {
   admissions.delete(slug)
   try { sessionStorage.removeItem(admissionKey(slug)) } catch { /* storage can be blocked */ }
+}
+
+function bestPositionKey(slug) {
+  return `hafapass.waiting-room.best-position.${slug}`
+}
+
+export function getWaitingRoomBestPosition(slug) {
+  try {
+    const raw = sessionStorage.getItem(bestPositionKey(slug))
+    const stored = raw === null ? null : Number(raw)
+    if (Number.isInteger(stored) && stored >= 1) return stored
+    if (raw === null) return null
+  } catch { /* fall back to in-memory map when storage is blocked */ }
+  const cached = bestPositions.get(slug)
+  return Number.isInteger(cached) && cached >= 1 ? cached : null
+}
+
+export function updateWaitingRoomBestPosition(slug, position) {
+  const current = getWaitingRoomBestPosition(slug)
+  const valid = Number.isInteger(position) && position >= 1
+  if (!valid) return current
+  const next = current === null ? position : Math.min(current, position)
+  bestPositions.set(slug, next)
+  try { sessionStorage.setItem(bestPositionKey(slug), String(next)) } catch { /* keep position in memory */ }
+  return next
+}
+
+export function clearWaitingRoomBestPosition(slug) {
+  bestPositions.delete(slug)
+  try { sessionStorage.removeItem(bestPositionKey(slug)) } catch { /* storage can be blocked */ }
 }

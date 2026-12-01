@@ -195,6 +195,75 @@ RSpec.describe "Checkout waiting rooms", type: :request do
     expect(visit(3)).to include("position" => 2)
   end
 
+  it "skips the position count query for buyers past the cached frontier" do
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_SCAN_LIMIT", 2)
+    freeze_time do
+      ticket_type.update!(sales_start_at: 30.seconds.from_now)
+      configure(rate: 1)
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 1.minute.from_now)
+      (1..4).each { |visitor| visit(visitor, join: true) }
+
+      # Trigger issuance pass before sales open to populate position_frontier_id.
+      room.update!(next_admission_at: nil)
+      expect(visit(1)).to include("status" => "waiting", "position" => 1)
+      entries = room.current_entries.waiting.order(:id).to_a
+      expect(room.reload.position_frontier_id).to eq(entries[1].id)
+
+      # Buyer 2 is at the frontier and still gets an exact position.
+      expect(visit(2)).to include("status" => "waiting", "position" => 2)
+
+      # Buyers past the frontier skip the position COUNT query entirely.
+      statements = []
+      recorder = ->(*args) { statements << args.last[:sql] }
+      ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
+        expect(visit(3)).to include("status" => "waiting", "position" => nil)
+        expect(visit(4)).to include("status" => "waiting", "position" => nil)
+      end
+      expect(statements.grep(/COUNT\(\*\) FILTER/i)).to be_empty
+
+      # Once sales open and buyer 1 is admitted, the frontier advances so buyer 3 gets an exact position.
+      travel 30.seconds
+      expect(visit(3)).to include("status" => "waiting", "position" => 2)
+      expect(room.reload.position_frontier_id).to eq(entries[2].id)
+    end
+  end
+
+  it "retires abandoned entries past return grace at issuance so they do not block counts or issuance" do
+    stub_const("CheckoutWaitingRooms::Queue::POSITION_SCAN_LIMIT", 2)
+    freeze_time do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS").and_return("120")
+      ticket_type.update!(sales_start_at: 130.seconds.from_now)
+      configure(rate: 1)
+      room = CheckoutWaitingRoom.sole
+      room.update!(next_admission_at: 5.minutes.from_now)
+
+      visit(1, join: true)
+      visit(2, join: true)
+      abandoned = room.current_entries.order(:id).to_a
+
+      travel 121.seconds
+      # Before issuance runs, the 2 abandoned entries fill the scan limit.
+      expect(visit(3, join: true)).to include("status" => "waiting", "position" => nil)
+
+      # Next issuance pass retires entries past return grace even before sales open.
+      room.update!(next_admission_at: nil)
+      expect(visit(3)).to include("status" => "waiting", "position" => 1)
+      expect(abandoned.map { |entry| entry.reload.retired_at }).to all(be_present)
+      expect(room.current_entries.waiting.count).to eq(1)
+      expect(room.reload.position_frontier_id).to be_nil
+
+      # Retired buyers still see place_lost: true on GET and get a new place on explicit rejoin.
+      expect(visit(1)).to include("status" => "rejoin", "place_lost" => true)
+      expect(visit(1, join: true)).to include("status" => "waiting", "position" => 2)
+
+      # When sales open, active buyer 3 is admitted cleanly.
+      travel 9.seconds
+      expect(visit(3)).to include("status" => "admitted")
+    end
+  end
+
   it "skips an absent buyer at issuance and restores their original place after two minutes" do
     freeze_time do
       configure(rate: 1)

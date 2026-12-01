@@ -37,6 +37,7 @@ class Api::V1::Admin::CheckoutWaitingRoomsController < Api::V1::Admin::BaseContr
         end
         room.next_admission_at = nil
         room.sales_open_at = nil
+        room.position_frontier_id = nil
         @event.update!(checkout_waiting_room_enabled: enabled)
         PublicEventCache.bump_after_commit!
       end

@@ -130,6 +130,33 @@ RSpec.describe "Waiting room admission concurrency", :non_transactional, type: :
     expect(CheckoutAttempt.count).to eq(1)
   end
 
+  it "skips a locked returning entry during stale retirement without blocking or retiring it" do
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("HAFAPASS_WAITING_ROOM_RETURN_GRACE_SECONDS").and_return("120")
+    room
+    returning_entry = room.current_entries.create!(
+      visitor_digest: Digest::SHA256.hexdigest("a" * 64),
+      ip_digest: "net-1",
+      last_seen_at: 130.seconds.ago
+    )
+    abandoned_entry = room.current_entries.create!(
+      visitor_digest: Digest::SHA256.hexdigest("b" * 64),
+      ip_digest: "net-2",
+      last_seen_at: 130.seconds.ago
+    )
+
+    while_holding_transaction(-> {
+      locked = CheckoutWaitingRoomEntry.lock("FOR NO KEY UPDATE").find(returning_entry.id)
+      locked.update!(last_seen_at: Time.current)
+    }) do
+      retired = CheckoutWaitingRooms::Queue.sweep_stale_entries!(room)
+      expect(retired).to eq(1)
+      expect(abandoned_entry.reload.retired_at).to be_present
+      expect(returning_entry.reload.retired_at).to be_nil
+    end
+    expect(returning_entry.reload.retired_at).to be_nil
+  end
+
   def queue(visitor, network: "test-network")
     CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor * 64, ip_digest: network)
   end

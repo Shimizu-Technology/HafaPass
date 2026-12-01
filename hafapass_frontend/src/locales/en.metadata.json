@@ -2084,6 +2084,12 @@
     "tryAgain": {
       "context": "Checkout waiting room for high-demand event ticket sales. Buyers go through a queue before checkout."
     },
+    "retryCooldown_one": {
+      "context": "Countdown explanation shown while the waiting room Retry-After cooldown disables Rejoin or Try again."
+    },
+    "retryCooldown_other": {
+      "context": "Countdown explanation shown while the waiting room Retry-After cooldown disables Rejoin or Try again."
+    },
     "enable": {
       "context": "HåfaPass platform admin waiting room settings and live metrics for an event. Admitted means offered a chance to check out. Completed means an order was completed."
     },

@@ -1540,6 +1540,7 @@
       "next_admission_at": "system",
       "enabled_at": "system",
       "head_entry_id": "system",
+      "position_frontier_id": "system",
       "sales_open_at": "system",
       "created_at": "system",
       "updated_at": "system"

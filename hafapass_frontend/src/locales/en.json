@@ -2006,6 +2006,8 @@
     "description": "We’ll move you forward when it’s your turn. You can refresh this page and keep your place. Tickets are subject to availability.",
     "pollError": "We couldn’t check your place in line. Try again from this browser.",
     "tryAgain": "Try again",
+    "retryCooldown_one": "Please wait {{count}} second before trying again. We’ll retry automatically when the wait ends.",
+    "retryCooldown_other": "Please wait {{count}} seconds before trying again. We’ll retry automatically when the wait ends.",
     "enable": "Turn on the waiting room",
     "rate": "Buyers admitted per second",
     "waiting": "Waiting",
