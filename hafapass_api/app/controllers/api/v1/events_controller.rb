@@ -557,12 +557,12 @@ module Api
       end
 
       def anonymize_name(name)
-        return "Guest" if name.blank?
-        parts = name.strip.split(/\s+/)
+        parts = name.to_s.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "").split(/[[:space:]]+/)
+        return "Guest" if parts.empty?
         if parts.length > 1
           "#{parts.first} #{parts.last[0]}."
         else
-          parts.first
+          "#{parts.first[0]}."
         end
       end
 

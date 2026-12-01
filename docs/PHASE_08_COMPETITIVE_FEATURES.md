@@ -16,7 +16,7 @@ The implementation deliberately keeps ticket revenue, buyer-paid fees, organizer
 - Required registration questions and versioned waiver acceptance with immutable snapshots.
 - Referral-code attribution and UTM source/medium/campaign capture.
 - Buyer-pays, organizer-absorbs, or percentage-split platform fees with order and line-item snapshots.
-- English fallback plus maintained Japanese and CHamoru event title/description content.
+- English is the only locale served by default (`HAFAPASS_ENABLED_LOCALES` defaults to `en` in `AppLocale`). Japanese (`ja`), Korean (`ko`), and other translation locales exist in the codebase but are off by environment variable; CHamoru (`ch`) is not served.
 
 ## Organizer capabilities
 
@@ -81,7 +81,7 @@ Order confirmation and ticket emails attach a PDF for each ticket that admits (u
 5. Reconcile one buyer-pays, organizer-absorbs, and split-fee order through full and partial refund, settlement, and promoter reporting.
 6. Verify merchandise fulfillment and full-refund behavior before enabling physical inventory broadly.
 7. Send campaigns first through simulation, then a small internal segment; confirm delivery, bounce, complaint, and suppression handling.
-8. Have fluent reviewers approve Japanese and CHamoru content. English remains the guaranteed fallback.
+8. Keep `HAFAPASS_ENABLED_LOCALES=en` until fluent reviewers approve any additional locale (such as Japanese or Korean) before enabling it via environment variable. CHamoru is not served.
 
 ## Automated evidence
 

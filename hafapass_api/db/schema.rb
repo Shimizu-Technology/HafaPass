@@ -867,7 +867,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_140100) do
     t.datetime "sales_suspended_at"
     t.string "sales_suspension_reason"
     t.string "short_description"
-    t.boolean "show_attendees", default: true
+    t.boolean "show_attendees", default: false
     t.string "slug", null: false
     t.datetime "starts_at"
     t.integer "status", default: 0

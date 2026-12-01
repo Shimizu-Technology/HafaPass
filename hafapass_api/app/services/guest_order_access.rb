@@ -32,6 +32,21 @@ class GuestOrderAccess
       )
     end
 
+    # Read-only credential builder for render paths that must not lock or update
+    # the order row (e.g., MessageDeliveryJob rendering a recovery email after
+    # OrderRecoveryRequestJob already issued/extended guest access under the
+    # order lock). A concurrent revocation or anonymization simply makes the
+    # emailed link invalid when opened (fails closed).
+    def credential_for(order)
+      return nil unless order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.present?
+
+      SignedCredential.issue(
+        namespace: PURPOSE,
+        payload: { order_id: order.id, version: order.guest_access_version },
+        expires_at: order.guest_access_expires_at
+      )
+    end
+
     def find(token)
       payload = SignedCredential.verify(namespace: PURPOSE, token: token)
       return if payload.blank?

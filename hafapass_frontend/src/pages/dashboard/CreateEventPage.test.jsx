@@ -117,6 +117,14 @@ it('rejects fractional capacity and sends valid exponential notation as the vali
   }
   fireEvent.change(capacity, { target: { value: '1e2' } })
   await user.click(screen.getByRole('button', { name: 'Create event' }))
-  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events', expect.objectContaining({ max_capacity: 100 }), expect.objectContaining({ signal: expect.any(AbortSignal) })))
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events', expect.objectContaining({ max_capacity: 100, show_attendees: false }), expect.objectContaining({ signal: expect.any(AbortSignal) })))
   expect(window.sessionStorage.length).toBe(0)
+})
+
+it('defaults show attendees off with public-visibility helper text', async () => {
+  apiClient.get.mockResolvedValue({ data: { permissions: { manage_events: true } } })
+  mount()
+  const checkbox = await screen.findByLabelText('Show attendees on event page')
+  expect(checkbox).not.toBeChecked()
+  expect(checkbox).toHaveAccessibleDescription(/public preview of attendee names/i)
 })
