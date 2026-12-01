@@ -231,3 +231,94 @@ for (const width of [320, 390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
   })
 }
+
+test('percent-encoded scanner invite join paths never leak bearer tokens over the network or into auth returnTo', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const token = 'encoded-path-volunteer-secret-token-43chars'
+  let joinedToken = null
+
+  await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
+  await page.route('**/api/v1/config', route => json(route, { launch_capabilities: {} }))
+  await page.route('**/api/v1/me', route => json(route, {
+    id: 88,
+    role: 'organizer',
+    workspace: { organizations: 1, organizer: false, scanner: true },
+  }))
+  await page.route('**/api/v1/organizer/organizations', route =>
+    json(route, [{ id: 12, name: 'Marianas Open', role: 'scanner' }]),
+  )
+  await page.route('**/api/v1/organizer/events?*', route =>
+    json(route, {
+      events: [{
+        id: 701,
+        organization_id: 12,
+        title: 'Copa de Marianas 2027',
+        status: 'published',
+        venue_name: 'UOG Calvo Field House',
+        starts_at: '2027-01-30T00:00:00Z',
+        ends_at: '2027-01-30T10:00:00Z',
+        timezone: 'Pacific/Guam',
+        ticket_types: [],
+        permissions: { view_events: true, scan: true },
+        supported_locales: [],
+        localized_content: {},
+      }],
+      meta: { page: 1, pages: 1, count: 1 },
+    }),
+  )
+  await page.route('**/api/v1/organizer/events/701/scanner_devices', route => json(route, []))
+  await page.route('**/api/v1/organizer/events/701/admissions', route =>
+    json(route, {
+      counts: { total_tickets: 10, admitted: 0, remaining: 10 },
+      recent_actions: [],
+      flagged_conflicts: [],
+    }),
+  )
+  await page.route('**/api/v1/scanner_invites/join', route => {
+    joinedToken = route.request().postDataJSON()?.token || null
+    return json(route, {
+      already_joined: false,
+      redemption_id: 302,
+      organization_id: 12,
+      organization_name: 'Marianas Open',
+      role: 'scanner',
+      role_label: 'Door scanner',
+      expires_at: '2027-01-30T10:00:00Z',
+      event: { id: 701, title: 'Copa de Marianas 2027', timezone: 'Pacific/Guam' },
+      scanner_path: '/dashboard/scanner?event=701',
+    })
+  })
+
+  const leakedRequests = []
+  page.on('request', req => {
+    const reqUrl = req.url()
+    const referer = req.headers()['referer'] || ''
+    if (reqUrl.includes(token) || referer.includes(token)) {
+      leakedRequests.push({ url: reqUrl, referer })
+    }
+  })
+
+  // 1. Direct percent-encoded join path with fragment token redeems cleanly without leaking token in any request URL/Referer
+  await page.goto(`/scanner-invites/jo%69n#token=${token}`)
+  await expect(page).toHaveURL(/\/dashboard\/scanner\?event=701/)
+  expect(joinedToken).toBe(token)
+  expect(leakedRequests).toEqual([])
+
+  // 2. Signed-out handoff for percent-encoded join paths and arbitrary token routes never copies token into sign-in URL or outgoing requests
+  const signInUrls = await page.evaluate(async rawToken => {
+    const { signInDestination } = await import('/src/utils/authDestination.js')
+    return [
+      signInDestination({ pathname: '/scanner-invites/jo%69n', search: '', hash: `#token=${rawToken}` }),
+      signInDestination({ pathname: '/%73canner-invites/%6Aoin/', search: `?token=${rawToken}`, hash: '' }),
+      signInDestination({ pathname: '/dashboard', search: `?token=${rawToken}`, hash: `#token=${rawToken}` }),
+    ]
+  }, token)
+
+  for (const redirectUrl of signInUrls) {
+    expect(redirectUrl).not.toContain(token)
+    expect(redirectUrl).not.toContain('token=')
+    await page.goto(redirectUrl)
+    await expect(page.getByRole('heading', { name: /Sign in/i })).toBeVisible()
+  }
+  expect(leakedRequests).toEqual([])
+})

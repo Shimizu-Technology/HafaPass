@@ -285,4 +285,151 @@ RSpec.describe Admissions::Reconciler do
     expect(ticket.reload).to be_issued
     expect(AdmissionAction.where(action_uuid: input[:action_uuid])).not_to exist
   end
+
+  it "keeps syncing and previewing across an ownership transfer without consulting audit replay" do
+    start_time = Time.current.change(usec: 0)
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_owner = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      ticket_one = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_two = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+      ticket_three = create(:ticket, event: local_event, order: local_order, ticket_type: local_type)
+
+      manager = create(:user, email: "continuing-manager@example.com")
+      manager_membership = create(:organization_membership, organization: local_org, user: manager, role: :manager)
+
+      manager_device = Admissions::DeviceRegistrar.call(event: local_event, user: manager, identifier: "mgr-transfer-phone", name: "Main Gate")
+      owner_device = Admissions::DeviceRegistrar.call(event: local_event, user: local_owner, identifier: "owner-transfer-phone", name: "VIP Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: manager)
+      manager_device.with_manifest_lock do
+        manager_device.update!(last_manifest_version: prepared.version, last_manifest_digest: prepared.digest, manifest_downloaded_at: Time.current)
+      end
+      owner_device.with_manifest_lock do
+        owner_device.update!(last_manifest_version: prepared.version, last_manifest_digest: prepared.digest, manifest_downloaded_at: Time.current)
+      end
+
+      pre_transfer_at = start_time + 5.minutes
+      travel_to(start_time + 10.minutes)
+      OrganizationTeam.transfer_ownership!(organization: local_org, to_membership: manager_membership, actor: local_owner)
+      expect(manager_membership.reload).to be_owner
+      expect(local_org.organization_memberships.find_by!(user: local_owner)).to be_manager
+
+      travel_to(start_time + 15.minutes)
+      expect(Admissions::HistoricalScanAuthority).not_to receive(:new)
+
+      # Online preview continues working for both the promoted owner and the demoted previous owner
+      manager_preview = described_class.new(device: manager_device.reload, actor: manager, actions: []).preview(
+        ticket_id: ticket_one.id,
+        credential_hash: Digest::SHA256.hexdigest(ticket_one.scan_credential),
+        manifest_version: prepared.version
+      )
+      expect(manager_preview[:status]).to eq("ready")
+
+      owner_preview = described_class.new(device: owner_device.reload, actor: local_owner, actions: []).preview(
+        ticket_id: ticket_two.id,
+        credential_hash: Digest::SHA256.hexdigest(ticket_two.scan_credential),
+        manifest_version: prepared.version
+      )
+      expect(owner_preview[:status]).to eq("ready")
+
+      # Queued offline scan from before the transfer and live scan after the transfer both sync cleanly
+      pre_transfer_sync = described_class.call(
+        device: manager_device.reload,
+        actor: manager,
+        actions: [
+          {
+            action_uuid: "pre-transfer-offline", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: pre_transfer_at.iso8601(6),
+            ticket_id: ticket_one.id, credential_hash: Digest::SHA256.hexdigest(ticket_one.scan_credential)
+          },
+          {
+            action_uuid: "post-transfer-online", kind: "admit", source: "online", sequence: 2,
+            manifest_version: prepared.version, occurred_at: Time.current.iso8601(6),
+            ticket_id: ticket_two.id, credential_hash: Digest::SHA256.hexdigest(ticket_two.scan_credential)
+          }
+        ]
+      )
+      expect(pre_transfer_sync.map { |r| r.action.result }).to eq(%w[accepted accepted])
+
+      previous_owner_sync = described_class.call(
+        device: owner_device.reload,
+        actor: local_owner,
+        actions: [
+          {
+            action_uuid: "prev-owner-post-transfer", kind: "admit", source: "offline", sequence: 1,
+            manifest_version: prepared.version, occurred_at: (start_time + 12.minutes).iso8601(6),
+            ticket_id: ticket_three.id, credential_hash: Digest::SHA256.hexdigest(ticket_three.scan_credential)
+          }
+        ]
+      )
+      expect(previous_owner_sync.first.action).to be_result_accepted
+    end
+  end
+
+  it "bounds authorization queries to O(1) per sync batch with zero audit_logs SELECTs even with download evidence" do
+    start_time = Time.current.change(usec: 0)
+    travel_to(start_time) do
+      local_profile = create(:organizer_profile)
+      local_org = local_profile.organization
+      local_actor = local_profile.user
+      local_event = create(:event, :published, organizer_profile: local_profile, starts_at: start_time, ends_at: start_time + 8.hours)
+      local_type = create(:ticket_type, event: local_event)
+      local_order = create(:order, event: local_event)
+      tickets = Array.new(11) { create(:ticket, event: local_event, order: local_order, ticket_type: local_type) }
+      local_device = Admissions::DeviceRegistrar.call(event: local_event, user: local_actor, identifier: "batch-query-phone", name: "North Gate")
+      prepared = Admissions::ManifestBuilder.call(event: local_event, actor: local_actor)
+      local_device.with_manifest_lock do
+        local_device.update!(last_manifest_version: prepared.version, last_manifest_digest: prepared.digest, manifest_downloaded_at: Time.current)
+      end
+      expect(AuditLog.where(auditable: local_device, action: "scanner_device.manifest_downloaded")).to exist
+
+      travel_to(start_time + 2.minutes)
+      expect(Admissions::HistoricalScanAuthority).not_to receive(:new)
+
+      measure = lambda do |batch_actions|
+        audit_selects = 0
+        non_locking_auth_selects = 0
+        callback = lambda do |*args|
+          sql = args.last[:sql]
+          next unless sql.match?(/\ASELECT\b/i)
+
+          audit_selects += 1 if sql.include?('"audit_logs"')
+          if sql.match?(/"(?:organization_memberships|event_staff_assignments|event_scanner_invite_redemptions)"/) &&
+              !sql.match?(/FOR (?:NO KEY )?UPDATE/i)
+            non_locking_auth_selects += 1
+          end
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          results = described_class.call(device: local_device.reload, actor: local_actor, actions: batch_actions)
+          expect(results.map { |r| r.action.result }).to all(eq("accepted"))
+        end
+        { audit_selects: audit_selects, non_locking_auth_selects: non_locking_auth_selects }
+      end
+
+      single_input = [{
+        action_uuid: "batch-q-1", kind: "admit", source: "offline", sequence: 1,
+        manifest_version: prepared.version, occurred_at: Time.current.iso8601(6),
+        ticket_id: tickets[0].id, credential_hash: Digest::SHA256.hexdigest(tickets[0].scan_credential)
+      }]
+      ten_inputs = tickets[1..10].each_with_index.map do |t, idx|
+        {
+          action_uuid: "batch-q-ten-#{idx}", kind: "admit", source: "offline", sequence: idx + 2,
+          manifest_version: prepared.version, occurred_at: Time.current.iso8601(6),
+          ticket_id: t.id, credential_hash: Digest::SHA256.hexdigest(t.scan_credential)
+        }
+      end
+
+      one_stats = measure.call(single_input)
+      ten_stats = measure.call(ten_inputs)
+
+      expect(one_stats[:audit_selects]).to eq(0)
+      expect(ten_stats[:audit_selects]).to eq(0)
+      expect(one_stats[:non_locking_auth_selects]).to be <= 3
+      expect(ten_stats[:non_locking_auth_selects]).to eq(one_stats[:non_locking_auth_selects])
+    end
+  end
 end

@@ -58,23 +58,24 @@ module Admissions
       end
 
       AdmissionAction.transaction do
-        lock_admission_context!
-        validate_authorization!
-        input = {
-          kind: kind,
-          source: "online",
-          ticket_id: ticket_id,
-          credential_hash: credential_hash,
-          manifest_version: Integer(manifest_version, exception: false),
-          occurred_at: Time.current
-        }
-        ticket, entry, rejection = resolve_ticket(input)
-        return { status: "rejected", reason_code: rejection } if rejection
+        with_locked_admission_context do
+          validate_authorization!
+          input = {
+            kind: kind,
+            source: "online",
+            ticket_id: ticket_id,
+            credential_hash: credential_hash,
+            manifest_version: Integer(manifest_version, exception: false),
+            occurred_at: Time.current
+          }
+          ticket, entry, rejection = resolve_ticket(input)
+          return { status: "rejected", reason_code: rejection } if rejection
 
-        if device.event.re_entry_enabled?
-          preview_re_entry(ticket, entry, input)
-        else
-          preview_standard(ticket, entry, input)
+          if device.event.re_entry_enabled?
+            preview_re_entry(ticket, entry, input)
+          else
+            preview_standard(ticket, entry, input)
+          end
         end
       end
     end
@@ -150,12 +151,7 @@ module Admissions
     def validate_authorization!
       raise SyncError, "Scanner device does not belong to this user" unless device.user_id == actor.id
       raise SyncError, "Scanner device authorization has expired or was revoked" unless device.effective?
-      unless OrganizationAuthorization.allowed?(
-        user: actor,
-        organization: device.organization,
-        permission: :scan,
-        event: device.event
-      )
+      unless current_authority.allowed_now?(:scan)
         raise SyncError, "Scanner assignment is no longer active"
       end
     end
@@ -203,22 +199,29 @@ module Admissions
 
     def reconcile(input)
       AdmissionAction.transaction do
-        lock_admission_context!
-        @device_downloads = nil
-        @historical_authorities = nil
-        validate_authorization!
-        existing = AdmissionAction.find_by(action_uuid: input.fetch(:action_uuid))
-        return validate_replay!(existing, input) if existing
-        if input.fetch(:sequence) <= device.last_sequence
-          raise SyncError, "Device sequence has already been synchronized"
-        end
+        with_locked_admission_context do
+          validate_authorization!
+          existing = AdmissionAction.find_by(action_uuid: input.fetch(:action_uuid))
+          return validate_replay!(existing, input) if existing
+          if input.fetch(:sequence) <= device.last_sequence
+            raise SyncError, "Device sequence has already been synchronized"
+          end
 
-        case input.fetch(:kind)
-        when "reverse" then reconcile_reversal(input)
-        when "exit" then reconcile_exit(input)
-        else reconcile_admission(input)
+          case input.fetch(:kind)
+          when "reverse" then reconcile_reversal(input)
+          when "exit" then reconcile_exit(input)
+          else reconcile_admission(input)
+          end
         end
       end
+    end
+
+    def with_locked_admission_context
+      previous_authority = @locked_authority
+      lock_admission_context!
+      yield
+    ensure
+      @locked_authority = previous_authority
     end
 
     def lock_admission_context!
@@ -233,9 +236,43 @@ module Admissions
       device.organization.lock!("FOR NO KEY UPDATE")
       device.event.lock!
       device.lock!
-      device.organization.organization_memberships.where(user_id: actor.id).order(:id).lock.load
-      device.event.event_staff_assignments.where(user_id: actor.id).order(:id).lock.load
-      device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).lock.load
+      memberships = device.organization.organization_memberships.where(user_id: actor.id).order(:id).lock.load
+      assignments = device.event.event_staff_assignments.where(user_id: actor.id).order(:id).lock.load
+      redemptions = device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).lock.load
+      @locked_authority = LiveScanAuthority.new(
+        actor: actor,
+        organization: device.organization,
+        event: device.event,
+        memberships: memberships,
+        assignments: assignments,
+        redemptions: redemptions
+      )
+    end
+
+    def current_authority
+      @locked_authority || (@batch_authority ||= load_live_authority)
+    end
+
+    def load_live_authority
+      if actor.admin?
+        return LiveScanAuthority.new(
+          actor: actor,
+          organization: device.organization,
+          event: device.event,
+          memberships: [],
+          assignments: [],
+          redemptions: []
+        )
+      end
+
+      LiveScanAuthority.new(
+        actor: actor,
+        organization: device.organization,
+        event: device.event,
+        memberships: device.organization.organization_memberships.where(user_id: actor.id).order(:id).to_a,
+        assignments: device.event.event_staff_assignments.where(user_id: actor.id).order(:id).to_a,
+        redemptions: device.event.event_scanner_invite_redemptions.where(user_id: actor.id).order(:id).to_a
+      )
     end
 
     def reconcile_admission(input)
@@ -603,12 +640,7 @@ module Admissions
     def reconcile_reversal(input)
       original = AdmissionAction.find_by(action_uuid: input[:reverses_action_uuid])
       original = nil unless original&.event_id == device.event_id && original.kind_admit? && original.result_accepted?
-      unless OrganizationAuthorization.allowed?(
-        user: actor,
-        organization: device.organization,
-        permission: :manage_attendees,
-        event: device.event
-      )
+      unless current_authority.allowed_now?(:manage_attendees)
         return record_action(input, ticket: original&.ticket, result: :rejected,
           reason_code: "reversal_not_authorized", kind: :reverse, reverses_action: original)
       end
@@ -664,38 +696,7 @@ module Admissions
     end
 
     def authorized_for_scan_at?(input, _manifest)
-      occurred_at = input.fetch(:occurred_at)
-      return false if device.authorization_started_at.present? && occurred_at < device.authorization_started_at
-
-      download = latest_download_at_or_before(occurred_at)
-      if download
-        @historical_authorities ||= {}
-        authority = @historical_authorities[download.id] ||= HistoricalScanAuthority.new(device: device, download: download)
-        return authority.allowed?(at: occurred_at)
-      end
-
-      OrganizationAuthorization.allowed?(
-        user: actor,
-        organization: device.organization,
-        permission: :scan,
-        event: device.event,
-        at: occurred_at
-      )
-    rescue SyncError
-      false
-    end
-
-    def latest_download_at_or_before(occurred_at)
-      @device_downloads ||= AuditLog.where(auditable: device, action: "scanner_device.manifest_downloaded")
-        .order(:id).filter_map do |download|
-          captured = download.after_data.dig("scan_authority", "captured_at") || download.after_data["downloaded_at"]
-          next unless captured
-
-          [Time.iso8601(captured), download]
-        rescue ArgumentError, TypeError
-          nil
-        end
-      @device_downloads.select { |captured_at, _| captured_at <= occurred_at }.max_by(&:first)&.last
+      current_authority.allowed_scan_at?(at: input.fetch(:occurred_at), device: device)
     end
 
     def manifest_for(version)

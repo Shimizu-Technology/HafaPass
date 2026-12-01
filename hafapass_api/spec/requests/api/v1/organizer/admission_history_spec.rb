@@ -235,4 +235,94 @@ RSpec.describe "Historical admission authority intervals", type: :request do
     expect(response).to have_http_status(:ok)
     expect(@tickets.first.reload).to be_checked_in
   end
+
+  it "replays organization ownership transfer audits during manager journal recovery for both previous and new owners" do
+    member_update(role: "manager")
+    delete "#{@base}/staff_assignments/#{@assignment.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    download
+
+    travel_to(@start + 1.hour)
+    OrganizationTeam.transfer_ownership!(organization: @event.organization, to_membership: @member.reload, actor: @profile.user)
+    expect(@member.reload).to be_owner
+    expect(@event.organization.organization_memberships.find_by!(user: @profile.user)).to be_manager
+
+    retire_and_review
+    # Both pre-transfer (manager) and post-transfer (owner) offline scans recover cleanly
+    import([input(@start + 30.minutes), input(@start + 2.hours, index: 1, sequence: 2)])
+    expect(response).to have_http_status(:ok), response.body
+    expect(@tickets.map { |ticket| ticket.reload.status }).to eq(%w[checked_in checked_in])
+  end
+
+  it "replays ownership transfer for a previous owner demoted to manager and enforces pre-transfer finance gap" do
+    # Previous owner device spanning ownership transfer
+    post "#{@base}/scanner_devices", params: { identifier: "prev-owner-phone", name: "Owner Gate" }, headers: @headers
+    expect(response).to have_http_status(:created)
+    owner_device = ScannerDevice.find(response.parsed_body.fetch("id"))
+    get "#{@base}/scanner_devices/#{owner_device.id}/manifest", headers: @headers
+    expect(response).to have_http_status(:ok)
+    @manifest = response.parsed_body
+
+    # Staff starts as manager (long lease), downloads manifest, is demoted to finance at +30m (gap),
+    # and later receives ownership via transfer at +60m (regains :scan).
+    member_update(role: "manager")
+    delete "#{@base}/staff_assignments/#{@assignment.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    download
+
+    travel_to(@start + 30.minutes)
+    member_update(role: "finance")
+
+    travel_to(@start + 1.hour)
+    OrganizationTeam.transfer_ownership!(organization: @event.organization, to_membership: @member.reload, actor: @profile.user)
+
+    travel_to(@start + 3.hours + 5.minutes)
+    delete "#{@base}/scanner_devices/#{owner_device.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    delete "#{@base}/scanner_devices/#{@device.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    travel_to(@start + 4.hours)
+
+    # Gap scan for the member while they were finance (+30m..+60m) is rejected
+    import([input(@start + 45.minutes)])
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(@tickets.first.reload).to be_issued
+
+    # Post-transfer scan (+90m) for the newly promoted owner succeeds
+    import([input(@start + 90.minutes)])
+    expect(response).to have_http_status(:ok), response.body
+    expect(@tickets.first.reload).to be_checked_in
+
+    # Previous owner (owner -> manager) recovers post-transfer scan too
+    @device = owner_device
+    import([input(@start + 2.hours, index: 1, sequence: 1)])
+    expect(response).to have_http_status(:ok), response.body
+    expect(@tickets.last.reload).to be_checked_in
+  end
+
+  it "replays legacy-format ownership_transferred audits (without role/status/expires_at keys) against v1 snapshots" do
+    member_update(role: "manager")
+    delete "#{@base}/staff_assignments/#{@assignment.id}", headers: @headers
+    expect(response).to have_http_status(:no_content)
+    download
+
+    travel_to(@start + 1.hour)
+    OrganizationTeam.transfer_ownership!(organization: @event.organization, to_membership: @member.reload, actor: @profile.user)
+    transfer_audit = AuditLog.where(organization: @event.organization, action: "organization.ownership_transferred").last!
+    # Emulate a pre-enrichment ownership_transferred row (only membership_id, user_id, email)
+    legacy_before = {
+      "owners" => transfer_audit.before_data.fetch("owners").map { |row| row.slice("membership_id", "user_id", "email") },
+      "new_owner" => transfer_audit.before_data.fetch("new_owner").slice("membership_id", "user_id", "email")
+    }
+    legacy_after = {
+      "owner" => transfer_audit.after_data.fetch("owner").slice("membership_id", "user_id", "email"),
+      "previous_owners_now" => "manager"
+    }
+    AuditLog.redact!(AuditLog.where(id: transfer_audit.id), before_data: legacy_before, after_data: legacy_after)
+
+    retire_and_review
+    import([input(@start + 30.minutes), input(@start + 2.hours, index: 1, sequence: 2)])
+    expect(response).to have_http_status(:ok), response.body
+    expect(@tickets.map { |ticket| ticket.reload.status }).to eq(%w[checked_in checked_in])
+  end
 end

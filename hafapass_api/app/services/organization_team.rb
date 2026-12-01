@@ -48,6 +48,7 @@ class OrganizationTeam
 
         membership = reusable || organization.organization_memberships.build
         reopening = membership.new_record? || !membership.invitation_open?
+        before_snapshot = membership.persisted? && membership.user_id.present? ? snapshot(membership) : nil
         entries = reopening ? [] : Array(membership.pending_event_assignments)
         if event_assignment
           entries = entries.reject { |entry| entry["event_id"].to_i == event_assignment.fetch(:event).id }
@@ -66,13 +67,22 @@ class OrganizationTeam
         )
         membership.save!
         token = OrganizationInvitation.issue!(membership)
+        invitation_after = {
+          invited_email: email,
+          role: membership.role,
+          status: membership.status,
+          expires_at: membership.expires_at,
+          invitation_expires_at: membership.invitation_expires_at,
+          event_ids: membership.pending_event_ids
+        }
+        invitation_after[:target_user_id] = membership.user_id if membership.user_id.present?
         AuditLogger.record!(
           action: "organization.invitation_created",
           auditable: membership,
           actor: actor,
           organization: organization,
-          after_data: { invited_email: email, role: membership.role, invitation_expires_at: membership.invitation_expires_at,
-                        event_ids: membership.pending_event_ids },
+          before_data: before_snapshot ? before_snapshot.merge(target_user_id: membership.user_id) : {},
+          after_data: invitation_after,
           request: request
         )
       end
@@ -204,7 +214,11 @@ class OrganizationTeam
         move_organizer_profile!(organization, previous, to_membership)
         AuditLogger.record!(action: "organization.ownership_transferred", auditable: organization, actor: actor,
           organization: organization, before_data: before_data,
-          after_data: { owner: owner_snapshot(to_membership), previous_owners_now: "manager" },
+          after_data: {
+            owner: owner_snapshot(to_membership),
+            previous_owners: previous.map { |item| owner_snapshot(item) },
+            previous_owners_now: "manager"
+          },
           metadata: { team_member_label: [to_membership.user.first_name, to_membership.user.last_name].compact_blank.join(" ").presence || "team member ##{to_membership.user_id}" },
           request: request)
       end
@@ -296,7 +310,14 @@ class OrganizationTeam
     end
 
     def owner_snapshot(membership)
-      { membership_id: membership.id, user_id: membership.user_id, email: membership.user&.email }
+      {
+        membership_id: membership.id,
+        user_id: membership.user_id,
+        email: membership.user&.email,
+        role: membership.role,
+        status: membership.status,
+        expires_at: membership.expires_at
+      }
     end
   end
 end

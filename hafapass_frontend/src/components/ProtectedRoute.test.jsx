@@ -56,8 +56,12 @@ describe('ProtectedRoute', () => {
   it.each([
     ['fragment /join#token=', '/scanner-invites/join#token='],
     ['trailing slash /join/#token=', '/scanner-invites/join/#token='],
+    ['percent-encoded /jo%69n#token=', '/scanner-invites/jo%69n#token='],
+    ['percent-encoded /%73canner-invites/%6Aoin/#token=', '/%73canner-invites/%6Aoin/#token='],
+    ['percent-encoded /scanner%2Dinvites/join/#token=', '/scanner%2Dinvites/join/#token='],
     ['legacy query /join?token=', '/scanner-invites/join?token='],
     ['legacy trailing slash /join/?token=', '/scanner-invites/join/?token='],
+    ['legacy percent-encoded /jo%69n?token=', '/scanner-invites/jo%69n?token='],
   ])('keeps volunteer scanner invite tokens out of sign-in, sign-up, and captured PostHog events (%s)', async (_label, prefix) => {
     vi.resetModules()
     vi.stubEnv('VITE_HAFAPASS_DEMO_DATA', '')

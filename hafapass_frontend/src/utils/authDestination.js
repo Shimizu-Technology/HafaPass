@@ -1,6 +1,39 @@
+const SCANNER_INVITE_JOIN_PATH = '/scanner-invites/join'
+
+// Email-bound signed accept links verify the signed-in user's Clerk email
+// server-side and read `?token=` directly after auth return. Every other route
+// (including any spelling/encoding of the volunteer scanner join path) must
+// never carry a raw `token` parameter in `returnTo`.
+const EMAIL_BOUND_ACCEPT_PATHS = new Set([
+  '/organization-invitations/accept',
+  '/platform-invitations/accept',
+  '/ticket-transfers/accept',
+])
+
+export function normalizeRouterPathname(pathname) {
+  if (typeof pathname !== 'string') return ''
+  let resolved = pathname
+  try {
+    resolved = new URL(pathname, 'https://hafapass.invalid').pathname
+  } catch {
+    // Keep raw string for segment-level decoding below.
+  }
+  const decoded = resolved
+    .split('/')
+    .map(segment => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        return segment
+      }
+    })
+    .join('/')
+  const collapsed = decoded.replace(/\/+/g, '/').replace(/\/+$/, '')
+  return (collapsed || '/').toLowerCase()
+}
+
 export function isScannerInviteJoinPath(pathname) {
-  if (typeof pathname !== 'string') return false
-  return pathname.replace(/\/+$/, '').toLowerCase() === '/scanner-invites/join'
+  return normalizeRouterPathname(pathname) === SCANNER_INVITE_JOIN_PATH
 }
 
 function getParamCaseInsensitive(params, targetKey) {
@@ -40,33 +73,49 @@ export function extractScannerInviteTokenFromLocation(location) {
   return { token: null, fromQuery: false, fromHash: false }
 }
 
-function sanitizeScannerInviteDestination(pathname, search = '', hash = '') {
-  if (!isScannerInviteJoinPath(pathname)) {
-    return `${pathname}${search}${hash}`
+function stripTokenFromHash(hash) {
+  if (typeof hash !== 'string' || !hash) return { token: null, nextHash: hash || '' }
+  const rawHash = hash.startsWith('#') ? hash.slice(1) : hash
+  if (!rawHash) return { token: null, nextHash: '' }
+  const hashParams = new URLSearchParams(rawHash)
+  const hashToken = getParamCaseInsensitive(hashParams, 'token')
+  if (!deleteParamCaseInsensitive(hashParams, 'token')) {
+    return { token: hashToken, nextHash: hash }
   }
+  const remainingHash = hashParams.toString()
+  return { token: hashToken, nextHash: remainingHash ? `#${remainingHash}` : '' }
+}
 
+function sanitizeAuthDestination(pathname, search = '', hash = '') {
+  const safePathname = typeof pathname === 'string' && pathname.startsWith('/') ? pathname : '/'
+  const normalized = normalizeRouterPathname(safePathname)
   const searchParams = new URLSearchParams(search || '')
-  const rawHash = typeof hash === 'string' && hash.startsWith('#') ? hash.slice(1) : (hash || '')
-  const hashParams = rawHash ? new URLSearchParams(rawHash) : null
-
-  const hashToken = hashParams ? getParamCaseInsensitive(hashParams, 'token') : null
+  const { token: hashToken, nextHash } = stripTokenFromHash(hash || '')
   const queryToken = getParamCaseInsensitive(searchParams, 'token')
-  const rawToken = hashToken || queryToken
 
-  deleteParamCaseInsensitive(searchParams, 'token')
-  let nextHash = hash || ''
-  if (hashParams && deleteParamCaseInsensitive(hashParams, 'token')) {
-    const remainingHash = hashParams.toString()
-    nextHash = remainingHash ? `#${remainingHash}` : ''
+  if (normalized === SCANNER_INVITE_JOIN_PATH) {
+    const rawToken = hashToken || queryToken
+    deleteParamCaseInsensitive(searchParams, 'token')
+    if (rawToken) {
+      const intent = stashScannerInviteToken(rawToken)
+      if (intent) searchParams.set('intent', intent)
+    }
+    const nextQuery = searchParams.toString()
+    return `${SCANNER_INVITE_JOIN_PATH}${nextQuery ? `?${nextQuery}` : ''}${nextHash}`
   }
 
-  if (rawToken) {
-    const intent = stashScannerInviteToken(rawToken)
-    if (intent) searchParams.set('intent', intent)
+  if (EMAIL_BOUND_ACCEPT_PATHS.has(normalized)) {
+    return `${safePathname}${search || ''}${nextHash}`
   }
 
-  const nextQuery = searchParams.toString()
-  return `/scanner-invites/join${nextQuery ? `?${nextQuery}` : ''}${nextHash}`
+  // Defense in depth: never copy a `token` query or fragment parameter into
+  // auth return URLs for any other route (including malformed or double-encoded
+  // spellings of the join path).
+  const deletedQuery = deleteParamCaseInsensitive(searchParams, 'token')
+  const nextSearch = deletedQuery
+    ? (searchParams.toString() ? `?${searchParams.toString()}` : '')
+    : (search || '')
+  return `${safePathname}${nextSearch}${nextHash}`
 }
 
 export function safeReturnPath(value) {
@@ -75,10 +124,7 @@ export function safeReturnPath(value) {
     const url = new URL(value, window.location.origin)
     if (url.origin !== window.location.origin) return '/'
     if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return '/'
-    if (isScannerInviteJoinPath(url.pathname)) {
-      return sanitizeScannerInviteDestination(url.pathname, url.search, url.hash)
-    }
-    return `${url.pathname}${url.search}${url.hash}`
+    return sanitizeAuthDestination(url.pathname, url.search, url.hash)
   } catch {
     return '/'
   }
@@ -136,9 +182,7 @@ export function clearScannerInviteToken(nonce) {
 }
 
 export function signInDestination(location) {
-  const destination = isScannerInviteJoinPath(location?.pathname)
-    ? sanitizeScannerInviteDestination(location.pathname, location.search || '', location.hash || '')
-    : `${location.pathname}${location.search || ''}${location.hash || ''}`
+  const destination = sanitizeAuthDestination(location?.pathname || '/', location?.search || '', location?.hash || '')
   return `/sign-in?returnTo=${encodeURIComponent(destination)}`
 }
 

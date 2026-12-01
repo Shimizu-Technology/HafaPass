@@ -40,6 +40,8 @@ describe('ScannerInviteJoinPage', () => {
   it.each([
     ['fragment /join#token=', '/scanner-invites/join#token=valid-volunteer-token'],
     ['trailing slash /join/#token=', '/scanner-invites/join/#token=valid-volunteer-token'],
+    ['percent-encoded /jo%69n#token=', '/scanner-invites/jo%69n#token=valid-volunteer-token'],
+    ['percent-encoded /%73canner-invites/%6Aoin/#token=', '/%73canner-invites/%6Aoin/#token=valid-volunteer-token'],
     ['legacy query /join?token=', '/scanner-invites/join?token=valid-volunteer-token'],
     ['legacy trailing slash /join/?token=', '/scanner-invites/join/?token=valid-volunteer-token'],
   ])('redeems a direct token, scrubs window location via replaceState, and redirects straight to the event scanner (%s)', async (_label, url) => {

@@ -22,14 +22,22 @@ describe('authentication destination', () => {
     expect(safeReturnPath('/ticket-transfers/accept?token=signed-value')).toBe('/ticket-transfers/accept?token=signed-value')
   })
 
-  it('stashes volunteer scanner invite bearer tokens from fragment and legacy query across trailing-slash and case variants', () => {
+  it('stashes volunteer scanner invite bearer tokens from fragment and legacy query across trailing-slash, case, slash, and percent-encoded variants', () => {
     const secretToken = 'volunteer-secret-bearer-token-123456'
     const variants = [
       { pathname: '/scanner-invites/join', search: '', hash: `#token=${secretToken}` },
       { pathname: '/scanner-invites/join/', search: '', hash: `#token=${secretToken}` },
       { pathname: '/Scanner-Invites/Join/', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites/jo%69n', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/%73canner-invites/%6Aoin/', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner%2Dinvites/join', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites//join/', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites/./join', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/a/../scanner-invites/join', search: '', hash: `#token=${secretToken}` },
       { pathname: '/scanner-invites/join', search: `?token=${secretToken}`, hash: '' },
       { pathname: '/scanner-invites/join/', search: `?token=${secretToken}`, hash: '' },
+      { pathname: '/scanner-invites/jo%69n', search: `?token=${secretToken}`, hash: '' },
+      { pathname: '/%73canner-invites/join/', search: `?TOKEN=${secretToken}`, hash: '' },
     ]
 
     for (const variant of variants) {
@@ -53,6 +61,9 @@ describe('authentication destination', () => {
       `/scanner-invites/join#token=${secretToken}`,
       `/scanner-invites/join/#token=${secretToken}`,
       `/scanner-invites/join/?token=${secretToken}`,
+      `/scanner-invites/jo%69n#token=${secretToken}`,
+      `/%73canner-invites/%6Aoin/?token=${secretToken}`,
+      `/scanner-invites//join/#token=${secretToken}`,
     ]) {
       const sanitized = safeReturnPath(raw)
       expect(sanitized).toMatch(/^\/scanner-invites\/join\?intent=[0-9a-f-]+$/i)
@@ -60,6 +71,27 @@ describe('authentication destination', () => {
       const nonce = new URL(sanitized, window.location.origin).searchParams.get('intent')
       expect(readScannerInviteToken(nonce)).toBe(secretToken)
       clearScannerInviteToken(nonce)
+    }
+  })
+
+  it('strips token parameters from query and fragment on arbitrary non-email-bound paths', () => {
+    const secretToken = 'arbitrary-route-secret-token-777'
+    for (const variant of [
+      { pathname: '/dashboard', search: `?token=${secretToken}&tab=team`, hash: '' },
+      { pathname: '/dashboard', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites%2fjoin', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/scanner-invites/jo%2569n', search: `?token=${secretToken}`, hash: `#token=${secretToken}` },
+      { pathname: '/unknown/%E0%A4%A', search: `?token=${secretToken}`, hash: `#token=${secretToken}` },
+    ]) {
+      const redirect = signInDestination(variant)
+      expect(redirect).not.toContain(secretToken)
+      const returnTo = new URL(redirect, window.location.origin).searchParams.get('returnTo')
+      expect(returnTo).not.toContain(secretToken)
+      expect(returnTo).not.toContain('token=')
+
+      const direct = safeReturnPath(`${variant.pathname}${variant.search}${variant.hash}`)
+      expect(direct).not.toContain(secretToken)
+      expect(direct).not.toContain('token=')
     }
   })
 
