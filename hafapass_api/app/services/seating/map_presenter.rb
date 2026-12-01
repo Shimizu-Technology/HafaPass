@@ -6,7 +6,8 @@ module Seating
       new(configuration, at: at, unlocked_ticket_type_ids: unlocked_ticket_type_ids, staff: staff).call
     end
 
-    # Seats of a switched-off type are unavailable to everyone. Seats of a
+    # Seats of a switched-off type are unavailable to everyone, and buyers
+    # see no ticket type or price for them, code or not. Seats of a
     # hidden type are sold online only with an access code that unlocks it
     # (staff box office sales see them); to anyone else they are unavailable
     # and carry no ticket type or price, so the map does not reveal them.
@@ -102,8 +103,12 @@ module Seating
       }
     end
 
+    # A switched-off type stays locked even with a code, like hidden types
+    # without one: buyers see the seat as unavailable, with no type or price.
     def locked?(ticket_type)
-      ticket_type.hidden? && !@staff && !@unlocked_ticket_type_ids.include?(ticket_type.id)
+      return false if @staff
+
+      ticket_type.switched_off? || (ticket_type.hidden? && !@unlocked_ticket_type_ids.include?(ticket_type.id))
     end
 
     def locked_seat_json(seat, venue_seat)

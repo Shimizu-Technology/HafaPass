@@ -141,8 +141,9 @@ RSpec.describe "Codes v2: hidden ticket types, access codes and scoped promo cod
       checkout([[vip, 1]], promo_code: "VIP")
       expect(response.parsed_body["error"]).to eq("Promo code is no longer available")
 
+      # A switched-off type is refused exactly like an unknown id, so its existence doesn't leak.
       checkout([[retired, 1]])
-      expect(response.parsed_body["error"]).to eq("Retired Pass is not currently on sale")
+      expect(response.parsed_body["error"]).to eq("Ticket type #{retired.id} not found for this event")
       expect(Order.count).to eq(0)
     end
 

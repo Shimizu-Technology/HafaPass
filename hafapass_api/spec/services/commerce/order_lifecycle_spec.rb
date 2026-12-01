@@ -335,6 +335,18 @@ RSpec.describe "Commerce order lifecycle" do
       expect(audit.metadata).to include("order_id" => result.order.id, "cap" => "max_per_buyer", "max_per_buyer" => 1, "uses_before" => 1)
     end
 
+    it "does not count a still-reserved late code use against the buyer's own cap" do
+      promo = create(:promo_code, event: event, code: "ONEPER", max_uses: 5, max_per_buyer: 1, discount_type: "fixed", discount_value: 500)
+      result = create_pending_order(promo_code: "ONEPER")
+      redemption = result.order.promo_redemption
+      expect(redemption).to be_reserved
+
+      result.order.with_lock { Commerce::OrderLifecycle.send(:finalize_promo!, result.order, late: true) }
+
+      expect(redemption.reload).to be_finalized
+      expect(AuditLog.where(action: "promo_code.over_redeemed")).to be_empty
+    end
+
     it "leaves a released code use alone on an on-time finalize" do
       create(:promo_code, event: event, code: "ONTIME", discount_type: "fixed", discount_value: 500)
       result = create_pending_order(promo_code: "ONTIME")

@@ -850,8 +850,11 @@ module Commerce
           exceeded = :max_uses if used + redemption.units > promo.max_uses
         end
         if !exceeded && promo.max_per_buyer
-          # The released redemption is not capacity-consuming, so this is the buyer's other uses.
+          # A released redemption is not capacity-consuming, but a still-reserved
+          # one (completed late before the expiry job ran) is, so take it out to
+          # leave only the buyer's other uses.
           buyer_used = promo.buyer_units(email: order.buyer_email, user: order.user)
+          buyer_used -= redemption.units if redemption.reserved?
           exceeded = :max_per_buyer if buyer_used + redemption.units > promo.max_per_buyer
         end
         return unless exceeded
