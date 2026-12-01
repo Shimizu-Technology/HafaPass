@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -68,6 +68,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.date "occupancy_day"
     t.index ["action_uuid"], name: "index_admission_actions_on_action_uuid", unique: true
     t.index ["actor_user_id"], name: "index_admission_actions_on_actor_user_id"
+    t.index ["event_id", "manifest_version"], name: "index_admission_actions_on_event_id_and_manifest_version", where: "(manifest_version IS NOT NULL)"
     t.index ["event_id", "occupancy_day", "occurred_at"], name: "index_admission_actions_on_event_day_occurred_at"
     t.index ["event_id", "occurred_at"], name: "index_admission_actions_on_event_id_and_occurred_at"
     t.index ["event_id", "result"], name: "index_admission_actions_on_event_id_and_result"
@@ -107,6 +108,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.index ["event_id", "source_digest"], name: "index_admission_manifests_on_event_id_and_source_digest"
     t.index ["event_id", "version"], name: "index_admission_manifests_on_event_id_and_version", unique: true
     t.index ["event_id"], name: "index_admission_manifests_on_event_id"
+    t.index ["expires_at", "event_id"], name: "index_admission_manifests_on_expires_at_and_event_id"
     t.index ["generated_by_user_id"], name: "index_admission_manifests_on_generated_by_user_id"
     t.index ["organization_id"], name: "index_admission_manifests_on_organization_id"
     t.index ["retention_anonymized_at"], name: "index_admission_manifests_on_retention_anonymized_at"
