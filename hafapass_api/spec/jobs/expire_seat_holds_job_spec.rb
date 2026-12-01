@@ -19,4 +19,21 @@ RSpec.describe ExpireSeatHoldsJob do
     expect(active.reload).to be_status_expired
     expect(consumed.reload).to be_status_consumed
   end
+
+  it "leaves a session claimed by a pending order to the budgeted order expiry" do
+    configuration = create(:event_seating_configuration)
+    order = create(:order, event: configuration.event, status: :pending, expires_at: 1.minute.ago)
+    claimed = configuration.seat_hold_sessions.create!(
+      token_digest: Digest::SHA256.hexdigest("claimed-token"),
+      status: :claimed,
+      order: order,
+      expires_at: 1.minute.ago
+    )
+    allow(Commerce::OrderLifecycle).to receive(:expire!)
+
+    described_class.perform_now(Time.current)
+
+    expect(Commerce::OrderLifecycle).not_to have_received(:expire!)
+    expect(claimed.reload).to be_status_claimed
+  end
 end
