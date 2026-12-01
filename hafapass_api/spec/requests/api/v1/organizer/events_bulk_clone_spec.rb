@@ -36,6 +36,102 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
       expect(cloned.transfers_enabled).to be(true)
     end
 
+    it "copies registration configuration and remaps targeted ticket types" do
+      ticket_type.update!(attendee_info_mode: "name_and_email", door_check_mode: "verify",
+        door_alert_label: "Check alumni ID", door_instructions: "Ask for class year", scanner_show_buyer: true)
+      question = create(:registration_question, event: source_event, scope: :ticket,
+        kind: :selection, options: %w[Blue Gold], help_text: "Select your team",
+        position: 2, active: false, ticket_type_ids: [ticket_type.id], show_on_scanner: true)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      cloned = Event.find(response.parsed_body.fetch("id"))
+      clone_type = cloned.ticket_types.sole
+      fields = %w[attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer]
+      expect(clone_type.attributes.slice(*fields)).to eq(ticket_type.attributes.slice(*fields))
+      fields = %w[prompt kind options help_text scope required active position show_on_scanner]
+      clone_question = cloned.registration_questions.sole
+      expect(clone_question.attributes.slice(*fields)).to eq(question.attributes.slice(*fields))
+      expect(clone_question.ticket_type_ids).to eq([clone_type.id])
+    end
+
+    it "copies current waiver text without its acceptance history or retired versions" do
+      create(:event_waiver, event: source_event, active: false)
+      waiver = create(:event_waiver, event: source_event)
+      waiver.waiver_acceptances.create!(order: create(:order, event: source_event),
+        version: waiver.version, content_digest: waiver.content_digest, accepted_at: Time.current)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      copy = Event.find(response.parsed_body.fetch("id")).event_waivers.sole
+      expect(copy.id).not_to eq(waiver.id)
+      expect(copy.attributes.slice("title", "body", "version", "required", "active"))
+        .to eq(waiver.attributes.slice("title", "body", "version", "required", "active"))
+      expect(copy.waiver_acceptances).to be_empty
+      expect(waiver.waiver_acceptances.count).to eq(1)
+    end
+
+    it "copies catalog settings with fresh inventory and retains inactive items" do
+      item = create(:catalog_item, event: source_event, kind: :merchandise, quantity_sold: 4, active: false)
+      donation = create(:catalog_item, :donation, event: source_event, maximum_price_cents: 5000)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      items = Event.find(response.parsed_body.fetch("id")).catalog_items
+      expect(items.find_by!(name: item.name)).to have_attributes(
+        kind: "merchandise", inventory_quantity: item.inventory_quantity, quantity_sold: 0, active: false
+      )
+      expect(items.find_by!(name: donation.name)).to have_attributes(
+        kind: "donation", minimum_price_cents: 500, maximum_price_cents: 5000, inventory_quantity: nil, active: true
+      )
+    end
+
+    it "skips catalog items when advanced sales tools are unavailable" do
+      create(:catalog_item, event: source_event)
+      allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+      allow(LaunchCapabilities).to receive(:enabled?).with(:advanced_sales_tools).and_return(false)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      expect(Event.find(response.parsed_body.fetch("id")).catalog_items).to be_empty
+      expect(response.parsed_body.fetch("warnings")).to include("catalog_unavailable")
+    end
+
+    it "keeps page customization, sponsor sections, and re-entry settings" do
+      logo = "https://storage.invalid/uploads/ambros.webp"
+      ImageUploadReceipt.create!(user: user, organization: organization, event: source_event,
+        source_key: "pending/test/logo", final_key: "uploads/ambros.webp", public_url: logo, completed_at: Time.current)
+      fields = {
+        page_customization: { "accent" => "#234567", "sections" => [
+          { "type" => "sponsors", "enabled" => true, "items" => [{ "name" => "Ambros", "logo_url" => logo }] }
+        ] },
+        re_entry_mode: "cooldown", re_entry_max_count: 2,
+        re_entry_cutoff_time: "22:00", re_entry_cooldown_minutes: 10
+      }
+      source_event.update!(fields)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      expect(Event.find(response.parsed_body.fetch("id"))).to have_attributes(fields)
+    end
+
+    it "copies a pass as an unlinked pass and warns the organizer" do
+      night = create(:event, organizer_profile: organizer_profile, organization: organization)
+      ticket_type.ticket_type_included_events.create!(included_event: night, position: 0)
+
+      post "/api/v1/organizer/events/#{source_event.id}/clone", headers: headers
+
+      expect(response).to have_http_status(:created)
+      json = response.parsed_body
+      expect(json.fetch("warnings")).to eq(["pass_nights_unlinked"])
+      expect(json.fetch("ticket_types").sole).to include("is_pass" => true, "included_event_ids" => [])
+    end
+
     it "forces transfers_enabled to false when ticket_transfers capability is disabled" do
       allow(LaunchCapabilities).to receive(:enabled?).and_call_original
       allow(LaunchCapabilities).to receive(:enabled?).with(:ticket_transfers).and_return(false)
@@ -90,6 +186,42 @@ RSpec.describe "Api::V1::Organizer::Events clone & bulk_clone", type: :request d
       memberships = series.event_series_memberships.reload.order(:position)
       expect(memberships.map(&:position)).to eq([2, 3, 4])
       expect(memberships.last(2).map(&:role)).to eq(%w[regular_night regular_night])
+    end
+
+    it "links copied pass types to included night copies in the original pass order" do
+      first_night, last_night = create_list(:event, 2, organizer_profile: organizer_profile, organization: organization)
+      ticket_type.ticket_type_included_events.create!(included_event: first_night, position: 0)
+      ticket_type.ticket_type_included_events.create!(included_event: last_night, position: 1)
+
+      post "/api/v1/organizer/events/#{source_event.id}/bulk_clone", params: {
+        event_series_id: series.id,
+        occurrences: [
+          { title: "Season passes", series_role: "pass_sale", starts_at: "2027-06-01T08:00", ends_at: "2027-06-02T18:00" },
+          { title: "Final night", source_event_id: last_night.id, starts_at: "2027-07-01T18:00", ends_at: "2027-07-01T22:00" },
+          { title: "First night", source_event_id: first_night.id, starts_at: "2027-06-03T18:00", ends_at: "2027-06-03T22:00" }
+        ]
+      }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:created)
+      json = response.parsed_body
+      passes, final, first = json.fetch("events")
+      expect(json.fetch("warnings")).to be_empty
+      expect(passes.fetch("ticket_types").sole).to include(
+        "is_pass" => true, "included_event_ids" => [first.fetch("id"), final.fetch("id")]
+      )
+      expect(series.event_series_memberships.find_by!(event_id: passes.fetch("id"))).to be_pass_sale
+    end
+
+    it "rejects an occurrence template from another organization" do
+      other = create(:event)
+
+      expect {
+        post "/api/v1/organizer/events/#{source_event.id}/bulk_clone", params: {
+          occurrences: [{ source_event_id: other.id, title: "Night", starts_at: "2027-06-03T18:00", ends_at: "2027-06-03T22:00" }]
+        }, headers: headers, as: :json
+      }.not_to change(Event, :count)
+
+      expect(response).to have_http_status(:not_found)
     end
 
     it "rolls back all occurrences when any occurrence fails validation" do

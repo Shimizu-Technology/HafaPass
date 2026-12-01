@@ -80,3 +80,15 @@ test('reload requests native confirmation and dismissal retains the draft', asyn
   expect(dialogType).toBe('beforeunload')
   await expect(title).toHaveValue('Unsaved before reload')
 })
+
+test('cloning a pass shows the missing-night warning on the new draft', async ({ page }) => {
+  await prepare(page)
+  await page.route('**/api/v1/organizer/events/601', route => json(route, { ...event, can_create_events: true }))
+  await page.route('**/api/v1/organizer/events/602', route => json(route, { ...event, id: 602, title: 'Copied season pass' }))
+  await page.route('**/api/v1/organizer/events/601/clone', route => json(route, { id: 602, warnings: ['pass_nights_unlinked'] }))
+  await page.goto('/dashboard/events/601/edit')
+  await page.getByRole('button', { name: 'Clone', exact: true }).click()
+  await expect(page).toHaveURL(/\/dashboard\/events\/602\/edit$/)
+  await expect(page.getByLabel(/Event title/)).toHaveValue('Copied season pass')
+  await expect(page.getByRole('status').filter({ hasText: 'Link the missing nights to the new pass' })).toBeVisible()
+})

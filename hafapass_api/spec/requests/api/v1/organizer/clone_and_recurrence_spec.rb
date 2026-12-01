@@ -134,9 +134,9 @@ RSpec.describe "Api::V1::Organizer::Events Clone & Recurrence", type: :request d
       expect(response).to have_http_status(:created)
       expect(response.parsed_body["generated_count"]).to eq(1)
 
-      # If a later occurrence returns unpersisted from clone_event, none of the new occurrences persist.
+      # If a later occurrence returns unpersisted from SetupCopy, none of the new occurrences persist.
       call_number = 0
-      allow_any_instance_of(Api::V1::Organizer::EventsController).to receive(:clone_event).and_wrap_original do |original, *args, **kwargs|
+      allow_any_instance_of(Events::SetupCopy).to receive(:call).and_wrap_original do |original, *args, **kwargs|
         call_number += 1
         if call_number == 2
           bad = Event.new

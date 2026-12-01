@@ -181,6 +181,14 @@ describe('event editor context ownership with the real router', () => {
     expect(apiClient.put.mock.calls[0][1].venue_city).toBe('')
   })
 
+  it('shows the unlinked-pass warning on the cloned draft', async () => {
+    apiClient.post.mockResolvedValueOnce({ data: { id: 22, warnings: ['pass_nights_unlinked'] } })
+    mount()
+    await userEvent.click(await screen.findByRole('button', { name: 'Clone', exact: true }))
+    await screen.findByDisplayValue('Beta event')
+    expect(screen.getByText(/Link the missing nights to the new pass/)).toBeVisible()
+  })
+
   it('does not navigate Beta away when an old Alpha clone completes', async () => {
     const old = deferred()
     apiClient.post.mockReturnValueOnce(old.promise)

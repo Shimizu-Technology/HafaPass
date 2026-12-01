@@ -223,9 +223,10 @@ module Api
 
           return render_policy_hold_refusal("copied") if @event.policy_hold?
 
-          cloned = clone_event(@event, title: "#{@event.title} (Copy)", starts_at: nil, ends_at: nil, doors_open_at: nil)
+          copy = Events::SetupCopy.new(@event)
+          cloned = copy.call(title: "#{@event.title} (Copy)")
           if cloned.persisted?
-            render json: event_json(cloned, include_ticket_types: true), status: :created
+            render json: event_json(cloned, include_ticket_types: true).merge(warnings: copy.warnings), status: :created
           else
             render json: { errors: cloned.errors.full_messages }, status: :unprocessable_entity
           end
@@ -259,7 +260,11 @@ module Api
             return render json: { error: "Invalid series_role" }, status: :unprocessable_entity
           end
 
-          timezone = @event.timezone.presence || "Pacific/Guam"
+          # The route event remains the default template for existing callers.
+          sources = current_organization.events.where(id: raw_occurrences.filter_map do |occ|
+            occ[:source_event_id].to_s if (occ.is_a?(ActionController::Parameters) || occ.is_a?(Hash)) &&
+              occ[:source_event_id].to_s.match?(/\A[1-9]\d{0,18}\z/)
+          end).index_by { |event| event.id.to_s }
           parsed_occurrences = []
           raw_occurrences.each_with_index do |occ, index|
             unless occ.is_a?(ActionController::Parameters) || occ.is_a?(Hash)
@@ -267,23 +272,35 @@ module Api
             end
             occ_hash = occ.respond_to?(:to_unsafe_h) ? occ.to_unsafe_h : occ.to_h
             occ_hash = occ_hash.stringify_keys
-            parsed_occurrences << {
+            source = occ_hash.key?("source_event_id") ? sources[occ_hash["source_event_id"].to_s] : @event
+            return render json: { error: "Occurrence #{index + 1}: Event template not found" }, status: :not_found unless source
+            return render_policy_hold_refusal("copied") if source.policy_hold?
+
+            role = occ_hash.fetch("series_role", series_role).to_s
+            unless EventSeriesMembership.roles.key?(role)
+              return render json: { error: "Occurrence #{index + 1}: Invalid series_role" }, status: :unprocessable_entity
+            end
+            timezone = source.timezone.presence || "Pacific/Guam"
+            parsed_occurrences << [source, role, {
               title: occ_hash["title"],
               starts_at: EventTimeParser.call(occ_hash["starts_at"], timezone: timezone),
               ends_at: EventTimeParser.call(occ_hash["ends_at"], timezone: timezone),
               doors_open_at: occ_hash["doors_open_at"].present? ? EventTimeParser.call(occ_hash["doors_open_at"], timezone: timezone) : nil
-            }
+            }]
           rescue EventTimeParser::ParseError => e
             return render json: { error: "Occurrence #{index + 1}: #{e.message}" }, status: :unprocessable_entity
           end
 
           created = []
+          copies = []
+          destinations_by_source = Hash.new { |hash, id| hash[id] = [] }
           validation_errors = []
 
           Event.transaction do
             next_position = series ? ((series.event_series_memberships.maximum(:position) || -1) + 1) : 0
-            parsed_occurrences.each_with_index do |occ, index|
-              cloned = clone_event(@event, occ)
+            parsed_occurrences.each_with_index do |(source, role, occurrence), index|
+              copy = Events::SetupCopy.new(source)
+              cloned = copy.call(occurrence)
               unless cloned.persisted?
                 validation_errors << "Occurrence #{index + 1}: #{cloned.errors.full_messages.join(', ')}"
                 raise ActiveRecord::Rollback
@@ -292,7 +309,7 @@ module Api
               if series
                 membership = series.event_series_memberships.build(
                   event: cloned,
-                  role: series_role,
+                  role: role,
                   position: next_position
                 )
                 unless membership.save
@@ -303,7 +320,12 @@ module Api
               end
 
               created << cloned
+              copies << copy
+              destinations_by_source[source.id] << cloned
             end
+            # Every destination is still private to this transaction. Link only
+            # those rows, through the normal pass association validations.
+            copies.each { |copy| copy.link_pass_nights!(destinations_by_source) }
           end
 
           if validation_errors.any?
@@ -313,6 +335,7 @@ module Api
 
           render json: {
             created_count: created.size,
+            warnings: copies.flat_map(&:warnings).uniq,
             events: created.map { |e| event_json(e, include_ticket_types: true) }
           }, status: :created
         rescue ActiveRecord::RecordNotUnique => e
@@ -331,6 +354,7 @@ module Api
 
           count = [params[:count].to_i.clamp(1, 12), 1].max
           generated = []
+          warnings = []
           validation_error = nil
           policy_hold = false
 
@@ -365,7 +389,8 @@ module Api
               break if @event.recurrence_end_date && new_starts_at.to_date > @event.recurrence_end_date
               next if existing_starts.include?(new_starts_at.utc.to_i)
 
-              cloned = clone_event(@event,
+              copy = Events::SetupCopy.new(@event)
+              cloned = copy.call(
                 starts_at: new_starts_at,
                 ends_at: new_ends_at,
                 doors_open_at: new_doors,
@@ -375,6 +400,7 @@ module Api
               raise ActiveRecord::RecordInvalid, cloned unless cloned.persisted?
 
               generated << cloned
+              warnings.concat(copy.warnings)
               existing_starts.add(new_starts_at.utc.to_i)
             end
           end
@@ -384,6 +410,7 @@ module Api
 
           render json: {
             generated_count: generated.size,
+            warnings: warnings.uniq,
             events: generated.map { |e| event_json(e) }
           }, status: :created
         rescue ActiveRecord::RecordInvalid => e
@@ -715,83 +742,6 @@ module Api
             venue_address: event.venue_address,
             venue_city: event.venue_city
           }
-        end
-
-        def clone_event(source, overrides = {})
-          attrs = source.attributes.slice(
-            "title", "description", "short_description", "cover_image_url", "page_customization",
-            "venue_id", "venue_name", "venue_address", "venue_city", "timezone",
-            "category", "age_restriction", "max_capacity",
-            "fee_policy", "buyer_fee_percent", "transfers_enabled",
-            "re_entry_mode", "re_entry_max_count", "re_entry_cutoff_time", "re_entry_cooldown_minutes",
-            "show_attendees"
-          ).merge(
-            "organizer_profile_id" => source.organizer_profile_id,
-            "organization_id" => source.organization_id,
-            "status" => "draft",
-            "slug" => nil,
-            "published_at" => nil,
-            "transfers_enabled" => LaunchCapabilities.enabled?(:ticket_transfers) ? source.transfers_enabled : false
-          ).merge(overrides.stringify_keys)
-
-          new_event = Event.new(attrs)
-          new_event.audit_clone_source = source
-          Event.transaction(requires_new: true) do
-            next unless new_event.save
-
-            source.ticket_types.each do |tt|
-              cloned_ticket_type = new_event.ticket_types.create!(
-                name: tt.name,
-                description: tt.description,
-                price_cents: tt.price_cents,
-                quantity_available: tt.quantity_available,
-                door_allocation: tt.door_allocation,
-                quantity_sold: 0,
-                max_per_order: tt.max_per_order,
-                max_per_buyer: tt.max_per_buyer,
-                attendee_info_mode: tt.attendee_info_mode,
-                sort_order: tt.sort_order,
-                sales_start_at: shifted_relative_time(tt.sales_start_at, source, new_event),
-                sales_end_at: shifted_relative_time(tt.sales_end_at, source, new_event)
-              )
-              tt.pricing_tiers.each do |tier|
-                starts_at = shifted_relative_time(tier.starts_at, source, new_event)
-                ends_at = shifted_relative_time(tier.ends_at, source, new_event)
-                # An undated draft has no anchor for copying a price window.
-                next if tier.time_based? && starts_at.nil? && ends_at.nil?
-
-                cloned_ticket_type.pricing_tiers.create!(
-                  name: tier.name,
-                  price_cents: tier.price_cents,
-                  tier_type: tier.tier_type,
-                  quantity_limit: tier.quantity_limit,
-                  quantity_sold: 0,
-                  starts_at: starts_at,
-                  ends_at: ends_at,
-                  position: tier.position
-                )
-              end
-            end
-            source.promo_codes.each do |promo|
-              new_event.promo_codes.create!(
-                code: promo.code,
-                discount_type: promo.discount_type,
-                discount_value: promo.discount_value,
-                max_uses: promo.max_uses,
-                current_uses: 0,
-                active: false,
-                starts_at: shifted_relative_time(promo.starts_at, source, new_event),
-                expires_at: shifted_relative_time(promo.expires_at, source, new_event)
-              )
-            end
-          end
-          new_event
-        end
-
-        def shifted_relative_time(value, source, destination)
-          return if value.blank? || source.starts_at.blank? || destination.starts_at.blank?
-
-          destination.starts_at + (value - source.starts_at)
         end
 
         # A copy would not carry the hold, so it could be published and sold.

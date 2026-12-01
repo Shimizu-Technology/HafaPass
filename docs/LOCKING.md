@@ -133,3 +133,9 @@ with the existing 30-second timeout, so revocation cannot complete between the
 check and dispatch. It does not hold the delivery row during the network call.
 Unauthorized deliveries are cancelled and any prior unknown-provider outcome is
 preserved for reconciliation. Other templates keep their existing delivery rules.
+
+Bulk event cloning creates every new event and its ticket types before linking
+passes within the same transaction. The destination events are uncommitted
+inserts and cannot be reached by checkout or pass editors. Pass links use the
+normal join-model validations and reference only destination events. Reading
+source templates and their links takes no pass event row locks.

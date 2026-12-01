@@ -1862,5 +1862,25 @@
         "context": "The picked send time is still in the future but less than one minute away, which is too soon to schedule."
       }
     }
+  },
+  "eventClone": {
+    "passNightsUnlinked": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "questionTargetsMissing": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "catalogUnavailable": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceTemplate": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceRole": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "useDefault": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    }
   }
 }
