@@ -61,6 +61,38 @@ RSpec.describe "Rack::Attack Guam CGNAT-safe defaults and ENV overrides", type: 
     end
   end
 
+  it "charges repeated-slash waiting-room requests to the join and status counters, excluding the generic budget" do
+    expect(Rack::Attack.enabled).to be(true)
+    with_env("RACK_ATTACK_WAITING_ROOM_JOINS_PER_IP_10M" => "1", "RACK_ATTACK_REQ_PER_IP_5M" => "1") do
+      path = "//api/v1//events/test/waiting_room"
+      ip = "203.0.113.63"
+      call_waiting_room = lambda do |method, request_path|
+        env = Rack::MockRequest.env_for("http://example.test#{request_path}", method: method,
+          "REMOTE_ADDR" => ip, "HTTP_X_WAITING_ROOM_ID" => "c" * 64)
+        expect(env.fetch("PATH_INFO")).to eq(request_path)
+        status, headers, body = app.call(env)
+        [status, headers, body, env["rack.attack.throttle_data"]]
+      end
+
+      first_join = call_waiting_room.call("POST", path)
+      expect(first_join.first).to eq(200)
+      expect(first_join.last).to include("checkout-waiting-room/join-ip" => hash_including(count: 1))
+      expect(first_join.last).not_to have_key("req/ip")
+      status, headers, body = call_waiting_room.call("POST", "/api/v1/events/test/waiting_room")
+      expect(status).to eq(429)
+      expect(headers.fetch("Retry-After").to_i).to be > 0
+      expect(JSON.parse(body.join)).to include("code" => "waiting_room_network_limit")
+
+      %w[GET HEAD GET].each_with_index do |method, index|
+        status, _headers, _body, counters = call_waiting_room.call(method, path)
+        expect(status).to eq(200)
+        expect(counters).to include("checkout-waiting-room/ip-bucket" => hash_including(count: index + 1))
+        expect(counters).not_to have_key("req/ip")
+      end
+      expect(call_rack("/api/v1/config", ip: ip)).to eq(200)
+    end
+  end
+
   describe "Rack::Attack.env_limit parsing and fallback" do
     it "parses positive integers and trims whitespace" do
       with_env("RACK_ATTACK_ORDERS_PER_IP_1M" => " 450 ") do

@@ -7,6 +7,7 @@ RSpec.describe "Deletion path inventory" do
     "jobs/runtime_retention_job.rb" => [
       [/RuntimeThrottleBucket.*\.delete_all/, 1, "exempt: expired rate-limit bucket"],
       [/RuntimeExecution.*\.delete_all/, 1, "exempt: expired runtime metrics"],
+      [/expired_waiting_room_entries.*\.delete_all/, 1, "exempt: expired queue metadata, preserves orders and audits"],
       [/WebhookRejectionCount.*\.delete_all/, 1, "exempt: expired rejected-webhook counters (no payload, no personal data)"]
     ],
     "jobs/data_retention_purge_job.rb" => [

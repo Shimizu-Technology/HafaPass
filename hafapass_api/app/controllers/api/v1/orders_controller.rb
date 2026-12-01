@@ -4,7 +4,7 @@ class Api::V1::OrdersController < ApplicationController
   prepend_before_action :ensure_public_checkout_event, only: :create
   CHECKOUT_DIGEST_FIELDS = %w[event_id buyer_email buyer_name buyer_phone line_items promo_code_id promo_code catalog_items
     registration_answers waiver_acceptances referral_code attribution waitlist_offer_token seat_hold_token
-    terms_accepted terms_version live_money_proof marketing_opt_in expected_total_cents attendee_assignments].freeze
+    terms_accepted terms_version live_money_proof marketing_opt_in expected_total_cents attendee_assignments waiting_room_token].freeze
   skip_before_action :authenticate_user!, only: [
     :create, :show, :receipt, :payment_resume, :cancel, :resend, :event_change_response, :rotate_scan, :cancel_ticket,
     :create_transfer, :cancel_transfer, :exchange_seat
@@ -33,15 +33,14 @@ class Api::V1::OrdersController < ApplicationController
       canonical["authenticated_buyer_id"] = @current_user&.id
       Digest::SHA256.hexdigest(JSON.generate(canonical_checkout_request(canonical)))
     end
-    @checkout_claim = CheckoutAttempt.claim!(key_digest: Digest::SHA256.hexdigest(checkout_key),
-      request_digest: checkout_digest) if checkout_key
-    existing_order = @checkout_claim&.attempt&.order
+    key_digest = Digest::SHA256.hexdigest(checkout_key) if checkout_key
+    event = @public_checkout_event
 
-    event = checkout_event_scope.find_by(id: existing_order&.event_id || params[:event_id])
-    unless event
-      render_checkout_rejection("Event not found", status: :not_found)
-      return
-    end
+    CheckoutWaitingRooms::Admission.preflight!(event: event, token: params[:waiting_room_token],
+      key_digest: key_digest, request_digest: checkout_digest, seat_hold_token: params[:seat_hold_token], user: @current_user,
+      line_items: params[:line_items], catalog_items: params[:catalog_items])
+    @checkout_claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: checkout_digest) if key_digest
+    existing_order = @checkout_claim&.attempt&.order
 
     if Rails.env.production? && !PolicyRegistry.production_approved?
       return render_checkout_rejection("Checkout is unavailable until the current policy register is approved", status: :service_unavailable)
@@ -72,7 +71,7 @@ class Api::V1::OrdersController < ApplicationController
     buyer_terms = PolicyRegistry.buyer_terms
     result = Commerce::OrderCreator.call(
       event: event,
-      checkout_key_digest: checkout_key && Digest::SHA256.hexdigest(checkout_key),
+      checkout_key_digest: key_digest,
       checkout_request_digest: checkout_digest,
       checkout_attempt: @checkout_claim&.attempt,
       checkout_lease_token: @checkout_claim&.lease_token,
@@ -97,6 +96,7 @@ class Api::V1::OrdersController < ApplicationController
       referral_code: params[:referral_code],
       attribution: params[:attribution],
       waitlist_offer_token: params[:waitlist_offer_token],
+      waiting_room_token: params[:waiting_room_token],
       seat_hold_token: params[:seat_hold_token],
       buyer_terms_version: buyer_terms[:version],
       buyer_terms_digest: buyer_terms[:digest],
@@ -130,6 +130,9 @@ class Api::V1::OrdersController < ApplicationController
     end
 
     render json: response_payload, status: :created
+  rescue CheckoutWaitingRooms::Admission::Required
+    render_checkout_rejection(I18n.t(:admission_required, scope: :checkout_waiting_room, locale: request_locale),
+      status: :conflict, code: CheckoutWaitingRooms::Admission::CODE, checkout_recovery_required: false)
   rescue Commerce::CheckoutLock::Busy
     response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
     render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
@@ -434,7 +437,8 @@ class Api::V1::OrdersController < ApplicationController
 
   def ensure_public_checkout_event
     optional_authenticate_user!
-    return if checkout_event_scope.exists?(id: params[:event_id])
+    @public_checkout_event = checkout_event_scope.find_by(id: params[:event_id])
+    return if @public_checkout_event
 
     response.headers["Cache-Control"] = "private, no-store"
     render json: { error: "Event not found" }, status: :not_found

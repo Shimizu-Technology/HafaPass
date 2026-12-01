@@ -70,7 +70,7 @@ module Commerce
       payment_provider: nil, buyer_terms_version: nil, buyer_terms_digest: nil, buyer_terms_accepted_at: nil,
       catalog_items: nil, registration_answers: nil, attendee_assignments: nil, require_registration_answers: false,
       waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
-      cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
+      waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil)
       @event = event
@@ -108,6 +108,7 @@ module Commerce
       @referral_code = referral_code
       @attribution = attribution || {}
       @waitlist_offer_token = waitlist_offer_token
+      @waiting_room_token = waiting_room_token
       @seat_hold_token = seat_hold_token
       @live_money_proof_authorization = live_money_proof_authorization
       @checkout_key_digest = checkout_key_digest
@@ -129,6 +130,11 @@ module Commerce
     end
 
     def call
+      if @enforce_buyer_limits && !@checkout_attempt
+        CheckoutWaitingRooms::Admission.preflight!(event: event, token: @waiting_room_token,
+          key_digest: @checkout_key_digest, request_digest: @checkout_request_digest, seat_hold_token: seat_hold_token, user: user,
+          line_items: line_items, catalog_items: catalog_items)
+      end
       if @checkout_key_digest && !@checkout_attempt
         claim = CheckoutAttempt.claim!(key_digest: @checkout_key_digest, request_digest: @checkout_request_digest)
         @checkout_attempt = claim.attempt
@@ -156,6 +162,13 @@ module Commerce
           order = previous
           payment = previous.payments.order(:id).last
           next
+        end
+        admission = if @enforce_buyer_limits && CheckoutWaitingRooms::Admission.required?(event)
+          CheckoutLock.with_timeout do
+            CheckoutWaitingRooms::Admission.check!(event: event, token: @waiting_room_token, consume: true,
+              attempt: @checkout_attempt, seat_hold_token: seat_hold_token, user: user,
+              line_items: line_items, catalog_items: catalog_items)
+          end
         end
         validate_launch_scope!
         at = Time.current.utc
@@ -251,6 +264,7 @@ module Commerce
           )
         end
 
+        admission&.update!(order: order, consumed_at: Time.current)
         ticket_holds = create_ledger!(order, selections, catalog_selections, totals, expires_at)
         claim_seat_hold!(order)
         reserve_promo!(order, totals[:promo_code], totals[:discount_cents], expires_at)
@@ -350,7 +364,14 @@ module Commerce
         return
       end
 
-      if @enforce_buyer_limits || online_door_card?
+      if online_door_card?
+        # Staff card sales may share this organization with a payout writer.
+        # Preserve the org wait, then bound contention on scarce inventory.
+        return if CheckoutLock.with_timeout { lock_checkout_attempt! }
+
+        lock_checkout_organization!
+        CheckoutLock.with_timeout { lock_checkout_events! }
+      elsif @enforce_buyer_limits
         CheckoutLock.with_timeout { acquire_checkout_locks! }
       else
         acquire_checkout_locks!
@@ -358,15 +379,26 @@ module Commerce
     end
 
     def acquire_checkout_locks!
-      if @checkout_attempt
-        @checkout_attempt.lock!
-        unless @checkout_attempt.checkout_key_digest == @checkout_key_digest && @checkout_attempt.request_digest == @checkout_request_digest
-          raise CheckoutAttempt::Conflict, "Checkout recovery does not match this request"
-        end
-        return if @checkout_attempt.order_id
+      return if lock_checkout_attempt!
 
-        @checkout_attempt.verify_owner!(@checkout_lease_token)
+      lock_checkout_organization!
+      lock_checkout_events!
+    end
+
+    def lock_checkout_attempt!
+      return false unless @checkout_attempt
+
+      @checkout_attempt.lock!
+      unless @checkout_attempt.checkout_key_digest == @checkout_key_digest && @checkout_attempt.request_digest == @checkout_request_digest
+        raise CheckoutAttempt::Conflict, "Checkout recovery does not match this request"
       end
+      return true if @checkout_attempt.order_id
+
+      @checkout_attempt.verify_owner!(@checkout_lease_token)
+      false
+    end
+
+    def lock_checkout_organization!
       # Organization rank precedes event locks, matching EventLifecycle#call.
       # Offer claims lock FOR UPDATE; other checkouts take FOR KEY SHARE, which
       # audit_logs inserts require and which stays compatible with FOR NO KEY UPDATE.
@@ -378,6 +410,9 @@ module Commerce
         "FOR KEY SHARE"
       end
       event.organization.lock!(organization_lock)
+    end
+
+    def lock_checkout_events!
       # Serialize capacity decisions across this event and any pass-included
       # night events in ascending event.id order (FOR NO KEY UPDATE).
       Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
