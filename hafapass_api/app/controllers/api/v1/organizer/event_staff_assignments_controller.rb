@@ -59,7 +59,15 @@ class Api::V1::Organizer::EventStaffAssignmentsController < Api::V1::Organizer::
   end
 
   def destroy
+    @event.lock!
+    devices = @event.scanner_devices.status_active.where(user_id: @assignment.user_id).order(:id).lock.to_a
+    @assignment.lock!
     @assignment.update!(status: :revoked)
+    ScannerInvites::Manager.revoke_scanner_devices_if_unauthorized!(
+      event: @event,
+      user: @assignment.user,
+      locked_devices: devices
+    )
     head :no_content
   end
 

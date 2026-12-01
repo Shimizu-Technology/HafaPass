@@ -55,7 +55,7 @@ RSpec.describe OrganizationRoleMatrix do
     expect(values("manage_events")).to include("marketer" => "No")
     expect(values("scan")).to include("scanner" => "Assigned events")
     expect(values("override_re_entry")).to include("owner" => "Yes", "manager" => "Yes", "box_office" => "Assigned events", "scanner" => "No")
-    expect(described_class.data.dig(:event_assignment_permissions, :scanner_lead)).to contain_exactly(:view_events, :scan, :override_re_entry)
+    expect(described_class.data.dig(:event_assignment_permissions, :scanner_lead)).to contain_exactly(:view_events, :scan, :override_re_entry, :manage_scanner_invites)
     expect(described_class.markdown).to include("Scanner lead (`scanner_lead`)")
     expect(values("reverse")).to include("box_office" => "Assigned events", "scanner" => "No")
   end

@@ -46,6 +46,8 @@ class Event < ApplicationRecord
   has_many :event_state_changes, dependent: :restrict_with_error
   has_many :event_changes, dependent: :restrict_with_error
   has_many :event_staff_assignments, dependent: :restrict_with_error
+  has_many :event_scanner_invite_links, dependent: :restrict_with_error
+  has_many :event_scanner_invite_redemptions, dependent: :restrict_with_error
   has_many :settlements, dependent: :restrict_with_error
   has_many :payouts, dependent: :restrict_with_error
   has_many :balance_adjustments, dependent: :restrict_with_error

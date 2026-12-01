@@ -69,6 +69,36 @@ class Rack::Attack
     scanner_user.call(req) if req.get? && req.path.to_s.downcase.match?(%r{/scanner_devices/[^/]+/manifest(?:\.[a-z0-9]+)?/*\z})
   end
 
+  # Volunteer scanner invite joins happen in bursts at briefings on shared venue
+  # Wi-Fi / carrier CGNAT. Keep a tight per-user limit to prevent token guessing
+  # while keeping the shared IP ceiling NAT-friendly.
+  scanner_invite_join_request = lambda do |req|
+    req.post? && req.path.to_s.downcase.match?(%r{\A/+api/+v1/+scanner_invites/+join(?:\.[a-z0-9]+)?/*\z})
+  end
+  scanner_invite_join_user = lambda do |req|
+    next unless scanner_invite_join_request.call(req)
+    next req.env["hafapass.scanner_invite_join_user"] if req.env.key?("hafapass.scanner_invite_join_user")
+
+    token = req.get_header("HTTP_AUTHORIZATION").to_s.match(/\ABearer (\S+)\z/i)&.captures&.first
+    payload = ClerkAuthenticator.verify(token) if token
+    req.env["hafapass.scanner_invite_join_user"] = payload&.dig("sub").presence
+  end
+  throttle("scanner-invite-join/user",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_USER_10M", 10) },
+    period: 10.minutes) do |req|
+    scanner_invite_join_user.call(req)
+  end
+  throttle("scanner-invite-join/unverified-ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_UNVERIFIED_PER_IP_10M", 20) },
+    period: 10.minutes) do |req|
+    req.ip if scanner_invite_join_request.call(req) && !scanner_invite_join_user.call(req)
+  end
+  throttle("scanner-invite-join/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SCANNER_INVITE_JOIN_PER_IP_10M", 120) },
+    period: 10.minutes) do |req|
+    req.ip if scanner_invite_join_request.call(req)
+  end
+
   # ─── General Throttles ────────────────────────────────────────────────────
 
   throttle("box-office-card-status/user-order", limit: 6, period: 1.minute) do |req|

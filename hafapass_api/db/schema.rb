@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -685,6 +685,50 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
     t.index ["user_id", "event_id"], name: "index_event_reminders_on_user_id_and_event_id", unique: true
     t.index ["user_id"], name: "index_event_reminders_on_user_id"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "event_reminders_status_valid"
+  end
+
+  create_table "event_scanner_invite_links", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "created_by_user_id"
+    t.bigint "revoked_by_user_id"
+    t.string "token_digest", limit: 64, null: false
+    t.string "label", limit: 120
+    t.integer "status", default: 0, null: false
+    t.integer "max_uses"
+    t.integer "uses_count", default: 0, null: false
+    t.datetime "expires_at", null: false
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_user_id"], name: "index_event_scanner_invite_links_on_created_by_user_id"
+    t.index ["event_id", "status"], name: "index_event_scanner_invite_links_on_event_id_and_status"
+    t.index ["event_id"], name: "index_event_scanner_invite_links_on_event_id"
+    t.index ["organization_id"], name: "index_event_scanner_invite_links_on_organization_id"
+    t.index ["revoked_by_user_id"], name: "index_event_scanner_invite_links_on_revoked_by_user_id"
+    t.index ["token_digest"], name: "index_event_scanner_invite_links_on_token_digest", unique: true
+    t.check_constraint "char_length(token_digest::text) = 64", name: "event_scanner_invite_links_token_digest_length"
+    t.check_constraint "max_uses IS NULL OR max_uses > 0", name: "event_scanner_invite_links_max_uses_positive"
+    t.check_constraint "max_uses IS NULL OR uses_count <= max_uses", name: "event_scanner_invite_links_uses_within_cap"
+    t.check_constraint "status = ANY (ARRAY[0, 1])", name: "event_scanner_invite_links_status_valid"
+    t.check_constraint "uses_count >= 0", name: "event_scanner_invite_links_uses_count_nonnegative"
+  end
+
+  create_table "event_scanner_invite_redemptions", force: :cascade do |t|
+    t.bigint "event_scanner_invite_link_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "event_staff_assignment_id", null: false
+    t.datetime "joined_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_event_scanner_invite_redemptions_on_event_id"
+    t.index ["event_scanner_invite_link_id", "user_id"], name: "idx_scanner_invite_redemptions_link_user", unique: true
+    t.index ["event_scanner_invite_link_id"], name: "index_scanner_invite_redemptions_on_link_id"
+    t.index ["event_staff_assignment_id"], name: "index_scanner_invite_redemptions_on_assignment_id"
+    t.index ["organization_id"], name: "index_event_scanner_invite_redemptions_on_organization_id"
+    t.index ["user_id"], name: "index_event_scanner_invite_redemptions_on_user_id"
   end
 
   create_table "event_seating_configurations", force: :cascade do |t|
@@ -3190,6 +3234,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
   add_foreign_key "event_referrals", "users", on_delete: :cascade
   add_foreign_key "event_reminders", "events", on_delete: :cascade
   add_foreign_key "event_reminders", "users", on_delete: :cascade
+  add_foreign_key "event_scanner_invite_links", "events"
+  add_foreign_key "event_scanner_invite_links", "organizations"
+  add_foreign_key "event_scanner_invite_links", "users", column: "created_by_user_id"
+  add_foreign_key "event_scanner_invite_links", "users", column: "revoked_by_user_id"
+  add_foreign_key "event_scanner_invite_redemptions", "event_scanner_invite_links"
+  add_foreign_key "event_scanner_invite_redemptions", "event_staff_assignments"
+  add_foreign_key "event_scanner_invite_redemptions", "events"
+  add_foreign_key "event_scanner_invite_redemptions", "organizations"
+  add_foreign_key "event_scanner_invite_redemptions", "users"
   add_foreign_key "event_seating_configurations", "events", on_delete: :restrict
   add_foreign_key "event_seating_configurations", "venue_layouts", on_delete: :restrict
   add_foreign_key "event_seats", "event_seating_configurations", on_delete: :restrict

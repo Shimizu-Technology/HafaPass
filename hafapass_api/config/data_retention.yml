@@ -304,6 +304,20 @@
       "action": "keep",
       "pii_columns": []
     },
+    "event_scanner_invite_links": {
+      "category": "organizer PII",
+      "period": "account_lifetime",
+      "trigger": "expires_at",
+      "action": "keep",
+      "pii_columns": []
+    },
+    "event_scanner_invite_redemptions": {
+      "category": "organizer PII",
+      "period": "account_lifetime",
+      "trigger": "joined_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "event_slug_redirects": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -1720,6 +1734,33 @@
       "position": "non-personal",
       "role": "non-personal",
       "updated_at": "system"
+    },
+    "event_scanner_invite_links": {
+      "id": "system",
+      "created_at": "system",
+      "created_by_user_id": "system",
+      "event_id": "system",
+      "expires_at": "system",
+      "label": "non-personal",
+      "max_uses": "non-personal",
+      "organization_id": "system",
+      "revoked_at": "system",
+      "revoked_by_user_id": "system",
+      "status": "system",
+      "token_digest": "system",
+      "updated_at": "system",
+      "uses_count": "non-personal"
+    },
+    "event_scanner_invite_redemptions": {
+      "id": "system",
+      "created_at": "system",
+      "event_id": "system",
+      "event_scanner_invite_link_id": "system",
+      "event_staff_assignment_id": "system",
+      "joined_at": "system",
+      "organization_id": "system",
+      "updated_at": "system",
+      "user_id": "system"
     },
     "event_slug_redirects": {
       "id": "system",

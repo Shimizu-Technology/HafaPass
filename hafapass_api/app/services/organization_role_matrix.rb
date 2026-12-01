@@ -32,7 +32,7 @@ class OrganizationRoleMatrix
       note: "Buyer emails means sending campaigns; it does not grant the attendee contact list." },
     { key: "team", label: "Invite/remove team members & change roles", permissions: %i[manage_members], organization_only: true },
     { key: "staff", label: "Assign staff to events", permissions: %i[manage_staff],
-      note: "Event managers can assign door staff on their events. Organization-wide invitations and role changes require the Owner." },
+      note: "Event managers can assign door staff on their events; Scanner leads can create and revoke one-tap volunteer scanner invite links for their assigned events. Organization-wide invitations and role changes require the Owner." },
     { key: "organization", label: "Organization profile & verification", permissions: %i[manage_organization], organization_only: true,
       note: "Owners manage the profile and submit verification; HåfaPass controls verification approval." },
     { key: "ownership", label: "Transfer ownership", permissions: %i[manage_members manage_organization], organization_only: true },
@@ -62,12 +62,12 @@ class OrganizationRoleMatrix
     lines += [
       "", "## Event-assignment roles", "",
       "Event assignments scope door staff and event-only managers to specific events (`event_staff_assignments.role`).", "",
-      "| Assignment role | Scan tickets | Override re-entry blocks | Undo a check-in | Door sales | Edit & manage event |",
-      "|---|---|---|---|---|---|",
-      "| Event manager (`event_manager`) | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events |",
-      "| Box office (`box_office`) | Assigned events | Assigned events | Assigned events | Assigned events | No |",
-      "| Door scanner (`scanner`) | Assigned events | No | No | No | No |",
-      "| Scanner lead (`scanner_lead`) | Assigned events | Assigned events | No | No | No |"
+      "| Assignment role | Scan tickets | Override re-entry blocks | Undo a check-in | Door sales | Volunteer scanner links | Edit & manage event |",
+      "|---|---|---|---|---|---|---|",
+      "| Event manager (`event_manager`) | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events | Assigned events |",
+      "| Box office (`box_office`) | Assigned events | Assigned events | Assigned events | Assigned events | No | No |",
+      "| Door scanner (`scanner`) | Assigned events | No | No | No | No | No |",
+      "| Scanner lead (`scanner_lead`) | Assigned events | Assigned events | No | No | Assigned events | No |"
     ]
     lines += ["", "## Access notes", ""]
     matrix[:notes].each { |key, note| lines << "- #{note}" unless key == "scope" }
