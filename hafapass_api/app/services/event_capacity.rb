@@ -24,33 +24,30 @@ class EventCapacity
     end
 
     # Unclamped committed_for for each persisted event with a max_capacity, in
-    # one batch of aggregate queries (the same rows committed_for sums).
+    # one statement (the same rows committed_for sums).
     def committed_for_events(events, at: Time.current)
       bounded = bounded_events(events)
       return {} if bounded.empty?
 
       ids = bounded.map(&:id)
-      direct_sold_map = TicketType.where(event_id: ids).group(:event_id).sum(:quantity_sold)
-      direct_holds_map = InventoryHold.active.where(event_id: ids).where("expires_at > ?", at)
-        .group(:event_id).sum(:quantity)
-      direct_waitlist_map = WaitlistOffer.holding_inventory(at).where(event_id: ids)
-        .group(:event_id).sum(:quantity)
-      direct_seat_holds_map = SeatHold.status_active
-        .joins(:seat_hold_session, event_seat: :event_seating_configuration)
-        .where(event_seating_configurations: { event_id: ids })
-        .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
-        .where("seat_hold_sessions.expires_at > ?", at)
-        .group("event_seating_configurations.event_id")
-        .count
-      pass_committed_map = pass_committed_by_event_ids(ids, at: at)
-
-      bounded.to_h do |ev|
-        [ev.id, direct_sold_map.fetch(ev.id, 0) +
-          direct_holds_map.fetch(ev.id, 0) +
-          direct_waitlist_map.fetch(ev.id, 0) +
-          direct_seat_holds_map.fetch(ev.id, 0) +
-          pass_committed_map.fetch(ev.id, 0)]
-      end
+      counts = Event.connection.select_rows(<<~SQL, "Event capacity")
+        SELECT event_id, SUM(quantity) FROM (
+          #{TicketType.where(event_id: ids).group(:event_id).select(:event_id, "SUM(quantity_sold) AS quantity").to_sql}
+          UNION ALL
+          #{InventoryHold.active.where(event_id: ids).where("expires_at > ?", at).group(:event_id).select(:event_id, "SUM(quantity) AS quantity").to_sql}
+          UNION ALL
+          #{WaitlistOffer.holding_inventory(at).where(event_id: ids).group(:event_id).select(:event_id, "SUM(quantity) AS quantity").to_sql}
+          UNION ALL
+          #{direct_seat_holds_for(ids, at: at).group("event_seating_configurations.event_id").select("event_seating_configurations.event_id", "COUNT(*) AS quantity").to_sql}
+          UNION ALL
+          #{pass_child_tickets_for(ids).group(:event_id).select(:event_id, "COUNT(*) AS quantity").to_sql}
+          UNION ALL
+          #{pass_holds_for(ids, at: at).group("ticket_type_included_events.included_event_id").select("ticket_type_included_events.included_event_id AS event_id", "SUM(inventory_holds.quantity) AS quantity").to_sql}
+        ) AS commitments
+        GROUP BY event_id
+      SQL
+      totals = counts.to_h
+      ids.index_with { |id| totals.fetch(id, 0).to_i }
     end
 
     def bounded_events(events)
@@ -68,14 +65,8 @@ class EventCapacity
       ids = Array(event_ids).compact.uniq
       return {} if ids.empty?
 
-      child_counts ||= Ticket.where(event_id: ids).where.not(parent_ticket_id: nil).where.not(status: :cancelled)
-        .group(:event_id).count
-      hold_counts = InventoryHold.active
-        .where("inventory_holds.expires_at > ?", at)
-        .joins("INNER JOIN ticket_type_included_events ON ticket_type_included_events.ticket_type_id = inventory_holds.ticket_type_id")
-        .where(ticket_type_included_events: { included_event_id: ids })
-        .group("ticket_type_included_events.included_event_id")
-        .sum(:quantity)
+      child_counts ||= pass_child_tickets_for(ids).group(:event_id).count
+      hold_counts = pass_holds_for(ids, at: at).group("ticket_type_included_events.included_event_id").sum(:quantity)
 
       ids.index_with { |id| child_counts.fetch(id, 0) + hold_counts.fetch(id, 0) }
     end
@@ -99,26 +90,40 @@ class EventCapacity
     def direct_seat_holds(event, at: Time.current)
       return 0 unless event.persisted? && event.event_seating_configuration
 
-      SeatHold.status_active.joins(:seat_hold_session, :event_seat)
-        .where(event_seats: { event_seating_configuration_id: event.event_seating_configuration.id })
-        .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
-        .where("seat_hold_sessions.expires_at > ?", at).count
+      direct_seat_holds_for(event.id, at: at).count
     end
 
     def pass_child_tickets(event)
       return 0 unless event.persisted?
 
-      Ticket.where(event_id: event.id).where.not(parent_ticket_id: nil).where.not(status: :cancelled).count
+      pass_child_tickets_for(event.id).count
     end
 
     def pass_holds_targeting(event, at: Time.current)
       return 0 unless event.persisted?
 
+      pass_holds_for(event.id, at: at).sum(:quantity)
+    end
+
+    private
+
+    def direct_seat_holds_for(ids, at:)
+      SeatHold.status_active
+        .joins(:seat_hold_session, event_seat: :event_seating_configuration)
+        .where(event_seating_configurations: { event_id: ids })
+        .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
+        .where("seat_hold_sessions.expires_at > ?", at)
+    end
+
+    def pass_child_tickets_for(ids)
+      Ticket.where(event_id: ids).where.not(parent_ticket_id: nil).where.not(status: :cancelled)
+    end
+
+    def pass_holds_for(ids, at:)
       InventoryHold.active
         .where("inventory_holds.expires_at > ?", at)
         .joins("INNER JOIN ticket_type_included_events ON ticket_type_included_events.ticket_type_id = inventory_holds.ticket_type_id")
-        .where(ticket_type_included_events: { included_event_id: event.id })
-        .sum(:quantity)
+        .where(ticket_type_included_events: { included_event_id: ids })
     end
   end
 end

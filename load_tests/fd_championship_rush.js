@@ -1,5 +1,5 @@
 import http from 'k6/http'
-import { check, fail } from 'k6'
+import { check, fail, sleep } from 'k6'
 import { Counter, Rate, Trend } from 'k6/metrics'
 
 const ACKNOWLEDGEMENT = 'I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT'
@@ -30,6 +30,7 @@ const freeEventSlug = (__ENV.EVENT_SLUG || '').trim()
 const freeTicketTypeId = Number(__ENV.TICKET_TYPE_ID || 0)
 const freeVus = Number(__ENV.FREE_VUS || 150)
 const freeIterations = Number(__ENV.FREE_ITERATIONS || 1)
+const retryBusy = __ENV.RETRY_CHECKOUT_BUSY === 'true'
 const freeMaxDuration = __ENV.FREE_MAX_DURATION || '3m'
 
 // PROFILE shapes the arrival pattern (SCENARIO still chooses what each buyer does):
@@ -67,6 +68,8 @@ const paymentResumeLatency = new Trend('rush_payment_resume_latency', true)
 
 // Outcome counters & rates
 const freeOrderSuccess = new Counter('rush_free_order_success')
+const busyResponses = new Counter('rush_checkout_busy_responses')
+const busyRecovered = new Counter('rush_checkout_busy_recovered')
 const freeOrderClean422 = new Counter('rush_free_order_clean_422')
 const paidHoldSuccess = new Counter('rush_paid_hold_success')
 const paidHoldClean422 = new Counter('rush_paid_hold_clean_422')
@@ -332,6 +335,11 @@ export function setup() {
   }
 }
 
+function isCheckoutBusy(response) {
+  if (response.status !== 503) return false
+  try { return response.json('code') === 'checkout_busy' } catch (_) { return false }
+}
+
 export function freeSaturation(data) {
   const headers = buildRequestHeaders({ Accept: 'application/json' })
 
@@ -376,15 +384,32 @@ export function freeSaturation(data) {
     buyer_email: `load-${suffix}@example.invalid`,
     line_items: [{ ticket_type_id: freeTicketTypeId, quantity: 1 }],
     expected_total_cents: 0,
+    ...(retryBusy ? { checkout_key: buildCheckoutKey('free') } : {}),
     terms_accepted: true,
     terms_version: data.buyerTermsVersion,
   })
-  const orderRes = http.post(`${baseUrl}/api/v1/orders`, orderPayload, {
+  const submit = () => http.post(`${baseUrl}/api/v1/orders`, orderPayload, {
     headers: buildRequestHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
     tags: { operation: 'free_order' },
-    responseCallback: http.expectedStatuses(201, 422),
+    responseCallback: retryBusy
+      ? http.expectedStatuses(201, 422, 503)
+      : http.expectedStatuses(201, 422),
   })
-  freeOrderLatency.add(orderRes.timings.duration)
+  const beganAt = Date.now()
+  let orderRes = submit()
+  let backoff = 3
+  let retries = 0
+  while (retryBusy && isCheckoutBusy(orderRes)) {
+    busyResponses.add(1)
+    const delay = Math.max(Number(orderRes.headers['Retry-After']) || 1, backoff) + Math.random() * backoff / 4
+    if (retries === 4 || Date.now() + delay * 1000 >= beganAt + 60_000) break
+    sleep(delay)
+    backoff = Math.min(backoff * 2, 24)
+    retries += 1
+    orderRes = submit()
+  }
+  if (retries > 0 && (orderRes.status === 201 || isCleanSoldOut422(orderRes))) busyRecovered.add(1)
+  freeOrderLatency.add(retryBusy ? Date.now() - beganAt : orderRes.timings.duration)
   let orderOk = false
   if (orderRes.status === 201) {
     freeOrderSuccess.add(1)
@@ -492,6 +517,10 @@ export function handleSummary(data) {
     counts: {
       free_order_success: metricCount(data, 'rush_free_order_success'),
       free_order_clean_422: metricCount(data, 'rush_free_order_clean_422'),
+      ...(retryBusy ? {
+        checkout_busy_responses: metricCount(data, 'rush_checkout_busy_responses'),
+        checkout_busy_recovered: metricCount(data, 'rush_checkout_busy_recovered'),
+      } : {}),
       paid_hold_success: metricCount(data, 'rush_paid_hold_success'),
       paid_hold_clean_422: metricCount(data, 'rush_paid_hold_clean_422'),
       unexpected_422: metricCount(data, 'rush_unexpected_422'),

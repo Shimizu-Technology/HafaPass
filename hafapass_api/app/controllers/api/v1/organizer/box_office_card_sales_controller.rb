@@ -27,6 +27,9 @@ module Api
           render json: sale_json(order)
         rescue Commerce::OnlineDoorSale::AlreadyPaid => e
           render json: sale_json(e.order.reload, provider_paid: true)
+        rescue Commerce::CheckoutLock::Busy
+          response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+          render json: { error: Commerce::CheckoutLock::MESSAGE, code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
         rescue Commerce::OrderCreator::PriceChanged => e
           render json: { error: e.message, code: "price_changed", reconciliation_required: false }, status: :conflict
         rescue CheckoutAttempt::Conflict => e

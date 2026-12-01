@@ -88,6 +88,20 @@ class TicketType < ApplicationRecord
       active_seat_holds_quantity, 0].max
   end
 
+  # Checkout holds the event and ticket type locks, so all three reservation
+  # sources can be counted in one snapshot without materializing their rows.
+  def checkout_available_quantity(at:)
+    inventory = inventory_holds.active.where("inventory_holds.expires_at > ?", at)
+    offers = waitlist_offers.holding_inventory(at)
+    seats = active_seat_holds(at: at)
+    reserved = self.class.connection.select_value(<<~SQL, "Ticket type reservations")
+      SELECT COALESCE((#{inventory.select("SUM(inventory_holds.quantity)").to_sql}), 0)
+           + COALESCE((#{offers.select("SUM(waitlist_offers.quantity)").to_sql}), 0)
+           + (#{seats.select("COUNT(*)").to_sql})
+    SQL
+    [quantity_available - quantity_sold - reserved, 0].max
+  end
+
   def active_holds_quantity(at: Time.current)
     if inventory_holds.loaded?
       return inventory_holds.sum { |hold| hold.active? && hold.expires_at > at ? hold.quantity : 0 }
@@ -111,9 +125,7 @@ class TicketType < ApplicationRecord
       end
     end
 
-    seat_holds.status_active.joins(:seat_hold_session)
-      .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
-      .where("seat_hold_sessions.expires_at > ?", at).count
+    active_seat_holds(at: at).count
   end
 
   def door_sold_quantity
@@ -167,6 +179,12 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def active_seat_holds(at:)
+    seat_holds.status_active.joins(:seat_hold_session)
+      .where(seat_hold_sessions: { status: SeatHoldSession.statuses[:active] })
+      .where("seat_hold_sessions.expires_at > ?", at)
+  end
 
   def chronological_sales_window
     errors.add(:sales_end_at, "must be after sales start") if sales_start_at && sales_end_at && sales_end_at <= sales_start_at

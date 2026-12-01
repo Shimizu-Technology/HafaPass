@@ -91,20 +91,25 @@ module Commerce
       # receiving a signed webhook. Together with the exact amount and
       # currency it is the evidence a never-fulfilled classification needs.
       def complete!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil)
         if event_context_locked && !Order.connection.transaction_open?
           raise ArgumentError, "event_context_locked requires the caller's open transaction"
+        end
+
+        if fresh_ticket_holds && (!event_context_locked || late_completion || webhook_event || provider_lookup)
+          raise ArgumentError, "Fresh holds require immediate local checkout completion"
         end
 
         AuditContext.set(fail_open: true) do
           complete_with_audit!(order, payment: payment, webhook_event: webhook_event,
             provider_amount_cents: provider_amount_cents, provider_currency: provider_currency, wallet_type: wallet_type,
-            late_completion: late_completion, event_context_locked: event_context_locked, provider_lookup: provider_lookup)
+            late_completion: late_completion, event_context_locked: event_context_locked, provider_lookup: provider_lookup,
+            fresh_ticket_holds: fresh_ticket_holds)
         end
       end
 
       def complete_with_audit!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil)
         evidence = capture_evidence(webhook_event, provider_lookup, provider_amount_cents, provider_currency)
         completed_now = false
         completed_late = false
@@ -114,8 +119,8 @@ module Commerce
           completed_late = false
           Order.transaction do
           lock_event_context!(order) unless event_context_locked
-          order.lock!
-          payment&.lock!
+          order.lock! unless fresh_ticket_holds
+          payment&.lock! unless fresh_ticket_holds
 
           if payment && !provider_matches?(payment, provider_amount_cents, provider_currency)
             record_provider_mismatch!(order, payment, webhook_event, provider_amount_cents, provider_currency)
@@ -151,15 +156,22 @@ module Commerce
             next
           end
 
-          holds = order.inventory_holds.order(:id).lock.to_a
-          catalog_holds = order.catalog_item_holds.order(:id).lock.to_a
-          # docs/LOCKING.md: order holds (3), offer (4), inventory (5).
-          claimed_offer = lock_claimed_waitlist_offer!(order)
-          # Checkout locks ticket types before the seat session. Match that
-          # order so a reused hold cannot deadlock a payment finalization.
-          holds.map(&:ticket_type).uniq(&:id).sort_by(&:id).each(&:lock!)
-          holds.map(&:pricing_tier).compact.uniq(&:id).sort_by(&:id).each(&:lock!)
-          seat_session = order.seat_hold_session
+          # Inserted in our transaction. The order and holds cannot be
+          # changed by another session, and checkout owns the inventory locks.
+          if fresh_ticket_holds
+            holds = fresh_ticket_holds
+            catalog_holds = []
+          else
+            holds = order.inventory_holds.order(:id).lock.to_a
+            catalog_holds = order.catalog_item_holds.order(:id).lock.to_a
+            # docs/LOCKING.md: order holds (3), offer (4), inventory (5).
+            claimed_offer = lock_claimed_waitlist_offer!(order)
+            # Checkout locks ticket types before the seat session. Match that
+            # order so a reused hold cannot deadlock a payment finalization.
+            holds.map(&:ticket_type).uniq(&:id).sort_by(&:id).each(&:lock!)
+            holds.map(&:pricing_tier).compact.uniq(&:id).sort_by(&:id).each(&:lock!)
+            seat_session = order.seat_hold_session
+          end
           seat_session&.lock!
           seat_hold_invalid = seat_session && (!seat_session.status_claimed? || seat_session.expires_at <= Time.current)
           inventory_valid = if reopen_expired
@@ -225,7 +237,7 @@ module Commerce
             hold.consume!
           end
 
-          issued_tickets = issue_tickets!(order)
+          issued_tickets = issue_tickets!(order, fresh_items: fresh_ticket_holds&.map(&:order_item))
           Seating::SessionLifecycle.consume!(seat_session, tickets: issued_tickets) if seat_session
           finalize_promo!(order, late: completed_late)
           finalize_waitlist_offer!(claimed_offer)
@@ -241,7 +253,7 @@ module Commerce
             deduplication_key: "order:#{order.id}:completed",
             after_data: { status: order.status }, metadata: { payment_id: payment&.id, late_completion: completed_late || nil }.compact,
             **(webhook_event ? { source: "provider" } : {}))
-          record_marketplace_purchase!(order)
+          record_marketplace_purchase!(order, new_order: fresh_ticket_holds.present?)
           EmailService.send_order_confirmation_async(order)
           completed_now = true
           end
@@ -658,13 +670,13 @@ module Commerce
           metadata: { reason: reason })
       end
 
-      def issue_tickets!(order)
+      def issue_tickets!(order, fresh_items: nil)
         issued = []
-        order.order_items.item_ticket.each do |item|
-          existing = order.tickets.where(order_item_id: item.id).order(:id).to_a
+        (fresh_items || order.order_items.item_ticket).each do |item|
+          existing = fresh_items ? [] : order.tickets.where(order_item_id: item.id).order(:id).to_a
           # Attendee details validated at checkout, in ticket order.
           attendees = Array(item.metadata.to_h["attendees"])
-          assigned_holds = item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
+          assigned_holds = fresh_items ? [] : item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
           if assigned_holds.any?
             if item.ticket_type.pass?
               raise InvalidTransition, "Multi-night pass ticket types cannot be issued with assigned seats"
@@ -792,19 +804,21 @@ module Commerce
         end
       end
 
-      def record_marketplace_purchase!(order)
+      def record_marketplace_purchase!(order, new_order: false)
         attribution = order.acquisition_attribution
         return unless attribution
 
-        MarketplaceFunnelEvent.find_or_create_by!(order: order, stage: :purchase) do |funnel_event|
-          funnel_event.event = order.event
-          funnel_event.distribution_link = attribution.distribution_link
-          funnel_event.event_referral = attribution.event_referral
-          funnel_event.visitor_hash = attribution.visitor_hash
-          funnel_event.source = attribution.source
-          funnel_event.medium = attribution.medium
-          funnel_event.campaign = attribution.campaign
-          funnel_event.occurred_at = Time.current
+        attributes = {
+          event: order.event, distribution_link_id: attribution.distribution_link_id,
+          event_referral_id: attribution.event_referral_id, visitor_hash: attribution.visitor_hash,
+          source: attribution.source, medium: attribution.medium, campaign: attribution.campaign, occurred_at: Time.current
+        }
+        if new_order
+          MarketplaceFunnelEvent.create!(order: order, stage: :purchase, **attributes)
+        else
+          MarketplaceFunnelEvent.find_or_create_by!(order: order, stage: :purchase) do |funnel_event|
+            funnel_event.assign_attributes(attributes)
+          end
         end
       end
 

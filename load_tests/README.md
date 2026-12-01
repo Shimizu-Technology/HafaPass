@@ -146,6 +146,8 @@ EVENT_SLUG=load-test-copa-rush-single TICKET_TYPE_ID=1 FREE_VUS=600 FREE_ITERATI
 k6 run load_tests/fd_championship_rush.js
 ```
 
+For an 8-buyer/s single-event comparison with a 200-ticket cap, add `PROFILE=ramp RAMP_PEAK_RATE=8 RAMP_UP=1s RAMP_HOLD=32s RAMP_DOWN=1s RETRY_CHECKOUT_BUSY=true`. This option sends a stable key with each free cart and retries only `503 checkout_busy` on that same payload. The summary counts busy responses and how many affected buyers eventually obtained a completed order or a sold-out response. Free-order percentiles in this mode include retry delays. Other failures retain the existing thresholds.
+
 Each virtual buyer requests the listing, the event page and an order with no pause between them, so all 600 orders arrive within about a second. That is harsher than a real sales open.
 
 ---
