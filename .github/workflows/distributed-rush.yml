@@ -1,0 +1,113 @@
+name: Distributed rush rehearsal
+
+# Runs load_tests/fd_championship_rush.js from four GitHub-hosted runners at
+# once, so buyer traffic reaches an isolated staging copy from four public
+# addresses instead of one. Run k6 from a laptop at the same time for a fifth.
+# The script's own guards still apply: it refuses production hosts, live
+# payment mode and events not titled "[LOAD TEST]". Runners are in the US, so
+# latency includes the US -> Singapore round trip. See load_tests/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Isolated staging API base URL (never production)
+        required: true
+      ack:
+        description: Type I_ACKNOWLEDGE_THIS_CREATES_TEST_ORDERS_IN_AN_ISOLATED_ENVIRONMENT
+        required: true
+      scenario:
+        description: What each buyer does
+        type: choice
+        options: [both, free_saturation, paid_holds]
+        default: both
+      profile:
+        description: Arrival pattern
+        type: choice
+        options: [ramp, burst]
+        default: ramp
+      free_event:
+        description: Free fixture as EVENT_SLUG:TICKET_TYPE_ID (blank when scenario is paid_holds)
+        required: false
+      paid_event:
+        description: Paid fixture as EVENT_SLUG:TICKET_TYPE_ID (blank when scenario is free_saturation)
+        required: false
+      org_slug:
+        description: Organizer slug for the listing request
+        required: true
+      load_per_runner:
+        description: "Per runner: peak buyers/s (ramp) or VUs (burst)"
+        default: "2"
+      ramp:
+        description: "Ramp up/hold/down, for example 60s/60s/10s"
+        default: 60s/60s/10s
+      start_at:
+        description: Optional UTC start time (2026-12-02T10:00:00Z) so all runners begin together
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distributed-rush
+  cancel-in-progress: false
+
+jobs:
+  rush:
+    name: Runner ${{ matrix.runner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    env:
+      K6_VERSION: 2.4.0
+      K6_SHA256: 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install k6
+        run: |
+          curl -fsSLo k6.tgz "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz"
+          echo "${K6_SHA256}  k6.tgz" | sha256sum -c -
+          tar -xzf k6.tgz
+          sudo install "k6-v${K6_VERSION}-linux-amd64/k6" /usr/local/bin/k6
+          k6 version
+      - name: Record this runner's public address
+        run: |
+          echo "Public address: $(curl -fsS --max-time 10 https://checkip.amazonaws.com || echo unknown)"
+      - name: Wait for the shared start time
+        if: inputs.start_at != ''
+        env:
+          START_AT: ${{ inputs.start_at }}
+        run: |
+          wait=$(( $(date -u -d "$START_AT" +%s) - $(date -u +%s) ))
+          if [ "$wait" -gt 900 ]; then echo "start_at is more than 15 minutes away" >&2; exit 1; fi
+          if [ "$wait" -gt 0 ]; then echo "Waiting ${wait}s"; sleep "$wait"; fi
+      - name: Run k6
+        env:
+          ISOLATED_LOAD_TARGET_ACK: ${{ inputs.ack }}
+          BASE_URL: ${{ inputs.base_url }}
+          SCENARIO: ${{ inputs.scenario }}
+          PROFILE: ${{ inputs.profile }}
+          FREE_EVENT: ${{ inputs.free_event }}
+          PAID_EVENT: ${{ inputs.paid_event }}
+          ORG_SLUG: ${{ inputs.org_slug }}
+          LOAD: ${{ inputs.load_per_runner }}
+          RAMP: ${{ inputs.ramp }}
+          SUMMARY_OUT: summary-runner-${{ matrix.runner }}.json
+        run: |
+          export EVENT_SLUG="${FREE_EVENT%%:*}" TICKET_TYPE_ID="${FREE_EVENT##*:}"
+          export PAID_EVENT_SLUG="${PAID_EVENT%%:*}" PAID_TICKET_TYPE_ID="${PAID_EVENT##*:}"
+          IFS=/ read -r RAMP_UP RAMP_HOLD RAMP_DOWN <<< "$RAMP"
+          export RAMP_UP RAMP_HOLD RAMP_DOWN RAMP_PEAK_RATE="$LOAD" FREE_VUS="$LOAD" PAID_VUS="$LOAD"
+          host="${BASE_URL#*://}"
+          export SHARED_NAT=true HAFAPASS_RUSH_TARGET="${host%%[/:]*}"
+          k6 run load_tests/fd_championship_rush.js
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rush-summary-runner-${{ matrix.runner }}
+          path: summary-runner-${{ matrix.runner }}.json
+          if-no-files-found: warn
+          retention-days: 30

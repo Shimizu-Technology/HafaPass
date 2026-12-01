@@ -107,6 +107,16 @@ k6 run load_tests/fd_championship_rush.js
 
 Extra guards: `HAFAPASS_RUSH_TARGET=<host>` must equal the `BASE_URL` host when set (`scripts/rush_test/run_k6.sh` always sets it), and `HAFAPASS_PRODUCTION_HOSTS=a.example,b.example` adds hosts to refuse. The denylist now also covers `*.shimizu-technology.com` and `hafapass.netlify.app`. Offline self-check: `node scripts/rush_test/check_k6_script.mjs`. The hosted Saturday run is in [docs/SATURDAY_2026-11-28_RUNBOOK.md](../docs/SATURDAY_2026-11-28_RUNBOOK.md).
 
+### Distributed traffic from GitHub runners
+
+Render's proxy overwrites client addresses, so one laptop can only rehearse buyers who share an address. The **Distributed rush rehearsal** workflow (`.github/workflows/distributed-rush.yml`, run manually from the Actions tab) runs this script from four GitHub-hosted runners at once. Each runner logs its public address. Run k6 from a laptop at the same moment for a fifth address, for example a shared-address slice at production limits.
+
+- `load_per_runner` is per runner: peak buyers per second for `ramp`, VUs for `burst`. Four runners at `2` give a peak of 8 buyers/s.
+- Fixtures are `EVENT_SLUG:TICKET_TYPE_ID`. `ramp` is `RAMP_UP/RAMP_HOLD/RAMP_DOWN`.
+- `start_at` (UTC, at most 15 minutes ahead) lines the runners up, since GitHub starts them a few seconds apart.
+- Each runner uploads `summary-runner-N.json`. Combine the counts and judge latency per runner: they share thresholds, but their latency includes the US → Singapore round trip (roughly 170–250 ms, depending on the runner region), unlike Guam buyers.
+- Inputs and logs are public in this repository. Use a temporary copy URL that you delete after the run, and never put secrets in the inputs.
+
 ### Pass/Fail Thresholds
 
 - `http_req_failed`: `0%` (`422` on `POST /api/v1/orders` is inspected by body; only genuine inventory-exhaustion responses are accepted)
