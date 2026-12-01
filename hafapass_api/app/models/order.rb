@@ -82,6 +82,7 @@ class Order < ApplicationRecord
   # NULL is a legacy order created before the bearer was snapshotted; it keeps
   # the legacy rule that actual processing is deducted from organizer proceeds.
   validates :processing_fee_bearer_snapshot, inclusion: { in: SiteSetting::PROCESSING_FEE_BEARERS }, allow_nil: true
+  validates :sales_location, length: { maximum: Event::MAX_BOX_OFFICE_LOCATION_LENGTH }, allow_nil: true
   validate :financial_components_balance
 
   before_validation :assign_reference, on: :create

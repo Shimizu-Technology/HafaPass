@@ -982,6 +982,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.integer "re_entry_cooldown_minutes"
     t.string "re_entry_cutoff_time"
     t.boolean "checkout_waiting_room_enabled", default: false, null: false
+    t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -1626,11 +1627,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.datetime "platform_opt_in_at"
     t.datetime "never_fulfilled_at"
     t.bigint "fulfilled_by_payment_id"
+    t.string "sales_location"
     t.index "lower((buyer_email)::text), event_id, created_at DESC, id DESC", name: "index_orders_on_event_and_consent_email"
     t.index "lower(btrim((buyer_email)::text))", name: "index_orders_on_normalized_guest_buyer_email", where: "(user_id IS NULL)"
     t.index ["cash_sale_key"], name: "index_orders_on_cash_sale_key", unique: true
     t.index ["checkout_key_digest"], name: "index_orders_on_checkout_key_digest", unique: true
     t.index ["event_id", "checkout_ip_digest"], name: "index_orders_on_event_id_and_checkout_ip_digest", where: "(checkout_ip_digest IS NOT NULL)"
+    t.index ["event_id", "completed_at", "id"], name: "index_orders_on_event_box_office_completed_at", where: "((source)::text = 'box_office'::text)"
     t.index ["event_id"], name: "index_orders_on_event_id"
     t.index ["fulfilled_by_payment_id"], name: "index_orders_on_fulfilled_by_payment_id", where: "(fulfilled_by_payment_id IS NOT NULL)"
     t.index ["payment_method"], name: "index_orders_on_payment_method"

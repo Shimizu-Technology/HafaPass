@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Download, Loader2, RefreshCw } from 'lucide-react'
+import { formatMoneyCents } from '../../utils/money'
+import { saveBlob } from '../../utils/download'
+
+export default function DrawerReportSection({
+  eventId,
+  eventSlug,
+  eventTimezone,
+  requestApi,
+  current,
+  refreshToken = 0,
+  defaultExpanded = false,
+}) {
+  const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [loaded, setLoaded] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const [fromInput, setFromInput] = useState('')
+  const [toInput, setToInput] = useState('')
+  const [applied, setApplied] = useState({ from: '', to: '' })
+  const loadVersion = useRef(0)
+
+  const report = loaded?.filters === applied ? loaded.report : null
+  const displayTimezone = eventTimezone || report?.timezone || 'Pacific/Guam'
+
+  const fetchReport = useCallback(async (filters = applied) => {
+    const version = ++loadVersion.current
+    setLoading(true)
+    setLoaded(null)
+    setError('')
+    setExportError('')
+    try {
+      const params = {}
+      if (filters.from) params.from = filters.from
+      if (filters.to) params.to = filters.to
+      const { data } = await requestApi('get', `/organizer/events/${eventId}/box_office/drawer_report`, { params })
+      if (!current() || loadVersion.current !== version) return
+      setLoaded({ filters, report: data })
+    } catch (err) {
+      if (!current() || loadVersion.current !== version) return
+      if (err?.name === 'AbortError' || err?.name === 'CanceledError') return
+      setError(err.response?.data?.error || t('boxOfficeCashTable.drawerError'))
+    } finally {
+      if (current() && loadVersion.current === version) setLoading(false)
+    }
+  }, [applied, current, eventId, requestApi, t])
+
+  useEffect(() => {
+    if (!expanded) return
+    fetchReport(applied)
+  }, [expanded, applied, refreshToken, fetchReport])
+
+  const handleApply = event => {
+    event.preventDefault()
+    setApplied({ from: fromInput, to: toInput })
+  }
+
+  const handleClear = () => {
+    setFromInput('')
+    setToInput('')
+    setApplied({ from: '', to: '' })
+  }
+
+  const handleDownloadCsv = async () => {
+    if (!report || loading || exporting) return
+    setExporting(true)
+    setExportError('')
+    try {
+      const params = {}
+      if (applied.from) params.from = applied.from
+      if (applied.to) params.to = applied.to
+      const res = await requestApi('get', `/organizer/events/${eventId}/box_office/drawer_report_export`, {
+        params,
+        responseType: 'blob',
+      })
+      if (current()) saveBlob(res.data, `${eventSlug || `event-${eventId}`}-drawer-report.csv`)
+    } catch (err) {
+      if (current() && err?.name !== 'AbortError' && err?.name !== 'CanceledError') {
+        setExportError(err.response?.data?.error || t('boxOfficeCashTable.drawerExportError'))
+      }
+    } finally {
+      if (current()) setExporting(false)
+    }
+  }
+
+  const currency = report?.currency || 'USD'
+  const money = cents => formatMoneyCents(cents || 0, currency)
+
+  return (
+    <section
+      aria-labelledby="box-office-drawer-report-title"
+      className="rounded-xl border border-neutral-200 bg-white p-4 sm:p-5"
+      data-testid="drawer-report-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 id="box-office-drawer-report-title" className="text-base font-semibold text-neutral-900">
+            {t('boxOfficeCashTable.drawerTitle')}
+          </h3>
+          {report && (
+            <p className="text-xs text-neutral-600">
+              {report.scope === 'all'
+                ? t('boxOfficeCashTable.drawerSubtitleAll')
+                : t('boxOfficeCashTable.drawerSubtitleOwn')}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {expanded && (
+            <>
+              <button
+                type="button"
+                onClick={() => fetchReport(applied)}
+                disabled={loading}
+                className="btn-secondary min-h-11 gap-1.5 !px-3 !py-2 text-xs"
+              >
+                <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                {t('boxOfficeCashTable.recentSalesRefresh')}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadCsv}
+                disabled={exporting || loading || !report}
+                className="btn-secondary min-h-11 gap-1.5 !px-3 !py-2 text-xs"
+              >
+                {exporting
+                  ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                  : <Download aria-hidden="true" className="h-4 w-4" />}
+                {t('boxOfficeCashTable.downloadCsv')}
+              </button>
+            </>
+          )}
+          {!defaultExpanded && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}
+              className="btn-secondary min-h-11 !px-3 !py-2 text-xs"
+            >
+              {expanded ? t('boxOfficeReceipt.close') : t('boxOfficeCashTable.drawerTitle')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="mt-4 space-y-5">
+          <form onSubmit={handleApply} className="space-y-2">
+            <p className="text-xs text-neutral-600" data-testid="drawer-shift-timezone-note">
+              {t('boxOfficeCashTable.shiftTimezoneNote', { timezone: displayTimezone })}
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
+              <div>
+                <label htmlFor={`drawer-from-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                  {t('boxOfficeCashTable.shiftFrom')} ({displayTimezone})
+                </label>
+                <input
+                  id={`drawer-from-${eventId}`}
+                  type="datetime-local"
+                  value={fromInput}
+                  onChange={e => setFromInput(e.target.value)}
+                  className="input min-h-11 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor={`drawer-to-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                  {t('boxOfficeCashTable.shiftTo')} ({displayTimezone})
+                </label>
+                <input
+                  id={`drawer-to-${eventId}`}
+                  type="datetime-local"
+                  value={toInput}
+                  onChange={e => setToInput(e.target.value)}
+                  className="input min-h-11 text-sm"
+                />
+              </div>
+              <div className="flex gap-2 sm:col-span-2">
+                <button type="submit" disabled={loading} className="btn-primary min-h-11 !px-4 !py-2 text-sm">
+                  {t('boxOfficeCashTable.applyShift')}
+                </button>
+                {(applied.from || applied.to || fromInput || toInput) && (
+                  <button type="button" onClick={handleClear} disabled={loading} className="btn-secondary min-h-11 !px-3 !py-2 text-sm">
+                    {t('boxOfficeCashTable.clearShift')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </form>
+
+          {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+          {exportError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{exportError}</p>}
+
+          {loading && !report && (
+            <p role="status" className="text-sm text-neutral-600">{t('boxOfficeReceipt.loading')}</p>
+          )}
+
+          {report && report.totals.orders_count === 0 && (
+            <p className="text-sm text-neutral-600">{t('boxOfficeCashTable.drawerEmpty')}</p>
+          )}
+
+          {report && report.totals.orders_count > 0 && (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <SummaryTile label={t('boxOfficeCashTable.orders')} value={String(report.totals.orders_count)} />
+                <SummaryTile label={t('boxOfficeCashTable.tickets')} value={String(report.totals.tickets_count)} />
+                <SummaryTile
+                  label={t('boxOfficeCashTable.cash')}
+                  value={money(report.totals.cash_cents)}
+                  note={report.totals.cash_refunded_cents > 0 ? t('boxOfficeCashTable.refundedNote', { amount: money(report.totals.cash_refunded_cents) }) : null}
+                />
+                <SummaryTile
+                  label={t('boxOfficeCashTable.card')}
+                  value={money(report.totals.card_cents)}
+                  note={report.totals.card_refunded_cents > 0 ? t('boxOfficeCashTable.refundedNote', { amount: money(report.totals.card_refunded_cents) }) : null}
+                />
+              </div>
+
+              <BreakdownTable
+                title={t('boxOfficeCashTable.bySeller')}
+                firstColLabel={t('boxOfficeCashTable.seller')}
+                rows={report.by_seller.map(row => ({ key: `${row.seller_id ?? 'none'}-${row.seller_name}`, label: row.seller_name, ...row }))}
+                totals={report.totals}
+                money={money}
+                t={t}
+              />
+
+              <BreakdownTable
+                title={t('boxOfficeCashTable.byLocation')}
+                firstColLabel={t('boxOfficeCashTable.location')}
+                rows={report.by_location.map(row => ({ key: row.location, label: row.location, ...row }))}
+                totals={report.totals}
+                money={money}
+                t={t}
+              />
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function SummaryTile({ label, value, note }) {
+  return (
+    <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+      <p className="text-xs font-medium text-neutral-600">{label}</p>
+      <p className="mt-1 text-lg font-bold tabular-nums text-neutral-950">{value}</p>
+      {note && <p className="mt-0.5 text-xs text-neutral-600">{note}</p>}
+    </div>
+  )
+}
+
+function BreakdownTable({ title, firstColLabel, rows, totals, money, t }) {
+  return (
+    <div>
+      <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">{title}</h4>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[440px] text-sm">
+          <thead>
+            <tr className="border-b border-neutral-200 text-left text-xs text-neutral-600">
+              <th scope="col" className="pb-2 pr-3 font-medium">{firstColLabel}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.orders')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.tickets')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.cash')}</th>
+              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.card')}</th>
+              <th scope="col" className="pb-2 pl-2 text-right font-medium">{t('boxOfficeCashTable.total')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-neutral-100">
+            {rows.map(row => (
+              <tr key={row.key}>
+                <td className="py-2 pr-3 font-medium text-neutral-900 break-words [overflow-wrap:anywhere]">{row.label}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{row.orders_count}</td>
+                <td className="py-2 px-2 text-right tabular-nums">{row.tickets_count}</td>
+                <td className="py-2 px-2 text-right tabular-nums">
+                  {money(row.cash_cents)}
+                  {row.cash_refunded_cents > 0 && (
+                    <span className="block text-xs text-neutral-500">
+                      {t('boxOfficeCashTable.refundedNote', { amount: money(row.cash_refunded_cents) })}
+                    </span>
+                  )}
+                </td>
+                <td className="py-2 px-2 text-right tabular-nums">{money(row.card_cents)}</td>
+                <td className="py-2 pl-2 text-right font-semibold tabular-nums">{money(row.total_cents)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-neutral-200 font-semibold text-neutral-950">
+              <td className="pt-2 pr-3">{t('boxOfficeCashTable.total')}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{totals.orders_count}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{totals.tickets_count}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.cash_cents)}</td>
+              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.card_cents)}</td>
+              <td className="pt-2 pl-2 text-right tabular-nums">{money(totals.total_cents)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+  )
+}

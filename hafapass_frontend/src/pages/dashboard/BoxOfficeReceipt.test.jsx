@@ -36,4 +36,30 @@ describe('box office receipt email', () => {
     render(<BoxOfficeReceipt eventId="1" order={{ id: 9, receipt: base, fresh: true }} requestApi={vi.fn()} current={() => true} />)
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Sale complete!' }))
   })
+
+  it('renders another seller receipt without total_cents (no $NaN) and hides email when email_available is false while keeping QR and Print', () => {
+    const restricted = {
+      id: 10,
+      reference: 'DEMO-OTHER',
+      status: 'completed',
+      sales_location: 'Door',
+      seller_name: 'Maya Cruz',
+      event_title: 'Demo Door Event',
+      email: null,
+      email_available: false,
+      admissions: [{
+        id: 101,
+        scan_credential: 'cred-101',
+        tier: 'Adult',
+        admitted: false,
+        event: { title: 'Demo Door Event', starts_at: '2027-01-30T09:00:00+10:00', timezone: 'Pacific/Guam' },
+      }],
+    }
+    mountReceipt(restricted)
+    expect(screen.getByText('DEMO-OTHER · Door · Maya Cruz')).toBeInTheDocument()
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show QR' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Print tickets' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Email tickets' })).not.toBeInTheDocument()
+  })
 })

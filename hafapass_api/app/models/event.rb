@@ -16,7 +16,7 @@ class Event < ApplicationRecord
       transfers_enabled re_entry_mode re_entry_max_count re_entry_cutoff_time
       re_entry_cooldown_minutes recurrence_parent_id recurrence_rule recurrence_end_date supported_locales],
     observe: %w[title slug description short_description cover_image_url venue_name venue_address venue_city
-      localized_content]
+      localized_content box_office_locations]
 
   has_one :event_cancellation_refund_run, dependent: :restrict_with_error
   include PublicSlug
@@ -96,6 +96,13 @@ class Event < ApplicationRecord
   RE_ENTRY_MODES = %w[off exit_scan cooldown].freeze
   RE_ENTRY_ROLLOVER_HOUR = 5
   RE_ENTRY_CUTOFF_TIME_REGEX = /\A([01]\d|2[0-3]):[0-5]\d\z/
+  DEFAULT_BOX_OFFICE_LOCATIONS = [{ "name" => "Door", "admits_at_door" => true }.freeze].freeze
+  DEFAULT_ADMITTING_LOCATION_NAME = "Door"
+  UNSPECIFIED_BOX_OFFICE_LOCATION = "Unspecified"
+  ADMIT_NOW_DEFAULT_LEAD_TIME = 4.hours
+  ADMIT_NOW_DEFAULT_DURATION = 12.hours
+  MAX_BOX_OFFICE_LOCATIONS = 20
+  MAX_BOX_OFFICE_LOCATION_LENGTH = 60
   # A platform-admin policy hold: "sales" stops all sales but leaves the event
   # page up; "hidden" also removes it from public pages and discovery.
   POLICY_HOLD_SCOPES = %w[sales hidden].freeze
@@ -142,8 +149,10 @@ class Event < ApplicationRecord
   validate :live_money_candidate_flag_immutable_after_orders
   validate :page_customization_is_valid, if: :will_save_change_to_page_customization?
   validate :cover_image_is_approved
+  validate :box_office_locations_are_valid
 
   before_validation :assign_slug
+  before_validation :normalize_box_office_locations
   before_validation :clamp_page_focal_point, if: :will_save_change_to_page_customization?
 
   def cover_image_is_approved
@@ -304,6 +313,125 @@ class Event < ApplicationRecord
 
   def category_label
     CATEGORY_LABELS.fetch(category)
+  end
+
+  def effective_box_office_locations
+    list = Array(box_office_locations).filter_map { |entry| self.class.coerce_box_office_location(entry) }
+    list.any? ? list : DEFAULT_BOX_OFFICE_LOCATIONS.map(&:dup)
+  end
+
+  def effective_box_office_location_names
+    effective_box_office_locations.map { |entry| entry.fetch("name") }
+  end
+
+  def default_box_office_location
+    effective_box_office_locations.first.fetch("name")
+  end
+
+  def find_box_office_location(input)
+    candidate = input.to_s.strip
+    return effective_box_office_locations.first if candidate.blank?
+
+    effective_box_office_locations.find { |entry| entry.fetch("name").casecmp?(candidate) }
+  end
+
+  def resolve_box_office_location(input)
+    find_box_office_location(input)&.fetch("name")
+  end
+
+  def location_admits_at_door?(input)
+    find_box_office_location(input)&.fetch("admits_at_door", false) == true
+  end
+
+  # Window during which sell-and-admit is allowed at an admitting door table.
+  # Opens at doors_open_at when set, otherwise 4 hours before starts_at; closes
+  # at ends_at (or 12 hours after starts_at when ends_at is unset).
+  def admit_now_window
+    return nil unless starts_at.present?
+
+    opens_at = doors_open_at.presence || (starts_at - ADMIT_NOW_DEFAULT_LEAD_TIME)
+    closes_at = ends_at.presence || (starts_at + ADMIT_NOW_DEFAULT_DURATION)
+    return nil if closes_at <= opens_at
+
+    { opens_at: opens_at, closes_at: closes_at }
+  end
+
+  def admit_now_open?(at: Time.current)
+    window = admit_now_window
+    return false unless window
+
+    at >= window[:opens_at] && at < window[:closes_at]
+  end
+
+  def self.coerce_box_office_location(entry)
+    case entry
+    when String
+      name = entry.strip.gsub(/\s+/, " ")
+      return nil if name.blank?
+
+      { "name" => name, "admits_at_door" => name.casecmp?(DEFAULT_ADMITTING_LOCATION_NAME) }
+    when Hash
+      raw_name = entry.key?("name") ? entry["name"] : entry[:name]
+      return nil unless raw_name.is_a?(String)
+
+      name = raw_name.strip.gsub(/\s+/, " ")
+      return nil if name.blank?
+
+      has_flag = entry.key?("admits_at_door") || entry.key?(:admits_at_door)
+      raw_flag = entry.key?("admits_at_door") ? entry["admits_at_door"] : entry[:admits_at_door]
+      admits = if has_flag && !raw_flag.nil?
+        ActiveModel::Type::Boolean.new.cast(raw_flag) == true
+      else
+        name.casecmp?(DEFAULT_ADMITTING_LOCATION_NAME)
+      end
+      { "name" => name, "admits_at_door" => admits }
+    end
+  end
+
+  def normalize_box_office_locations
+    return unless respond_to?(:box_office_locations)
+
+    raw = box_office_locations
+    if raw.nil?
+      self.box_office_locations = DEFAULT_BOX_OFFICE_LOCATIONS.map(&:dup)
+      return
+    end
+    return unless raw.is_a?(Array) && raw.all? { |entry| entry.is_a?(String) || entry.is_a?(Hash) }
+
+    seen = {}
+    cleaned = raw.each_with_object([]) do |entry, result|
+      coerced = self.class.coerce_box_office_location(entry)
+      next unless coerced
+
+      key = coerced.fetch("name").downcase
+      next if seen[key]
+
+      seen[key] = true
+      result << coerced
+    end
+    self.box_office_locations = cleaned.any? ? cleaned : DEFAULT_BOX_OFFICE_LOCATIONS.map(&:dup)
+  end
+
+  def box_office_locations_are_valid
+    return unless respond_to?(:box_office_locations)
+
+    unless box_office_locations.is_a?(Array) && box_office_locations.any? &&
+        box_office_locations.all? { |entry|
+          entry.is_a?(Hash) && entry["name"].is_a?(String) && entry["name"].strip.present? &&
+            [true, false].include?(entry["admits_at_door"])
+        }
+      errors.add(:box_office_locations, "must be a list of location names")
+      return
+    end
+    if box_office_locations.any? { |entry| entry["name"].casecmp?(UNSPECIFIED_BOX_OFFICE_LOCATION) }
+      errors.add(:box_office_locations, "cannot use the reserved name #{UNSPECIFIED_BOX_OFFICE_LOCATION}")
+    end
+    if box_office_locations.size > MAX_BOX_OFFICE_LOCATIONS
+      errors.add(:box_office_locations, "cannot have more than #{MAX_BOX_OFFICE_LOCATIONS} locations")
+    end
+    if box_office_locations.any? { |entry| entry["name"].length > MAX_BOX_OFFICE_LOCATION_LENGTH }
+      errors.add(:box_office_locations, "names must be #{MAX_BOX_OFFICE_LOCATION_LENGTH} characters or fewer")
+    end
   end
 
   def re_entry_enabled?

@@ -28,7 +28,9 @@ module Commerce
     CAP_ALERT_INTERVAL = 10.minutes
     @cap_alerts = {}
     @cap_alert_mutex = Mutex.new
-    class CheckoutError < StandardError; end
+    class CheckoutError < StandardError
+      attr_accessor :terminal_failure
+    end
     class PricingConflict < CheckoutError
       attr_reader :details
 
@@ -70,7 +72,7 @@ module Commerce
       waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
-      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT)
+      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil)
       @event = event
       @line_items = line_items
       @buyer_email = buyer_email
@@ -122,6 +124,7 @@ module Commerce
       @cash_sale_key = cash_sale_key
       @cash_sale_request_digest = cash_sale_request_digest
       @cash_sale_context_locked = cash_sale_context_locked
+      @sales_location = sales_location
       # The buyer's language for receipts and ticket emails; staff-created orders stay English.
       @locale = AppLocale.normalize(locale) || AppLocale::DEFAULT
     end
@@ -237,6 +240,7 @@ module Commerce
           locale: @locale,
           source: source,
           payment_method: payment_method,
+          sales_location: @sales_location,
           checkout_key_digest: @checkout_key_digest,
           checkout_request_digest: @checkout_request_digest,
           checkout_recovery_expires_at: @checkout_key_digest ? 30.minutes.from_now : nil,

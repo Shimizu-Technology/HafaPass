@@ -1942,7 +1942,8 @@
       "re_entry_mode": "non-personal",
       "re_entry_max_count": "non-personal",
       "re_entry_cutoff_time": "non-personal",
-      "re_entry_cooldown_minutes": "non-personal"
+      "re_entry_cooldown_minutes": "non-personal",
+      "box_office_locations": "non-personal"
     },
     "fee_change_notices": {
       "id": "system",
@@ -2429,7 +2430,8 @@
       "retention_anonymized_at": "non-personal",
       "platform_opt_in_at": "pii",
       "never_fulfilled_at": "non-personal",
-      "fulfilled_by_payment_id": "non-personal"
+      "fulfilled_by_payment_id": "non-personal",
+      "sales_location": "non-personal"
     },
     "organization_invitation_dispatches": {
       "id": "system",

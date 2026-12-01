@@ -4,7 +4,7 @@ module Events
   class SetupCopy
     EVENT_FIELDS = %w[title description short_description cover_image_url page_customization venue_id venue_name
       venue_address venue_city timezone category age_restriction max_capacity fee_policy buyer_fee_percent
-      re_entry_mode re_entry_max_count re_entry_cutoff_time re_entry_cooldown_minutes show_attendees
+      re_entry_mode re_entry_max_count re_entry_cutoff_time re_entry_cooldown_minutes box_office_locations show_attendees
       organizer_profile_id organization_id supported_locales translations localized_content localized_content_sources].freeze
     TICKET_FIELDS = %w[name description price_cents quantity_available door_allocation max_per_order max_per_buyer
       attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass translations].freeze
