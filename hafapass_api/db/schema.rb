@@ -3258,11 +3258,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
     t.string "user_agent"
     t.string "signing_method", default: "checkout", null: false
     t.datetime "retention_anonymized_at"
+    t.bigint "waiver_signing_link_id"
+    t.string "signing_link_recipient_email"
     t.index ["event_waiver_id"], name: "index_waiver_acceptances_on_event_waiver_id"
     t.index ["order_id", "event_waiver_id"], name: "index_waiver_acceptances_on_order_and_waiver_legacy", unique: true, where: "(ticket_id IS NULL)"
     t.index ["order_id"], name: "index_waiver_acceptances_on_order_id"
     t.index ["ticket_id", "event_waiver_id", "holder_generation"], name: "index_waiver_acceptances_on_ticket_waiver_generation", unique: true, where: "(ticket_id IS NOT NULL)"
     t.index ["ticket_id"], name: "index_waiver_acceptances_on_ticket_id"
+    t.index ["waiver_signing_link_id"], name: "index_waiver_acceptances_on_waiver_signing_link_id"
     t.check_constraint "holder_generation >= 0", name: "waiver_acceptances_holder_generation_non_negative"
     t.check_constraint "minor_age IS NULL OR minor_age >= 0 AND minor_age <= 17", name: "waiver_acceptances_minor_age_range"
     t.check_constraint "signing_method::text = ANY (ARRAY['checkout'::character varying::text, 'sign_later_link'::character varying::text, 'legacy_order'::character varying::text])", name: "waiver_acceptances_signing_method_valid"
@@ -3714,6 +3717,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_171200) do
   add_foreign_key "waiver_acceptances", "event_waivers", on_delete: :restrict
   add_foreign_key "waiver_acceptances", "orders", on_delete: :restrict
   add_foreign_key "waiver_acceptances", "tickets"
+  add_foreign_key "waiver_acceptances", "waiver_signing_links"
   add_foreign_key "waiver_signing_links", "events"
   add_foreign_key "waiver_signing_links", "orders"
   add_foreign_key "waiver_signing_links", "tickets"

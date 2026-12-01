@@ -8,17 +8,19 @@ module Waivers
 
     class << self
       # Caller may already hold ticket/order/event locks (e.g. OrderLifecycle,
-      # TicketTransfers::Manager). Reuses an active link for the ticket's current
-      # holder_generation so repeated calls remain idempotent.
+      # TicketTransfers::Manager). Always targets the signing ticket (for pass
+      # night children, the parent pass ticket) and reuses an active link for
+      # its current holder_generation so repeated calls remain idempotent.
       def issue!(ticket:, recipient_email: nil, participant_name: nil, locale: nil, send_email: true, requested_by: nil, resend: false)
+        target_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
         target_email = recipient_email.to_s.strip.downcase.presence ||
-          ticket.attendee_email.to_s.strip.downcase.presence ||
-          ticket.order.buyer_email.to_s.strip.downcase
+          target_ticket.attendee_email.to_s.strip.downcase.presence ||
+          target_ticket.order.buyer_email.to_s.strip.downcase
         raise NotEligibleError, "No recipient email is available for this waiver link" if target_email.blank?
 
         now = Time.current
-        link = ticket.waiver_signing_links
-          .where(holder_generation: ticket.waiver_generation, used_at: nil, revoked_at: nil)
+        link = target_ticket.waiver_signing_links
+          .where(holder_generation: target_ticket.waiver_generation, used_at: nil, revoked_at: nil)
           .order(:id).last
 
         if link&.expired?(at: now)
@@ -27,15 +29,15 @@ module Waivers
         end
 
         if link.nil?
-          link = ticket.waiver_signing_links.create!(
-            order: ticket.order,
-            event: ticket.event,
-            holder_generation: ticket.waiver_generation,
+          link = target_ticket.waiver_signing_links.create!(
+            order: target_ticket.order,
+            event: target_ticket.event,
+            holder_generation: target_ticket.waiver_generation,
             recipient_email: target_email,
-            participant_name: participant_name.presence || ticket.attendee_name,
-            locale: locale.presence || ticket.order.locale || AppLocale::DEFAULT,
+            participant_name: participant_name.presence || target_ticket.attendee_name,
+            locale: locale.presence || target_ticket.order.locale || AppLocale::DEFAULT,
             sent_at: send_email ? now : nil,
-            expires_at: WaiverSigningLink.default_expires_at_for(ticket.event, now: now)
+            expires_at: default_expires_at_for_ticket(target_ticket, now: now)
           )
         elsif send_email && link.sent_at.nil?
           link.update!(sent_at: now)
@@ -48,24 +50,25 @@ module Waivers
       end
 
       def resend!(ticket:, actor:, recipient_email: nil, request: nil)
+        target_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
         result = nil
-        ticket.with_entry_lock(actor: actor) do
-          ticket.reload
-          unless ticket.issued? || ticket.checked_in?
+        target_ticket.with_entry_lock(actor: actor) do
+          target_ticket.reload
+          unless target_ticket.issued? || target_ticket.checked_in?
             raise NotEligibleError, "Only active tickets can receive a waiver link"
           end
-          if ticket.order.cancelled? || ticket.order.refunded? || ticket.order.expired?
+          if target_ticket.order.cancelled? || target_ticket.order.refunded? || target_ticket.order.expired?
             raise NotEligibleError, "This order is no longer active"
           end
 
-          status = Waivers::TicketStatus.for(ticket)
+          status = Waivers::TicketStatus.for(target_ticket)
           unless status.waiver_required? && !status.waiver_signed?
             raise NotEligibleError, "This ticket has no pending waivers"
           end
 
           now = Time.current
-          existing = ticket.waiver_signing_links
-            .where(holder_generation: ticket.waiver_generation, used_at: nil, revoked_at: nil)
+          existing = target_ticket.waiver_signing_links
+            .where(holder_generation: target_ticket.waiver_generation, used_at: nil, revoked_at: nil)
             .lock.order(:id).last
           if existing&.resend_cooldown_active?(at: now)
             raise CooldownError, "A waiver link was already sent recently. Wait two minutes before resending."
@@ -85,10 +88,10 @@ module Waivers
           else
             existing&.revoke!(at: now)
             issued = issue!(
-              ticket: ticket,
+              ticket: target_ticket,
               recipient_email: recipient_email,
-              participant_name: ticket.attendee_name,
-              locale: ticket.order.locale,
+              participant_name: target_ticket.attendee_name,
+              locale: target_ticket.order.locale,
               send_email: true,
               requested_by: actor,
               resend: true
@@ -102,14 +105,22 @@ module Waivers
             action: "waiver.link_resent",
             auditable: link,
             actor: actor,
-            organization: ticket.event.organization,
-            event: ticket.event,
-            metadata: { ticket_id: ticket.id, message_delivery_id: delivery&.id }.compact,
+            organization: target_ticket.event.organization,
+            event: target_ticket.event,
+            metadata: { ticket_id: target_ticket.id, message_delivery_id: delivery&.id }.compact,
             request: request
           )
           result = { link: link, delivery: delivery }
         end
         result
+      end
+
+      private
+
+      def default_expires_at_for_ticket(ticket, now:)
+        events = Event.where(id: Waivers::TicketStatus.event_ids_for_signing_ticket(ticket)).to_a
+        expiries = events.map { |ev| WaiverSigningLink.default_expires_at_for(ev, now: now) }
+        expiries.max || WaiverSigningLink.default_expires_at_for(ticket.event, now: now)
       end
     end
   end

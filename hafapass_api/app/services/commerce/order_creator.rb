@@ -1380,7 +1380,7 @@ module Commerce
             if entry
               validate_per_ticket_waiver_entry!(waiver, entry, slot_name: slot_name, slot_email: slot_email, now: now)
             else
-              validate_legacy_waiver_entry!(waiver, legacy, slot_name: slot_name, now: now)
+              validate_legacy_waiver_entry!(waiver, legacy, slot_name: slot_name, slot_email: slot_email)
             end
           end
 
@@ -1442,30 +1442,21 @@ module Commerce
       raise CheckoutError, e.message
     end
 
-    def validate_legacy_waiver_entry!(waiver, entry, slot_name:, now:)
+    # An old-format order-level entry [{event_waiver_id, version}] counts only
+    # as the buyer's acknowledgement at order terms. Never invent a participant
+    # signature or force is_minor=false: every waiver-required ticket gets a
+    # sign-later link and stays pending until someone actually signs.
+    def validate_legacy_waiver_entry!(waiver, entry, slot_name:, slot_email:)
       version = param_value(entry, :version)
       unless version && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version.to_s)
         raise CheckoutError, "You must accept the current version of #{waiver.title}"
       end
 
-      participant = slot_name.presence || buyer_name.to_s.squish
-      signer = param_value(entry, :signed_name).to_s.squish.presence || buyer_name.to_s.squish
       {
-        "mode" => "sign_now",
         "event_waiver_id" => waiver.id,
-        "version" => waiver.version,
-        "content_digest" => waiver.content_digest,
-        "participant_name" => participant,
-        "signed_name" => signer,
-        "is_minor" => false,
-        "minor_age" => nil,
-        "minor_date_of_birth" => nil,
-        "guardian_name" => nil,
-        "guardian_signed_name" => nil,
-        "guardian_relationship" => nil,
-        "accepted_at" => now.iso8601(6),
-        "ip_address" => @request_ip,
-        "user_agent" => @request_user_agent
+        "mode" => "sign_later",
+        "participant_name" => slot_name,
+        "participant_email" => slot_email || buyer_email.to_s.strip.downcase
       }
     end
 

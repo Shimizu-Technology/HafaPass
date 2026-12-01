@@ -18,6 +18,7 @@ class ValidateWaiversV2Constraints < ActiveRecord::Migration[8.1]
       names.each { |name| validate_check_constraint table, name: name }
     end
     validate_foreign_key :waiver_acceptances, :tickets
+    validate_foreign_key :waiver_acceptances, :waiver_signing_links
   end
 
   def down

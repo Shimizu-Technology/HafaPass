@@ -8,6 +8,7 @@ class WaiverAcceptance < ApplicationRecord
   belongs_to :order
   belongs_to :ticket, optional: true
   belongs_to :event_waiver
+  belongs_to :waiver_signing_link, optional: true
 
   before_validation :normalize_fields
 
@@ -25,7 +26,9 @@ class WaiverAcceptance < ApplicationRecord
   validates :minor_age, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 17 }, allow_nil: true
   validates :ip_address, length: { maximum: 128 }, allow_blank: true
   validates :user_agent, length: { maximum: 500 }, allow_blank: true
+  validates :signing_link_recipient_email, length: { maximum: 254 }, allow_blank: true
   validate :ticket_belongs_to_order
+  validate :signing_link_matches_ticket
   validate :minor_dob_is_under_18
 
   after_create :audit_acceptance
@@ -49,6 +52,7 @@ class WaiverAcceptance < ApplicationRecord
     self.signed_name = guardian_signed_name if is_minor? && signed_name.blank? && guardian_signed_name.present?
     self.ip_address = ip_address.to_s.strip.first(128).presence if ip_address.present?
     self.user_agent = user_agent.to_s.strip.first(500).presence if user_agent.present?
+    self.signing_link_recipient_email = signing_link_recipient_email.to_s.strip.downcase.presence if signing_link_recipient_email.present?
     unless is_minor?
       self.minor_age = nil
       self.minor_date_of_birth = nil
@@ -62,6 +66,17 @@ class WaiverAcceptance < ApplicationRecord
     return if ticket.nil? || order.nil? || ticket.order_id == order_id
 
     errors.add(:ticket, "must belong to the same order")
+  end
+
+  def signing_link_matches_ticket
+    return if waiver_signing_link.nil?
+
+    if ticket_id.present? && waiver_signing_link.ticket_id != ticket_id
+      errors.add(:waiver_signing_link, "must belong to the same ticket")
+    end
+    if order_id.present? && waiver_signing_link.order_id != order_id
+      errors.add(:waiver_signing_link, "must belong to the same order")
+    end
   end
 
   def minor_dob_is_under_18
@@ -85,6 +100,7 @@ class WaiverAcceptance < ApplicationRecord
       after_data: {
         event_waiver_id: event_waiver_id,
         ticket_id: ticket_id,
+        waiver_signing_link_id: waiver_signing_link_id,
         version: version,
         content_digest: content_digest,
         accepted_at: accepted_at,

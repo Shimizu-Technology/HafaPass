@@ -1244,6 +1244,7 @@
         "minor_date_of_birth",
         "participant_name",
         "signed_name",
+        "signing_link_recipient_email",
         "user_agent"
       ]
     },
@@ -3601,11 +3602,13 @@
       "participant_name": "pii",
       "retention_anonymized_at": "system",
       "signed_name": "pii",
+      "signing_link_recipient_email": "pii",
       "signing_method": "system",
       "ticket_id": "system",
       "updated_at": "system",
       "user_agent": "pii",
-      "version": "system"
+      "version": "system",
+      "waiver_signing_link_id": "system"
     },
     "waiver_signing_links": {
       "id": "system",

@@ -6,6 +6,8 @@ require "openssl"
 require "securerandom"
 
 class WaiverSigningLink < ApplicationRecord
+  class MissingSecretError < StandardError; end
+
   MAX_POST_EVENT_WINDOW = 3.days
   FALLBACK_EVENT_DURATION = 12.hours
   RESEND_COOLDOWN = 2.minutes
@@ -14,6 +16,7 @@ class WaiverSigningLink < ApplicationRecord
   belongs_to :ticket
   belongs_to :order
   belongs_to :event
+  has_many :waiver_acceptances, dependent: :restrict_with_error
 
   before_validation :normalize_recipient
   before_validation :assign_token_material, on: :create
@@ -56,19 +59,56 @@ class WaiverSigningLink < ApplicationRecord
       [base + MAX_POST_EVENT_WINDOW, now + 24.hours].max
     end
 
-    def signing_key
-      Rails.application.key_generator.generate_key(TOKEN_PURPOSE, 32)
+    def current_token_version
+      raw = ENV["WAIVER_LINK_SECRET_VERSION"].to_s.strip
+      return 1 if raw.blank?
+
+      version = Integer(raw, exception: false)
+      raise MissingSecretError, "WAIVER_LINK_SECRET_VERSION must be a positive integer" unless version&.positive?
+
+      version
+    end
+
+    # Dedicated, versioned secret so rotating SECRET_KEY_BASE never breaks
+    # outstanding sign-later links. Set WAIVER_LINK_SECRET (v1) and
+    # WAIVER_LINK_SECRET_V<n> + WAIVER_LINK_SECRET_VERSION=<n> for rotation;
+    # dev and test fall back to a derived local key when unset.
+    def signing_key(version = current_token_version)
+      ver = Integer(version, exception: false)
+      raise MissingSecretError, "Invalid waiver link token version" unless ver&.positive?
+
+      secret = secret_for_version(ver)
+      if secret.present?
+        OpenSSL::HMAC.digest("SHA256", secret, "#{TOKEN_PURPOSE}:v#{ver}")
+      elsif Rails.env.development? || Rails.env.test?
+        Rails.application.key_generator.generate_key("#{TOKEN_PURPOSE}:v#{ver}", 32)
+      else
+        raise MissingSecretError, "WAIVER_LINK_SECRET#{ver == 1 ? '' : "_V#{ver}"} must be configured"
+      end
+    end
+
+    private
+
+    def secret_for_version(version)
+      env_val = ENV["WAIVER_LINK_SECRET_V#{version}"].to_s.strip.presence
+      env_val ||= ENV["WAIVER_LINK_SECRET"].to_s.strip.presence if version == 1
+      return env_val if env_val.present?
+
+      creds = Rails.application.credentials
+      cred_val = creds.dig(:waiver_link_secrets, :"v#{version}").to_s.strip.presence
+      cred_val ||= creds.dig(:waiver_link_secret).to_s.strip.presence if version == 1
+      cred_val
     end
   end
 
-  # Derived deterministically from the server secret + per-row salt + version so
-  # only token_digest is stored in the database while reminders and resends keep
-  # earlier emailed links working until revoked or used.
+  # Derived deterministically from the dedicated versioned secret + per-row salt
+  # so only token_digest is stored in the database while reminders and resends
+  # keep earlier emailed links working across secret rotations until revoked or used.
   def raw_token
     raise "Cannot derive token without ticket_id and token_salt" if ticket_id.blank? || token_salt.blank?
 
     message = "waiver-link:v#{token_version}:t#{ticket_id}:g#{holder_generation}:#{token_salt}"
-    Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", self.class.signing_key, message), padding: false)
+    Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", self.class.signing_key(token_version), message), padding: false)
   end
 
   def signing_url
@@ -104,7 +144,7 @@ class WaiverSigningLink < ApplicationRecord
 
   def assign_token_material
     self.token_salt ||= SecureRandom.hex(16)
-    self.token_version ||= 1
+    self.token_version = self.class.current_token_version unless will_save_change_to_token_version?
     self.holder_generation = ticket.waiver_generation if ticket && holder_generation.nil?
     self.expires_at ||= self.class.default_expires_at_for(event || ticket&.event)
     self.token_digest = self.class.digest_token(raw_token) if ticket_id.present?

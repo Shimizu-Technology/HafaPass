@@ -11,15 +11,29 @@ module Waivers
         link = WaiverSigningLink.find_by_raw_token(token)
         raise NotFoundError, "This waiver link is invalid or no longer available" unless link
 
-        ticket = Ticket.includes(:event, :order, :ticket_type, :waiver_acceptances).find(link.ticket_id)
+        raw_ticket = Ticket.includes(:event, :order, :ticket_type, :waiver_acceptances,
+          parent_ticket: [:event, :order, :ticket_type, :waiver_acceptances]).find(link.ticket_id)
+        ticket = Waivers::TicketStatus.signing_ticket_for(raw_ticket)
         event = ticket.event
-        waivers = applicable_waivers(event, ticket)
+        waivers = Waivers::TicketStatus.applicable_waivers_for(ticket)
         acceptances_by_waiver = current_acceptances_by_waiver(ticket)
 
         state = link_state(link, ticket, waivers, acceptances_by_waiver)
+
+        # Inactive links (already signed/used, expired, revoked, cancelled)
+        # return only their status and public event context — never participant,
+        # guardian, relationship, or signature details.
+        if state != "pending"
+          return {
+            status: state,
+            all_signed: state == "signed",
+            event: event_payload(event)
+          }
+        end
+
         {
           status: state,
-          all_signed: state == "signed",
+          all_signed: false,
           expires_at: link.expires_at,
           participant_name: link.participant_name.presence || ticket.attendee_name.presence || ticket.order.buyer_name,
           ticket: {
@@ -28,15 +42,7 @@ module Waivers
             ticket_type_name: ticket.ticket_type.name,
             attendee_name: ticket.attendee_name
           },
-          event: {
-            id: event.id,
-            title: event.title,
-            starts_at: event.starts_at,
-            ends_at: event.ends_at,
-            timezone: event.timezone,
-            venue_name: event.venue_name,
-            seller_name: SellerIdentity.for_event(event).seller_name
-          },
+          event: event_payload(event),
           waivers: waivers.map { |waiver| serialize_waiver(waiver, acceptances_by_waiver[waiver.id]) }
         }
       end
@@ -48,17 +54,18 @@ module Waivers
         entries = normalize_entries(waivers_payload)
         raise SigningError, "Provide waiver signature details to continue" if entries.empty?
 
-        event_id = nil
+        affected_event_ids = []
         result = nil
-        link.ticket.with_entry_lock do
+        target_ticket = Waivers::TicketStatus.signing_ticket_for(link.ticket)
+        target_ticket.with_entry_lock do
           link.lock!
-          ticket = link.ticket
+          ticket = target_ticket.reload
           event = ticket.event
-          event_id = event.id
+          affected_event_ids = Waivers::TicketStatus.event_ids_for_signing_ticket(ticket)
 
           ensure_signable!(link, ticket)
 
-          waivers = applicable_waivers(event, ticket)
+          waivers = Waivers::TicketStatus.applicable_waivers_for(ticket)
           waivers_by_id = waivers.index_by(&:id)
           acceptances_by_waiver = current_acceptances_by_waiver(ticket)
           now = Time.current
@@ -84,7 +91,7 @@ module Waivers
             validated = Waivers::SignatureValidator.validate!(
               waiver: waiver,
               entry: entry,
-              event: event,
+              event: waiver.event,
               fallback_participant_name: link.participant_name.presence || ticket.attendee_name,
               at: now
             )
@@ -92,6 +99,8 @@ module Waivers
             acceptance = ticket.order.waiver_acceptances.create!(
               ticket: ticket,
               event_waiver: waiver,
+              waiver_signing_link: link,
+              signing_link_recipient_email: link.recipient_email,
               holder_generation: ticket.waiver_generation,
               version: validated.fetch("version"),
               content_digest: validated.fetch("content_digest"),
@@ -124,22 +133,17 @@ module Waivers
               ticket_type_name: ticket.ticket_type.name,
               attendee_name: ticket.attendee_name
             },
-            event: {
-              id: event.id,
-              title: event.title,
-              starts_at: event.starts_at,
-              ends_at: event.ends_at,
-              timezone: event.timezone,
-              venue_name: event.venue_name,
-              seller_name: SellerIdentity.for_event(event).seller_name
-            },
+            event: event_payload(event),
             waivers: waivers.map { |waiver| serialize_waiver(waiver, acceptances_by_waiver[waiver.id]) }
           }
         end
 
-        # Invalidate manifest confirmation cache after commit so door scanners
+        # Invalidate manifest confirmation cache after commit for the ticket's
+        # event and (for passes) every included night event so door scanners
         # pick up waiver_signed: true on their very next manifest refresh.
-        Rails.cache.delete("admissions/manifest_confirmed/#{event_id}") if event_id
+        affected_event_ids.each do |eid|
+          Rails.cache.delete("admissions/manifest_confirmed/#{eid}")
+        end
         result
       rescue Waivers::SignatureValidator::ValidationError => e
         raise SigningError, e.message
@@ -148,6 +152,18 @@ module Waivers
       end
 
       private
+
+      def event_payload(event)
+        {
+          id: event.id,
+          title: event.title,
+          starts_at: event.starts_at,
+          ends_at: event.ends_at,
+          timezone: event.timezone,
+          venue_name: event.venue_name,
+          seller_name: SellerIdentity.for_event(event).seller_name
+        }
+      end
 
       def normalize_entries(payload)
         return [] if payload.blank?
@@ -160,20 +176,19 @@ module Waivers
         end
       end
 
-      def applicable_waivers(event, ticket)
-        event.event_waivers.published.select { |waiver| waiver.applies_to_ticket_type?(ticket.ticket_type_id) }
-      end
-
       def current_acceptances_by_waiver(ticket)
-        ticket.waiver_acceptances.where(holder_generation: ticket.waiver_generation).index_by(&:event_waiver_id)
+        rows = ticket.waiver_acceptances.where(holder_generation: ticket.waiver_generation).to_a
+        rows.index_by(&:event_waiver_id)
       end
 
       def link_state(link, ticket, waivers, acceptances_by_waiver)
         return "cancelled" if ticket.cancelled? || ticket.order.cancelled? || ticket.order.refunded? || ticket.order.expired?
-        return "revoked" if link.revoked_at.present? || link.holder_generation != ticket.waiver_generation || ticket.transferred?
+        return "revoked" if link.revoked_at.present? || ticket.transferred? || link.holder_generation != ticket.waiver_generation
 
-        required = waivers.select(&:required?)
-        return "signed" if link.used_at.present? || (required.any? && required.all? { |w| acceptances_by_waiver.key?(w.id) })
+        required_waivers = waivers.select(&:required?)
+        if link.used_at.present? || (required_waivers.any? && required_waivers.all? { |w| acceptances_by_waiver[w.id]&.version == w.version })
+          return "signed"
+        end
         return "expired" if link.expired?
 
         "pending"
@@ -181,12 +196,17 @@ module Waivers
 
       def ensure_signable!(link, ticket)
         if ticket.cancelled? || ticket.order.cancelled? || ticket.order.refunded? || ticket.order.expired?
-          raise SigningError, "This ticket has been cancelled and can no longer be signed"
+          raise SigningError, "This ticket has been cancelled and no longer needs a waiver"
         end
         if ticket.transferred? || link.revoked_at.present? || link.holder_generation != ticket.waiver_generation
           raise SigningError, "This waiver link is no longer valid"
         end
-        raise SigningError, "This waiver link has expired" if link.expired?
+        if link.used_at.present?
+          raise SigningError, "This waiver has already been signed"
+        end
+        if link.expired?
+          raise SigningError, "This waiver link has expired. Contact the event organizer for a new link."
+        end
       end
 
       def serialize_waiver(waiver, acceptance)
@@ -198,17 +218,16 @@ module Waivers
           content_digest: waiver.content_digest,
           required: waiver.required,
           collect_minor_age_mode: waiver.collect_minor_age_mode,
-          signed: acceptance.present?,
-          acceptance: acceptance && {
+          signed: acceptance.present? && acceptance.version == waiver.version,
+          acceptance: acceptance ? {
             id: acceptance.id,
             participant_name: acceptance.participant_name,
             signed_name: acceptance.signed_name,
             is_minor: acceptance.is_minor,
             guardian_name: acceptance.guardian_name,
             guardian_relationship: acceptance.guardian_relationship,
-            version: acceptance.version,
             accepted_at: acceptance.accepted_at
-          }
+          } : nil
         }
       end
     end

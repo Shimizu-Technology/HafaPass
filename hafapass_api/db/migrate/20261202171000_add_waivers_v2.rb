@@ -79,5 +79,9 @@ class AddWaiversV2 < ActiveRecord::Migration[8.1]
       name: "waiver_signing_links_token_version_positive"
     add_check_constraint :waiver_signing_links, "char_length(token_digest) = 64",
       name: "waiver_signing_links_token_digest_length"
+
+    add_column :waiver_acceptances, :waiver_signing_link_id, :bigint
+    add_column :waiver_acceptances, :signing_link_recipient_email, :string
+    add_foreign_key :waiver_acceptances, :waiver_signing_links, validate: false
   end
 end

@@ -745,11 +745,28 @@ module Commerce
             record_ticket_responses!(order, item, ticket, attendees[index])
             record_ticket_waivers!(order, ticket, waiver_plans[index])
             # Night tickets copy the pass holder's attendee name and email.
-            Passes::Issuance.call(order: order, parent_ticket: ticket) if ticket.pass_parent?
+            if ticket.pass_parent?
+              Passes::Issuance.call(order: order, parent_ticket: ticket)
+              ensure_pass_waiver_link!(order, ticket)
+            end
           end
           issued.concat(existing)
         end
         issued
+      end
+
+      def ensure_pass_waiver_link!(order, parent_ticket)
+        status = Waivers::TicketStatus.for(parent_ticket, include_active_link: true)
+        return unless status.waiver_required? && !status.waiver_signed?
+        return if status.active_link.present?
+
+        Waivers::SigningLinks.issue!(
+          ticket: parent_ticket,
+          recipient_email: parent_ticket.attendee_email.presence || order.buyer_email,
+          participant_name: parent_ticket.attendee_name,
+          locale: order.locale,
+          send_email: true
+        )
       end
 
       # The buyer stays the ticket holder; only the name (and email, when
