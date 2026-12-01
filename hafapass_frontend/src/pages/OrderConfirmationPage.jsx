@@ -496,7 +496,7 @@ function OrderConfirmationContent() {
           {finalStatuses.has(order.status) && order.receipt_available !== false && <button type="button" onClick={downloadReceipt} disabled={receiptState === 'loading'} className="btn-secondary mt-4 min-h-11">{receiptState === 'loading' ? t('buyerAccount.orderConfirmationPage.preparingReceipt') : t('buyerAccount.orderConfirmationPage.downloadReceipt')}</button>}
           {receiptState === 'error' && <p role="alert" className="mt-2 text-sm text-red-700">{t('buyerAccount.orderConfirmationPage.receiptDownloadFailed')}</p>}
           {awaitingPayment ? <div className="mt-3">
-            <p className="mb-3 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
+            <p className="mb-3 text-sm text-amber-700">{t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.yourOrderIsHeldUntil' : 'buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
             <Link to={`/checkout/${event.slug}?resume=${order.id}`} className="btn-primary">{t('buyerAccount.orderConfirmationPage.resumePayment')}</Link>
           </div> : isProcessing && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
@@ -668,7 +668,18 @@ function OrderConfirmationContent() {
         )}
 
         <section className={`mb-6 rounded-xl border p-4 text-sm ${deliveryFailed || deliveryUnconfirmed ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-neutral-200 bg-white text-neutral-700'}`} aria-labelledby="confirmation-delivery-title">
-          <h2 id="confirmation-delivery-title" className="font-semibold">{t('buyerAccount.orderConfirmationPage.ticketEmail')}</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="confirmation-delivery-title" className="font-semibold">
+              {t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.orderEmail' : 'buyerAccount.orderConfirmationPage.ticketEmail')}
+            </h2>
+            {!ticketsAvailable && ['completed', 'partially_refunded'].includes(order.status) && (
+              <button type="button" onClick={resend} disabled={resendState === 'sending' || resendState === 'uncertain' || deliveryUnconfirmed} className="inline-flex min-h-11 items-center -my-3 px-2 gap-1.5 text-sm font-semibold text-brand-700"><Mail className="h-4 w-4" />{t('buyerAccount.orderConfirmationPage.resend')}</button>
+            )}
+          </div>
+          {!ticketsAvailable && resendState === 'requested' && <p className="mt-2 text-sm text-neutral-700">{t('buyerAccount.orderConfirmationPage.yourEmailRequestWasSavedCheckTheDelivery')}</p>}
+          {!ticketsAvailable && resendState === 'cooldown' && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.anEmailRequestWasMadeRecentlyPleaseWait')}</p>}
+          {!ticketsAvailable && resendState === 'uncertain' && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.aPreviousTicketEmailIsStillUnconfirmedUse')}</p>}
+          {!ticketsAvailable && resendState === 'error' && <p className="mt-2 text-sm text-red-700">{t('buyerAccount.orderConfirmationPage.unableToResendRightNow')}</p>}
           <p className="mt-1" role="status">{deliveryMessage}</p>
           {deliveryUnconfirmed && delivery?.status === 'delivered' && <p className="mt-2" role="status">{t('buyerAccount.orderConfirmationPage.aPreviousTicketEmailRequestStillHasAn')}</p>}
           {!delivery?.simulated && <button onClick={refreshDeliveryStatus} disabled={deliveryRefreshing} className="mt-2 inline-flex min-h-11 items-center gap-1.5 font-semibold text-brand-700 disabled:opacity-50"><RefreshCw className="h-4 w-4" />{deliveryRefreshing ? t('buyerAccount.orderConfirmationPage.refreshingStatus') : t('buyerAccount.orderConfirmationPage.refreshStatus')}</button>}
@@ -694,7 +705,24 @@ function OrderConfirmationContent() {
           </div>
           <div className="space-y-3 p-5 text-sm sm:p-6">
             {order.order_items.map(item => (
-              <div key={item.id} className="flex justify-between gap-4"><span>{item.name || item.item_name} × {item.quantity}</span><span>{formatPrice(item.subtotal_cents)}</span></div>
+              <div key={item.id} className="flex justify-between gap-4 items-start">
+                <div className="min-w-0 flex-1 break-words">
+                  <span className="font-medium text-neutral-900">{item.name || item.item_name}</span>
+                  {item.item_kind && item.item_kind !== 'ticket' && (
+                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">
+                      {t(`buyerAccount.orderConfirmationPage.itemKind.${item.item_kind}`, { defaultValue: item.item_kind.replace('_', ' ') })}
+                    </span>
+                  )}
+                  <span className="ml-1.5 text-neutral-600">× {item.quantity}</span>
+                  {item.fulfillment_status && (
+                    <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                      {t(`buyerAccount.orderConfirmationPage.fulfillmentStatus.${item.fulfillment_status}`, { defaultValue: item.fulfillment_status })}
+                    </span>
+                  )}
+                  {item.description && <p className="mt-1 text-xs text-neutral-600 break-words">{item.description}</p>}
+                </div>
+                <span className="shrink-0 font-medium text-neutral-900">{formatPrice(item.subtotal_cents)}</span>
+              </div>
             ))}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-3 text-neutral-700"><span>{t('checkout.subtotal')}</span><span>{formatPrice(order.subtotal_cents)}</span></div>
             <div className="flex justify-between gap-4 text-neutral-700"><span>{t('buyerAccount.orderConfirmationPage.serviceFee')}{order.processing_fee_bearer === 'platform' && order.service_fee_cents > 0 && <span className="block text-xs text-neutral-500">{t('buyerAccount.orderConfirmationPage.includesCardProcessing')}</span>}</span><span>{formatMoneyCents(order.service_fee_cents || 0)}</span></div>
