@@ -29,8 +29,10 @@ module Commerce
       # For multi-night passes, lock all involved events in ascending ID order.
       Passes::Locking.with_lock_retry do
         Order.transaction do
-          event.organization.lock!("FOR KEY SHARE")
-          Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"])
+          CheckoutLock.with_timeout do
+            event.organization.lock!("FOR KEY SHARE")
+            Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"])
+          end
           existing = Order.find_by(cash_sale_key: key) if key
           next replay(existing) if existing
 
@@ -49,6 +51,7 @@ module Commerce
             service_fee: false,
             source: "box_office",
             payment_method: "door_cash",
+            cash_sale_context_locked: true,
             cash_sale_key: key,
             cash_sale_request_digest: key ? request_digest : nil,
             expected_total_cents: parameters["expected_total_cents"]

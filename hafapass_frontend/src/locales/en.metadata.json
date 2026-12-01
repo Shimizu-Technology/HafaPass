@@ -680,6 +680,12 @@
       "somethingWentWrongRetryToRecoverTheSame": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
+      "busyRetrying": {
+        "context": "Live status after a busy checkout response. The app automatically resubmits the same ticket selection. Inventory has yet to be reserved."
+      },
+      "busyTryAgain": {
+        "context": "The automatic checkout retry limit has passed. The buyer can retry with their saved ticket selection."
+      },
       "retryToRecoverTheSameCheckout": {
         "context": "Buyer-facing Checkout interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
@@ -1861,6 +1867,37 @@
       "lapsedTitleSoon": {
         "context": "The picked send time is still in the future but less than one minute away, which is too soon to schedule."
       }
+    }
+  },
+  "eventClone": {
+    "passNightsUnlinked": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "questionTargetsMissing": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "onlineDoorCardApprovalRequired": {
+      "context": "Organizer event clone warning. HåfaPass approves online card payments at the door separately for each event."
+    },
+    "catalogUnavailable": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceTemplate": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "occurrenceRole": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    },
+    "useDefault": {
+      "context": "Organizer bulk or single event clone. A pass is a ticket for multiple nights in an event series. A template is an existing event used as the source of a copy."
+    }
+  },
+  "boxOfficeCard": {
+    "busyRetrying": {
+      "context": "Live status for Box office staff while the app retries a saved cash or card sale."
+    },
+    "busyTryAgain": {
+      "context": "Automatic retries have stopped. Staff can retry the same saved Box office sale."
     }
   }
 }

@@ -26,7 +26,7 @@ async function findManifest(version) {
 
 vi.mock('../../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() }, getApiAuthContext: () => null, subscribeApiAuthContext: () => () => {} }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {
-  decodeFromVideoDevice(_device, _video, callback) { camera.callbacks.push(callback); const stop = vi.fn(); camera.stops.push(stop); return Promise.resolve({ stop }) }
+  decodeFromConstraints(_constraints, _video, callback) { camera.callbacks.push(callback); const stop = vi.fn(); camera.stops.push(stop); return Promise.resolve({ stop }) }
 } }))
 
 describe('scanner recovery and camera ownership', () => {
@@ -98,7 +98,9 @@ describe('scanner recovery and camera ownership', () => {
     expect(screen.getByText('Sync saved scans before switching accounts or signing out. Unconfirmed scans need the original staff account to recover online.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeDisabled()
     expect(screen.getByLabelText('Ticket QR code')).toBeEnabled()
-    expect(screen.getByLabelText('Attendee name or ticket number')).toBeDisabled()
+    // Offline, attendee search uses this phone's saved ticket list.
+    expect(screen.getByLabelText('Attendee name or ticket number')).toBeEnabled()
+    expect(screen.getByText(/Offline: searches names and ticket numbers in this phone’s saved ticket list/)).toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(1)
   })
 

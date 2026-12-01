@@ -187,9 +187,9 @@ describe('complete operational discovery', () => {
     const device = { id: 91, organization_id: '1', effective: true, authorization_expires_at: new Date(Date.now() + 600000).toISOString() }
     await saveDevice(1, device)
     await saveVerifiedManifest(await signedManifest(1, []))
-    const purge = admissionStore.purgeExpiredAdmissionAccess
+    const purge = admissionStore.purgeRefusedAdmissionAccess
     let finishRefusal
-    vi.spyOn(admissionStore, 'purgeExpiredAdmissionAccess').mockImplementation(async (...args) => {
+    vi.spyOn(admissionStore, 'purgeRefusedAdmissionAccess').mockImplementation(async (...args) => {
       await new Promise(resolve => { finishRefusal = resolve })
       return purge(...args)
     })
