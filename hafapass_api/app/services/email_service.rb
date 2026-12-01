@@ -759,14 +759,13 @@ class EmailService
       end
       return if ids.empty?
 
-      # Acquire order row locks in ascending ID order (docs/LOCKING.md, Rank 3)
-      # before issuing guest access links so delayed rendering cannot invert order
-      # locks against a later OrderRecoveryRequestJob, then preserve newest-first
-      # presentation order for the email body.
+      # Plain read with no order row locks: MessageDeliveryJob holds the delivery
+      # row lock while rendering, whereas DataRetention locks order -> delivery.
+      # OrderRecoveryRequestJob already issued/extended guest access under the
+      # order lock, so rendering only builds signed links from current order state;
+      # a concurrent revocation simply makes the emailed link invalid (fails closed).
       by_id = Order.where(id: ids, user_id: nil)
         .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
-        .order(:id)
-        .lock
         .preload(:event)
         .index_by(&:id)
       orders = ids.filter_map { |id| by_id[id] }
@@ -1457,7 +1456,7 @@ class EmailService
     end
 
     def build_order_recovery_html(order)
-      link = order_access_url(order)
+      link = order_recovery_access_url(order)
       email_wrapper("Order access") do
         <<~HTML
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass order</h2>
@@ -1471,14 +1470,10 @@ class EmailService
     end
 
     def build_order_recovery_list_html(orders, truncated: false)
-      # Issue guest links (which lock each order via GuestOrderAccess.issue!) in
-      # ascending ID order before rendering the newest-first display list.
-      links_by_order_id = orders.uniq(&:id).sort_by(&:id).each_with_object({}) do |order, acc|
-        acc[order.id] = order_access_url(order)
-      end
-
+      # Build signed links without locking or writing order rows; a concurrent
+      # revocation simply makes any emailed link invalid when opened (fails closed).
       items_html = orders.map do |order|
-        link = links_by_order_id.fetch(order.id)
+        link = order_recovery_access_url(order)
         title = ERB::Util.html_escape(order.event&.title.presence || "Event")
         reference = ERB::Util.html_escape(order.reference)
         <<~ITEM
@@ -1633,6 +1628,17 @@ class EmailService
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page
       # reads it, stores it and removes it from the address bar.
+      token ? "#{base}#guest_token=#{ERB::Util.url_encode(token)}" : base
+    end
+
+    # Read-only order link builder for recovery rendering: OrderRecoveryRequestJob
+    # already issued/extended guest access under the order lock, so the render
+    # path takes no order row locks and writes nothing to orders. A concurrent
+    # revocation or anonymization simply makes the emailed link invalid when
+    # opened (fails closed).
+    def order_recovery_access_url(order)
+      token = GuestOrderAccess.credential_for(order)
+      base = "#{frontend_url}/orders/#{order.id}/confirmation"
       token ? "#{base}#guest_token=#{ERB::Util.url_encode(token)}" : base
     end
 

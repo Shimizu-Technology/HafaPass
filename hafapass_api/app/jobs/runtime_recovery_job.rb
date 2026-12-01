@@ -10,6 +10,27 @@ class RuntimeRecoveryJob < ApplicationJob
     SolidQueue::Processes::ProcessMissingError].freeze
   BATCH_SIZE = 50
 
+  class << self
+    def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
+      scope.where(status: [:queued, :failed], provider_id: [nil, ""])
+        .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
+        .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
+          "AND COALESCE(provider_attempted_at, created_at) <= ?)", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
+        .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
+    end
+
+    def enqueue_unless_pending(job_class, *arguments)
+      pending = SolidQueue::Job.where(finished_at: nil, class_name: job_class.name)
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", arguments.to_json).exists?
+      job_class.perform_later(*arguments) unless pending
+    end
+
+    def no_pending_job_sql(class_name, arguments_sql)
+      "NOT EXISTS (SELECT 1 FROM solid_queue_jobs WHERE class_name = '#{class_name}' AND finished_at IS NULL " \
+        "AND arguments::jsonb -> 'arguments' = #{arguments_sql})"
+    end
+  end
+
   def perform
     return unless RuntimeConfiguration.solid_queue?
 
@@ -19,12 +40,7 @@ class RuntimeRecoveryJob < ApplicationJob
       failure.retry
     end
 
-    MessageDelivery.where(status: [:queued, :failed], provider_id: [nil, ""])
-      .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", Time.current)
-      .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
-        "AND COALESCE(provider_attempted_at, created_at) <= ?)", MessageDelivery::PROVIDER_REPLAY_WINDOW.ago)
-      .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
-      .order(:id).limit(BATCH_SIZE).each do |delivery|
+    self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
       next if delivery.provider_replay_expired?
 
       enqueue_unless_pending(MessageDeliveryJob, delivery.id)
@@ -64,14 +80,11 @@ class RuntimeRecoveryJob < ApplicationJob
   private
 
   def enqueue_unless_pending(job_class, *arguments)
-    pending = SolidQueue::Job.where(finished_at: nil, class_name: job_class.name)
-      .where("arguments::jsonb -> 'arguments' = ?::jsonb", arguments.to_json).exists?
-    job_class.perform_later(*arguments) unless pending
+    self.class.enqueue_unless_pending(job_class, *arguments)
   end
 
   def no_pending_job_sql(class_name, arguments_sql)
-    "NOT EXISTS (SELECT 1 FROM solid_queue_jobs WHERE class_name = '#{class_name}' AND finished_at IS NULL " \
-      "AND arguments::jsonb -> 'arguments' = #{arguments_sql})"
+    self.class.no_pending_job_sql(class_name, arguments_sql)
   end
 
   def scheduled_arguments_sql(table, timestamp)

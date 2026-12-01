@@ -7,7 +7,9 @@ require "stringio"
 # request.filtered_parameters).
 class OrderRecoveryBodyLimit
   MAX_BODY_BYTES = 16_384
-  PATH_PATTERN = %r{\A/+api/+v1/+order_lookup/*(?:\.[a-z0-9]+)?/*\z}i
+  # Matches the exact paths Rails routes for `post "order_lookup", format: false`
+  # (including repeated/trailing slashes normalized by ActionDispatch::Journey).
+  PATH_PATTERN = %r{\A/+api/+v1/+order_lookup/*\z}
 
   def self.match?(request_or_env)
     if request_or_env.is_a?(Hash)

@@ -17,6 +17,7 @@ class OrderRecoveryRequestJob < ApplicationJob
     return if normalized_email.blank?
 
     idempotency_key = delivery_idempotency_key(request_id)
+    delivery_id_to_reenqueue = nil
 
     Order.transaction do
       # Lock order (docs/LOCKING.md):
@@ -30,11 +31,19 @@ class OrderRecoveryRequestJob < ApplicationJob
       Order.connection.select_value(Order.sanitize_sql_array(
         ["SELECT 1 FROM pg_advisory_xact_lock(hashtext(?))", "order_recovery_email:#{normalized_email}"]
       ))
-      return if MessageDelivery.exists?(idempotency_key: idempotency_key)
-      return unless recovery_allowed_for_email?(normalized_email)
+      if (existing = MessageDelivery.find_by(idempotency_key: idempotency_key))
+        # If the initial post-commit MessageDeliveryJob enqueue failed, a replay
+        # must not strand the committed queued (or retryable failed) delivery.
+        if !existing.provider_replay_expired? &&
+            RuntimeRecoveryJob.recoverable_deliveries(MessageDelivery.where(id: existing.id)).exists?
+          delivery_id_to_reenqueue = existing.id
+        end
+        next
+      end
+      next unless recovery_allowed_for_email?(normalized_email)
 
       candidates, truncated = find_recoverable_orders(email: normalized_email, reference: normalized_reference)
-      return if candidates.empty?
+      next if candidates.empty?
 
       event_ids = candidates.map(&:event_id).uniq.sort
       Event.where(id: event_ids).order(:id).lock("FOR KEY SHARE").select(:id).to_a
@@ -48,7 +57,7 @@ class OrderRecoveryRequestJob < ApplicationJob
         end
 
       ordered = candidates.filter_map { |candidate| locked_by_id[candidate.id] }
-      return if ordered.empty?
+      next if ordered.empty?
 
       ordered.sort_by(&:id).each do |order|
         # Knowing an email (or reference + email) must not revoke the buyer's existing
@@ -61,6 +70,10 @@ class OrderRecoveryRequestJob < ApplicationJob
       else
         EmailService.send_order_recovery_async(ordered, truncated: truncated, idempotency_key: idempotency_key)
       end
+    end
+
+    if delivery_id_to_reenqueue
+      RuntimeRecoveryJob.enqueue_unless_pending(MessageDeliveryJob, delivery_id_to_reenqueue)
     end
   end
 

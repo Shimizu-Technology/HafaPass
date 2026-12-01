@@ -134,3 +134,115 @@ RSpec.describe OrderRecoveryRequestJob, type: :job do
     expect(EmailService).not_to have_received(:send_order_recovery_async)
   end
 end
+
+RSpec.describe OrderRecoveryRequestJob, "stranded delivery replay recovery", :non_transactional do
+  self.use_transactional_tests = false
+
+  def clean_test_data
+    unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
+      raise "Isolated test database required"
+    end
+
+    ActiveRecord::Base.connection.execute(<<~SQL)
+      TRUNCATE TABLE audit_logs, audit_write_failures, solid_queue_jobs, message_deliveries, orders, events, organizer_profiles, organizations, users, site_settings
+      RESTART IDENTITY CASCADE
+    SQL
+  end
+
+  around do |example|
+    previous_profile = ENV["HAFAPASS_RUNTIME"]
+    previous_adapter = ActiveJob::Base.queue_adapter
+    ENV["HAFAPASS_RUNTIME"] = "embedded"
+    ActiveJob::Base.queue_adapter = :solid_queue
+    clean_test_data
+    example.run
+  ensure
+    clean_test_data
+    ENV["HAFAPASS_RUNTIME"] = previous_profile
+    ActiveJob::Base.queue_adapter = previous_adapter
+  end
+
+  it "re-enqueues a committed queued delivery once on replay when the initial post-commit enqueue raised" do
+    order = create(:order, user: nil, buyer_email: "stranded@example.com")
+    request_id = SecureRandom.uuid
+
+    # Let Order.transaction commit the MessageDelivery, then fail the post-commit SolidQueue enqueue.
+    allow(SolidQueue::Job).to receive(:enqueue).and_raise(RuntimeError, "queue temporarily unavailable")
+
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.to raise_error(RuntimeError, "queue temporarily unavailable")
+
+    delivery = MessageDelivery.find_by!(idempotency_key: "order-recovery/#{request_id}")
+    expect(delivery).to be_queued
+    expect(SolidQueue::Job.where(class_name: "MessageDeliveryJob")).to be_empty
+
+    # Queue recovers; replaying the same request_id re-enqueues MessageDeliveryJob once without creating a second delivery.
+    allow(SolidQueue::Job).to receive(:enqueue).and_call_original
+
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.not_to change(MessageDelivery, :count)
+
+    jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob")
+    expect(jobs.count).to eq(1)
+    expect(jobs.first.arguments["arguments"]).to eq([delivery.id])
+
+    # A second replay while that MessageDeliveryJob is still pending does not enqueue a duplicate.
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.not_to change { SolidQueue::Job.where(class_name: "MessageDeliveryJob").count }
+  end
+
+  it "re-enqueues a retryable failed delivery once on replay when no MessageDeliveryJob is pending" do
+    order = create(:order, user: nil, buyer_email: "retryable-fail@example.com")
+    request_id = SecureRandom.uuid
+    delivery = create(:message_delivery,
+      order: order,
+      event: order.event,
+      template: "order_recovery",
+      recipient: order.buyer_email,
+      status: :failed,
+      provider: "simulated",
+      attempts: 0,
+      idempotency_key: "order-recovery/#{request_id}")
+
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.not_to change(MessageDelivery, :count)
+
+    jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob")
+    expect(jobs.count).to eq(1)
+    expect(jobs.first.arguments["arguments"]).to eq([delivery.id])
+
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.not_to change { SolidQueue::Job.where(class_name: "MessageDeliveryJob").count }
+  end
+
+  it "also recovers a stranded committed recovery delivery during the RuntimeRecoveryJob sweep" do
+    order = create(:order, user: nil, buyer_email: "sweep-stranded@example.com")
+    request_id = SecureRandom.uuid
+
+    allow(SolidQueue::Job).to receive(:enqueue).and_raise(RuntimeError, "queue temporarily unavailable")
+    expect {
+      described_class.perform_now(email: order.buyer_email, request_id: request_id)
+    }.to raise_error(RuntimeError, "queue temporarily unavailable")
+
+    delivery = MessageDelivery.find_by!(idempotency_key: "order-recovery/#{request_id}")
+    expect(delivery).to be_queued
+    expect(SolidQueue::Job.where(class_name: "MessageDeliveryJob")).to be_empty
+
+    allow(SolidQueue::Job).to receive(:enqueue).and_call_original
+    RuntimeRecoveryJob.perform_now
+
+    jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob")
+    expect(jobs.count).to eq(1)
+    expect(jobs.first.arguments["arguments"]).to eq([delivery.id])
+
+    # A second sweep does not duplicate the pending job.
+    expect {
+      RuntimeRecoveryJob.perform_now
+    }.not_to change { SolidQueue::Job.where(class_name: "MessageDeliveryJob").count }
+  end
+end
