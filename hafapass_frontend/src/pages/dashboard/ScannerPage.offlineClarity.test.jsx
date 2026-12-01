@@ -421,6 +421,106 @@ describe('connected scanner', () => {
     expect(held[1].signal.aborted).toBe(true)
   })
 
+  // Holds the save of a background list (its second signature check; the first
+  // is the in-memory check before it is deferred) until the test releases it.
+  function holdListSave(envelope) {
+    const realVerify = crypto.subtle.verify.bind(crypto.subtle)
+    let checks = 0
+    let release
+    const released = new Promise(resolve => { release = resolve })
+    const save = { held: false, release: () => release() }
+    vi.spyOn(crypto.subtle, 'verify').mockImplementation(async (algorithm, key, signature, data) => {
+      if (new TextDecoder().decode(data) === envelope.digest && ++checks === 2) { save.held = true; await released }
+      return realVerify(algorithm, key, signature, data)
+    })
+    return save
+  }
+
+  it.each([
+    ['cancelled', fields => ({ ...fields, state: 'cancelled' }), 'Cancelled ticket'],
+    ['given a new code', fields => ({ ...fields, credential_hash: 'f'.repeat(64) }), 'Old ticket code'],
+  ])('admits a looked-up guest only as the list saved meanwhile has them (%s)', async (_change, changed, message) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    const guest = await ticket(601, 'lookup-qr', { attendee_name: 'Lookup Guest' })
+    await prepareOnline([guest], { schema_version: 2 })
+    fireEvent.change(screen.getByLabelText('Attendee name or ticket number'), { target: { value: 'lookup' } })
+    fireEvent.submit(screen.getByLabelText('Attendee name or ticket number').closest('form'))
+    const row = (await screen.findByText('Lookup Guest · HP-T601')).closest('.rounded-xl')
+    // The next background list has this ticket changed; its save is held.
+    serverManifest = await signedManifest(eventId, [changed(guest)], { schema_version: 2, version: 2 })
+    const save = holdListSave(serverManifest)
+    await advanceToRefresh()
+    await waitFor(() => expect(save.held).toBe(true))
+    // Admit is tapped on the row from the old list while that save runs...
+    fireEvent.click(within(row).getByRole('button', { name: 'Admit' }))
+    await act(async () => vi.advanceTimersByTimeAsync(50))
+    // ...and the online check gets no answer, so the phone decides from its list.
+    await act(async () => { save.release() })
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.queryByText('Admitted offline')).not.toBeInTheDocument()
+    expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+  })
+
+  it('removes access when sync is refused after another tab saved a newer list under the same grant', async () => {
+    const door = await ticket(611, 'sync-refusal-qr')
+    await prepareOnline([door])
+    let refuseSync
+    const syncHeld = new Promise((_resolve, reject) => { refuseSync = reject })
+    const base = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, ...rest) => url.endsWith('/sync') ? syncHeld : base(url, ...rest))
+    await enterCode('sync-refusal-qr')
+    await waitFor(() => expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(true))
+    // A second tab on this phone saves a newer list while POST /sync waits.
+    await saveVerifiedManifest(await signedManifest(eventId, [door, await ticket(612, 'peer-qr')], { version: 2 }))
+    await act(async () => {
+      refuseSync(Object.assign(new Error('Forbidden'), { response: { status: 403, data: { error: 'Scanner access was revoked' }, headers: {} } }))
+      await syncHeld.catch(() => {})
+    })
+    expect(await screen.findByText('Scanner access was revoked')).toBeInTheDocument()
+    await waitFor(async () => expect(await loadAuthorizedScanner(eventId)).toBeNull())
+    // The unsynced scan stays saved for recovery.
+    expect(await queuedActions(eventId, device.id)).toHaveLength(1)
+  })
+
+  it('finishes setup that starts while a background list is being saved', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    const door = await ticket(621, 'setup-qr')
+    await prepareOnline([door])
+    serverManifest = await signedManifest(eventId, [door, await ticket(622, 'later-qr')], { version: 2 })
+    const save = holdListSave(serverManifest)
+    const registrations = () => apiClient.post.mock.calls.filter(([url]) => url.endsWith('/scanner_devices')).length
+    const registered = registrations()
+    let releaseRegistration
+    const registrationHeld = new Promise(resolve => { releaseRegistration = resolve })
+    const base = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, ...rest) => url.endsWith('/scanner_devices') ? registrationHeld.then(() => ({ data: device })) : base(url, ...rest))
+    await advanceToRefresh()
+    await waitFor(() => expect(save.held).toBe(true))
+    // The signal blips, so setup runs again while that list is being saved.
+    fireEvent(window, new Event('offline'))
+    fireEvent(window, new Event('online'))
+    // Before this fix, setup registered (and snapshotted the old list) here.
+    await waitFor(() => expect(registrations()).toBe(registered + 1), { timeout: 1500 }).catch(() => {})
+    await act(async () => { save.release() })
+    await waitFor(() => expect(registrations()).toBe(registered + 1))
+    await act(async () => { releaseRegistration(); await registrationHeld })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(await loadAuthorizedScanner(eventId)).not.toBeNull()
+    openDetails()
+    expect(await screen.findByText(/Saved ticket list · version 2/)).toBeInTheDocument()
+  })
+
+  it('refuses a replaced code in red on the first scan once a refresh finds it', async () => {
+    await prepareOnline([])
+    serverManifest = await signedManifest(eventId, [await ticket(631, 'reissued-qr', { prior_credential_hashes: [await sha256Hex('first-issue-qr')] })], { version: 2 })
+    await enterCode('first-issue-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(screen.getByText('Old ticket code')).toBeInTheDocument()
+    expect(screen.queryByText('Invalid ticket')).not.toBeInTheDocument()
+  })
+
   it('never swaps the list under a held verification', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
     const held = await ticket(551, 'verify-qr', { door_check_mode: 'verify', door_alert_label: 'CHECK ID' })

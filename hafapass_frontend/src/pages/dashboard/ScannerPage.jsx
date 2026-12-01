@@ -934,6 +934,9 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setSyncing(true)
     let failureContext
     try {
+      // No background list save starts while syncing; finish one already
+      // running so this sync's access snapshots include it.
+      await manifestApplyRef.current
       if (!await ownsJournal()) return
       failureContext = await captureAdmissionAccessContext(selectedEventId, { isCurrent: current })
       let remaining = await queuedActions(selectedEventId, selectedDevice.id)
@@ -989,7 +992,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           if (retainedDevice.status === 'revoked') {
             try {
               const context = await captureAdmissionAccessContext(selectedEventId, { isCurrent: current, expectedDevice: retainedDevice })
-              if (await purgeExpiredAdmissionAccess(selectedEventId, { context }) && current()) {
+              if (await purgeRefusedAdmissionAccess(selectedEventId, { context }) && current()) {
                 const revokedDevice = await loadDevice(selectedEventId)
                 if (current() && revokedDevice?.id === retainedDevice.id && revokedDevice.status === 'revoked') {
                   setDevice(null)
@@ -1061,7 +1064,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       if (syncError.scannerAccessRefused) {
         if (syncError.scannerAccessPurged) setError(syncError.response?.data?.error || 'Scanner authorization was refused. Saved scans remain available to the original staff account after access is restored.')
       } else if ([401, 403, 404, 410, 422].includes(syncError.response?.status) && !syncError.manifestUnavailable) {
-        if (!await purgeExpiredAdmissionAccess(selectedEventId, { context: failureContext }) || !current()) return
+        if (!await purgeRefusedAdmissionAccess(selectedEventId, { context: failureContext }) || !current()) return
         if (eventIdRef.current === String(selectedEventId)) { setDevice(null); setManifest(null); setRecoveryDevice(null) }
         setError(syncError.response?.data?.error || 'Scanner authorization was refused. Saved scans remain available to the original staff account after access is restored.')
       } else if (syncError.manifestInvalid) {
@@ -1105,6 +1108,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setSearchResults([])
     setSearchFromSavedList(false)
     try {
+      // A background list save that began before this setup stands down (its
+      // generation is gone); wait for it so setup's access snapshots are final.
+      await manifestApplyRef.current
+      if (!current()) return
       const pendingIdentity = await loadPendingDeviceIdentity(selectedEventId)
       await refreshPending(selectedEventId, pendingIdentity ? { id: pendingIdentity.device_id } : null)
       if (!current()) return
@@ -1156,7 +1163,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           // Explicit authorization failures invalidate local trust. Dependency outages do not.
           if ([401, 403, 404, 410].includes(connectionError.response?.status)
             || (connectionError.response?.status === 422 && !manifestRequest)) {
-            if (!await purgeExpiredAdmissionAccess(selectedEventId, { context: failureContext }) || !current()) return
+            if (!await purgeRefusedAdmissionAccess(selectedEventId, { context: failureContext }) || !current()) return
             if (current()) setRecoveryDevice(null)
             throw connectionError
           }
@@ -1638,7 +1645,21 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setCredentialBusy(true)
     try {
       if (lookupTicket) {
-        await admitEntry(lookupTicket, lookupTicket.credential_hash, startedAt, 'manual_lookup', presentation, manifest)
+        // The row may be older than the list now on this phone (a background
+        // list can be saved while this tap waited). Admit only the ticket as the
+        // current list has it.
+        if (!manifest || currentManifestRef.current?.digest !== manifest.digest) return
+        const listed = ticketsById.get(Number(lookupTicket.ticket_id))
+        if (!listed) {
+          showResult({ type: 'error', message: 'Ticket not on the list', detail: 'This ticket is no longer in the verified ticket list. Search again or ask a door manager.',
+            latency: performance.now() - startedAt })
+          return
+        }
+        if (listed.credential_hash !== lookupTicket.credential_hash) {
+          showResult(replacedCredentialResult(listed, performance.now() - startedAt))
+          return
+        }
+        await admitEntry(listed, listed.credential_hash, startedAt, 'manual_lookup', presentation, manifest)
         return
       }
       if (refusedAccessRef.current.has(JSON.stringify([owner, String(eventId)])) || hasStoredRefusal(owner, eventId)) throw scannerPolicyError('refused')
@@ -1682,6 +1703,12 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (!current() || !scanManifest || currentManifestRef.current?.digest !== scanManifest.digest) return
         listJustChecked = true
         ticket = scanManifest.payload.tickets.find(entry => entry.credential_hash === hash)
+        const replacedNow = !ticket && scanManifest.payload.tickets.find(entry =>
+          Array.isArray(entry.prior_credential_hashes) && entry.prior_credential_hashes.includes(hash))
+        if (replacedNow) {
+          showResult(replacedCredentialResult(replacedNow, performance.now() - startedAt))
+          return
+        }
       }
       if (!ticket && !listJustChecked) {
         showResult(unverifiableTicketResult(listCheckedAtRef.current, performance.now() - startedAt))
@@ -1702,7 +1729,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (mountedRef.current) setCredentialBusy(false)
       }
     }
-  }, [admitEntry, device, downloadManifest, eventId, manifest, online, replacedTicketsByHash, showResult, ticketsByHash])
+  }, [admitEntry, device, downloadManifest, eventId, manifest, online, replacedTicketsByHash, showResult, ticketsByHash, ticketsById])
 
   const cancelVerification = () => {
     if (!verificationRef.current || credentialInFlightRef.current) return
@@ -1871,7 +1898,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       const context = await captureAdmissionAccessContext(deferred.eventId, { isCurrent: current })
       let verified
       try {
-        verified = await saveVerifiedManifest(deferred.envelope)
+        verified = await saveVerifiedManifest(deferred.envelope, { isCurrent: current })
       } catch (saveError) {
         if (saveError.manifestContextChanged || !current()) return
         await invalidateManifestAccess(deferred.eventId, { context })

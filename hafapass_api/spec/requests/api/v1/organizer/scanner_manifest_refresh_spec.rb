@@ -53,6 +53,22 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     expect(device.reload.manifest_downloaded_at).to eq(downloaded_at)
   end
 
+  it "reads only list metadata, never the signed payload, for an unchanged background poll" do
+    device_id = register("north")
+    get manifest_path(device_id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+
+    queries = []
+    collect = ->(*, payload) { queries << payload[:sql] if payload[:sql].include?("admission_manifests") }
+    ActiveSupport::Notifications.subscribed(collect, "sql.active_record") do
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+    end
+
+    expect(response.parsed_body).to include("unchanged" => true)
+    expect(queries).not_to be_empty
+    expect(queries).to all(satisfy { |sql| !sql.include?("payload") && !sql.include?('"admission_manifests".*') })
+  end
+
   it "hands a phone the freshly confirmed stored list without rebuilding it" do
     first = register("north")
     second = register("south")
@@ -65,6 +81,7 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     end.not_to change(AdmissionManifest, :count)
 
     expect(response.parsed_body).to include("digest" => envelope.fetch("digest"), "signature" => envelope.fetch("signature"))
+    expect(response.parsed_body.fetch("payload")).to eq(envelope.fetch("payload"))
     expect(ScannerDevice.find(second)).to have_attributes(last_manifest_digest: envelope.fetch("digest"), last_manifest_version: 1)
     # Journal recovery relies on a download record for every list a phone held.
     expect(download_audits(second).sole.after_data).to include("manifest_version" => 1)

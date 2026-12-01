@@ -761,8 +761,8 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
     let first = true
     const manifests = new Map(await Promise.all([eventId, eventId + 1].map(async id =>
       [id, await signedManifest(id, [ticket], { version: 2 })])))
-    const originalPurge = store.purgeExpiredAdmissionAccess
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockImplementation(async (...args) => {
+    const originalPurge = store.purgeRefusedAdmissionAccess
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockImplementation(async (...args) => {
       const result = await originalPurge(...args)
       refused.resolve()
       return result
@@ -832,8 +832,8 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
     let oldConfig
     const manifest = await signedManifest(eventId, [ticket], { version: 2 })
     const refused = deferred()
-    const originalPurge = store.purgeExpiredAdmissionAccess
-    vi.spyOn(store, 'purgeExpiredAdmissionAccess').mockImplementation(async (...args) => {
+    const originalPurge = store.purgeRefusedAdmissionAccess
+    vi.spyOn(store, 'purgeRefusedAdmissionAccess').mockImplementation(async (...args) => {
       const result = await originalPurge(...args)
       refused.resolve()
       return result

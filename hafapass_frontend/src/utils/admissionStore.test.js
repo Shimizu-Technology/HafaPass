@@ -786,6 +786,19 @@ describe('admissionStore', () => {
     await clearEventAdmissionData(eventId)
   })
 
+  it('never commits a list save whose caller was superseded', async () => {
+    const eventId = 95804
+    window.localStorage.setItem('hafapass_scanner_user_id', 'refusal-owner')
+    await saveDevice(eventId, { id: 584, identifier: 'superseded-door', effective: true, authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString() })
+    await saveVerifiedManifest(await signedManifest(eventId, []))
+    const newer = await signedManifest(eventId, [], { version: 2 })
+    const error = await saveVerifiedManifest(newer, { isCurrent: () => false }).catch(failure => failure)
+    expect(error.manifestContextChanged).toBe(true)
+    expect((await loadUsableManifest(eventId)).payload.version).toBe(1)
+    await expect(saveVerifiedManifest(newer, { isCurrent: () => true })).resolves.toMatchObject({ digest: newer.digest })
+    await clearEventAdmissionData(eventId)
+  })
+
   it('removes expired authorization and attendee data without losing unacknowledged scans', async () => {
     const eventId = 91005
     const now = Date.now()

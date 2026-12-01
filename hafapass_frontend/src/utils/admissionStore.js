@@ -259,7 +259,9 @@ export async function verifyManifestCandidate(envelope) {
   return envelope
 }
 
-export async function saveVerifiedManifest(envelope) {
+// isCurrent lets a deferred caller stand down: it is checked inside the write
+// transaction, so a superseded save never commits under a newer setup.
+export async function saveVerifiedManifest(envelope, { isCurrent = () => true } = {}) {
   const owner = currentScannerOwner()
   if (!owner) throw new Error('Sign in before preparing a scanner manifest')
   // Use the exact payload that was verified, even across asynchronous crypto work.
@@ -287,6 +289,7 @@ export async function saveVerifiedManifest(envelope) {
     const sameKey = (left, right) => left?.key_id === right?.key_id && left?.public_key_spki === right?.public_key_spki
     if (owner !== currentScannerOwner() || (saved && saved.owner_user_id !== owner)
       || (device && device.owner_user_id !== owner)) throw manifestContextError('Scanner account changed while verifying the manifest')
+    if (!isCurrent()) throw manifestContextError('Scanner setup changed while verifying the manifest')
     if (!sameKey(trustedKey, currentKey)) {
       throw manifestContextError('Scanner signing key changed while verifying the manifest')
     }
@@ -336,6 +339,7 @@ export async function saveVerifiedManifest(envelope) {
         downloaded_at: new Date().toISOString(), owner_user_id: owner })
     }
     if (owner !== currentScannerOwner()) throw manifestContextError('Scanner account changed while saving the manifest')
+    if (!isCurrent()) throw manifestContextError('Scanner setup changed while saving the manifest')
     await transaction.done
   } catch (error) {
     try { transaction.abort() } catch { /* The transaction may already have failed. */ }

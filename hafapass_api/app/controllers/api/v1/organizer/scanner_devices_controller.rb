@@ -84,7 +84,11 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       )
     end
     record_manifest_confirmation(manifest) if rebuilt
-    render json: manifest.digest == known_digest ? unchanged_manifest_json(manifest) : manifest_json(manifest)
+    return render json: unchanged_manifest_json(manifest) if manifest.digest == known_digest
+
+    # A reused list was read without its payload; load it only to hand it out.
+    manifest = AdmissionManifest.find(manifest.id) unless rebuilt
+    render json: manifest_json(manifest)
   rescue Admissions::ManifestBuilder::ManifestError, Admissions::ManifestSigner::ConfigurationError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
@@ -194,13 +198,16 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       { "digest" => manifest.digest, "version" => manifest.version }, expires_in: MANIFEST_REUSE_WINDOW)
   end
 
+  # Metadata only: an unchanged poll never reads the (large) signed payload.
+  REUSABLE_MANIFEST_COLUMNS = %i[id event_id version digest key_id expires_at].freeze
+
   def reusable_manifest
     return unless @event.published?
 
     confirmed = Rails.cache.read(manifest_confirmation_key(@event.id))
     return unless confirmed.is_a?(Hash)
 
-    latest = @event.admission_manifests.order(version: :desc).first
+    latest = @event.admission_manifests.select(*REUSABLE_MANIFEST_COLUMNS).order(version: :desc).first
     latest if latest && latest.digest == confirmed["digest"] && reusable_stored_manifest?(latest)
   end
 
