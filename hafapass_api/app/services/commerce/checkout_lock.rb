@@ -7,7 +7,7 @@ module Commerce
     CODE = "checkout_busy"
     MESSAGE = "Checkout is busy. Please try again."
     RETRY_AFTER_SECONDS = 1
-    DEFAULT_TIMEOUT_MS = 1_500
+    DEFAULT_TIMEOUT_MS = 400
 
     def self.with_timeout
       connection = Order.connection
