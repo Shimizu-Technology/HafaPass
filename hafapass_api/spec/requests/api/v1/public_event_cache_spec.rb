@@ -394,7 +394,11 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
     it "caps cache TTL at hold expiry for sold-out events so availability refreshes as soon as the hold lapses" do
       paid = create(:ticket_type, event: event, name: "Short Hold GA", price_cents: 2500, quantity_available: 1, max_per_order: 1)
       held = hold_paid!(paid, index: 8)
-      soon = 3.seconds.from_now
+      # Pin the clock so setup and the first requests can't use up the 3 s
+      # margin on a slow runner; later steps move to exact offsets from t0.
+      t0 = Time.current.change(usec: 0)
+      travel_to(t0)
+      soon = t0 + 3.seconds
       InventoryHold.where(order: held.order).update_all(expires_at: soon)
       held.order.update_columns(expires_at: soon)
 
@@ -404,7 +408,8 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
       expect(response.parsed_body.fetch("events").find { |row| row["id"] == event.id }
         .fetch("ticket_types").find { |row| row["id"] == paid.id }).to include("sold_out" => true)
 
-      travel 1.second do
+      travel_back
+      travel_to(t0 + 1.second) do
         queries = []
         callback = ->(*, payload) { queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:cached] }
         ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
@@ -413,7 +418,7 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
         expect(queries.grep(/FROM "(?:events|ticket_types|inventory_holds)"/)).to be_empty
       end
 
-      travel 4.seconds do
+      travel_to(t0 + 4.seconds) do
         get "/api/v1/events/#{event.slug}"
         expect(response.parsed_body.fetch("ticket_types").find { |row| row["id"] == paid.id })
           .to include("quantity_remaining" => 1, "sold_out" => false)
@@ -503,7 +508,11 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
         title: "Single Ticket Event", starts_at: 7.days.from_now, max_capacity: nil)
       paid = create(:ticket_type, event: sole_event, name: "Last Seat", price_cents: 2500, quantity_available: 1, max_per_order: 1)
       held = hold_paid!(paid, index: 11, target_event: sole_event)
-      soon = 3.seconds.from_now
+      # Pin the clock so setup and the first requests can't use up the 3 s
+      # margin on a slow runner; later steps move to exact offsets from t0.
+      t0 = Time.current.change(usec: 0)
+      travel_to(t0)
+      soon = t0 + 3.seconds
       InventoryHold.where(order: held.order).update_all(expires_at: soon)
       held.order.update_columns(expires_at: soon)
 
@@ -514,14 +523,15 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
 
       # After the hold lapses without ExpireInventoryHoldsJob running, the cached
       # default listing may remain excluding sole_event until PUBLIC_CACHE_TTL.
-      travel 4.seconds do
+      travel_back
+      travel_to(t0 + 4.seconds) do
         get "/api/v1/events"
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.fetch("events").map { |row| row["id"] }).not_to include(sole_event.id)
       end
 
       # Once PUBLIC_CACHE_TTL elapses, the default listing refreshes and surfaces sole_event.
-      travel Api::V1::EventsController::PUBLIC_CACHE_TTL + 1.second do
+      travel_to(t0 + Api::V1::EventsController::PUBLIC_CACHE_TTL + 1.second) do
         get "/api/v1/events"
         expect(response).to have_http_status(:ok)
         reopened = response.parsed_body.fetch("events").find { |row| row["id"] == sole_event.id }
