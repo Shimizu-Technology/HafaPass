@@ -1,29 +1,35 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
-import { normalizeLocations } from '../../utils/cashTender'
+import { defaultAdmitsAtDoor, normalizeLocationEntries } from '../../utils/cashTender'
 
 const MAX_LOCATIONS = 20
 
 export default function SalesLocationsSettings({ locations, onChange, disabled = false }) {
   const { t } = useTranslation()
   const [draft, setDraft] = useState('')
-  const items = normalizeLocations(locations)
+  const items = normalizeLocationEntries(locations)
 
   const addLocation = () => {
     const cleaned = draft.trim().replace(/\s+/g, ' ')
     if (!cleaned || items.length >= MAX_LOCATIONS) return
-    if (items.some(existing => existing.toLowerCase() === cleaned.toLowerCase())) {
+    if (items.some(existing => existing.name.toLowerCase() === cleaned.toLowerCase())) {
       setDraft('')
       return
     }
-    onChange([...items, cleaned])
+    onChange([...items, { name: cleaned, admits_at_door: defaultAdmitsAtDoor(cleaned) }])
     setDraft('')
   }
 
-  const removeLocation = target => {
-    const next = items.filter(loc => loc !== target)
-    onChange(next.length > 0 ? next : ['Door'])
+  const toggleAdmitsAtDoor = targetName => {
+    onChange(items.map(item => (
+      item.name === targetName ? { ...item, admits_at_door: !item.admits_at_door } : item
+    )))
+  }
+
+  const removeLocation = targetName => {
+    const next = items.filter(item => item.name !== targetName)
+    onChange(next.length > 0 ? next : [{ name: 'Door', admits_at_door: true }])
   }
 
   return (
@@ -35,27 +41,42 @@ export default function SalesLocationsSettings({ locations, onChange, disabled =
         {t('boxOfficeCashTable.locationsSettingsHelp')}
       </p>
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        {items.map(loc => (
-          <span
-            key={loc}
-            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-300 bg-white px-3 py-1 text-sm font-medium text-neutral-800"
+      <ul className="mt-3 space-y-2">
+        {items.map(item => (
+          <li
+            key={item.name}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-3 py-2"
           >
-            {loc}
-            {items.length > 1 && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => removeLocation(loc)}
-                aria-label={t('boxOfficeCashTable.removeLocation', { location: loc })}
-                className="rounded-full p-0.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-40"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </span>
+            <span className="text-sm font-medium text-neutral-900 break-words [overflow-wrap:anywhere]">
+              {item.name}
+            </span>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs font-medium text-neutral-700">
+                <input
+                  type="checkbox"
+                  checked={item.admits_at_door}
+                  disabled={disabled}
+                  onChange={() => toggleAdmitsAtDoor(item.name)}
+                  aria-label={t('boxOfficeCashTable.locationAdmitsAtDoor', { location: item.name })}
+                  className="h-4 w-4 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
+                />
+                <span>{t('boxOfficeCashTable.admitsAtDoorLabel')}</span>
+              </label>
+              {items.length > 1 && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => removeLocation(item.name)}
+                  aria-label={t('boxOfficeCashTable.removeLocation', { location: item.name })}
+                  className="rounded-full p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-40"
+                >
+                  <X aria-hidden="true" className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </li>
         ))}
-      </div>
+      </ul>
 
       <div className="mt-3 flex gap-2">
         <input

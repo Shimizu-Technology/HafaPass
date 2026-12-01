@@ -71,20 +71,51 @@ export function calculateTender({ totalCents, tenderedCents }) {
   }
 }
 
-export function normalizeLocations(locations) {
-  if (!Array.isArray(locations)) return ['Door']
+const DEFAULT_LOCATION_ENTRY = { name: 'Door', admits_at_door: true }
+
+export function defaultAdmitsAtDoor(name) {
+  return typeof name === 'string' && name.trim().toLowerCase() === 'door'
+}
+
+export function normalizeLocationEntries(locations) {
+  if (!Array.isArray(locations)) return [{ ...DEFAULT_LOCATION_ENTRY }]
   const seen = new Set()
   const cleaned = []
   for (const entry of locations) {
-    if (typeof entry !== 'string') continue
-    const trimmed = entry.trim().replace(/\s+/g, ' ')
+    let rawName = ''
+    let admitsAtDoor
+    if (typeof entry === 'string') {
+      rawName = entry
+      admitsAtDoor = defaultAdmitsAtDoor(entry)
+    } else if (entry && typeof entry === 'object' && typeof entry.name === 'string') {
+      rawName = entry.name
+      admitsAtDoor = typeof entry.admits_at_door === 'boolean'
+        ? entry.admits_at_door
+        : defaultAdmitsAtDoor(entry.name)
+    } else {
+      continue
+    }
+    const trimmed = rawName.trim().replace(/\s+/g, ' ')
     if (!trimmed) continue
     const key = trimmed.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    cleaned.push(trimmed)
+    cleaned.push({ name: trimmed, admits_at_door: Boolean(admitsAtDoor) })
   }
-  return cleaned.length > 0 ? cleaned : ['Door']
+  return cleaned.length > 0 ? cleaned : [{ ...DEFAULT_LOCATION_ENTRY }]
+}
+
+export function normalizeLocations(locations) {
+  return normalizeLocationEntries(locations).map(entry => entry.name)
+}
+
+export function findLocationEntry(locations, name) {
+  const entries = normalizeLocationEntries(locations)
+  if (typeof name === 'string' && name.trim()) {
+    const match = entries.find(entry => entry.name.toLowerCase() === name.trim().toLowerCase())
+    if (match) return match
+  }
+  return entries[0]
 }
 
 export function readStoredLocation(storageKey, allowedLocations) {

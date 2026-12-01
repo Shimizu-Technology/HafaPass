@@ -11,6 +11,7 @@ import TicketTypeCRUD from '../../components/TicketTypeCRUD'
 import FeePolicyPanel from '../../components/FeePolicyPanel'
 import ReEntrySettings from '../../components/admissions/ReEntrySettings'
 import SalesLocationsSettings from '../../components/boxOffice/SalesLocationsSettings'
+import { normalizeLocationEntries } from '../../utils/cashTender'
 import useEventCategories from '../../hooks/useEventCategories'
 import Dialog from '../../components/Dialog'
 import CancellationRefundProgress from '../../components/CancellationRefundProgress'
@@ -52,7 +53,7 @@ const eventForm = e => ({
   re_entry_max_count: e.re_entry_max_count != null ? String(e.re_entry_max_count) : '',
   re_entry_cutoff_time: e.re_entry_cutoff_time || '',
   re_entry_cooldown_minutes: e.re_entry_cooldown_minutes != null ? String(e.re_entry_cooldown_minutes) : '',
-  box_office_locations: Array.isArray(e.box_office_locations) && e.box_office_locations.length > 0 ? e.box_office_locations : ['Door'],
+  box_office_locations: normalizeLocationEntries(e.box_office_locations),
 })
 
 function ConfirmModal({ title, message, confirmLabel, confirmClass, onConfirm, onCancel, loading, reason, onReasonChange, requireReason = false }) {
@@ -139,7 +140,7 @@ function EditEventSession({ id, identity }) {
     re_entry_max_count: '',
     re_entry_cutoff_time: '',
     re_entry_cooldown_minutes: '',
-    box_office_locations: ['Door'],
+    box_office_locations: [{ name: 'Door', admits_at_door: true }],
   })
 
   const savedForm = eventForm(event || {})
@@ -351,8 +352,7 @@ function EditEventSession({ id, identity }) {
         re_entry_cooldown_minutes: form.re_entry_mode === 'cooldown' && form.re_entry_cooldown_minutes
           ? Number(form.re_entry_cooldown_minutes) : null,
         re_entry_cutoff_time: form.re_entry_cutoff_time ? form.re_entry_cutoff_time.trim() : null,
-        box_office_locations: Array.isArray(form.box_office_locations) && form.box_office_locations.length > 0
-          ? form.box_office_locations : ['Door'],
+        box_office_locations: normalizeLocationEntries(form.box_office_locations),
       }
       if (!canManage) {
         const presentationFields = ['title', 'slug', 'short_description', 'description', 'category', 'cover_image_url', 'page_customization']

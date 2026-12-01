@@ -4,15 +4,10 @@ import { Download, Loader2, RefreshCw } from 'lucide-react'
 import { formatMoneyCents } from '../../utils/money'
 import { saveBlob } from '../../utils/download'
 
-function toIsoParam(localValue) {
-  if (!localValue) return undefined
-  const date = new Date(localValue)
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
-}
-
 export default function DrawerReportSection({
   eventId,
   eventSlug,
+  eventTimezone,
   requestApi,
   current,
   refreshToken = 0,
@@ -30,16 +25,16 @@ export default function DrawerReportSection({
   const [applied, setApplied] = useState({ from: '', to: '' })
   const loadVersion = useRef(0)
 
+  const displayTimezone = eventTimezone || report?.timezone || 'Pacific/Guam'
+
   const fetchReport = useCallback(async (filters = applied) => {
     const version = ++loadVersion.current
     setLoading(true)
     setError('')
     try {
       const params = {}
-      const fromIso = toIsoParam(filters.from)
-      const toIso = toIsoParam(filters.to)
-      if (fromIso) params.from = fromIso
-      if (toIso) params.to = toIso
+      if (filters.from) params.from = filters.from
+      if (filters.to) params.to = filters.to
       const { data } = await requestApi('get', `/organizer/events/${eventId}/box_office/drawer_report`, { params })
       if (!current() || loadVersion.current !== version) return
       setReport(data)
@@ -74,10 +69,8 @@ export default function DrawerReportSection({
     setExportError('')
     try {
       const params = {}
-      const fromIso = toIsoParam(applied.from)
-      const toIso = toIsoParam(applied.to)
-      if (fromIso) params.from = fromIso
-      if (toIso) params.to = toIso
+      if (applied.from) params.from = applied.from
+      if (applied.to) params.to = applied.to
       const res = await requestApi('get', `/organizer/events/${eventId}/box_office/drawer_report_export`, {
         params,
         responseType: 'blob',
@@ -154,40 +147,45 @@ export default function DrawerReportSection({
 
       {expanded && (
         <div className="mt-4 space-y-5">
-          <form onSubmit={handleApply} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
-            <div>
-              <label htmlFor={`drawer-from-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
-                {t('boxOfficeCashTable.shiftFrom')}
-              </label>
-              <input
-                id={`drawer-from-${eventId}`}
-                type="datetime-local"
-                value={fromInput}
-                onChange={e => setFromInput(e.target.value)}
-                className="input min-h-11 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor={`drawer-to-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
-                {t('boxOfficeCashTable.shiftTo')}
-              </label>
-              <input
-                id={`drawer-to-${eventId}`}
-                type="datetime-local"
-                value={toInput}
-                onChange={e => setToInput(e.target.value)}
-                className="input min-h-11 text-sm"
-              />
-            </div>
-            <div className="flex gap-2 sm:col-span-2">
-              <button type="submit" disabled={loading} className="btn-primary min-h-11 !px-4 !py-2 text-sm">
-                {t('boxOfficeCashTable.applyShift')}
-              </button>
-              {(applied.from || applied.to || fromInput || toInput) && (
-                <button type="button" onClick={handleClear} disabled={loading} className="btn-secondary min-h-11 !px-3 !py-2 text-sm">
-                  {t('boxOfficeCashTable.clearShift')}
+          <form onSubmit={handleApply} className="space-y-2">
+            <p className="text-xs text-neutral-600" data-testid="drawer-shift-timezone-note">
+              {t('boxOfficeCashTable.shiftTimezoneNote', { timezone: displayTimezone })}
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
+              <div>
+                <label htmlFor={`drawer-from-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                  {t('boxOfficeCashTable.shiftFrom')} ({displayTimezone})
+                </label>
+                <input
+                  id={`drawer-from-${eventId}`}
+                  type="datetime-local"
+                  value={fromInput}
+                  onChange={e => setFromInput(e.target.value)}
+                  className="input min-h-11 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor={`drawer-to-${eventId}`} className="mb-1 block text-xs font-medium text-neutral-700">
+                  {t('boxOfficeCashTable.shiftTo')} ({displayTimezone})
+                </label>
+                <input
+                  id={`drawer-to-${eventId}`}
+                  type="datetime-local"
+                  value={toInput}
+                  onChange={e => setToInput(e.target.value)}
+                  className="input min-h-11 text-sm"
+                />
+              </div>
+              <div className="flex gap-2 sm:col-span-2">
+                <button type="submit" disabled={loading} className="btn-primary min-h-11 !px-4 !py-2 text-sm">
+                  {t('boxOfficeCashTable.applyShift')}
                 </button>
-              )}
+                {(applied.from || applied.to || fromInput || toInput) && (
+                  <button type="button" onClick={handleClear} disabled={loading} className="btn-secondary min-h-11 !px-3 !py-2 text-sm">
+                    {t('boxOfficeCashTable.clearShift')}
+                  </button>
+                )}
+              </div>
             </div>
           </form>
 

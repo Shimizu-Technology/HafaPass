@@ -19,11 +19,21 @@ const baseEvent = {
   organization_id: 1,
   slug: 'copa-2027',
   title: 'Copa de Marianas 2027',
+  timezone: 'Pacific/Guam',
   permissions: { box_office: true },
-  box_office_locations: ['Door', 'Deal Depot'],
+  box_office_locations: [
+    { name: 'Door', admits_at_door: true },
+    { name: 'Deal Depot', admits_at_door: false },
+  ],
+  box_office_admit_window: {
+    opens_at: '2027-01-30T08:00:00+10:00',
+    closes_at: '2027-01-30T18:00:00+10:00',
+    open: true,
+  },
   ticket_types: [
-    { id: 7, name: 'Adult Spectator', price_cents: 1700, quantity_available: 100, quantity_sold: 0, is_pass: false },
-    { id: 8, name: 'Weekend Pass', price_cents: 4500, quantity_available: 50, quantity_sold: 0, is_pass: true },
+    { id: 7, name: 'Adult Spectator', price_cents: 1700, quantity_available: 100, quantity_sold: 0, is_pass: false, door_check_mode: 'instant' },
+    { id: 8, name: 'Weekend Pass', price_cents: 4500, quantity_available: 50, quantity_sold: 0, is_pass: true, door_check_mode: 'instant' },
+    { id: 9, name: 'VIP ID Check', price_cents: 5000, quantity_available: 25, quantity_sold: 0, is_pass: false, door_check_mode: 'verify' },
   ],
 }
 
@@ -80,7 +90,7 @@ describe('box office cash table UI', () => {
     window.sessionStorage.clear()
   })
 
-  it('computes quick tender change due and amount short without changing the sale total', async () => {
+  it('computes quick tender change due and amount short without changing the sale total and disables admit-now at non-admitting locations', async () => {
     apiClient.post.mockResolvedValueOnce({
       data: {
         id: 501,
@@ -93,16 +103,16 @@ describe('box office cash table UI', () => {
           total_cents: 1700,
           sales_location: 'Deal Depot',
           seller_name: 'Ana Cruz',
-          admitted: true,
-          admitted_count: 1,
+          admitted: false,
+          admitted_count: 0,
           event_title: 'Copa de Marianas 2027',
           email_available: true,
           admissions: [{
             id: 901,
             scan_credential: 'cred-1',
             tier: 'Adult Spectator',
-            admitted: true,
-            status: 'checked_in',
+            admitted: false,
+            status: 'issued',
             event: { title: 'Copa de Marianas 2027', starts_at: '2027-01-30T09:00:00+10:00', timezone: 'Pacific/Guam' },
           }],
         },
@@ -112,9 +122,17 @@ describe('box office cash table UI', () => {
     const user = userEvent.setup()
     mountBoxOffice()
 
-    // Select Deal Depot location and add 1 Adult ($17)
-    await user.click(await screen.findByRole('button', { name: 'Deal Depot' }))
+    // Door defaults Sell and admit now ON during open window
+    const admitToggle = await screen.findByRole('checkbox', { name: /Sell and admit now/i })
+    expect(admitToggle).toBeChecked()
+    expect(admitToggle).toBeEnabled()
+
+    // Switching to Deal Depot (admits_at_door: false) turns Sell and admit now OFF and disables it
+    await user.click(screen.getByRole('button', { name: 'Deal Depot' }))
     expect(window.localStorage.getItem('hafapass:box-office-location:default:37')).toBe('Deal Depot')
+    expect(admitToggle).not.toBeChecked()
+    expect(admitToggle).toBeDisabled()
+    expect(screen.getByText(/Off at Deal Depot/i)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Add Adult Spectator' }))
 
@@ -129,11 +147,8 @@ describe('box office cash table UI', () => {
     expect(screen.getByTestId('tender-readout')).toHaveTextContent('Amount short')
     expect(screen.getByTestId('tender-readout')).toHaveTextContent('$7.00')
 
-    // Tap $20 again and process sale
+    // Tap $20 again and process sale at Deal Depot -> admit_now: false
     await user.click(screen.getByRole('button', { name: '$20' }))
-    const admitToggle = screen.getByRole('checkbox', { name: /Sell and admit now/i })
-    expect(admitToggle).toBeChecked()
-
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
 
     expect(apiClient.post).toHaveBeenCalledTimes(1)
@@ -141,13 +156,55 @@ describe('box office cash table UI', () => {
     expect(payload).toMatchObject({
       payment_method: 'door_cash',
       expected_total_cents: 1700,
-      admit_now: true,
+      admit_now: false,
       sales_location: 'Deal Depot',
     })
 
-    // Receipt shows Admitted badge and tender summary
-    expect(await screen.findByTestId('receipt-admitted-badge')).toHaveTextContent('Admitted')
-    expect(screen.getByTestId('receipt-tender-summary')).toHaveTextContent('Tendered $20.00 · Change due $3.00')
+    // Receipt shows tender summary and NOT Admitted badge (presale stays issued)
+    expect(await screen.findByTestId('receipt-tender-summary')).toHaveTextContent('Tendered $20.00 · Change due $3.00')
+    expect(screen.queryByTestId('receipt-admitted-badge')).not.toBeInTheDocument()
+  })
+
+  it('disables Sell and admit now outside the admission window and for verify-mode tickets', async () => {
+    const closedWindowEvent = {
+      ...baseEvent,
+      box_office_admit_window: {
+        opens_at: '2027-01-30T08:00:00+10:00',
+        closes_at: '2027-01-30T18:00:00+10:00',
+        open: false,
+      },
+    }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      return Promise.resolve({ data: closedWindowEvent })
+    })
+
+    const { unmount } = mountBoxOffice()
+    const closedToggle = await screen.findByRole('checkbox', { name: /Sell and admit now/i })
+    expect(closedToggle).not.toBeChecked()
+    expect(closedToggle).toBeDisabled()
+    expect(screen.getByText(/Off until doors open/i)).toBeInTheDocument()
+    unmount()
+
+    // Open window, verify-mode ticket in cart disables admit-now
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      return Promise.resolve({ data: baseEvent })
+    })
+    const user = userEvent.setup()
+    mountBoxOffice()
+    const openToggle = await screen.findByRole('checkbox', { name: /Sell and admit now/i })
+    expect(openToggle).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Add VIP ID Check' }))
+    expect(openToggle).not.toBeChecked()
+    expect(openToggle).toBeDisabled()
+    expect(screen.getByText(/require door verification/i)).toBeInTheDocument()
   })
 
   it('turns Sell and admit now OFF and disables it when a multi-night pass is in the cart', async () => {
@@ -192,21 +249,40 @@ describe('box office cash table UI', () => {
       if (url.endsWith('/box_office/orders')) {
         return Promise.resolve({
           data: {
-            orders: [{
-              id: 777,
-              reference: 'HP-HANDOFF-7',
-              seller_name: 'Ana Cruz',
-              sales_location: 'Door',
-              total_cents: 3400,
-              status: 'completed',
-              admitted: true,
-            }],
+            orders: [
+              {
+                id: 777,
+                reference: 'HP-HANDOFF-7',
+                seller_name: 'Ana Cruz',
+                sales_location: 'Door',
+                total_cents: 3400,
+                status: 'completed',
+                admitted: true,
+              },
+              {
+                id: 778,
+                reference: 'HP-OTHER-8',
+                seller_name: 'Ben Santos',
+                sales_location: 'Deal Depot',
+                status: 'completed',
+                admitted: false,
+              },
+            ],
           },
         })
       }
       if (url.endsWith('/box_office/orders/777')) return Promise.resolve({ data: recentReceipt })
       if (url.endsWith('/box_office/recover')) {
-        return Promise.resolve({ data: { found: true, order: { id: 777, status: 'completed', receipt: recentReceipt } } })
+        return Promise.resolve({
+          data: {
+            found: true,
+            state: 'completed',
+            order_id: 777,
+            status: 'completed',
+            payment_method: 'door_cash',
+            receipt: recentReceipt,
+          },
+        })
       }
       return Promise.resolve({ data: baseEvent })
     })
@@ -216,10 +292,14 @@ describe('box office cash table UI', () => {
 
     const list = await screen.findByTestId('recent-sales-list')
     expect(within(list).getByText('HP-HANDOFF-7')).toBeInTheDocument()
+    expect(within(list).getByText('$34.00')).toBeInTheDocument()
     expect(within(list).getByText(/Ana Cruz · Door · Paid/)).toBeInTheDocument()
+    // Other seller's order with omitted total_cents renders without a dollar amount
+    expect(within(list).getByText('HP-OTHER-8')).toBeInTheDocument()
+    expect(within(list).getByText(/Ben Santos · Deal Depot · Paid/)).toBeInTheDocument()
 
     // Open receipt from Recent sales
-    await user.click(within(list).getByRole('button', { name: 'Open receipt' }))
+    await user.click(within(list).getAllByRole('button', { name: 'Open receipt' })[0])
     expect(await screen.findByText(/HP-HANDOFF-7 · \$34\.00 · Door · Ana Cruz/)).toBeInTheDocument()
 
     // Recover by reference key
@@ -231,7 +311,246 @@ describe('box office cash table UI', () => {
     )
   })
 
-  it('expands the drawer report showing seller and location breakdowns', async () => {
+  it('keeps the saved key locked when recovery returns outcome_unknown or pending_payment and never opens a generic receipt', async () => {
+    const saleKey = 'box-office-clover-unknown-key-123456'
+    window.sessionStorage.setItem(
+      'hafapass:pending-box-office:v2:local-preview:default:37',
+      JSON.stringify({
+        key: saleKey,
+        total_cents: 1700,
+        payload: {
+          payment_method: 'door_card',
+          line_items: [{ ticket_type_id: 7, quantity: 1 }],
+        },
+      }),
+    )
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: true } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: true } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office/recover')) {
+        const key = config?.headers?.['Idempotency-Key']
+        if (key === saleKey) {
+          return Promise.resolve({
+            data: {
+              found: true,
+              state: 'outcome_unknown',
+              order_id: 901,
+              status: 'pending',
+              payment_method: 'door_card',
+              receipt: null,
+            },
+          })
+        }
+        return Promise.resolve({
+          data: {
+            found: true,
+            state: 'pending_payment',
+            order_id: 902,
+            status: 'pending',
+            payment_method: 'door_card_link',
+            card_sale_accessible: false,
+            receipt: null,
+          },
+        })
+      }
+      return Promise.resolve({ data: baseEvent })
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+
+    await user.click(await screen.findByRole('button', { name: 'Check server status' }))
+    expect(await screen.findByText(/Payment outcome is unknown/i)).toBeInTheDocument()
+    // Saved sale banner MUST remain locked and sessionStorage key MUST NOT be cleared!
+    expect(screen.getByText(/A saved sale needs confirmation/i)).toBeInTheDocument()
+    expect(window.sessionStorage.getItem('hafapass:pending-box-office:v2:local-preview:default:37')).toContain(saleKey)
+
+    // Manual lookup for a pending payment shows a warning and does NOT open a receipt
+    await user.type(screen.getByPlaceholderText('box-office-…'), 'box-office-pending-stripe-123456')
+    await user.click(screen.getByRole('button', { name: 'Check sale' }))
+    expect(await screen.findByText(/still waiting for payment/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Sale complete/i)).not.toBeInTheDocument()
+  })
+
+  it('resumes the online card workflow when pending recovery reports pending_payment and ignores stale lookup responses', async () => {
+    const saleKey = 'box-office-online-card-key-123456'
+    window.sessionStorage.setItem(
+      'hafapass:pending-box-office:v2:local-preview:default:37',
+      JSON.stringify({
+        key: saleKey,
+        total_cents: 1700,
+        online_quote: { total: 1850, fee: 150 },
+        payload: {
+          payment_method: 'door_card_link',
+          line_items: [{ ticket_type_id: 7, quantity: 1 }],
+        },
+      }),
+    )
+
+    let resolveRecover
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office/recover')) {
+        return new Promise(resolve => { resolveRecover = resolve })
+      }
+      if (url.endsWith('/box_office_card_sales')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office_card_sales/915')) {
+        return Promise.resolve({
+          data: {
+            id: 915,
+            reference: 'HP-CARD-915',
+            status: 'waiting',
+            payment_method: 'door_card_link',
+            total_cents: 1850,
+            checkout_url: 'https://checkout.stripe.com/c/pay/cs_test_915',
+            pending: true,
+          },
+        })
+      }
+      return Promise.resolve({ data: { ...baseEvent, online_door_card_enabled: true } })
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+
+    await user.click(await screen.findByRole('button', { name: 'Check server status' }))
+    resolveRecover({
+      data: {
+        found: true,
+        state: 'pending_payment',
+        order_id: 915,
+        status: 'pending',
+        payment_method: 'door_card_link',
+        card_sale_accessible: true,
+        receipt: null,
+      },
+    })
+
+    // Original online card sale workflow resumes and preserves the saved key with online_order_id
+    expect(await screen.findByText(/HP-CARD-915/i)).toBeInTheDocument()
+    const saved = JSON.parse(window.sessionStorage.getItem('hafapass:pending-box-office:v2:local-preview:default:37'))
+    expect(saved).toMatchObject({ key: saleKey, online_order_id: 915 })
+  })
+
+  it('ignores a stale pending server-status lookup whose key no longer matches the current sale', async () => {
+    const oldKey = 'box-office-stale-key-111111'
+    window.sessionStorage.setItem(
+      'hafapass:pending-box-office:v2:local-preview:default:37',
+      JSON.stringify({
+        key: oldKey,
+        total_cents: 1700,
+        payload: {
+          payment_method: 'door_cash',
+          line_items: [{ ticket_type_id: 7, quantity: 1 }],
+        },
+      }),
+    )
+
+    let resolveStaleRecover
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      if (url.endsWith('/box_office/recover')) {
+        return new Promise(resolve => { resolveStaleRecover = resolve })
+      }
+      return Promise.resolve({ data: baseEvent })
+    })
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        id: 801,
+        reference: 'HP-RETRY-801',
+        status: 'completed',
+        total_cents: 1700,
+        receipt: {
+          id: 801,
+          reference: 'HP-RETRY-801',
+          status: 'completed',
+          total_cents: 1700,
+          sales_location: 'Door',
+          seller_name: 'Ana Cruz',
+          admitted: true,
+          admitted_count: 1,
+          event_title: 'Copa de Marianas 2027',
+          email_available: true,
+          admissions: [],
+        },
+      },
+    })
+
+    const user = userEvent.setup()
+    mountBoxOffice()
+
+    // Start slow recover lookup for oldKey
+    await user.click(await screen.findByRole('button', { name: 'Check server status' }))
+    expect(resolveStaleRecover).toBeTypeOf('function')
+
+    // Meanwhile, user clicks Retry saved sale and it completes, clearing oldKey
+    await user.click(screen.getByRole('button', { name: /Retry saved sale/i }))
+    expect(await screen.findByText(/HP-RETRY-801/)).toBeInTheDocument()
+
+    // Now the stale recover response for oldKey resolves with a different receipt — must be ignored!
+    resolveStaleRecover({
+      data: {
+        found: true,
+        state: 'completed',
+        order_id: 999,
+        status: 'completed',
+        payment_method: 'door_cash',
+        receipt: {
+          id: 999,
+          reference: 'HP-STALE-999',
+          status: 'completed',
+          total_cents: 9900,
+          sales_location: 'Door',
+          seller_name: 'Old Seller',
+          admitted: false,
+          admitted_count: 0,
+          event_title: 'Copa de Marianas 2027',
+          email_available: true,
+          admissions: [],
+        },
+      },
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByText(/HP-STALE-999/)).not.toBeInTheDocument()
+    expect(screen.getByText(/HP-RETRY-801/)).toBeInTheDocument()
+  })
+
+  it('shows closed admission window copy (not opens-at) after an event has ended', async () => {
+    const endedWindowEvent = {
+      ...baseEvent,
+      box_office_admit_window: {
+        opens_at: '2020-01-30T08:00:00+10:00',
+        closes_at: '2020-01-30T18:00:00+10:00',
+        open: false,
+      },
+    }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
+      if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
+      if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
+      if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
+      return Promise.resolve({ data: endedWindowEvent })
+    })
+
+    mountBoxOffice()
+    const toggle = await screen.findByRole('checkbox', { name: /Sell and admit now/i })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeDisabled()
+    expect(screen.getByText(/Off outside the door admission window/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Off until doors open/i)).not.toBeInTheDocument()
+  })
+
+  it('expands the drawer report, labels event timezone, and sends raw wall times without browser UTC conversion', async () => {
     const user = userEvent.setup()
     mountBoxOffice()
 
@@ -243,16 +562,33 @@ describe('box office cash table UI', () => {
     expect(within(section).getByText('Ben Santos')).toBeInTheDocument()
     expect(within(section).getByText('Deal Depot')).toBeInTheDocument()
     expect(within(section).getByText('Door')).toBeInTheDocument()
+    expect(within(section).getByTestId('drawer-shift-timezone-note')).toHaveTextContent('Pacific/Guam')
+
+    const fromInput = within(section).getByLabelText(/Shift start \(Pacific\/Guam\)/i)
+    const toInput = within(section).getByLabelText(/Shift end \(Pacific\/Guam\)/i)
+    await user.type(fromInput, '2027-01-30T08:00')
+    await user.type(toInput, '2027-01-30T12:00')
+    await user.click(within(section).getByRole('button', { name: 'Apply shift filter' }))
+
+    const reportCalls = apiClient.get.mock.calls.filter(([url]) => url.endsWith('/box_office/drawer_report'))
+    const latestCall = reportCalls[reportCalls.length - 1]
+    expect(latestCall[1].params).toEqual({ from: '2027-01-30T08:00', to: '2027-01-30T12:00' })
   })
 
-  it('manages box office sales locations in SalesLocationsSettings', async () => {
+  it('manages box office sales locations and admits_at_door flags in SalesLocationsSettings', async () => {
     const onChange = vi.fn()
     const user = userEvent.setup()
-    render(<SalesLocationsSettings locations={['Door']} onChange={onChange} />)
+    render(<SalesLocationsSettings locations={[{ name: 'Door', admits_at_door: true }]} onChange={onChange} />)
 
     await user.type(screen.getByPlaceholderText('e.g., Deal Depot'), 'Deal Depot')
     await user.click(screen.getByRole('button', { name: 'Add location' }))
-    expect(onChange).toHaveBeenCalledWith(['Door', 'Deal Depot'])
+    expect(onChange).toHaveBeenCalledWith([
+      { name: 'Door', admits_at_door: true },
+      { name: 'Deal Depot', admits_at_door: false },
+    ])
+
+    await user.click(screen.getByRole('checkbox', { name: 'Door admits at door' }))
+    expect(onChange).toHaveBeenLastCalledWith([{ name: 'Door', admits_at_door: false }])
   })
 
   it('renders box office breakdown by seller and location on PayoutStatementPage', async () => {

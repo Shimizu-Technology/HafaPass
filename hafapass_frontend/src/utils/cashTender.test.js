@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   calculateTender,
+  findLocationEntry,
+  normalizeLocationEntries,
   normalizeLocations,
   parseDollarInput,
   readStoredLocation,
@@ -80,10 +82,27 @@ describe('cashTender utilities', () => {
       expect(readStoredLocation(key, ['Main Gate', 'Door'])).toBe('Main Gate')
     })
 
-    it('normalizes location lists and defaults empty lists to Door', () => {
+    it('normalizes location lists with admits_at_door defaulting true only for Door', () => {
       expect(normalizeLocations([' Door ', 'Deal Depot', 'door', ''])).toEqual(['Door', 'Deal Depot'])
       expect(normalizeLocations([])).toEqual(['Door'])
       expect(normalizeLocations(null)).toEqual(['Door'])
+      expect(normalizeLocationEntries(['Door', 'Deal Depot'])).toEqual([
+        { name: 'Door', admits_at_door: true },
+        { name: 'Deal Depot', admits_at_door: false },
+      ])
+      expect(normalizeLocationEntries([
+        { name: 'Door', admits_at_door: true },
+        { name: 'Main Gate', admits_at_door: true },
+        { name: 'Deal Depot', admits_at_door: false },
+      ])).toEqual([
+        { name: 'Door', admits_at_door: true },
+        { name: 'Main Gate', admits_at_door: true },
+        { name: 'Deal Depot', admits_at_door: false },
+      ])
+      expect(findLocationEntry(['Door', 'Deal Depot'], 'deal depot')).toEqual({
+        name: 'Deal Depot',
+        admits_at_door: false,
+      })
     })
   })
 })

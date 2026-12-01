@@ -99,7 +99,32 @@ export async function handle({ method, path, body, state, config }) {
   if (method === 'get' && section === 'recover') {
     const key = config.headers?.get?.('Idempotency-Key')
     const found = key ? fixtures.attempts.get(key) : null
-    return json({ found: Boolean(found), order: found || null })
+    if (!found) {
+      return json({
+        found: false,
+        state: 'not_found',
+        order_id: null,
+        reference: null,
+        status: null,
+        payment_method: null,
+        sales_location: null,
+        card_sale_accessible: false,
+        card_present_payment: null,
+        receipt: null,
+      })
+    }
+    return json({
+      found: true,
+      state: 'completed',
+      order_id: found.id,
+      reference: found.receipt?.reference || null,
+      status: found.status || 'completed',
+      payment_method: found.payment_method || 'door_cash',
+      sales_location: found.sales_location || 'Door',
+      card_sale_accessible: false,
+      card_present_payment: null,
+      receipt: found.receipt || null,
+    })
   }
 
   if (method === 'get' && section === 'drawer_report') {

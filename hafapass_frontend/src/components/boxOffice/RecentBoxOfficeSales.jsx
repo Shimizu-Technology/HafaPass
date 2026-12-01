@@ -9,12 +9,15 @@ const STATUS_LABELS = {
   refunded: 'Refunded',
 }
 
+const ONLINE_CARD_METHODS = new Set(['door_card_link', 'door_card_keyed'])
+
 export default function RecentBoxOfficeSales({
   eventId,
   requestApi,
   current,
   refreshToken = 0,
   onOpenReceipt,
+  onOpenCardSale,
 }) {
   const { t } = useTranslation()
   const [orders, setOrders] = useState(null)
@@ -24,6 +27,7 @@ export default function RecentBoxOfficeSales({
   const [recovering, setRecovering] = useState(false)
   const [recoverStatus, setRecoverStatus] = useState(null)
   const versionRef = useRef(0)
+  const recoverVersionRef = useRef(0)
 
   const loadOrders = useCallback(async () => {
     const version = ++versionRef.current
@@ -50,28 +54,56 @@ export default function RecentBoxOfficeSales({
     event.preventDefault()
     const trimmed = recoverKey.trim()
     if (!trimmed || recovering) return
+    const lookupVersion = ++recoverVersionRef.current
     setRecovering(true)
     setRecoverStatus(null)
     try {
       const { data } = await requestApi('get', `/organizer/events/${eventId}/box_office/recover`, {
         headers: { 'Idempotency-Key': trimmed },
       })
-      if (!current()) return
-      if (data?.found && data.order) {
+      if (!current() || recoverVersionRef.current !== lookupVersion) return
+      const state = data?.state
+      const isOnlineCardOrder = ONLINE_CARD_METHODS.has(data?.payment_method)
+      if (state === 'completed' && data?.receipt) {
         setRecoverKey('')
-        onOpenReceipt({ id: data.order.id, receipt: data.order.receipt, fresh: true })
+        onOpenReceipt({ id: data.order_id, receipt: data.receipt, fresh: true })
+      } else if (state === 'pending_payment') {
+        if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
+          setRecoverKey('')
+          onOpenCardSale(data.order_id)
+        } else {
+          setRecoverStatus({
+            tone: 'warning',
+            message: t('boxOfficeCashTable.recoverPendingPayment'),
+          })
+        }
+      } else if (state === 'outcome_unknown') {
+        setRecoverStatus({
+          tone: 'error',
+          message: t('boxOfficeCashTable.recoverOutcomeUnknown'),
+        })
+      } else if (state === 'failed') {
+        if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
+          setRecoverKey('')
+          onOpenCardSale(data.order_id)
+        } else {
+          setRecoverStatus({
+            tone: 'info',
+            message: t('boxOfficeCashTable.recoverFailed'),
+          })
+        }
       } else {
         setRecoverStatus({ tone: 'info', message: t('boxOfficeCashTable.recoverNotFound') })
       }
     } catch (err) {
-      if (current() && err?.name !== 'AbortError' && err?.name !== 'CanceledError') {
+      if (current() && recoverVersionRef.current === lookupVersion && err?.name !== 'AbortError' && err?.name !== 'CanceledError') {
         setRecoverStatus({
           tone: 'error',
           message: err.response?.data?.error || t('boxOfficeCashTable.recoverError'),
         })
       }
     } finally {
-      if (current()) setRecovering(false)
+      if (current() && recoverVersionRef.current === lookupVersion) setRecovering(false)
     }
   }
 
@@ -109,9 +141,11 @@ export default function RecentBoxOfficeSales({
                 <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono text-xs font-semibold text-neutral-900">{order.reference}</span>
-                    <span className="text-sm font-semibold tabular-nums text-neutral-900">
-                      {formatMoneyCents(order.total_cents)}
-                    </span>
+                    {order.total_cents != null && (
+                      <span className="text-sm font-semibold tabular-nums text-neutral-900">
+                        {formatMoneyCents(order.total_cents)}
+                      </span>
+                    )}
                     {order.admitted && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900">
                         <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
@@ -164,8 +198,14 @@ export default function RecentBoxOfficeSales({
         </form>
         {recoverStatus && (
           <p
-            role={recoverStatus.tone === 'error' ? 'alert' : 'status'}
-            className={`mt-2 text-xs ${recoverStatus.tone === 'error' ? 'text-red-700' : 'text-neutral-700'}`}
+            role={recoverStatus.tone === 'error' || recoverStatus.tone === 'warning' ? 'alert' : 'status'}
+            className={`mt-2 text-xs ${
+              recoverStatus.tone === 'error'
+                ? 'text-red-700'
+                : recoverStatus.tone === 'warning'
+                  ? 'font-medium text-amber-900'
+                  : 'text-neutral-700'
+            }`}
           >
             {recoverStatus.message}
           </p>

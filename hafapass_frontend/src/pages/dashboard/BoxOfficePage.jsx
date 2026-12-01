@@ -1,7 +1,7 @@
 import { isCheckoutBusy, retryCheckoutBusy } from '../../utils/retryCheckoutBusy'
 import { estimateCheckoutLine } from '../../utils/checkoutEstimate'
 import { formatMoneyCents } from '../../utils/money'
-import { calculateTender, normalizeLocations, parseDollarInput, readStoredLocation, writeStoredLocation } from '../../utils/cashTender'
+import { calculateTender, findLocationEntry, normalizeLocationEntries, parseDollarInput, readStoredLocation, writeStoredLocation } from '../../utils/cashTender'
 import OpenDoorCheckouts from './OpenDoorCheckouts'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
 import EventWorkspace from '../../components/EventWorkspace'
@@ -82,6 +82,7 @@ function BoxOfficePageSession({ id, identity }) {
   const [summary, setSummary] = useState(null)
   const eventLoadGeneration = useRef(0)
   const summaryLoadGeneration = useRef(0)
+  const pendingCheckVersionRef = useRef(0)
   const [cardAccount, setCardAccount] = useState(null)
   const [saleError, setSaleError] = useState(null)
   const [onlineSaleInitial, setOnlineSaleInitial] = useState(null)
@@ -126,11 +127,16 @@ function BoxOfficePageSession({ id, identity }) {
   const cardSalePath = `/organizer/events/${id}/box_office_card_sales`
   const onlinePayment = isOnlineCard(paymentMethod)
 
-  const locationOptions = normalizeLocations(event?.box_office_locations)
+  const locationEntries = normalizeLocationEntries(event?.box_office_locations)
+  const locationOptions = locationEntries.map(entry => entry.name)
+  const selectedLocationEntry = findLocationEntry(event?.box_office_locations, salesLocation)
+  const locationAdmitsAtDoor = Boolean(selectedLocationEntry?.admits_at_door)
 
   const selectSalesLocation = nextLocation => {
     setSalesLocation(nextLocation)
     writeStoredLocation(locationStorageKey, nextLocation)
+    const entry = findLocationEntry(event?.box_office_locations, nextLocation)
+    setAdmitNowPref(Boolean(entry?.admits_at_door))
   }
 
   const resetTender = () => {
@@ -177,12 +183,16 @@ function BoxOfficePageSession({ id, identity }) {
       }
       setEvent(res.data)
       const resolvedLoc = readStoredLocation(locationStorageKey, res.data.box_office_locations)
-      setSalesLocation(pendingSaleRef.current?.payload?.sales_location || resolvedLoc)
+      const activeLoc = pendingSaleRef.current?.payload?.sales_location || resolvedLoc
+      setSalesLocation(activeLoc)
+      const activeLocEntry = findLocationEntry(res.data.box_office_locations, activeLoc)
       // Initialize quantities to 0
       const initial = {}
       res.data.ticket_types?.forEach(tt => { initial[tt.id] = 0 })
-      if (!pendingSaleRef.current) setQuantities(initial)
-      else if (!pendingSaleRef.current.recoveryRequired) {
+      if (!pendingSaleRef.current) {
+        setQuantities(initial)
+        setAdmitNowPref(Boolean(activeLocEntry?.admits_at_door))
+      } else if (!pendingSaleRef.current.recoveryRequired) {
         const payload = pendingSaleRef.current.payload
         setQuantities(Object.fromEntries(payload.line_items.map(item => [item.ticket_type_id, item.quantity])))
         setBuyerName(payload.buyer_name || '')
@@ -265,7 +275,30 @@ function BoxOfficePageSession({ id, identity }) {
 
   const hasPassInCart = Boolean(event?.ticket_types?.some(tt => tt.is_pass && (quantities[tt.id] || 0) > 0))
   const passOnlyEvent = Boolean(event?.ticket_types?.length && event.ticket_types.every(tt => tt.is_pass))
-  const effectiveAdmitNow = paymentMethod === 'door_cash' && !hasPassInCart && !passOnlyEvent && admitNowPref
+  const hasVerifyInCart = Boolean(event?.ticket_types?.some(tt => tt.door_check_mode === 'verify' && (quantities[tt.id] || 0) > 0))
+  const verifyOnlyEvent = Boolean(event?.ticket_types?.length && event.ticket_types.every(tt => tt.door_check_mode === 'verify'))
+  const admitWindow = event?.box_office_admit_window
+  const hasAdmitWindow = Boolean(event && Object.prototype.hasOwnProperty.call(event, 'box_office_admit_window'))
+  const admitWindowOpen = hasAdmitWindow ? Boolean(admitWindow?.open) : true
+  const admitWindowOpensAtMs = admitWindow?.opens_at ? Date.parse(admitWindow.opens_at) : Number.NaN
+  const admitWindowBeforeOpen = Number.isFinite(admitWindowOpensAtMs) && admitWindowOpensAtMs > Date.now()
+  const admitWindowOpensLabel = admitWindowBeforeOpen
+    ? new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: event?.timezone || 'Pacific/Guam',
+    }).format(new Date(admitWindowOpensAtMs))
+    : null
+  const admitNowBlockedReason = hasPassInCart || passOnlyEvent
+    ? 'pass'
+    : hasVerifyInCart || verifyOnlyEvent
+      ? 'verify'
+      : !locationAdmitsAtDoor
+        ? 'location'
+        : !admitWindowOpen
+          ? 'window'
+          : null
+  const effectiveAdmitNow = paymentMethod === 'door_cash' && !admitNowBlockedReason && admitNowPref
 
   const lines = Object.entries(quantities)
     .filter(([, quantity]) => quantity > 0)
@@ -323,7 +356,7 @@ function BoxOfficePageSession({ id, identity }) {
   }
 
   const clearPendingAndReset = (completedOrder, tenderSummary = null) => {
-    if (completedOrder.status === 'completed') {
+    if (['completed', 'partially_refunded', 'refunded'].includes(completedOrder.status)) {
       setLastOrder({ id: completedOrder.id, receipt: completedOrder.receipt, fresh: true, tenderSummary })
       try {
         window.sessionStorage.setItem(receiptStorageKey, String(completedOrder.id))
@@ -357,24 +390,55 @@ function BoxOfficePageSession({ id, identity }) {
   const handleCheckPendingServerStatus = async () => {
     const saved = pendingSaleRef.current
     if (!saved?.key || checkingPending || !current()) return
+    const requestedKey = saved.key
+    const lookupVersion = ++pendingCheckVersionRef.current
     setCheckingPending(true)
     setPendingCheckNotice('')
     try {
       const { data } = await requestApi('get', `/organizer/events/${id}/box_office/recover`, {
-        headers: { 'Idempotency-Key': saved.key },
+        headers: { 'Idempotency-Key': requestedKey },
       })
-      if (!current()) return
-      if (data?.found && data.order) {
-        clearPendingAndReset(data.order)
+      if (!current() || pendingCheckVersionRef.current !== lookupVersion || pendingSaleRef.current?.key !== requestedKey) return
+      const state = data?.state
+      const method = data?.payment_method || saved.payload?.payment_method
+      if (state === 'completed' && data?.receipt) {
+        clearPendingAndReset({
+          id: data.order_id,
+          status: data.receipt.status || data.status || 'completed',
+          receipt: data.receipt,
+        })
+      } else if (state === 'pending_payment') {
+        if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible !== false) {
+          keepOnlineSale(saved, data.order_id)
+        } else {
+          setPendingCheckNotice(t('boxOfficeCashTable.serverStatusPendingPayment'))
+        }
+      } else if (state === 'outcome_unknown') {
+        setPendingCheckNotice(t('boxOfficeCashTable.serverStatusOutcomeUnknown'))
+      } else if (state === 'failed') {
+        if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible !== false) {
+          keepOnlineSale(saved, data.order_id)
+        } else {
+          try {
+            window.sessionStorage.removeItem(saleStorageKey)
+            if (importedLegacyKey.current === saved.key) window.sessionStorage.removeItem(legacyStorageKey)
+          } catch {
+            // Ignore storage cleanup errors once confirmed failed on server.
+          }
+          pendingSaleRef.current = null
+          setPendingSale(null)
+          setPendingCheckNotice('')
+          setSaleError({ message: t('boxOfficeCashTable.serverStatusFailed'), reconciliationRequired: false })
+        }
       } else {
         setPendingCheckNotice(t('boxOfficeCashTable.serverStatusNotFound'))
       }
     } catch (err) {
-      if (current() && err?.name !== 'AbortError' && err?.name !== 'CanceledError') {
+      if (current() && pendingCheckVersionRef.current === lookupVersion && pendingSaleRef.current?.key === requestedKey && err?.name !== 'AbortError' && err?.name !== 'CanceledError') {
         setPendingCheckNotice(err.response?.data?.error || t('boxOfficeCashTable.recoverError'))
       }
     } finally {
-      if (current()) setCheckingPending(false)
+      if (current() && pendingCheckVersionRef.current === lookupVersion) setCheckingPending(false)
     }
   }
 
@@ -734,13 +798,13 @@ function BoxOfficePageSession({ id, identity }) {
               <div className="mt-4 rounded-xl border border-neutral-200 bg-white p-3.5">
                 <label
                   htmlFor="box-office-admit-now"
-                  className={`flex min-h-11 items-start gap-3 ${saleLocked || hasPassInCart || passOnlyEvent ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}
+                  className={`flex min-h-11 items-start gap-3 ${saleLocked || Boolean(admitNowBlockedReason) ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}
                 >
                   <input
                     id="box-office-admit-now"
                     type="checkbox"
                     checked={effectiveAdmitNow}
-                    disabled={saleLocked || hasPassInCart || passOnlyEvent}
+                    disabled={saleLocked || Boolean(admitNowBlockedReason)}
                     onChange={e => setAdmitNowPref(e.target.checked)}
                     aria-describedby="box-office-admit-now-help"
                     className="mt-1 h-5 w-5 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
@@ -751,9 +815,20 @@ function BoxOfficePageSession({ id, identity }) {
                       {t('boxOfficeCashTable.admitNowLabel')}
                     </span>
                     <p id="box-office-admit-now-help" className="mt-0.5 text-xs text-neutral-600">
-                      {hasPassInCart || passOnlyEvent
+                      {admitNowBlockedReason === 'pass'
                         ? t('boxOfficeCashTable.admitNowPassDisabled')
-                        : t('boxOfficeCashTable.admitNowHelp')}
+                        : admitNowBlockedReason === 'verify'
+                          ? t('boxOfficeCashTable.admitNowVerifyDisabled')
+                          : admitNowBlockedReason === 'location'
+                            ? t('boxOfficeCashTable.admitNowLocationDisabled', { location: salesLocation })
+                            : admitNowBlockedReason === 'window'
+                              ? (admitWindowOpensLabel
+                                ? t('boxOfficeCashTable.admitNowWindowClosedWithTime', {
+                                  time: admitWindowOpensLabel,
+                                  timezone: event?.timezone || 'Pacific/Guam',
+                                })
+                                : t('boxOfficeCashTable.admitNowWindowClosed'))
+                              : t('boxOfficeCashTable.admitNowHelp')}
                     </p>
                   </div>
                 </label>
@@ -832,6 +907,7 @@ function BoxOfficePageSession({ id, identity }) {
             current={current}
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
+            onOpenCardSale={setRecoveredOrderId}
           />
         </div>
       </div>
@@ -841,6 +917,7 @@ function BoxOfficePageSession({ id, identity }) {
         <DrawerReportSection
           eventId={id}
           eventSlug={event.slug}
+          eventTimezone={event.timezone}
           requestApi={requestApi}
           current={current}
           refreshToken={salesRefreshToken}

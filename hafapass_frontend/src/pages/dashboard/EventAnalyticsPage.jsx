@@ -344,6 +344,7 @@ function EventAnalyticsPageSession({ id, identity }) {
     <DrawerReportSection
      eventId={id}
      eventSlug={event?.slug}
+     eventTimezone={event?.timezone}
      requestApi={requestApi}
      current={current}
     />

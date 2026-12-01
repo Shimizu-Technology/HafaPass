@@ -14,10 +14,18 @@ const eventData = {
   starts_at: '2027-01-30T09:00:00+10:00',
   status: 'published',
   permissions: { box_office: true, view_finance: true },
-  box_office_locations: ['Door', 'Deal Depot'],
+  box_office_locations: [
+    { name: 'Door', admits_at_door: true },
+    { name: 'Deal Depot', admits_at_door: false },
+  ],
+  box_office_admit_window: {
+    opens_at: '2027-01-30T08:00:00+10:00',
+    closes_at: '2027-01-30T18:00:00+10:00',
+    open: true,
+  },
   ticket_types: [
-    { id: 11, name: 'Adult Spectator', quantity_available: 200, quantity_sold: 0, price_cents: 1700, is_pass: false },
-    { id: 12, name: 'Child Spectator', quantity_available: 100, quantity_sold: 0, price_cents: 1200, is_pass: false },
+    { id: 11, name: 'Adult Spectator', quantity_available: 200, quantity_sold: 0, price_cents: 1700, is_pass: false, door_check_mode: 'instant' },
+    { id: 12, name: 'Child Spectator', quantity_available: 100, quantity_sold: 0, price_cents: 1200, is_pass: false, door_check_mode: 'instant' },
   ],
 }
 
@@ -124,7 +132,21 @@ function createSharedBackend() {
       await page.route(`${base}/box_office/recover`, route => {
         const key = route.request().headers()['idempotency-key']
         const found = key ? byKey.get(key) : null
-        return route.fulfill({ json: { found: Boolean(found), order: found || null } })
+        return route.fulfill({
+          json: found
+            ? {
+              found: true,
+              state: 'completed',
+              order_id: found.id,
+              reference: found.reference,
+              status: found.status,
+              payment_method: found.payment_method,
+              sales_location: found.sales_location,
+              card_sale_accessible: false,
+              receipt: found.receipt,
+            }
+            : { found: false, state: 'not_found', order_id: null, receipt: null },
+        })
       })
 
       await page.route(`${base}/box_office/drawer_report`, route => {
@@ -135,6 +157,7 @@ function createSharedBackend() {
           json: {
             event_id: eventId,
             currency: 'USD',
+            timezone: 'Pacific/Guam',
             scope: 'all',
             totals: {
               orders_count: list.length,
@@ -156,7 +179,7 @@ function createSharedBackend() {
               total_cents: totalCash,
             }],
             by_location: [{
-              location: 'Deal Depot',
+              location: 'Door',
               orders_count: list.length,
               tickets_count: totalTickets,
               cash_cents: totalCash,
@@ -171,7 +194,7 @@ function createSharedBackend() {
   }
 }
 
-test('cash sale with quick tender + admit now + receipt reopen by a second staffer at phone width', async ({ browser }) => {
+test('cash sale with quick tender + admit now at Door (and off at Deal Depot) + receipt reopen by a second staffer at phone width', async ({ browser }) => {
   const backend = createSharedBackend()
 
   // Staffer 1 on phone viewport
@@ -180,7 +203,15 @@ test('cash sale with quick tender + admit now + receipt reopen by a second staff
   await backend.attach(page1, { sellerName: 'Ana Cruz' })
 
   await page1.goto(`/dashboard/events/${eventId}/box-office`)
+  // Deal Depot turns Sell and admit now OFF automatically
   await page1.getByRole('button', { name: 'Deal Depot' }).click()
+  await expect(page1.getByRole('checkbox', { name: /Sell and admit now/i })).not.toBeChecked()
+  await expect(page1.getByRole('checkbox', { name: /Sell and admit now/i })).toBeDisabled()
+
+  // Switch back to Door (admits at door) -> Sell and admit now is ON by default
+  await page1.getByRole('button', { name: 'Door', exact: true }).click()
+  await expect(page1.getByRole('checkbox', { name: /Sell and admit now/i })).toBeChecked()
+
   await page1.getByRole('button', { name: 'Add Adult Spectator' }).click()
 
   // Quick tender $20 for $17 ticket -> Change due $3.00
@@ -190,9 +221,6 @@ test('cash sale with quick tender + admit now + receipt reopen by a second staff
   await twentyBtn.click()
   await expect(page1.getByTestId('tender-readout')).toContainText('Change due')
   await expect(page1.getByTestId('tender-readout')).toContainText('$3.00')
-
-  // Sell and admit now is ON by default
-  await expect(page1.getByRole('checkbox', { name: /Sell and admit now/i })).toBeChecked()
 
   await page1.getByRole('button', { name: /Process sale/ }).click()
   await expect(page1.getByTestId('receipt-admitted-badge')).toHaveText('Admitted')
@@ -207,7 +235,7 @@ test('cash sale with quick tender + admit now + receipt reopen by a second staff
   await page2.goto(`/dashboard/events/${eventId}/box-office`)
   const recentList = page2.getByTestId('recent-sales-list')
   await expect(recentList).toContainText('HP-COPA-401')
-  await expect(recentList).toContainText('Ana Cruz · Deal Depot · Paid')
+  await expect(recentList).toContainText('Ana Cruz · Door · Paid')
 
   // Staffer 2 opens Staffer 1's receipt and emails tickets
   await recentList.getByRole('button', { name: 'Open receipt' }).click()
@@ -217,11 +245,12 @@ test('cash sale with quick tender + admit now + receipt reopen by a second staff
   await page2.getByRole('button', { name: 'Send tickets' }).click()
   await expect(page2.getByText('Ticket email queued for walkup@example.test.')).toBeVisible()
 
-  // Drawer report shows Ana Cruz and Deal Depot
+  // Drawer report shows Ana Cruz, Door, and Pacific/Guam timezone note
   await page2.getByRole('button', { name: 'Drawer report' }).click()
   const drawer = page2.getByTestId('drawer-report-section')
   await expect(drawer).toContainText('Ana Cruz')
-  await expect(drawer).toContainText('Deal Depot')
+  await expect(drawer).toContainText('Door')
+  await expect(drawer).toContainText('Pacific/Guam')
   await expect(drawer).toContainText('$17.00')
   expect(await page2.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 

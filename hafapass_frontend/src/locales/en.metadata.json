@@ -1904,6 +1904,21 @@
     "admitNowLabel": {
       "context": "Toggle on a door cash sale that sells and checks in the walk-up tickets in one step."
     },
+    "admitNowLocationDisabled": {
+      "context": "Explanation that sell-and-admit is disabled at an off-site retail presale location such as Deal Depot so tickets remain issued until event day."
+    },
+    "admitNowWindowClosedWithTime": {
+      "context": "Explanation that sell-and-admit is disabled before the event's door admission window opens, showing the local opening time and named timezone."
+    },
+    "admitNowVerifyDisabled": {
+      "context": "Explanation that sell-and-admit is disabled for ticket types configured to require manual verification on the door scanner."
+    },
+    "admitsAtDoorLabel": {
+      "context": "Checkbox label on an event sales location setting whether sales made at that table can admit buyers at the door."
+    },
+    "shiftTimezoneNote": {
+      "context": "Helper text telling staff which named event timezone (for example Pacific/Guam) applies to shift start and end filter inputs and that the interval is [start, end)."
+    },
     "recentSalesTitle": {
       "context": "List of recent box office orders so any authorized door staff member can reopen or resend a receipt during shift handoff."
     },
