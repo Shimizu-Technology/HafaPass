@@ -2044,6 +2044,7 @@
     "checkServerStatus": "Check server status",
     "serverStatusNotFound": "No completed sale found on the server for this reference yet. You can retry the saved sale.",
     "serverStatusPendingPayment": "This sale is still waiting for payment on the server. Keep this reference and check the buyer's payment before charging again.",
+    "recoverInProgress": "This sale is still in progress. Check its status again before collecting another payment.",
     "serverStatusOutcomeUnknown": "Check payment status — don't charge again. Payment outcome is unknown — retry this saved sale or ask a manager to verify the terminal or Stripe.",
     "serverStatusOutcomeUnknownNoCardAccess": "Check payment status — don't charge again. Only the original seller or a manager can verify this Stripe checkout — ask a manager before starting a new sale.",
     "serverStatusFailed": "The saved sale did not complete and was not charged. You can review the details and try again.",

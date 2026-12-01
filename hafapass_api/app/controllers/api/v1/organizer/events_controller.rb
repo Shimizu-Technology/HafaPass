@@ -693,6 +693,8 @@ module Api
                   entry
                 end
               end
+            elsif raw_locations.is_a?(ActionController::Parameters)
+              {} # Preserve the invalid object shape for model validation.
             else
               raw_locations
             end

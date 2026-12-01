@@ -322,6 +322,64 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(response).to have_http_status(:conflict)
     end
 
+    %w[box-office-cash box-office-clover].each do |namespace|
+      it "keeps a processing #{namespace} key unresolved and reports it failed after rejection" do
+        key = SecureRandom.uuid
+        claim = CheckoutAttempt.claim!(key_digest: Digest::SHA256.hexdigest("#{namespace}/#{key}"), request_digest: "a" * 64)
+        headers = org_headers(seller_b).merge("Idempotency-Key" => key)
+
+        get "#{sale_path}/recover", headers: headers
+        expect(response.parsed_body).to include(
+          "found" => true, "state" => "outcome_unknown", "reason" => "in_progress", "order_id" => nil, "receipt" => nil
+        )
+
+        claim.attempt.reject!(claim.lease_token)
+        get "#{sale_path}/recover", headers: headers
+        expect(response.parsed_body).to include("found" => true, "state" => "failed", "order_id" => nil, "receipt" => nil)
+      end
+    end
+
+    it "recovers a committed Clover reservation before its terminal attempt is recorded" do
+      key = SecureRandom.uuid
+      digest = Digest::SHA256.hexdigest("box-office-clover/#{key}")
+      order = create(:order, :pending, source: "box_office", payment_method: "door_card",
+        event: event, sold_by: seller_a, checkout_key_digest: digest)
+      create(:payment, order: order, provider: "boh_clover", status: :pending)
+      CheckoutAttempt.create!(checkout_key_digest: digest, request_digest: "a" * 64, status: :reserved, order: order)
+
+      get "#{sale_path}/recover", headers: org_headers(seller_b).merge("Idempotency-Key" => key)
+      expect(response.parsed_body).to include(
+        "found" => true, "state" => "outcome_unknown", "order_id" => order.id, "payment_method" => "door_card",
+        "card_present_payment" => nil, "receipt" => nil
+      )
+
+      other_event = create(:event, :published, organizer_profile: profile)
+      get "/api/v1/organizer/events/#{other_event.id}/box_office/recover",
+        headers: org_headers(owner).merge("Idempotency-Key" => key)
+      expect(response.parsed_body).to include("state" => "not_found", "order_id" => nil)
+    end
+
+    it "reports older orders without a recorded location as Unspecified in replay, recovery and receipts" do
+      key = SecureRandom.uuid
+      params = { line_items: [{ ticket_type_id: adult.id, quantity: 1 }], payment_method: "door_cash" }
+      headers = org_headers(seller_a).merge("Idempotency-Key" => key)
+
+      post sale_path, params: params, headers: headers
+      order_id = response.parsed_body.fetch("id")
+      Order.find(order_id).update_columns(sales_location: nil)
+
+      post sale_path, params: params, headers: headers
+      expect(response.parsed_body).to include("sales_location" => "Unspecified")
+      expect(response.parsed_body.fetch("receipt")).to include("sales_location" => "Unspecified")
+
+      get "#{sale_path}/recover", headers: headers
+      expect(response.parsed_body).to include("sales_location" => "Unspecified")
+      expect(response.parsed_body.fetch("receipt")).to include("sales_location" => "Unspecified")
+
+      get "#{sale_path}/orders", headers: headers
+      expect(response.parsed_body.fetch("orders").sole).to include("sales_location" => "Unspecified")
+    end
+
     it "returns pending_payment, outcome_unknown, and failed states without releasing receipts for unresolved card sales" do
       # 1) Pending Stripe online door-card reservation
       stripe_key = "box-office-pending-#{SecureRandom.hex(8)}"
@@ -518,6 +576,21 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
   end
 
   describe "sales locations" do
+    it "rejects an object and the reserved historical location name without changing the event" do
+      path = "/api/v1/organizer/events/#{event.id}"
+      original = event.box_office_locations
+      headers = org_headers(owner)
+
+      patch path, params: { box_office_locations: { name: "Door", admits_at_door: false } }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(/must be a list of location names/)
+
+      patch path, params: { box_office_locations: [{ name: " unspecified ", admits_at_door: false }] }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(/reserved name Unspecified/)
+      expect(event.reload.box_office_locations).to eq(original)
+    end
+
     it "configures locations with admits_at_door flags on an event and stores them on cash, Clover card, and online door-card sales" do
       patch "/api/v1/organizer/events/#{event.id}",
         params: {

@@ -9,7 +9,6 @@ module Commerce
     class InvalidFilter < StandardError; end
 
     SETTLED_STATUSES = [:completed, :partially_refunded, :refunded].freeze
-    UNSPECIFIED_LOCATION = "Unspecified"
     UNASSIGNED_SELLER = "Unassigned"
     CSV_HEADER = %w[
       section seller location orders tickets cash_orders cash_gross cash_refunded cash_net cash_proceeds
@@ -120,7 +119,7 @@ module Commerce
       relation = event.orders.where(source: "box_office", status: SETTLED_STATUSES).excluding_test_payments
       relation = relation.where(sold_by_id: seller_id) if seller_id
       if location
-        if location.casecmp?(UNSPECIFIED_LOCATION)
+        if location.casecmp?(Event::UNSPECIFIED_BOX_OFFICE_LOCATION)
           relation = relation.where(sales_location: [nil, ""])
         else
           relation = relation.where("LOWER(orders.sales_location) = ?", location.downcase)
@@ -170,7 +169,7 @@ module Commerce
       {
         seller_id: order.sold_by_id,
         seller_name: BoxOfficeReceipt.seller_display_name(order.sold_by) || UNASSIGNED_SELLER,
-        location: order.sales_location.presence || UNSPECIFIED_LOCATION,
+        location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
         is_cash: is_cash,
         tickets_count: tickets_count,
         gross_cents: gross_cents,

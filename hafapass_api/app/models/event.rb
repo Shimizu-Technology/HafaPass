@@ -95,6 +95,7 @@ class Event < ApplicationRecord
   RE_ENTRY_CUTOFF_TIME_REGEX = /\A([01]\d|2[0-3]):[0-5]\d\z/
   DEFAULT_BOX_OFFICE_LOCATIONS = [{ "name" => "Door", "admits_at_door" => true }.freeze].freeze
   DEFAULT_ADMITTING_LOCATION_NAME = "Door"
+  UNSPECIFIED_BOX_OFFICE_LOCATION = "Unspecified"
   ADMIT_NOW_DEFAULT_LEAD_TIME = 4.hours
   ADMIT_NOW_DEFAULT_DURATION = 12.hours
   MAX_BOX_OFFICE_LOCATIONS = 20
@@ -418,6 +419,9 @@ class Event < ApplicationRecord
         }
       errors.add(:box_office_locations, "must be a list of location names")
       return
+    end
+    if box_office_locations.any? { |entry| entry["name"].casecmp?(UNSPECIFIED_BOX_OFFICE_LOCATION) }
+      errors.add(:box_office_locations, "cannot use the reserved name #{UNSPECIFIED_BOX_OFFICE_LOCATION}")
     end
     if box_office_locations.size > MAX_BOX_OFFICE_LOCATIONS
       errors.add(:box_office_locations, "cannot have more than #{MAX_BOX_OFFICE_LOCATIONS} locations")

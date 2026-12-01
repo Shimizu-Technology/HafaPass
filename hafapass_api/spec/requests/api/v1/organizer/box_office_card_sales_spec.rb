@@ -254,15 +254,14 @@ RSpec.describe "Online box office card sales", type: :request do
     payment = order.payments.sole
     expect(payment.stripe_checkout_session_id).to be_nil
 
+    expect(StripeService).to receive(:find_door_checkout_session).with(payment).ordered.and_return(nil)
+    get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
+    expect(response).to have_http_status(:bad_gateway)
+    expect(response.parsed_body).to include("reconciliation_required" => true, "order_id" => order.id)
+    expect(payment.reload.stripe_checkout_session_id).to be_nil
+
     travel_to(deadline + 5.seconds) do
       expect { Commerce::OrderLifecycle.expire!(order) }.to have_enqueued_job(ExpireDoorCheckoutSessionJob).with(payment.id)
-      expect(StripeService).to receive(:find_door_checkout_session).with(payment).ordered.and_return(nil)
-      get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
-      expect(response).to have_http_status(:bad_gateway)
-      expect(response.parsed_body).to include("reconciliation_required" => true, "order_id" => order.id)
-      expect(response.parsed_body["payment_checked"]).to be_nil
-      expect(payment.reload.stripe_checkout_session_id).to be_nil
-
       created_session.status = "expired"
       expect(StripeService).to receive(:find_door_checkout_session).with(payment).ordered.and_return(created_session)
       get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
@@ -275,6 +274,53 @@ RSpec.describe "Online box office card sales", type: :request do
       expect(response.parsed_body).to include("state" => "failed")
       get "#{path}/#{order.id}", headers: headers
       expect(response.parsed_body).to include("payment_checked" => false, "terminal_state" => "failed")
+    end
+  end
+
+  it "skips provider lookup when pending setup has not started" do
+    allow_any_instance_of(Commerce::OnlineDoorSale).to receive(:open_session!)
+    expect(StripeService).not_to receive(:find_door_checkout_session)
+
+    order = create_sale
+    get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("status" => "waiting", "payment_checked" => false, "can_retry_setup" => true)
+  end
+
+  it "records a never-created Session after the hold expires and the bounded lookup completes empty" do
+    expect(StripeService).to receive(:create_door_checkout_session).once.and_raise(Timeout::Error)
+    post path, params: cart, headers: headers
+    order = Order.find(response.parsed_body.fetch("order_id"))
+    payment = order.payments.sole
+    expect(StripeService).to receive(:find_door_checkout_session).with(payment).and_return(nil)
+
+    travel_to(order.expires_at + 5.seconds) do
+      get "#{path}/#{order.id}", params: { check_provider: "1" }, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("payment_checked" => true, "status" => "expired", "terminal_state" => "failed")
+      expect(payment.reload.provider_payload).to include("door_checkout_session_status" => "never_created")
+      expect(order.reload).to be_expired
+      expect(order.tickets).to be_empty
+    end
+  end
+
+  it "rechecks an empty Stripe lookup for a cancelled sale after the original hold expires" do
+    expect(StripeService).to receive(:create_door_checkout_session).once.and_raise(Timeout::Error)
+    post path, params: cart, headers: headers
+    order = Order.find(response.parsed_body.fetch("order_id"))
+    payment = order.payments.sole
+    Commerce::OnlineDoorSale.cancel!(order)
+    deadline = Commerce::OnlineDoorSale.setup_hold_deadline(order.reload)
+    expect(StripeService).to receive(:find_door_checkout_session).with(payment).twice.and_return(nil)
+
+    expect { ExpireDoorCheckoutSessionJob.perform_now(payment.id) }
+      .to have_enqueued_job(ExpireDoorCheckoutSessionJob).with(payment.id).at(deadline)
+    expect(Commerce::OnlineDoorSale.provider_closed?(order.reload)).to be(false)
+
+    travel_to(deadline + 5.seconds) do
+      ExpireDoorCheckoutSessionJob.perform_now(payment.id)
+      expect(Commerce::OnlineDoorSale.provider_closed?(order.reload)).to be(true)
+      expect(payment.reload.provider_payload).to include("door_checkout_session_status" => "never_created")
     end
   end
 

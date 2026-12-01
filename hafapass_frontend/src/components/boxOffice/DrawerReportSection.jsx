@@ -15,7 +15,7 @@ export default function DrawerReportSection({
 }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(defaultExpanded)
-  const [report, setReport] = useState(null)
+  const [loaded, setLoaded] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [exporting, setExporting] = useState(false)
@@ -25,19 +25,22 @@ export default function DrawerReportSection({
   const [applied, setApplied] = useState({ from: '', to: '' })
   const loadVersion = useRef(0)
 
+  const report = loaded?.filters === applied ? loaded.report : null
   const displayTimezone = eventTimezone || report?.timezone || 'Pacific/Guam'
 
   const fetchReport = useCallback(async (filters = applied) => {
     const version = ++loadVersion.current
     setLoading(true)
+    setLoaded(null)
     setError('')
+    setExportError('')
     try {
       const params = {}
       if (filters.from) params.from = filters.from
       if (filters.to) params.to = filters.to
       const { data } = await requestApi('get', `/organizer/events/${eventId}/box_office/drawer_report`, { params })
       if (!current() || loadVersion.current !== version) return
-      setReport(data)
+      setLoaded({ filters, report: data })
     } catch (err) {
       if (!current() || loadVersion.current !== version) return
       if (err?.name === 'AbortError' || err?.name === 'CanceledError') return
@@ -64,7 +67,7 @@ export default function DrawerReportSection({
   }
 
   const handleDownloadCsv = async () => {
-    if (exporting) return
+    if (!report || loading || exporting) return
     setExporting(true)
     setExportError('')
     try {
@@ -122,7 +125,7 @@ export default function DrawerReportSection({
               <button
                 type="button"
                 onClick={handleDownloadCsv}
-                disabled={exporting || loading}
+                disabled={exporting || loading || !report}
                 className="btn-secondary min-h-11 gap-1.5 !px-3 !py-2 text-xs"
               >
                 {exporting

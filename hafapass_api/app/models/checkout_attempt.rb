@@ -14,6 +14,9 @@ class CheckoutAttempt < ApplicationRecord
     end
   end
 
+  class RequestMismatch < Conflict; end
+  class InProgress < Conflict; end
+
   belongs_to :order, optional: true
   attr_readonly :checkout_key_digest, :request_digest
   enum :status, { processing: 0, rejected: 1, reserved: 2 }, prefix: true
@@ -41,12 +44,12 @@ class CheckoutAttempt < ApplicationRecord
     end
     attempt.with_lock do
       unless attempt.request_digest == request_digest
-        raise Conflict, "Checkout recovery does not match this request"
+        raise RequestMismatch, "Checkout recovery does not match this request"
       end
       # Import an existing pre-journal order without releasing its reservation.
       previous = Order.find_by(checkout_key_digest: key_digest) unless attempt.order_id
       if previous
-        raise Conflict, "Checkout recovery does not match this request" unless previous.checkout_request_digest == request_digest
+        raise RequestMismatch, "Checkout recovery does not match this request" unless previous.checkout_request_digest == request_digest
 
         attempt.reserve!(previous)
       end
@@ -55,7 +58,7 @@ class CheckoutAttempt < ApplicationRecord
         raise Conflict.new("This checkout was rejected; review the details and start again", recovery_required: false)
       end
       if attempt.lease_expires_at&.future? && !attempt.owns_token?(token)
-        raise Conflict, "Checkout is still in progress; retry the original checkout request"
+        raise InProgress, "Checkout is still in progress; retry the original checkout request"
       end
 
       attempt.update!(lease_token_digest: Digest::SHA256.hexdigest(token), lease_expires_at: LEASE_DURATION.from_now)

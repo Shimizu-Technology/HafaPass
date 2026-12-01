@@ -34,7 +34,7 @@ module Commerce
         reference: order.reference,
         status: order.status,
         payment_method: order.payment_method,
-        sales_location: order.sales_location.presence || order.event.default_box_office_location,
+        sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
         seller_name: self.class.seller_display_name(order.sold_by),
         completed_at: order.completed_at,
         event_title: order.event.title,

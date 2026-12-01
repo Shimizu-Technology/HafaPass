@@ -49,8 +49,10 @@ module Api
 
         def show
           order = accessible_order
-          check_provider = params[:check_provider] == "1" && terminal_state(order).nil?
-          provider_paid = check_provider && Commerce::OnlineDoorSale.provider_paid?(order, check_unstarted: true)
+          payment = order.payments.sole
+          check_provider = params[:check_provider] == "1" && terminal_state(order, payment: payment).nil? &&
+            (Commerce::OnlineDoorSale.setup_attempted?(payment) || payment.provider_payment_id.present?)
+          provider_paid = check_provider && Commerce::OnlineDoorSale.provider_paid?(order)
           render json: sale_json(check_provider ? order.reload : order, provider_paid: provider_paid, checked: check_provider)
         end
 
@@ -125,7 +127,7 @@ module Api
             reference: order.reference,
             status: state,
             payment_method: order.payment_method,
-            sales_location: order.sales_location.presence || @event.default_box_office_location,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
             total_cents: order.total_cents,
             expires_at: order.expires_at,
             checkout_url: %w[waiting failed].include?(state) && order.pending? ? payment.stripe_checkout_url : nil,

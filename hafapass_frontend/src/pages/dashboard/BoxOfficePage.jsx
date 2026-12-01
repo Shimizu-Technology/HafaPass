@@ -415,7 +415,7 @@ function BoxOfficePageSession({ id, identity }) {
 
   const handleCheckPendingServerStatus = async () => {
     const saved = pendingSaleRef.current
-    if (!saved?.key || checkingPending || !current()) return
+    if (!saved?.key || checkingPending || saleRequestBusy.current || !current()) return
     const requestedKey = saved.key
     const lookupVersion = ++pendingCheckVersionRef.current
     setCheckingPending(true)
@@ -440,7 +440,9 @@ function BoxOfficePageSession({ id, identity }) {
           setPendingCheckNotice(t('boxOfficeCashTable.serverStatusPendingPayment'))
         }
       } else if (state === 'outcome_unknown') {
-        if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible) {
+        if (data?.reason === 'in_progress') {
+          setPendingCheckNotice(t('boxOfficeCashTable.recoverInProgress'))
+        } else if (isOnlineCard(method) && data?.order_id && data?.card_sale_accessible) {
           keepOnlineSale(saved, data.order_id)
         } else {
           setPendingCheckNotice(t(isOnlineCard(method) && data?.card_sale_accessible === false
@@ -492,7 +494,7 @@ function BoxOfficePageSession({ id, identity }) {
   }
 
   const handleSale = async () => {
-    if (!current() || !authorizedEvent.current || pendingSaleRef.current?.recoveryRequired) return
+    if (!current() || !authorizedEvent.current || checkingPending || pendingSaleRef.current?.recoveryRequired) return
     if (saleRequestBusy.current || pendingSaleRef.current?.online_order_id ||
         (!pendingSaleRef.current && (totalItems === 0 || (onlinePayment && !onlineQuote)))) return
     saleRequestBusy.current = true
@@ -890,7 +892,7 @@ function BoxOfficePageSession({ id, identity }) {
           {/* Process Sale Button */}
           <button
             onClick={handleSale}
-            disabled={submitting || accessRefreshing || pendingSale?.recoveryRequired || (!pendingSale && (totalItems === 0 || (onlinePayment && !onlineQuote) || (event.assigned_seating && !seatReservation)))}
+            disabled={submitting || checkingPending || accessRefreshing || pendingSale?.recoveryRequired || (!pendingSale && (totalItems === 0 || (onlinePayment && !onlineQuote) || (event.assigned_seating && !seatReservation)))}
             className="w-full mt-6 py-4 rounded-xl bg-brand-600 text-white font-semibold text-lg hover:bg-brand-700 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center justify-center gap-2"
           >
             {submitting ? (

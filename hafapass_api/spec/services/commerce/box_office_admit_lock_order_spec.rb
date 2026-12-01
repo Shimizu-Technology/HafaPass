@@ -41,6 +41,9 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
   after { clean_data }
 
   def clean_data
+    raise "Isolated test database required" unless Rails.env.test? &&
+      ActiveRecord::Base.connection_db_config.database.end_with?("_test")
+
     ActiveRecord::Base.connection_pool.with_connection do |connection|
       tables = connection.tables - %w[schema_migrations ar_internal_metadata]
       connection.execute("TRUNCATE #{tables.map { |t| connection.quote_table_name(t) }.join(', ')} RESTART IDENTITY CASCADE")
@@ -168,6 +171,9 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
       expect(counts[:admitted]).to eq(3)
       expect(counts[:currently_inside]).to eq(3)
       expect(counts[:live_headcount]).to eq(3)
+    ensure
+      release << true if release
+      Timeout.timeout(12) { [t_box, t_sync].compact.each(&:join) }
     end
   end
 
@@ -254,6 +260,9 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
       results.transform_values { |v| v.is_a?(Exception) ? "#{v.class}: #{v.message}" : v.class.name }.inspect
     expect(results.fetch(:box_office).order.tickets.sole).to be_checked_in
     expect(results.fetch(:scanner_sync).sole.action).to be_result_accepted
+  ensure
+    release << true if release
+    Timeout.timeout(12) { [t_sync, t_box].compact.each(&:join) }
   end
 
   it "negative control: fails with PostgreSQL Deadlocked against real scanner sync when cash sale acquires actor/org late" do
@@ -324,6 +333,10 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
     results = 2.times.map { outcomes.pop }.to_h
     expect(results.values.any? { |v| v.is_a?(ActiveRecord::Deadlocked) }).to be(true),
       "Expected PostgreSQL deadlock on deliberately late actor/org acquisition, got #{results.inspect}"
+  ensure
+    let_sync_lock_event << true if let_sync_lock_event
+    run_late_checkin << true if run_late_checkin
+    Timeout.timeout(12) { [t_sync, t_broken].compact.each(&:join) }
   end
 
   it "reconciles an offline scanner sync for the same sell-and-admit ticket as a conflict without double-counting" do
@@ -398,7 +411,8 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
       )
     }.to raise_error(Commerce::CheckoutLock::Busy)
 
-    release << true
-    Timeout.timeout(8) { holder.join }
+  ensure
+    release << true if release
+    Timeout.timeout(12) { holder&.join }
   end
 end

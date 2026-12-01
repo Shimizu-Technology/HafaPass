@@ -80,7 +80,9 @@ export default function RecentBoxOfficeSales({
           })
         }
       } else if (state === 'outcome_unknown') {
-        if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
+        if (data?.reason === 'in_progress') {
+          setRecoverStatus({ tone: 'warning', message: t('boxOfficeCashTable.recoverInProgress') })
+        } else if (isOnlineCardOrder && data?.order_id && data?.card_sale_accessible && onOpenCardSale) {
           setRecoverKey('')
           onOpenCardSale(data.order_id)
         } else {

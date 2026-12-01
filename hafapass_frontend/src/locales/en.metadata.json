@@ -1954,6 +1954,9 @@
     "recoverTitle": {
       "context": "Tool to look up whether an interrupted box office sale completed on the server using its idempotency reference key."
     },
+    "recoverInProgress": {
+      "context": "Recovery warning for an interrupted box office sale the server is still processing. Staff must check again before collecting another payment."
+    },
     "recoverPendingPaymentNoCardAccess": {
       "context": "Warning shown to a box office seller who does not have permission to open another seller's pending Stripe checkout, telling them not to charge again and to ask a manager or the original seller."
     },

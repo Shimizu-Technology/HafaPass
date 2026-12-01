@@ -92,16 +92,23 @@ module Commerce
 
     # A read from Stripe can warn staff, but only a signed webhook can settle
     # this payment, issue tickets, or start the late-capture refund.
-    def self.provider_paid?(order, deadline: nil, check_unstarted: false)
+    def self.provider_paid?(order, deadline: nil)
       return false unless order.pending? || order.expired? || order.cancelled?
 
       payment = order.payments.sole
-      return false if !check_unstarted && !setup_attempted?(payment) && payment.provider_payment_id.blank?
+      return false if !setup_attempted?(payment) && payment.provider_payment_id.blank?
 
       budget = deadline ? deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) : PROVIDER_TIMEOUT
       raise Timeout::Error unless budget.positive?
 
+      checked_at = Time.current
       session = Timeout.timeout(budget) { lookup_session!(payment) }
+      unless session
+        confirm_session_absent!(payment, checked_at: checked_at)
+        OrderLifecycle.expire!(order) if order.pending?
+        return false
+      end
+
       case session.status
       when "complete"
         unless session.payment_status == "paid"
@@ -141,7 +148,10 @@ module Commerce
       session = if payment.stripe_checkout_session_id.present?
         StripeService.retrieve_door_checkout_session(payment)
       else
-        StripeService.find_door_checkout_session(payment)
+        found = StripeService.find_door_checkout_session(payment)
+        return nil unless found
+
+        found
       end
       unless session && session.id.to_s.match?(/\Acs_#{payment.provider_environment}_[a-zA-Z0-9]+\z/) &&
           (payment.stripe_checkout_session_id.blank? || session.id == payment.stripe_checkout_session_id) &&
@@ -150,6 +160,32 @@ module Commerce
         raise StripeService::PaymentError, "Stripe checkout could not be verified"
       end
       session
+    end
+
+    def self.setup_hold_deadline(order)
+      # Release clears expires_at. Order creation follows expiry calculation,
+      # so the original 35-minute deadline is at or before this fallback.
+      order.expires_at || order.created_at + OrderCreator::ONLINE_DOOR_HOLD_DURATION
+    end
+
+    def self.confirm_session_absent!(payment, checked_at:)
+      # A search begun while creation was possible cannot establish absence.
+      unless checked_at >= setup_hold_deadline(payment.order)
+        raise StripeService::PaymentError, "Stripe checkout could not be found before the hold expired"
+      end
+
+      payment.with_lock do
+        payload = payment.provider_payload.to_h
+        lease_deadline = payload["door_checkout_setup_lease_expires_at"]
+        if payment.stripe_checkout_session_id.present? || payment.provider_payment_id.present? ||
+            (lease_deadline && Time.iso8601(lease_deadline) > checked_at)
+          raise StripeService::PaymentError, "Stripe checkout setup changed during recovery"
+        end
+
+        # The fixed expires_at is already past. Stripe requires at least 30
+        # minutes until expiry for a new Session, even if the key is ever pruned.
+        payment.update!(provider_payload: payload.merge("door_checkout_session_status" => "never_created"))
+      end
     end
 
     def self.remember_session!(order, payment, session)
@@ -203,7 +239,9 @@ module Commerce
         session_closed = payment.stripe_checkout_session_id.present? && payload["door_checkout_session_status"] == "expired" &&
           payload["door_checkout_closed_session_id"] == payment.stripe_checkout_session_id
         never_attempted = !setup_attempted?(payment) && payment.provider_payment_id.blank?
-        session_closed || never_attempted
+        never_created = payload["door_checkout_session_status"] == "never_created" &&
+          payment.stripe_checkout_session_id.blank? && payment.provider_payment_id.blank?
+        session_closed || never_attempted || never_created
       end
     end
 
@@ -272,6 +310,7 @@ module Commerce
         next false unless self.class.buyer_email(previous) == email &&
           previous.order_items.item_ticket.group(:ticket_type_id).sum(:quantity) == quantities
         next false unless previous.seat_hold_session&.seat_holds&.pluck(:event_seat_id)&.sort == requested_seats
+        next false if self.class.provider_closed?(previous)
 
         self.class.provider_paid?(previous, deadline: deadline)
       end

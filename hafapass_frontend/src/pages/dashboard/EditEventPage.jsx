@@ -355,7 +355,8 @@ function EditEventSession({ id, identity }) {
         re_entry_cooldown_minutes: form.re_entry_mode === 'cooldown' && form.re_entry_cooldown_minutes
           ? Number(form.re_entry_cooldown_minutes) : null,
         re_entry_cutoff_time: form.re_entry_cutoff_time ? form.re_entry_cutoff_time.trim() : null,
-        box_office_locations: normalizeLocationEntries(form.box_office_locations),
+        ...(JSON.stringify(form.box_office_locations) !== JSON.stringify(savedForm.box_office_locations)
+          ? { box_office_locations: normalizeLocationEntries(form.box_office_locations) } : {}),
       }
       if (!canManage) {
         const presentationFields = ['title', 'slug', 'short_description', 'description', 'category', 'cover_image_url', 'page_customization']

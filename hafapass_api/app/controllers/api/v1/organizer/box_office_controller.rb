@@ -113,11 +113,19 @@ module Api
             return render json: { error: "Idempotency-Key is too long" }, status: :unprocessable_entity
           end
 
-          order, card_attempt = find_recoverable_order(key)
+          order, card_attempt, checkout_attempt = find_recoverable_order(key)
           unless order
+            state = if checkout_attempt&.status_rejected?
+              "failed"
+            elsif checkout_attempt
+              "outcome_unknown"
+            else
+              "not_found"
+            end
             return render json: {
-              found: false,
-              state: "not_found",
+              found: checkout_attempt.present?,
+              state: state,
+              reason: (state == "outcome_unknown" ? "in_progress" : nil),
               order_id: nil,
               reference: nil,
               status: nil,
@@ -137,7 +145,7 @@ module Api
             reference: order.reference,
             status: order.status,
             payment_method: order.payment_method,
-            sales_location: order.sales_location.presence || order.event.default_box_office_location,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
             card_sale_accessible: card_sale_accessible?(order),
             card_present_payment: card_attempt && {
               status: card_attempt.status,
@@ -214,12 +222,19 @@ module Api
           card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
           return [card_attempt.order, card_attempt] if card_attempt&.order&.source == "box_office"
 
-          key_digest = Digest::SHA256.hexdigest("online-door/#{key}")
-          checkout_attempt = CheckoutAttempt.includes(:order).find_by(checkout_key_digest: key_digest)
-          order = checkout_attempt&.order || @event.orders.where(source: "box_office").find_by(checkout_key_digest: key_digest)
-          return [order, nil] if order && order.event_id == @event.id && order.source == "box_office"
+          digests = %w[box-office-cash box-office-clover online-door].map { |namespace| Digest::SHA256.hexdigest("#{namespace}/#{key}") }
+          attempts = CheckoutAttempt.includes(:order).where(checkout_key_digest: digests).to_a
+          orders = @event.orders.where(source: "box_office")
+          order = attempts.filter_map(&:order).find { |candidate| candidate.event_id == @event.id && candidate.source == "box_office" }
+          order ||= orders.find_by(checkout_key_digest: digests.last)
+          if order
+            # The terminal attempt may have committed since the initial lookup.
+            card_attempt = order.card_present_payment_attempts.find_by(idempotency_key: key) if order.payment_method == "door_card"
+            return [order, card_attempt]
+          end
 
-          [nil, nil]
+          unattached = attempts.select { |attempt| attempt.order_id.nil? }
+          [nil, nil, unattached.find(&:status_processing?) || unattached.first]
         end
 
         def recovery_state_for(order, card_attempt)
@@ -235,6 +250,8 @@ module Api
           end
 
           return "completed" if order.completed? || order.partially_refunded? || order.refunded?
+
+          return "outcome_unknown" if order.payment_method == "door_card"
 
           if order.online_door_card?
             return "outcome_unknown" if order.payments.any? { |p| p.succeeded? || p.partially_refunded? || p.refunded? }
@@ -417,7 +434,7 @@ module Api
             buyer_email: order.buyer_email,
             source: order.source,
             payment_method: order.payment_method,
-            sales_location: order.sales_location.presence || order.event.default_box_office_location,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
             seller_name: receipt[:seller_name],
             admitted: receipt[:admitted],
             admitted_count: receipt[:admitted_count],

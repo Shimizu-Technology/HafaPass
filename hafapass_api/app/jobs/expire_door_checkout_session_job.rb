@@ -12,10 +12,22 @@ class ExpireDoorCheckoutSessionJob < ApplicationJob
     order = payment.order
     return unless order.expired? || order.cancelled?
     sale = Commerce::OnlineDoorSale
-    return unless sale.setup_attempted?(payment) || payment.provider_payment_id.present?
+    return if sale.provider_closed?(order)
 
     if payment.stripe_checkout_session_id.blank?
+      checked_at = Time.current
       session = Timeout.timeout(sale::PROVIDER_TIMEOUT) { sale.lookup_session!(payment) }
+      unless session
+        deadline = sale.setup_hold_deadline(order)
+        if checked_at < deadline
+          # A cancelled reservation may still have a create request in flight.
+          self.class.set(wait_until: deadline).perform_later(payment_id)
+        else
+          sale.confirm_session_absent!(payment, checked_at: checked_at)
+        end
+        return
+      end
+
       sale.remember_session!(order, payment, session)
       return if session.status == "complete"
       if session.status == "expired" && session.payment_status == "unpaid"

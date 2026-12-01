@@ -126,7 +126,7 @@ module Api
             buyer_name: order.buyer_name,
             seller_id: order.sold_by_id,
             seller_name: Commerce::BoxOfficeReceipt.seller_display_name(order.sold_by) || "Unassigned",
-            sales_location: order.sales_location.presence || @event.default_box_office_location,
+            sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,
             payment_method: order.payment_method,
             status: order.status,
             ticket_count: order.tickets.count { |t| t.parent_ticket_id.nil? && !t.cancelled? },

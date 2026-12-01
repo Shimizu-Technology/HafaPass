@@ -6,6 +6,9 @@ module Commerce
 
     Result = Data.define(:order, :replayed)
 
+    DUPLICATE_WAIT_SECONDS = 1
+    DUPLICATE_POLL_SECONDS = 0.02
+
     def self.call(**)
       AuditContext.set(fail_open: true) { new(**).call }
     end
@@ -25,9 +28,7 @@ module Commerce
       end
       raise OrderCreator::CheckoutError, "Staff identity is required to sell and admit" if admit_now? && user.nil?
 
-      claim = CheckoutAttempt.claim!(
-        key_digest: Digest::SHA256.hexdigest("box-office-cash/#{key}"), request_digest: request_digest
-      ) if key
+      claim = claim_attempt if key
       return replay(claim.attempt.order) if claim&.attempt&.order_id
 
       result = Passes::Locking.with_lock_retry do
@@ -63,7 +64,7 @@ module Commerce
           end
           resolved_location = location_entry.fetch("name")
 
-          validate_admit_now!(location_entry) if admit_now?
+          admitted_at = validate_admit_now!(location_entry) if admit_now?
 
           order = OrderCreator.call(
             event: event,
@@ -90,7 +91,7 @@ module Commerce
           admitted_actions = []
           if admit_now?
             begin
-              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request)
+              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request, occurred_at: admitted_at)
             rescue Ticket::AdmissionError => e
               raise OrderCreator::CheckoutError, e.message
             end
@@ -141,6 +142,30 @@ module Commerce
 
     attr_reader :event, :user, :parameters, :key, :request
 
+    def claim_attempt
+      digest = Digest::SHA256.hexdigest("box-office-cash/#{key}")
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DUPLICATE_WAIT_SECONDS
+      begin
+        CheckoutAttempt.claim!(key_digest: digest, request_digest: request_digest)
+      rescue CheckoutAttempt::RequestMismatch
+        raise Conflict, "Idempotency-Key was already used for a different sale"
+      rescue CheckoutAttempt::InProgress
+        # The owner may be between claiming the lease and locking the sale.
+        # Give it time to finish without holding any journal or event locks.
+        CheckoutAttempt.uncached do
+          loop do
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            raise unless remaining.positive?
+
+            sleep [remaining, DUPLICATE_POLL_SECONDS].min
+            attempt = CheckoutAttempt.find_by(checkout_key_digest: digest)
+            break unless attempt&.status_processing? && attempt.lease_expires_at&.future?
+          end
+        end
+        retry
+      end
+    end
+
     def admit_now?
       @admit_now ||= ActiveModel::Type::Boolean.new.cast(parameters["admit_now"]) == true
     end
@@ -166,7 +191,7 @@ module Commerce
       end
 
       ids = requested_ticket_type_ids
-      return if ids.empty?
+      return now if ids.empty?
 
       selected = event.ticket_types.where(id: ids).pluck(:is_pass, :door_check_mode)
       if selected.any? { |is_pass, _| is_pass }
@@ -176,6 +201,7 @@ module Commerce
         raise OrderCreator::CheckoutError,
           "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
       end
+      now
     end
 
     def requested_ticket_type_ids

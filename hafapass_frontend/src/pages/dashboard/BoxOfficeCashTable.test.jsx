@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import apiClient from '../../api/client'
@@ -170,6 +170,7 @@ describe('box office cash table UI', () => {
     const closedWindowEvent = {
       ...baseEvent,
       box_office_admit_window: {
+        server_now: '2027-01-30T07:30:00+10:00',
         opens_at: '2027-01-30T08:00:00+10:00',
         closes_at: '2027-01-30T18:00:00+10:00',
         open: false,
@@ -439,7 +440,7 @@ describe('box office cash table UI', () => {
     expect(saved).toMatchObject({ key: saleKey, online_order_id: 915 })
   })
 
-  it('ignores a stale pending server-status lookup whose key no longer matches the current sale', async () => {
+  it('blocks retry while checking a saved sale and keeps the key when it is still in progress', async () => {
     const oldKey = 'box-office-stale-key-111111'
     window.sessionStorage.setItem(
       'hafapass:pending-box-office:v2:local-preview:default:37',
@@ -453,14 +454,14 @@ describe('box office cash table UI', () => {
       }),
     )
 
-    let resolveStaleRecover
+    let resolveRecover
     apiClient.get.mockImplementation(url => {
       if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: false } } })
       if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: false } })
       if (url.endsWith('/box_office/summary')) return Promise.resolve({ data: { total_orders: 0, total_tickets: 0, total_revenue_cents: 0, by_payment_method: {} } })
       if (url.endsWith('/box_office/orders')) return Promise.resolve({ data: { orders: [] } })
       if (url.endsWith('/box_office/recover')) {
-        return new Promise(resolve => { resolveStaleRecover = resolve })
+        return new Promise(resolve => { resolveRecover = resolve })
       }
       return Promise.resolve({ data: baseEvent })
     })
@@ -489,41 +490,19 @@ describe('box office cash table UI', () => {
     const user = userEvent.setup()
     mountBoxOffice()
 
-    // Start slow recover lookup for oldKey
     await user.click(await screen.findByRole('button', { name: 'Check server status' }))
-    expect(resolveStaleRecover).toBeTypeOf('function')
+    const retry = screen.getByRole('button', { name: /Retry saved sale/i })
+    expect(retry).toBeDisabled()
+    await user.click(retry)
+    expect(apiClient.post).not.toHaveBeenCalled()
 
-    // Meanwhile, user clicks Retry saved sale and it completes, clearing oldKey
-    await user.click(screen.getByRole('button', { name: /Retry saved sale/i }))
+    await act(async () => resolveRecover({ data: { state: 'outcome_unknown', reason: 'in_progress' } }))
+    expect(await screen.findByText(/This sale is still in progress/i)).toBeInTheDocument()
+    expect(JSON.parse(window.sessionStorage.getItem('hafapass:pending-box-office:v2:local-preview:default:37')).key).toBe(oldKey)
+
+    expect(retry).toBeEnabled()
+    await user.click(retry)
     expect(await screen.findByText(/HP-RETRY-801/)).toBeInTheDocument()
-
-    // Now the stale recover response for oldKey resolves with a different receipt — must be ignored!
-    resolveStaleRecover({
-      data: {
-        found: true,
-        state: 'completed',
-        order_id: 999,
-        status: 'completed',
-        payment_method: 'door_cash',
-        receipt: {
-          id: 999,
-          reference: 'HP-STALE-999',
-          status: 'completed',
-          total_cents: 9900,
-          sales_location: 'Door',
-          seller_name: 'Old Seller',
-          admitted: false,
-          admitted_count: 0,
-          event_title: 'Copa de Marianas 2027',
-          email_available: true,
-          admissions: [],
-        },
-      },
-    })
-
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(screen.queryByText(/HP-STALE-999/)).not.toBeInTheDocument()
-    expect(screen.getByText(/HP-RETRY-801/)).toBeInTheDocument()
   })
 
   it('shows closed admission window copy (not opens-at) after an event has ended', async () => {
@@ -574,6 +553,31 @@ describe('box office cash table UI', () => {
     const reportCalls = apiClient.get.mock.calls.filter(([url]) => url.endsWith('/box_office/drawer_report'))
     const latestCall = reportCalls[reportCalls.length - 1]
     expect(latestCall[1].params).toEqual({ from: '2027-01-30T08:00', to: '2027-01-30T12:00' })
+  })
+
+  it('hides previous drawer totals and blocks CSV export when the selected shift fails to load', async () => {
+    const getDefault = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url.endsWith('/box_office/drawer_report') && config?.params.from) {
+        return Promise.reject(new Error('Shift lookup failed'))
+      }
+      return getDefault(url, config)
+    })
+    const user = userEvent.setup()
+    mountBoxOffice()
+    await user.click(await screen.findByRole('button', { name: 'Drawer report' }))
+    const section = within(screen.getByTestId('drawer-report-section'))
+    expect(await section.findByText('Ana Cruz')).toBeInTheDocument()
+    const download = section.getByRole('button', { name: 'Download CSV' })
+    expect(download).toBeEnabled()
+
+    await user.type(section.getByLabelText(/Shift start/i), '2027-01-30T08:00')
+    await user.click(section.getByRole('button', { name: 'Apply shift filter' }))
+    expect(await section.findByRole('alert')).toHaveTextContent('Could not load drawer report.')
+    expect(section.queryByText('Ana Cruz')).not.toBeInTheDocument()
+    expect(download).toBeDisabled()
+    await user.click(download)
+    expect(apiClient.get.mock.calls.some(([url]) => url.endsWith('/drawer_report_export'))).toBe(false)
   })
 
   it('manages box office sales locations and admits_at_door flags in SalesLocationsSettings', async () => {
