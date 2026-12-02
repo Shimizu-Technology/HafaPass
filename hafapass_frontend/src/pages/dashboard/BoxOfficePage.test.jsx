@@ -346,7 +346,7 @@ describe('receipt stays dependable on bad signal', () => {
     expect(screen.getByText('Sale complete!')).toBeInTheDocument()
   })
 
-  it.each([401, 403, 404])('still fails closed when the refresh after a sale reports %s', async status => {
+  it.each([401, 404])('still fails closed when the refresh after a sale reports %s', async status => {
     serve(() => Promise.reject({ response: { status } }))
     apiClient.post.mockResolvedValueOnce(sale(922, 'DEMO-A'))
     mountBoxOffice()
@@ -356,13 +356,64 @@ describe('receipt stays dependable on bad signal', () => {
     expect(screen.queryByText('Sale complete!')).not.toBeInTheDocument()
   })
 
+  it('shows the access notice for a direct box office request denied with 403', async () => {
+    apiClient.get.mockRejectedValue({ response: { status: 403 } })
+    mountBoxOffice()
+    expect(await screen.findByText('Your role doesn’t include box office access for this event.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute('href', '/dashboard')
+    expect(screen.queryByRole('button', { name: 'Retry event' })).not.toBeInTheDocument()
+  })
+
+  it.each([922, 923])('dismisses the receipt only if the undone order (%s) matches it', async undoneId => {
+    const now = Date.now()
+    const originalSale = sale(922, 'HP-DEMO-922')
+    originalSale.data.receipt.admitted = true
+    originalSale.data.receipt.admissions = [{ id: 7, event: { starts_at: new Date(now).toISOString() } }]
+    const offer = { order_id: undoneId, reference: 'HP-UNDO', can_undo: true, undo_until: new Date(now + 60_000).toISOString(), lines: [] }
+    let undone = false
+    apiClient.get.mockImplementation(async url => {
+      if (url.endsWith('/box_office_undo')) return { data: { sale: undone ? null : offer, checked_at: new Date(now).toISOString() } }
+      if (url === '/organizer/events/37') return { data: eventBody }
+      return { data: {} }
+    })
+    apiClient.post.mockResolvedValueOnce(originalSale).mockImplementationOnce(async () => {
+      undone = true
+      return { data: { replayed: false, returned_cents: 500 } }
+    })
+    const user = userEvent.setup()
+    const page = mountBoxOffice()
+    await sell(user)
+    expect(await screen.findByText('Sale complete!')).toBeVisible()
+    expect(screen.getByTestId('receipt-admitted-badge')).toBeVisible()
+    expect(window.sessionStorage.getItem(receiptKey)).toBe('922')
+
+    await user.click(await screen.findByRole('button', { name: 'Undo last sale' }))
+    await user.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
+    expect(await screen.findByText('Sale HP-UNDO undone. Hand back $5.00.')).toBeVisible()
+    expect(apiClient.post.mock.lastCall[1]).toEqual({ order_id: undoneId })
+
+    if (undoneId === 922) {
+      expect(screen.queryByText('Sale complete!')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('receipt-admitted-badge')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^(Show QR|Print tickets|Email tickets)$/ })).not.toBeInTheDocument()
+      expect(window.sessionStorage.getItem(receiptKey)).toBeNull()
+      page.unmount()
+      mountBoxOffice()
+      await screen.findByRole('button', { name: 'Add Admission' })
+      expect(screen.queryByText('Sale complete!')).not.toBeInTheDocument()
+    } else {
+      expect(screen.getByText('Sale complete!')).toBeVisible()
+      expect(window.sessionStorage.getItem(receiptKey)).toBe('922')
+    }
+  })
+
   it('fails closed when the refreshed event no longer grants box office access', async () => {
     serve(() => Promise.resolve({ data: { ...eventBody, permissions: { box_office: false } } }))
     apiClient.post.mockResolvedValueOnce(sale(922, 'DEMO-A'))
     mountBoxOffice()
     const user = userEvent.setup()
     await sell(user)
-    expect(await screen.findByText('Failed to load event.')).toBeInTheDocument()
+    expect(await screen.findByText('Your role doesn’t include box office access for this event.')).toBeInTheDocument()
   })
 
   it.each([

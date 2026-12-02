@@ -97,7 +97,7 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
       setConfirming(false)
       setUnconfirmed(null)
       reportReturn(target, data, { created: data?.replayed === false })
-      onUndone?.()
+      onUndone?.(target.order_id)
     } catch (err) {
       if (!current() || err?.name === 'AbortError' || err?.name === 'CanceledError') return
       setConfirming(false)
@@ -126,7 +126,7 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
         setUnconfirmed(null)
         setSale(null)
         reportReturn(target, { ...checked.void, timezone: data?.timezone }, { created: false })
-        onUndone?.()
+        onUndone?.(target.order_id)
       } else if (checked?.can_undo) {
         setUnconfirmed(null)
         setStatus({ tone: 'info', message: t('doorKit.undo.notUndone', { reference: target.reference }) })

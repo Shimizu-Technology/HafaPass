@@ -6,6 +6,7 @@ import { formatMoneyCents } from '../../utils/money'
 import { calculateTender, findLocationEntry, normalizeLocationEntries, parseDollarInput, readStoredLocation, writeStoredLocation } from '../../utils/cashTender'
 import OpenDoorCheckouts from './OpenDoorCheckouts'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
+import NoAccessNotice from '../../components/NoAccessNotice'
 import EventWorkspace from '../../components/EventWorkspace'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -215,7 +216,7 @@ function BoxOfficePageSession({ id, identity }) {
       if (String(res.data.id) !== String(id) || res.data.organization_id == null || (identity.organizationId != null && String(res.data.organization_id) !== String(identity.organizationId))) {
         throw Object.assign(new Error('Event authorization does not match this page'), { fatal: true })
       }
-      if (res.data.permissions?.box_office !== true) throw Object.assign(new Error('Box office access is not available for your role'), { fatal: true })
+      if (res.data.permissions?.box_office !== true) throw Object.assign(new Error('Box office access is not available for your role'), { fatal: true, boxOfficeDenied: true })
       authorizedEvent.current = true
       eventLoaded.current = true
       setCountsStale(false)
@@ -283,7 +284,7 @@ function BoxOfficePageSession({ id, identity }) {
         setCountsStale(true)
       } else {
         eventLoaded.current = false
-        setError('Failed to load event.')
+        setError(refreshError?.boxOfficeDenied || refreshError?.response?.status === 403 ? 'denied' : 'failed')
       }
     } finally {
       if (canApply()) { setLoading(false); setAccessRefreshing(false) }
@@ -361,6 +362,18 @@ function BoxOfficePageSession({ id, identity }) {
       ...prev,
       [ttId]: Math.max(0, (prev[ttId] || 0) + delta)
     }))
+  }
+
+  const handleSaleUndone = orderId => {
+    setLastOrder(previous => previous?.id === orderId ? null : previous)
+    try {
+      if (window.sessionStorage.getItem(receiptStorageKey) === String(orderId)) {
+        window.sessionStorage.removeItem(receiptStorageKey)
+      }
+    } catch { /* The receipt is already dismissed on screen. */ }
+    fetchEvent({ keepDraft: true })
+    fetchSummary()
+    setSalesRefreshToken(value => value + 1)
   }
 
   const updateReceipt = useCallback(receipt => {
@@ -721,7 +734,10 @@ function BoxOfficePageSession({ id, identity }) {
       <button type="button" onClick={fetchEvent} className="btn-secondary min-h-11">{t('offlineCash.retryEvent')}</button>
     </div>
   }
-  if (error) return <div role="alert" className="max-w-2xl mx-auto px-4 py-8 text-center text-red-700"><p>{error}</p><button type="button" onClick={fetchEvent} className="btn-primary mt-4">Retry event</button></div>
+  if (error === 'denied') return <div className="mx-auto max-w-2xl px-4 py-8">
+    <NoAccessNotice title={t('pageTitles.boxOffice')} detail={t('boxOfficeCashTable.denied')} />
+  </div>
+  if (error) return <div role="alert" className="max-w-2xl mx-auto px-4 py-8 text-center text-red-700"><p>Failed to load event.</p><button type="button" onClick={fetchEvent} className="btn-primary mt-4">Retry event</button></div>
 
   return (
     <EventWorkspace eventId={id} event={event}><div className="max-w-4xl mx-auto pb-[calc(6rem+env(safe-area-inset-bottom))] max-sm:[&_:is(input,select,textarea,button,a,summary)]:scroll-mb-[calc(6rem+env(safe-area-inset-bottom))] sm:pb-0">
@@ -1104,7 +1120,7 @@ function BoxOfficePageSession({ id, identity }) {
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
             onOpenCardSale={setRecoveredOrderId}
-            onSaleUndone={() => { fetchEvent({ keepDraft: true }); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
+            onSaleUndone={handleSaleUndone}
           />
         </div>
       </div>
