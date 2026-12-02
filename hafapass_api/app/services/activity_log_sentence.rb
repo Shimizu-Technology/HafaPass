@@ -122,6 +122,8 @@ class ActivityLogSentence
       "#{actor} changed organizer verification#{value('verification_status') && " to #{value('verification_status').to_s.humanize.downcase}"}."
     when "ticket.check_in_reversed"
       "#{actor} undid check-in for ticket ##{value('ticket_id') || entry.auditable_id} at #{event_name}."
+    when "box_office.cash_sale_voided"
+      "#{actor} undid #{amount ? "a #{amount} cash sale" : "a cash sale"}#{order ? " for order #{order}" : " at #{event_name}"}#{value('ticket_count') && " (#{value('ticket_count')} tickets)"}."
     when "box_office.cash_sale_created"
       "#{actor} recorded #{amount ? "a #{amount} cash sale" : "a cash sale"}#{order ? " for order #{order}" : " at #{event_name}"}#{value('ticket_count') && " (#{value('ticket_count')} tickets)"}."
     end

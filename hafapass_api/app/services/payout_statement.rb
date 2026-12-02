@@ -12,6 +12,7 @@
 # statement version it was paid from.
 class PayoutStatement
   CASH_KINDS = OrganizationFinanceSummary::CASH_CUSTODY_KINDS
+  TERMINAL_KINDS = Commerce::OrganizerCustody::TERMINAL_KINDS
   STATUSES = {
     "sales_open" => "Sales open",
     "waiting_for_payout" => "Waiting for payout",
@@ -223,11 +224,16 @@ class PayoutStatement
     adjustment_items.select { |item| CASH_KINDS.include?(metadata(item)[:adjustment_kind]) }
   end
 
+  def terminal_items
+    adjustment_items.select { |item| TERMINAL_KINDS.include?(metadata(item)[:adjustment_kind]) }
+  end
+
   def other_adjustment_items
-    adjustment_items - cash_items
+    adjustment_items - cash_items - terminal_items
   end
 
   def door_cash_cents = -sum(cash_items)
+  def terminal_card_cents = -sum(terminal_items)
 
   def reserve_items
     items_of("reserve")
@@ -257,6 +263,8 @@ class PayoutStatement
       (line("Card processing", -processing_cents, processing_note) if processing_cents.nonzero?),
       (line("Door cash you collected", -door_cash_cents,
         "You already have this cash, so it is not part of the bank transfer.") if cash_items.any?),
+      (line("Card sales on your own terminal", -terminal_card_cents,
+        "Your card processor pays these to you, so they are not part of the bank transfer.") if terminal_items.any?),
       (line("Chargebacks", -dispute_cents,
         "Card payments a buyer's bank took back after a dispute was lost.") if dispute_cents.nonzero?),
       *other_adjustment_items.map { |item| line(adjustment_label(item), item[:amount_cents], item[:description]) }
@@ -406,7 +414,8 @@ class PayoutStatement
         schedule.reserve_held_cents,
       buyer_paid_fees_cents: buyer_paid_fees_cents,
       processing_covered_by_hafapass_cents: attributes[:platform_processing_fee_cents],
-      door_cash_cents: door_cash_cents
+      door_cash_cents: door_cash_cents,
+      organizer_terminal_cents: terminal_card_cents
     }
   end
 

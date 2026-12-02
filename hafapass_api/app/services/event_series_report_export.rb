@@ -67,17 +67,20 @@ class EventSeriesReportExport
       ["Generated At", report[:generated_at]&.iso8601, "Read-only financial report"],
       ["Events in Series", series[:events_count], ""],
       ["Revenue-Share Base Formula", share[:revenue_share_base], ""],
-      ["Door Cash Included in Base", share[:revenue_share_includes_door_cash] ? "Yes" : "No", ""],
+      ["Door Cash Included in Base", share[:revenue_share_includes_door_cash] ? "Yes" : "No",
+        "Covers money the organizer collected directly: door cash and their own card terminal"],
       ["Revenue-Share Base Amount", money(share[:base_cents]), currency],
       [share[:revenue_share_label], money(share[:share_cents]), format_bps(share[:revenue_share_bps])],
       [share[:primary_share_label], money(share[:primary_cents]), format_bps(share[:primary_share_bps])],
       ["Door Cash Retained by Organizer", money(share[:door_cash_retained_cents]), "Kept at door; excluded from platform payouts"],
+      (["Card Sales on Organizer's Own Terminal", money(share[:organizer_terminal_retained_cents]),
+        "Paid to the organizer by their card processor; excluded from platform payouts"] if share[:organizer_terminal_retained_cents].to_i.positive?),
       ["Net Platform Payable", money(share[:net_platform_payable_cents]), currency],
       ["Paid Out", money(share[:paid_cents]), currency],
       ["Remaining Owed", money(share[:owed_cents]), currency],
       ["Reserves Held", money(share[:reserve_cents]), "#{checklist[:active_reserve_count]} event(s) with active reserves"],
       ["Check Reference Pattern", checklist[:check_reference_pattern], checklist[:guidance]]
-    ]
+    ].compact
   end
 
   def groups_section
@@ -85,7 +88,7 @@ class EventSeriesReportExport
     header = [
       "Group", "Events", "Tickets Issued", "Direct Paid Tickets", "Free Tickets", "Pass Child Tickets",
       "Checked In", "Gross", "Discounts", "Refunds", "Platform Fees", "Processing Fees (Organizer)",
-      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Reserves Held",
+      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Own-Terminal Card Retained", "Reserves Held",
       "Other Adjustments", "Balance", "Platform Payable", "Paid Out", "In Flight", "Held",
       "Remaining Owed", "Negative Balance", "Unresolved Buyer Liability", "Currency", "Tickets Held"
     ]
@@ -108,6 +111,7 @@ class EventSeriesReportExport
         money(row[:platform_processing_fee_cents]),
         money(row[:organizer_proceeds_cents]),
         money(row[:door_cash_retained_cents]),
+        money(row[:organizer_terminal_retained_cents]),
         money(row[:reserve_cents]),
         money(row[:other_adjustment_cents]),
         money(row[:balance_cents]),
@@ -157,7 +161,7 @@ class EventSeriesReportExport
       "Event ID", "Event", "Role", "Status", "Starts At", "Ends At",
       "Tickets Issued", "Direct Paid", "Free", "Pass Child", "Checked In",
       "Gross", "Discounts", "Refunds", "Platform Fees", "Processing Fees (Organizer)",
-      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained",
+      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Own-Terminal Card Retained",
       "Reserves Held", "Other Adjustments", "Balance", "Platform Payable",
       "Paid Out", "In Flight", "Held", "Remaining Owed", "Negative Balance",
       "Unresolved Buyer Liability", "Settlement State", "Payout State", "Closeout Note", "Currency", "Tickets Held"
@@ -184,6 +188,7 @@ class EventSeriesReportExport
         money(row[:platform_processing_fee_cents]),
         money(row[:organizer_proceeds_cents]),
         money(row[:door_cash_retained_cents]),
+        money(row[:organizer_terminal_retained_cents]),
         money(row[:reserve_cents]),
         money(row[:other_adjustment_cents]),
         money(row[:balance_cents]),

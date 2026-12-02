@@ -265,6 +265,11 @@ module Api
           when Commerce::OfflineCash::Conflict then :conflict
           else :unprocessable_entity
           end
+          if error.is_a?(Commerce::OfflineCash::NeedsAttention)
+            return render json: { code: "offline_cash_needs_attention", reason: error.reason, error: error.message }.compact,
+              status: :conflict
+          end
+
           code = error.is_a?(Commerce::OfflineCash::WrongDevice) ? "offline_cash_wrong_device" : "offline_cash_#{status}"
           render json: { code: code }, status: status
         end

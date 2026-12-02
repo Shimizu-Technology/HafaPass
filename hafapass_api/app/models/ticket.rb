@@ -156,6 +156,21 @@ class Ticket < ApplicationRecord
     checked_in? || first_admitted_at.present? || inventory_retained? || admission_actions.kind_admit.result_accepted.exists?
   end
 
+  # A sell-and-admit ticket whose only admissions were reversed when its seller
+  # undid the sale (Commerce::BoxOfficeSaleVoid). It was never used, so the
+  # void's refund may return it to sale like any unused ticket.
+  def admission_voided_with_sale?
+    return false if checked_in? || inventory_retained?
+
+    actions = admission_actions.to_a
+    admits = actions.select { |action| action.kind_admit? && action.result_accepted? }
+    voids = actions.select do |action|
+      action.kind_reverse? && action.result_accepted? && action.reason_code == Commerce::BoxOfficeSaleVoid::REVERSAL_REASON
+    end
+    admits.any? && (actions - admits - voids).empty? &&
+      admits.all? { |admit| voids.any? { |void| void.reverses_action_id == admit.id } }
+  end
+
   # A ticket accepted by someone other than the order's account belongs to its
   # new holder: buyer-facing views and emails must not show its details or links.
   def transferred_away_from?(order)

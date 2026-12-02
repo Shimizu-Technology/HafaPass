@@ -10,6 +10,7 @@ class EventSeriesReport
   SETTLED_ORDER_STATUSES = OrganizationFinanceSummary::SETTLED_ORDER_STATUSES
   IN_FLIGHT_PAYOUT_STATUSES = OrganizationFinanceSummary::IN_FLIGHT_PAYOUT_STATUSES
   CASH_CUSTODY_KINDS = OrganizationFinanceSummary::CASH_CUSTODY_KINDS
+  TERMINAL_CUSTODY_KINDS = Commerce::OrganizerCustody::TERMINAL_KINDS
   EARNING_COLUMNS = OrganizationFinanceSummary::EARNING_COLUMNS
 
   DEFAULT_REVENUE_SHARE_BPS = 1600
@@ -35,6 +36,7 @@ class EventSeriesReport
     refunded_proceeds_cents
     buyer_fee_cents
     door_cash_retained_cents
+    organizer_terminal_retained_cents
     reserve_cents
     other_adjustment_cents
     balance_cents
@@ -167,6 +169,11 @@ class EventSeriesReport
     @settled_orders_by_id = @settled_orders.index_by(&:id)
 
     @cash_order_ids = compute_cash_order_ids
+    # Money the organizer collected directly: door cash and own-terminal card
+    # sales (Commerce::OrganizerCustody). The revenue-share toggle covers both.
+    @terminal_order_ids = Commerce::OrganizerCustody.terminal_card_order_ids(@settled_orders, @settled_order_ids) -
+      @cash_order_ids
+    @collected_order_ids = @cash_order_ids | @terminal_order_ids
     @order_items = OrderItem.where(order_id: @settled_order_ids)
       .includes(:ticket_type, :pricing_tier)
       .order(:id)
@@ -245,6 +252,7 @@ class EventSeriesReport
     sales, item_discounts = @sales.fetch(event.id, [0, 0])
     refunded = @refunded_proceeds.fetch(event.id, 0)
     cash = door_cash_retained(result.items)
+    terminal = custody_retained(result.items, TERMINAL_CUSTODY_KINDS)
     statement_current = statement_current?(settlement, preview)
     payable_version = settlement&.status_finalized? && settlement.source_digest == preview[:source_digest]
     requestable = payable_version ? [settlement.available_to_payout_cents, owed].min : 0
@@ -286,8 +294,9 @@ class EventSeriesReport
       refunded_proceeds_cents: refunded,
       buyer_fee_cents: @buyer_fees.fetch(event.id, 0),
       door_cash_retained_cents: cash,
+      organizer_terminal_retained_cents: terminal,
       reserve_cents: preview[:reserve_cents],
-      other_adjustment_cents: preview[:adjustment_cents] + cash,
+      other_adjustment_cents: preview[:adjustment_cents] + cash + terminal,
       balance_cents: balance,
       payable_cents: preview[:payable_cents],
       paid_cents: paid,
@@ -430,7 +439,9 @@ class EventSeriesReport
 
   def classify_order_channel(order)
     return :door_cash if @cash_order_ids.include?(order.id)
-    return :door_card if order.payment_method == "door_card"
+    # Cash first, then the shared own-terminal rule (a legacy order with no
+    # payment method but a Clover payment is still a terminal sale).
+    return :door_card if @terminal_order_ids.include?(order.id)
     return order.payment_method.to_sym if order.online_door_card?
     return :free_comp if order.total_cents.zero?
 
@@ -550,6 +561,8 @@ class EventSeriesReport
     admissions = groups[:admissions]
     combined = groups[:combined]
 
+    # The "door cash" setting covers all money the organizer collected
+    # directly: door cash and card sales on their own terminal.
     raw_base_cents, scope_door_cash_deduction_cents, scope_door_cash_retained_cents = case base_mode
     when "admissions_gross"
       [
@@ -560,19 +573,19 @@ class EventSeriesReport
     when "admissions_net_after_processing"
       [
         [admissions[:organizer_proceeds_cents] - admissions[:processing_fee_cents], 0].max,
-        admissions[:door_cash_retained_cents],
+        collected_cents(admissions),
         admissions[:door_cash_retained_cents]
       ]
     when "all_net_proceeds"
       [
         combined[:organizer_proceeds_cents],
-        combined[:door_cash_retained_cents],
+        collected_cents(combined),
         combined[:door_cash_retained_cents]
       ]
     else # "admissions_net_proceeds"
       [
         admissions[:organizer_proceeds_cents],
-        admissions[:door_cash_retained_cents],
+        collected_cents(admissions),
         admissions[:door_cash_retained_cents]
       ]
     end
@@ -591,7 +604,9 @@ class EventSeriesReport
       share_cents: share_cents,
       primary_cents: primary_cents,
       door_cash_retained_cents: combined[:door_cash_retained_cents],
+      organizer_terminal_retained_cents: combined[:organizer_terminal_retained_cents],
       scope_door_cash_retained_cents: scope_door_cash_retained_cents,
+      scope_collected_deduction_cents: scope_door_cash_deduction_cents,
       net_platform_payable_cents: combined[:payable_cents],
       paid_cents: combined[:paid_cents],
       owed_cents: combined[:owed_cents],
@@ -604,7 +619,7 @@ class EventSeriesReport
 
     @settled_orders.sum do |order|
       next 0 unless admissions_event_ids.include?(order.event_id)
-      next 0 if door_cash_only && !@cash_order_ids.include?(order.id)
+      next 0 if door_cash_only && !@collected_order_ids.include?(order.id)
 
       order_gross_after_refunds_cents(order)
     end
@@ -708,8 +723,16 @@ class EventSeriesReport
   end
 
   def door_cash_retained(items)
+    custody_retained(items, CASH_CUSTODY_KINDS)
+  end
+
+  def collected_cents(group)
+    group[:door_cash_retained_cents] + group[:organizer_terminal_retained_cents]
+  end
+
+  def custody_retained(items, kinds)
     custody = items.select do |item|
-      item[:kind] == "adjustment" && CASH_CUSTODY_KINDS.include?(item.dig(:metadata, :adjustment_kind))
+      item[:kind] == "adjustment" && kinds.include?(item.dig(:metadata, :adjustment_kind))
     end
     -custody.sum { |item| item[:amount_cents] }
   end

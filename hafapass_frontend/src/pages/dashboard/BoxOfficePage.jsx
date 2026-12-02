@@ -196,7 +196,9 @@ function BoxOfficePageSession({ id, identity }) {
     setCustomTenderInput('')
   }
 
-  const fetchEvent = useCallback(async () => {
+  // keepDraft: refresh counts (after an undo) without clearing the next sale's ticket choices.
+  const fetchEvent = useCallback(async options => {
+    const keepDraft = options?.keepDraft === true
     const generation = ++eventLoadGeneration.current
     const canApply = () => current() && generation === eventLoadGeneration.current
     if (!current()) return
@@ -244,7 +246,13 @@ function BoxOfficePageSession({ id, identity }) {
       // Initialize quantities to 0
       const initial = {}
       res.data.ticket_types?.forEach(tt => { initial[tt.id] = 0 })
-      if (!pendingSaleRef.current) {
+      if (!pendingSaleRef.current && keepDraft) {
+        // Keep choices only for ticket types the refreshed event still lists.
+        setQuantities(previous => ({
+          ...initial,
+          ...Object.fromEntries(Object.entries(previous).filter(([typeId]) => typeId in initial)),
+        }))
+      } else if (!pendingSaleRef.current) {
         setQuantities(initial)
         setAdmitNowPref(Boolean(activeLocEntry?.admits_at_door))
       } else if (!pendingSaleRef.current.recoveryRequired) {
@@ -297,7 +305,8 @@ function BoxOfficePageSession({ id, identity }) {
   const updateAfterOfflineChange = useCallback(orderId => {
     if (orderId) setLastOrder({ id: orderId })
     void fetchSummary()
-    void fetchEvent()
+    // A background sync must not clear the next customer's cart (or win over an undo's draft-keeping refresh).
+    void fetchEvent({ keepDraft: true })
     setSalesRefreshToken(value => value + 1)
   }, [fetchEvent, fetchSummary])
   const offline = useOfflineCash({ scope: saleStorageKey, eventId: id, current, requestApi,
@@ -1043,6 +1052,7 @@ function BoxOfficePageSession({ id, identity }) {
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
             onOpenCardSale={setRecoveredOrderId}
+            onSaleUndone={() => { fetchEvent({ keepDraft: true }); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
           />
         </div>
       </div>

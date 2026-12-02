@@ -577,7 +577,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                 Base: {baseMeta.label}
               </span>
               <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${share.revenue_share_includes_door_cash ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
-                {share.revenue_share_includes_door_cash ? 'Includes door cash' : 'Excludes door cash'}
+                {share.revenue_share_includes_door_cash ? 'Includes money you collected directly' : 'Excludes money you collected directly'}
               </span>
               <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${passNightRefundsOn ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
                 {passNightRefundsOn ? t('seriesPassRefunds.on') : t('seriesPassRefunds.off')}
@@ -664,7 +664,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                     disabled={savingSplit}
                     className="h-4 w-4 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
                   />
-                  Include door cash sales in revenue-share base
+                  Include money you collected directly (door cash and your own card terminal) in the revenue-share base
                 </label>
                 <label className="flex items-start gap-2 text-sm text-neutral-800">
                   <input
@@ -733,6 +733,10 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                 <p className="text-neutral-500">Door cash retained</p>
                 <p className="mt-0.5 font-semibold tabular-nums text-neutral-900">{money(share.door_cash_retained_cents)}</p>
               </div>
+              {share.organizer_terminal_retained_cents > 0 && <div>
+                <p className="text-neutral-500">Card sales on your own terminal</p>
+                <p className="mt-0.5 font-semibold tabular-nums text-neutral-900">{money(share.organizer_terminal_retained_cents)}</p>
+              </div>}
               <div>
                 <p className="text-neutral-500">Platform payable</p>
                 <p className="mt-0.5 font-semibold tabular-nums text-neutral-900">{money(share.net_platform_payable_cents)}</p>
@@ -916,6 +920,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                       <th scope="col" className="px-3 py-3 text-right font-medium">Gross</th>
                       <th scope="col" className="px-3 py-3 text-right font-medium">Proceeds</th>
                       <th scope="col" className="px-3 py-3 text-right font-medium">Door Cash</th>
+                      <th scope="col" className="px-3 py-3 text-right font-medium">Own Terminal</th>
                       <th scope="col" className="px-3 py-3 text-right font-medium">Payable</th>
                       <th scope="col" className="px-3 py-3 text-right font-medium">Paid / Owed</th>
                       <th scope="col" className="px-5 py-3 text-left font-medium">Settlement & Payout</th>
@@ -963,6 +968,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                           )}
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums">{money(row.door_cash_retained_cents)}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{money(row.organizer_terminal_retained_cents || 0)}</td>
                         <td className="px-3 py-3 text-right tabular-nums">{money(row.payable_cents)}</td>
                         <td className="px-3 py-3 text-right tabular-nums">
                           <span className="font-semibold text-neutral-950">{money(row.owed_cents)}</span>
@@ -1044,7 +1050,7 @@ function EventSeriesReportSession({ seriesId, identity, path }) {
                       </p>
                     )}
                     <p className="mt-0.5 text-xs tabular-nums text-neutral-600">
-                      Door cash {money(row.door_cash_retained_cents)} · Payable {money(row.payable_cents)} · Paid {money(row.paid_cents)}
+                      Door cash {money(row.door_cash_retained_cents)}{row.organizer_terminal_retained_cents > 0 ? ` · Own terminal ${money(row.organizer_terminal_retained_cents)}` : ''} · Payable {money(row.payable_cents)} · Paid {money(row.paid_cents)}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       <StatementBadge row={row} />
