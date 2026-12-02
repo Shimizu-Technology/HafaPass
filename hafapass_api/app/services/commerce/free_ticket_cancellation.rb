@@ -8,8 +8,9 @@ module Commerce
       new(**).call
     end
 
-    def initialize(order:, tickets:, actor:, reason:, idempotency_key:)
+    def initialize(order:, tickets:, actor:, reason:, idempotency_key:, voided_sale: false)
       @order = order
+      @voided_sale = voided_sale
       @ids = tickets.map(&:id).sort
       @actor = actor
       @reason = reason.presence || "organizer_free_ticket_cancellation"
@@ -63,7 +64,8 @@ module Commerce
         amount = ticket.refundable_cents
         refuse!("Only free tickets can be cancelled here") unless amount.zero?
         blocked = OrganizerRefundOptions.ticket_unavailable_reason(@order, ticket,
-          children: children.fetch(ticket.id, []), refund_pending: ticket.refund_pending?, amount: amount)
+          children: children.fetch(ticket.id, []), refund_pending: ticket.refund_pending?, amount: amount,
+          voided_sale: @voided_sale)
         refuse!(blocked) if blocked
       end
 

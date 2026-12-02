@@ -707,16 +707,20 @@ export async function unacknowledgedScanRejections(eventId, owner = currentScann
 }
 
 export async function acknowledgeScanRejections(eventId, records, owner = currentScannerOwner()) {
-  const transaction = (await database()).transaction('rejected_scans', 'readwrite')
+  const db = await database()
+  if (!owner || owner !== currentScannerOwner()) return false
+
+  const transaction = db.transaction('rejected_scans', 'readwrite')
   for (const { action_uuid } of records) {
+    await transaction.store.delete([owner, Number(eventId), action_uuid])
     if (owner !== currentScannerOwner()) {
       transaction.abort()
       await transaction.done.catch(() => {})
-      return
+      return false
     }
-    await transaction.store.delete([owner, Number(eventId), action_uuid])
   }
   await transaction.done
+  return true
 }
 
 export async function applySyncResults(eventId, device, results, owner = currentScannerOwner(), { context } = {}) {

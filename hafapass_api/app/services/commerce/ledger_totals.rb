@@ -23,8 +23,9 @@ module Commerce
         .where(refunds: { order_id: order_ids, status: Refund.statuses[:succeeded] })
       refunded_fees = refund_allocations.sum(:fee_cents) + refund_allocations.sum(:organizer_fee_cents)
       refunded_proceeds = refund_allocations.sum(:organizer_proceeds_cents)
-      cash_order_ids = settled_orders.where(payment_method: "door_cash")
-        .or(settled_orders.where(id: Payment.where(provider: "door_cash").select(:order_id))).select(:id)
+      # Door cash and own-terminal card sales stay with the organizer (OrganizerCustody).
+      cash_order_ids = OrganizerCustody.cash_orders(settled_orders)
+        .or(OrganizerCustody.terminal_card_orders(settled_orders)).select(:id)
       cash_proceeds = OrderItem.where(order_id: cash_order_ids).sum(:organizer_proceeds_cents)
       cash_refunds = refund_allocations.where(refunds: { order_id: cash_order_ids }).sum(:organizer_proceeds_cents)
 

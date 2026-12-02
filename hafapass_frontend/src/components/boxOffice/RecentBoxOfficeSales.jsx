@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, RefreshCw, Search } from 'lucide-react'
 import { formatMoneyCents } from '../../utils/money'
+import UndoLastSale from './UndoLastSale'
 
 const STATUS_LABELS = {
   completed: 'Paid',
@@ -18,6 +19,7 @@ export default function RecentBoxOfficeSales({
   refreshToken = 0,
   onOpenReceipt,
   onOpenCardSale,
+  onSaleUndone,
 }) {
   const { t } = useTranslation()
   const [orders, setOrders] = useState(null)
@@ -120,6 +122,13 @@ export default function RecentBoxOfficeSales({
 
   return (
     <div className="space-y-4">
+      <UndoLastSale
+        eventId={eventId}
+        requestApi={requestApi}
+        current={current}
+        refreshToken={refreshToken}
+        onUndone={onSaleUndone || loadOrders}
+      />
       <section aria-labelledby="recent-box-office-sales-title" className="rounded-xl border border-neutral-200 bg-white p-4 sm:p-5">
         <div className="flex items-center justify-between gap-2">
           <h3 id="recent-box-office-sales-title" className="text-sm font-semibold uppercase tracking-wider text-neutral-600">

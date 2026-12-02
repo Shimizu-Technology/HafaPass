@@ -21,7 +21,7 @@ class PayoutSchedule
   # a reserve can no longer be carved out of it (Payout::MONEY_RESERVED_STATUSES).
   COMMITTED_STATUSES = Payout::MONEY_RESERVED_STATUSES.map(&:to_s).freeze
   SKIP_ACTION = "payout_reserve.skipped"
-  ORGANIZER_DIRECT_CARD_METHODS = %w[door_card].freeze
+  ORGANIZER_DIRECT_CARD_METHODS = Commerce::OrganizerCustody::TERMINAL_CARD_METHODS
 
   def self.for(event, at: Time.current, result: nil)
     new(event, at: at, result: result)
@@ -140,8 +140,11 @@ class PayoutSchedule
       sales = result.items.select { |item| item[:kind] == "sale_proceeds" }
       refunds = result.items.select { |item| item[:kind] == "refund" }
       order_ids = sales.filter_map { |item| meta.call(item)[:order_id] }.uniq
-      direct = Set.new(Order.where(id: order_ids, payment_method: ORGANIZER_DIRECT_CARD_METHODS).pluck(:id) +
-        Payment.where(order_id: order_ids, provider: CardPresentAccount::PROVIDERS).pluck(:order_id))
+      # Same classification as Settlements::Calculator: a cash order is cash
+      # even if it also carries a card-present payment.
+      orders = Order.where(id: order_ids).to_a
+      direct = Commerce::OrganizerCustody.terminal_card_order_ids(orders, order_ids) -
+        Commerce::OrganizerCustody.cash_order_ids(orders, order_ids)
       if direct.empty?
         0
       else
@@ -156,10 +159,11 @@ class PayoutSchedule
 
   # The base for the chargeback reserve: net proceeds HåfaPass actually holds
   # (agent-collected online card sales after organizer-borne processing,
-  # disputes and adjustments). Door cash and organizer-direct card sales are
-  # excluded; a reserve is never carved out of money the organizer already has.
+  # disputes and adjustments). The calculator already takes door cash and
+  # organizer-direct card sales out of net proceeds as organizer custody, so
+  # a reserve is never carved out of money the organizer already has.
   def custodial_net_cents
-    net_before_reserve_cents - organizer_direct_card_cents
+    net_before_reserve_cents
   end
 
   def suggested_reserve_cents

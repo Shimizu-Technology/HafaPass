@@ -136,8 +136,12 @@ describe('scanner recovery and camera ownership', () => {
     expect(await localScanState(eventId, 501)).toMatchObject({ status: 'rejected' })
     first.unmount()
 
+    vi.spyOn(admissionStore, 'unacknowledgedScanRejections').mockRejectedValueOnce(new Error('temporary storage failure'))
     const second = render(<ScannerPage offlineOnly />)
+    expect(await screen.findByText('Could not load rejected scans saved on this device.')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry loading rejected scans' }))
     await screen.findByRole('heading', { name: '2 scans were not accepted by the server.' })
+    expect(screen.queryByText('Could not load rejected scans saved on this device.')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Acknowledge' }))
     await waitFor(() => expect(screen.queryByText(/scans were not accepted/)).not.toBeInTheDocument())
     second.unmount()

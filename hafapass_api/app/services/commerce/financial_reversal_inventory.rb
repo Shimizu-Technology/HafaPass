@@ -29,7 +29,7 @@ module Commerce
           existing = ticket.inventory_retention
           return existing if existing
 
-          if ticket.previously_admitted?
+          if ticket.previously_admitted? && !voided_sale_admission?(ticket, refund, reason)
             exception = ReconciliationException.create!(order: ticket.order, payment: origin.payment,
               code: "admitted_inventory_retained", details: { ticket_id: ticket.id,
                 refund_id: refund&.id, dispute_id: dispute&.id }.compact)
@@ -40,6 +40,13 @@ module Commerce
           end
         end
       end
+    end
+
+    # Only the seller's own sale void, whose refund carries the void reason,
+    # treats its reversed box-office admission as unused.
+    def self.voided_sale_admission?(ticket, refund, reason)
+      refund.present? && reason == BoxOfficeSaleVoid::REASON && refund.reason == BoxOfficeSaleVoid::REASON &&
+        ticket.admission_voided_with_sale?
     end
 
     # Multi-night pass reversal: locks parent + all children in ascending ticket.id

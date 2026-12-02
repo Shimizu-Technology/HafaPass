@@ -45,6 +45,8 @@ const RefundsPage = lazy(() => import('./pages/dashboard/RefundsPage'))
 const PayoutStatementPage = lazy(() => import('./pages/dashboard/PayoutStatementPage'))
 const AttendeesPage = lazy(() => import('./pages/dashboard/AttendeesPage'))
 const BoxOfficePage = lazy(() => import('./pages/dashboard/BoxOfficePage'))
+const DoorKitPage = lazy(() => import('./pages/dashboard/DoorKitPage'))
+const NightSummaryPage = lazy(() => import('./pages/dashboard/NightSummaryPage'))
 const WaitlistPage = lazy(() => import('./pages/dashboard/WaitlistPage'))
 const TicketTransferAcceptPage = lazy(() => import('./pages/purchaseFlow').then(module => ({ default: module.TicketTransferAcceptPage })))
 const DoorPaymentReturnPage = lazy(() => import('./pages/DoorPaymentReturnPage'))
@@ -132,6 +134,8 @@ function App() {
           <Route path="/dashboard/events/:id/statement" element={<ProtectedRoute><PayoutStatementPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/attendees" element={<ProtectedRoute><AttendeesPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/box-office" element={<ProtectedRoute><BoxOfficePage /></ProtectedRoute>} />
+          <Route path="/dashboard/events/:id/door-kit" element={<ProtectedRoute><DoorKitPage /></ProtectedRoute>} />
+          <Route path="/dashboard/events/:id/night-summary" element={<ProtectedRoute><NightSummaryPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/waitlist" element={<ProtectedRoute><WaitlistPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/sales-tools" element={<ProtectedRoute><SalesToolsPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/seating" element={<ProtectedRoute><SeatingManagementPage /></ProtectedRoute>} />

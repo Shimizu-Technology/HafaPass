@@ -106,6 +106,57 @@ describe('offline cash sync', () => {
     })])
   })
 
+  it('releases the ticket of a sale undone online, once, and archives it as undone', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const sale = { key: 'undone', pack_id: 15, total_cents: 1700, occurred_at: '2026-12-02T01:30:00.000Z',
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }], tendered_cents: 2000, change_cents: 300,
+      recover_online: true }
+    // One $17 ticket was left; the queued sale used it on this device.
+    let journal = { pack: { id: 15, token: 'signed-pack', items: [{ ticket_type_id: 31, remaining: 0 }] },
+      deviceId: 'current-device', queue: [sale], attention: [] }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal)
+      update?.(journal)
+      return journal
+    })
+    const requestApi = vi.fn()
+      .mockRejectedValueOnce({ response: { status: 409, data: { code: 'offline_cash_needs_attention', reason: 'sale_undone',
+        error: 'Sale HP-1 was undone or refunded after it was taken, so it was not counted again.' } } })
+      .mockResolvedValue({ data: { status: 'open' } })
+    const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
+      current: isCurrent, requestApi, onChange: vi.fn() }))
+    await waitFor(() => expect(result.current.journal.attention).toHaveLength(1))
+    expect(result.current.journal.attention[0].refusal).toMatchObject({ status: 409, reason: 'sale_undone' })
+
+    await act(() => result.current.releaseUndone('undone'))
+    await act(() => result.current.releaseUndone('undone'))
+
+    expect(result.current.journal.pack.items[0].remaining).toBe(1)
+    expect(result.current.journal.attention).toEqual([])
+    expect(result.current.journal.resolved).toEqual([expect.objectContaining({ key: 'undone', resolution: 'undone' })])
+    expect(result.current.journal.resolved[0]).not.toHaveProperty('recorded_by_hand')
+  })
+
+  it('does not release tickets for a partly refunded sale sent to manual review', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const sale = { key: 'other', pack_id: 15, total_cents: 3400, line_items: [{ ticket_type_id: 31, quantity: 2 }],
+      refusal: { status: 409, code: 'offline_cash_needs_attention', reason: null,
+        message: 'Sale HP-1 was refunded or changed after it was taken, so it was not counted.' } }
+    let journal = { pack: { id: 15, token: 'signed-pack', items: [{ ticket_type_id: 31, remaining: 0 }] },
+      deviceId: 'current-device', queue: [], attention: [sale] }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal)
+      update?.(journal)
+      return journal
+    })
+    const requestApi = vi.fn().mockResolvedValue({ data: { status: 'open' } })
+    const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
+      current: isCurrent, requestApi, onChange: vi.fn() }))
+    await waitFor(() => expect(result.current.journal.attention).toHaveLength(1))
+    await act(() => result.current.releaseUndone('other'))
+    expect(result.current.journal.pack.items[0].remaining).toBe(0)
+    expect(result.current.journal.attention).toHaveLength(1)
+  })
 })
 
 function isCurrent() {

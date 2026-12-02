@@ -406,7 +406,7 @@ describe('EventSeriesReportPage', () => {
     await user.clear(pctInput)
     await user.type(pctInput, '20')
     await user.selectOptions(screen.getByLabelText(/Calculation base/i), 'admissions_gross')
-    await user.click(screen.getByLabelText(/Include door cash sales/i))
+    await user.click(screen.getByLabelText(/Include money you collected directly/i))
     expect(screen.getByText('Pass refunds on for cancelled nights')).toBeInTheDocument()
     const passRefunds = screen.getByRole('checkbox', { name: /Refund pass holders when a night is cancelled/i })
     expect(passRefunds).toBeChecked()
@@ -614,7 +614,7 @@ describe('EventSeriesReportPage', () => {
     })
 
     renderPage()
-    expect(await screen.findByText('Excludes door cash')).toBeInTheDocument()
+    expect(await screen.findByText('Excludes money you collected directly')).toBeInTheDocument()
     const worksheet = screen.getByTestId('revenue-share-worksheet')
     expect(within(worksheet).getAllByText('$125.00')).toHaveLength(2)
     expect(within(worksheet).getByText('$20.00')).toBeInTheDocument()
@@ -622,12 +622,12 @@ describe('EventSeriesReportPage', () => {
     expect(screen.getAllByText('$10.00').length).toBeGreaterThan(0)
 
     await user.click(screen.getByRole('button', { name: /Edit Split Settings/i }))
-    const checkbox = screen.getByRole('checkbox', { name: /Include door cash sales in revenue-share base/i })
+    const checkbox = screen.getByRole('checkbox', { name: /Include money you collected directly \(door cash and your own card terminal\) in the revenue-share base/i })
     expect(checkbox).not.toBeChecked()
     await user.click(checkbox)
     await user.click(screen.getByRole('button', { name: /Save Split Settings/i }))
 
-    expect(await screen.findByText('Includes door cash')).toBeInTheDocument()
+    expect(await screen.findByText('Includes money you collected directly')).toBeInTheDocument()
     expect(within(screen.getByTestId('revenue-share-worksheet')).getAllByText('$135.00')).toHaveLength(2)
     expect(within(screen.getByTestId('revenue-share-worksheet')).getByText('$21.60')).toBeInTheDocument()
     expect(within(screen.getByTestId('revenue-share-worksheet')).getByText('$113.40')).toBeInTheDocument()

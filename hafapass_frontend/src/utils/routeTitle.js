@@ -7,7 +7,8 @@ const PRIVATE_BUYER_PATH = /^\/(checkout|orders|tickets|my-tickets|saved|unsubsc
 const EVENT_TOOL_TITLES = {
   edit: 'editEvent', analytics: 'eventAnalytics', 'promo-codes': 'promoCodes', 'guest-list': 'guestList',
   refunds: 'refunds', attendees: 'attendees', 'box-office': 'boxOffice', waitlist: 'waitlist',
-  'sales-tools': 'salesTools', seating: 'seating', team: 'eventTeam',
+  'sales-tools': 'salesTools', seating: 'seating', team: 'eventTeam', 'door-kit': 'doorKit',
+  'night-summary': 'nightSummary',
 }
 
 const ADMIN_TITLES = {

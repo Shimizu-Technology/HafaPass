@@ -113,7 +113,8 @@ RSpec.describe PayoutReserves do
       organizer_proceeds_cents: 2000)
 
     schedule = PayoutSchedule.for(event)
-    expect(schedule.net_before_reserve_cents).to eq(14_000)
+    # Clover and door cash are organizer custody, never part of net proceeds HåfaPass pays out.
+    expect(schedule.net_before_reserve_cents).to eq(10_000)
     expect(schedule.organizer_direct_card_cents).to eq(4000)
     expect(schedule.custodial_net_cents).to eq(10_000)
     expect(schedule.suggested_reserve_cents).to eq(1000)
@@ -121,7 +122,7 @@ RSpec.describe PayoutReserves do
     expect(hold.amount_cents).to eq(-1000)
     expect(hold.reason).to start_with("Chargeback reserve: 10% of $100.00 net proceeds held by HåfaPass")
     expect(AuditLog.find_by!(auditable: hold).metadata).to include("custodial_net_cents" => 10_000,
-      "organizer_direct_card_cents" => 4000, "net_before_reserve_cents" => 14_000)
+      "organizer_direct_card_cents" => 4000, "net_before_reserve_cents" => 10_000)
     expect { described_class.hold!(event: create(:event, :completed, organization: organization, organizer_profile: profile), actor: admin) }
       .to raise_error(described_class::ReserveError, "There are no platform-held proceeds to reserve")
 

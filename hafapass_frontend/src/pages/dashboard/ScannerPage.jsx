@@ -490,6 +490,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const [dashboard, setDashboard] = useState(null)
   const [pendingCount, setPendingCount] = useState(0)
   const [rejectionNotice, setRejectionNotice] = useState(null)
+  const [rejectionLoadAttempt, setRejectionLoadAttempt] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const scannerOwner = currentScannerOwner()
   useEffect(() => {
@@ -497,9 +498,15 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     let current = true
     unacknowledgedScanRejections(eventId, scannerOwner).then(records => {
       if (current && scannerOwner === currentScannerOwner()) setRejectionNotice({ eventId, owner: scannerOwner, records })
-    }).catch(() => { /* The stored notice will be retried on the next sync. */ })
+    }).catch(() => {
+      if (!current || scannerOwner !== currentScannerOwner()) return
+      setRejectionNotice(previous => ({
+        eventId, owner: scannerOwner, failed: true,
+        records: previous?.eventId === eventId && previous.owner === scannerOwner ? previous.records : [],
+      }))
+    })
     return () => { current = false }
-  }, [eventId, scannerOwner, syncing])
+  }, [eventId, scannerOwner, syncing, rejectionLoadAttempt])
   const [acknowledgeBusy, setAcknowledgeBusy] = useState(false)
   const [scanDirection, setScanDirection] = useState('admit')
   const [overrideBusy, setOverrideBusy] = useState(false)
@@ -2197,14 +2204,16 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   }, [eventId, online, ready, requestedEventId, requestedLookup, routeScope])
   const expiresAt = Math.min(Date.parse(device?.authorization_expires_at || ''), Date.parse(manifest?.payload.expires_at || ''))
   const eventTimezone = manifest?.payload.event?.timezone || selectedEvent?.timezone || 'Pacific/Guam'
-  const rejections = rejectionNotice?.eventId === eventId && rejectionNotice.owner === scannerOwner ? rejectionNotice.records : []
+  const currentRejectionNotice = rejectionNotice?.eventId === eventId && rejectionNotice.owner === scannerOwner ? rejectionNotice : null
+  const rejections = currentRejectionNotice?.records || []
   const managerRejections = dashboard?.permissions?.can_reverse
     ? dashboard.recent_offline_rejections || []
     : []
   const acknowledgeRejections = async () => {
     setAcknowledgeBusy(true)
     try {
-      await acknowledgeScanRejections(eventId, rejections, scannerOwner)
+      const committed = await acknowledgeScanRejections(eventId, rejections, scannerOwner)
+      if (!committed) return
       const dismissed = new Set(rejections.map(record => record.action_uuid))
       setRejectionNotice(notice => notice?.eventId === eventId && notice.owner === scannerOwner
         ? { ...notice, records: notice.records.filter(record => !dismissed.has(record.action_uuid)) } : notice)
@@ -2304,6 +2313,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>
 
       <div className={`${isExitScanMode ? 'order-5 sm:order-none ' : ''}flex flex-col gap-3 empty:hidden sm:col-span-2 sm:row-start-6 sm:block`}>
+        {currentRejectionNotice?.failed && <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 sm:mb-4">
+          <p role="alert">{t('scannerRejected.loadFailed')}</p>
+          <button type="button" onClick={() => setRejectionLoadAttempt(value => value + 1)} className="min-h-11 font-semibold underline">{t('scannerRejected.retryLoad')}</button>
+        </div>}
         {rejections.length > 0 && <section role="alert" className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 sm:mb-4">
           <h2 className="font-bold">{t('scannerRejected.heading', { count: rejections.length })}</h2>
           <p className="mt-1">{rejections.every(action => action.kind === 'admit')

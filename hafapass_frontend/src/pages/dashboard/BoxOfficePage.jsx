@@ -200,6 +200,7 @@ function BoxOfficePageSession({ id, identity }) {
     setCustomTenderInput('')
   }
 
+  // Refresh counts and prune unavailable types without replacing the next sale's draft.
   const fetchEvent = useCallback(async ({ keepDraft = false } = {}) => {
     const generation = ++eventLoadGeneration.current
     const canApply = () => current() && generation === eventLoadGeneration.current
@@ -246,6 +247,7 @@ function BoxOfficePageSession({ id, identity }) {
       lastTicketTypes.current = ticketTypes
       if (keepDraft) {
         if (!pendingSaleRef.current) {
+          setSalesLocation(previous => findLocationEntry(res.data.box_office_locations, previous).name)
           // Door-only hidden types are saleable. Drop types newly hidden
           // during this draft, switched off, or removed from the catalog.
           setQuantities(previous => Object.fromEntries(Object.entries(previous).filter(([typeId]) =>
@@ -315,7 +317,8 @@ function BoxOfficePageSession({ id, identity }) {
   const updateAfterOfflineChange = useCallback(orderId => {
     if (orderId) setLastOrder({ id: orderId })
     void fetchSummary()
-    void fetchEvent()
+    // A background sync must not clear the next customer's cart (or win over an undo's draft-keeping refresh).
+    void fetchEvent({ keepDraft: true })
     setSalesRefreshToken(value => value + 1)
   }, [fetchEvent, fetchSummary])
   const offline = useOfflineCash({ scope: saleStorageKey, eventId: id, current, requestApi,
@@ -1101,6 +1104,7 @@ function BoxOfficePageSession({ id, identity }) {
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
             onOpenCardSale={setRecoveredOrderId}
+            onSaleUndone={() => { fetchEvent({ keepDraft: true }); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
           />
         </div>
       </div>

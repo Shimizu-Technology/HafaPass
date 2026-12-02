@@ -126,8 +126,9 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
           const status = failure.response?.status
           if (!(status >= 400 && status < 500) || [401, 408, 425, 429].includes(status)) throw failure
 
-          const { code, error: serverError } = failure.response.data ?? {}
-          refusal = { status, code, message: typeof serverError === 'string' ? serverError.slice(0, 500) : null }
+          const { code, reason, error: serverError } = failure.response.data ?? {}
+          refusal = { status, code, reason: typeof reason === 'string' ? reason : null,
+            message: typeof serverError === 'string' ? serverError.slice(0, 500) : null }
         }
         row = await store(latest => {
           if (latest.pack?.id !== sale.pack_id || !latest.queue.some(record => record.key === sale.key)) return
@@ -204,6 +205,27 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     if (current() && !next.pack) setActive(false)
   })
 
+  // The server refused this upload because the sale was undone online before
+  // it arrived; its ticket was never used. Put the quantities back on this
+  // device's allotment once, and archive the sale as undone, not hand-recorded.
+  const releaseUndone = key => run('resolveError', async () => {
+    const next = await store(row => {
+      if (!current() || !row.pack) return
+      const sale = row.attention?.find(entry => entry.key === key)
+      if (!sale || sale.refusal?.reason !== 'sale_undone' || row.resolved?.some(entry => entry.key === key)) return
+
+      row.attention = row.attention.filter(entry => entry.key !== key)
+      for (const item of sale.line_items) {
+        const type = row.pack.items.find(candidate => candidate.ticket_type_id === item.ticket_type_id)
+        if (type) type.remaining += item.quantity
+      }
+      row.resolved ??= []
+      row.resolved.push({ ...sale, resolved_at: new Date().toISOString(), resolution: 'undone' })
+      if (row.pack.terminal) archiveOfflinePack(row, row.pack.terminal)
+    })
+    if (current() && !next.pack) setActive(false)
+  })
+
   const close = () => run('closeError', async () => {
     const row = await store(latest => {
       if (latest.queue.length || latest.attention?.length || !latest.pack) throw new Error('pending')
@@ -220,5 +242,5 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     }
   })
 
-  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention }
+  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone }
 }

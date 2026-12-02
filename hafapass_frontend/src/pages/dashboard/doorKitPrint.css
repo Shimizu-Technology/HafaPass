@@ -1,0 +1,48 @@
+/* Door kit print pages, following boxOfficePrint.css: the printable copy is
+   portaled to <body> and hides everything else only while printing. */
+.door-kit-print {
+  display: none;
+}
+
+@media print {
+  @page door-kit-sign {
+    size: letter portrait;
+    margin: 12mm;
+  }
+
+  @page night-summary {
+    size: letter portrait;
+    margin: 12mm;
+  }
+
+  body:has(> .door-kit-print) > :not(.door-kit-print) {
+    display: none !important;
+  }
+
+  .door-kit-print {
+    display: block;
+    color: #000;
+    background: #fff;
+  }
+
+  .door-kit-sign-page {
+    page: door-kit-sign;
+    margin-inline: auto;
+    max-width: 190mm;
+    break-inside: avoid;
+  }
+
+  .door-kit-sign-page svg {
+    width: 100mm;
+    height: 100mm;
+  }
+
+  .night-summary-page {
+    page: night-summary;
+    font-size: 11pt;
+  }
+
+  .night-summary-page section {
+    break-inside: avoid;
+  }
+}

@@ -19,7 +19,7 @@ export default function OfflineCashPanel({
   const [exported, setExported] = useState({})
   const [confirming, setConfirming] = useState(null)
   const [clock, setClock] = useState(Date.now)
-  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention } = offline
+  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone } = offline
   const pack = journal?.pack
   const prepareTypes = event?.ticket_types?.flatMap(type => {
     const holds = event.box_office_held_inventory?.[type.id] ?? []
@@ -137,7 +137,10 @@ export default function OfflineCashPanel({
                 <p>{sale.refusal.message || t(`offlineCash.refusals.${sale.refusal.code}`, {
                   defaultValue: t('offlineCash.refusals.generic', { status: sale.refusal.status }),
                 })}</p>
-                {exported[sale.key] && (confirming === sale.key ? (
+                {sale.refusal?.reason === 'sale_undone' ? (
+                  <button type="button" className="btn-secondary min-h-11" disabled={busy}
+                    onClick={() => releaseUndone(sale.key)}>{t('offlineCash.releaseUndone')}</button>
+                ) : exported[sale.key] && (confirming === sale.key ? (
                   <div className="space-y-2">
                     <p>{t('offlineCash.confirmRecorded')}</p>
                     <div className="flex flex-wrap gap-2">

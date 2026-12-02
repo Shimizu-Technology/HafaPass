@@ -6,6 +6,16 @@ module Commerce
     class Conflict < Invalid; end
     class Forbidden < Invalid; end
     class WrongDevice < Forbidden; end
+    # Not retryable: the sale needs a person, so it goes to the device's
+    # attention list with this message.
+    class NeedsAttention < Invalid
+      attr_reader :reason
+
+      def initialize(message = nil, reason: nil)
+        @reason = reason
+        super(message)
+      end
+    end
 
     DEVICE_ID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i
     MAX_PACK_QUANTITY = 10_000

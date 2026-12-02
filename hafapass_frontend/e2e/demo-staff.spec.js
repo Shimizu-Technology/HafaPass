@@ -5,6 +5,8 @@ import { expect, test } from '@playwright/test'
 const SCREENS = [
   ['/dashboard', /Welcome, Isla Demo Sports League/],
   ['/dashboard/events/101/box-office', /Select tickets/],
+  ['/dashboard/events/101/door-kit', /Buy here/],
+  ['/dashboard/events/101/night-summary', /Matches the drawer report and payout statement/],
   ['/dashboard/scanner?event=101', /Ticket list ready · 6 tickets/],
   ['/admin', /Buyer payments/],
   ['/admin/payouts', /Isla Demo Sports League/],
