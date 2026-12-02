@@ -139,6 +139,36 @@ class DataRetention
     if privacy_emails || !anonymize_responses
       anonymize_ticket_responses!(order, response_ticket_ids || ticket_ids, emails: privacy_emails)
     end
+    waiver_scope = WaiverAcceptance.where(order_id: order.id, ticket_id: [nil, *ticket_ids])
+    if privacy_emails
+      # Legal-claims exemption: buyer erasure requests do NOT wipe signed waiver
+      # records (signatures, guardian details, IP, user agent, or minor fields).
+      # They remain intact until the scheduled 7-year retention purge.
+      exempt_ids = waiver_scope.where(retention_anonymized_at: nil).order(:id).pluck(:id)
+      if exempt_ids.any?
+        AuditLogger.record!(
+          action: "waiver.erasure_exemption_applied",
+          auditable: order,
+          organization: order.event.organization,
+          event: order.event,
+          source: "system",
+          metadata: {
+            reason: "legal_claims_retention",
+            retention_period: "7_years_after_year_end",
+            waiver_acceptance_count: exempt_ids.size,
+            waiver_acceptance_ids: exempt_ids
+          }
+        )
+      end
+    else
+      update_unheld(waiver_scope, participant_name: nil, signed_name: nil, minor_age: nil, minor_date_of_birth: nil,
+        guardian_name: nil, guardian_signed_name: nil, guardian_relationship: nil, ip_address: nil, user_agent: nil,
+        signing_link_recipient_email: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
+    end
+    waiver_links = WaiverSigningLink.where(order_id: order.id, ticket_id: ticket_ids)
+    waiver_links = waiver_links.where("lower(recipient_email) IN (?)", privacy_emails) if privacy_emails
+    update_unheld(waiver_links, recipient_email: replacement, participant_name: nil,
+      retention_anonymized_at: Time.current, updated_at: Time.current)
     scrub_attendee_details!(order, force: true)
     transfers = TicketTransfer.where(ticket_id: ticket_ids)
     transfers = transfers.where("lower(recipient_email) IN (?)", privacy_emails) if privacy_emails
@@ -285,7 +315,7 @@ class DataRetention
   def self.scrub_attendee_details!(order, force:)
     return unless force || order.tickets.exists? || UNISSUED_TERMINAL_STATUSES.include?(order.status)
 
-    update_unheld(OrderItem.where(order_id: order.id).where("metadata ? 'attendees'"), metadata: {},
+    update_unheld(OrderItem.where(order_id: order.id).where("metadata ? 'attendees' OR metadata ? 'waiver_plans'"), metadata: {},
       updated_at: Time.current)
   end
 
@@ -367,7 +397,8 @@ class DataRetention
     scopes << ["user", record.created_by_user_id.to_s] if record.respond_to?(:created_by_user_id) && record.created_by_user_id
     scopes << ["user", record.revoked_by_user_id.to_s] if record.respond_to?(:revoked_by_user_id) && record.revoked_by_user_id
     scopes << ["user", record.owner_id.to_s] if record.respond_to?(:owner_id) && record.owner_id
-    %i[email buyer_email requester_email recipient recipient_email holder_email email_opted_in_address].each do |field|
+    %i[email buyer_email requester_email recipient recipient_email holder_email email_opted_in_address
+      signing_link_recipient_email].each do |field|
       scopes << ["buyer_email", record.public_send(field).to_s.downcase] if
         record.respond_to?(field) && record.public_send(field).present?
     end
@@ -430,6 +461,13 @@ class DataRetention
         wire_body_digest: nil, payload_digest: nil, send_lease_token: nil, transport_context_digest: nil,
         metadata: {}, last_error: nil, retention_anonymized_at: Time.current,
         updated_at: Time.current)
+    when WaiverSigningLink
+      WaiverSigningLink.where(id: record.id).update_all(
+        recipient_email: "deleted+waiver-link-#{record.id}@privacy.invalid",
+        participant_name: nil,
+        retention_anonymized_at: Time.current,
+        updated_at: Time.current
+      )
     else
       fields = schedule.fetch(record.class.table_name).fetch("pii_columns")
       attrs = fields.to_h do |field|

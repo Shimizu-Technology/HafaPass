@@ -708,6 +708,7 @@ module Commerce
           existing = fresh_items ? [] : order.tickets.where(order_item_id: item.id).order(:id).to_a
           # Attendee details validated at checkout, in ticket order.
           attendees = Array(item.metadata.to_h["attendees"])
+          waiver_plans = Array(item.metadata.to_h["waiver_plans"])
           admissions = item.ticket_type.admissions_for_pass
           assigned_holds = fresh_items ? [] : item.seat_holds.status_claimed.includes(:event_seat).order(:event_seat_id).to_a
           if assigned_holds.any?
@@ -729,6 +730,7 @@ module Commerce
               )
               ticket.issue_qr_code!
               record_ticket_responses!(order, item, ticket, attendees[index])
+              record_ticket_waivers!(order, ticket, waiver_plans[index])
               issued << ticket
             end
             next
@@ -738,6 +740,9 @@ module Commerce
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
             pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+            # One query per line: with no published waiver on the pass event or
+            # any night, no admission can need a signing link.
+            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *nights.map(&:id)]).exists?
           end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
@@ -757,13 +762,52 @@ module Commerce
             ticket.issue_qr_code!
             record_ticket_responses!(order, item, ticket, attendees[index * admissions])
             if ticket.pass_parent?
+              pass_attendees = attendees.slice(index * admissions, admissions) || []
               Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights,
-                attendees: attendees.slice(index * admissions, admissions))
+                attendees: pass_attendees)
+              1.upto(admissions) do |admission_number|
+                record_ticket_waivers!(
+                  order,
+                  ticket,
+                  waiver_plans[index * admissions + (admission_number - 1)],
+                  pass_admission_number: admission_number
+                )
+                next unless pass_waivers_possible
+
+                ensure_pass_waiver_link!(
+                  order,
+                  ticket,
+                  pass_admission_number: admission_number,
+                  attendee: pass_attendees[admission_number - 1]
+                )
+              end
+            else
+              record_ticket_waivers!(order, ticket, waiver_plans[index])
             end
           end
           issued.concat(existing)
         end
         issued
+      end
+
+      def ensure_pass_waiver_link!(order, parent_ticket, pass_admission_number: 1, attendee: nil)
+        status = Waivers::TicketStatus.for(
+          parent_ticket,
+          include_active_link: true,
+          pass_admission_number: pass_admission_number
+        )
+        return unless status.waiver_required? && !status.waiver_signed?
+        return if status.active_link.present?
+
+        details = attendee.to_h
+        Waivers::SigningLinks.issue!(
+          ticket: parent_ticket,
+          pass_admission_number: pass_admission_number,
+          recipient_email: details["attendee_email"].presence || parent_ticket.attendee_email.presence || order.buyer_email,
+          participant_name: details["attendee_name"].presence || parent_ticket.attendee_name,
+          locale: order.locale,
+          send_email: true
+        )
       end
 
       # The buyer stays the ticket holder; only the name (and email, when
@@ -776,6 +820,63 @@ module Commerce
 
         { attendee_name: name || order.buyer_name, attendee_email: email || order.buyer_email,
           holder_email: order.buyer_email }
+      end
+
+      def record_ticket_waivers!(order, ticket, plan, pass_admission_number: 1)
+        waivers = Array(plan.to_h["waivers"])
+        return if waivers.empty?
+
+        existing_ids = ticket.waiver_acceptances
+          .where(holder_generation: ticket.waiver_generation, pass_admission_number: pass_admission_number)
+          .pluck(:event_waiver_id).to_set
+        sign_later_entry = nil
+        waivers.each do |entry|
+          if entry["mode"] == "sign_later"
+            sign_later_entry ||= entry
+            next
+          end
+          waiver_id = entry["event_waiver_id"].to_i
+          next if waiver_id <= 0 || existing_ids.include?(waiver_id)
+
+          accepted_at = begin
+            Time.zone.parse(entry["accepted_at"].to_s)
+          rescue ArgumentError, TypeError
+            nil
+          end || Time.current
+
+          order.waiver_acceptances.create!(
+            ticket: ticket,
+            event_waiver_id: waiver_id,
+            holder_generation: ticket.waiver_generation,
+            pass_admission_number: pass_admission_number,
+            version: entry["version"],
+            content_digest: entry["content_digest"],
+            participant_name: entry["participant_name"],
+            signed_name: entry["signed_name"],
+            is_minor: entry["is_minor"] == true,
+            minor_age: entry["minor_age"],
+            minor_date_of_birth: entry["minor_date_of_birth"],
+            guardian_name: entry["guardian_name"],
+            guardian_signed_name: entry["guardian_signed_name"],
+            guardian_relationship: entry["guardian_relationship"],
+            ip_address: entry["ip_address"],
+            user_agent: entry["user_agent"],
+            signing_method: "checkout",
+            accepted_at: accepted_at
+          )
+          existing_ids << waiver_id
+        end
+
+        return unless sign_later_entry
+
+        Waivers::SigningLinks.issue!(
+          ticket: ticket,
+          pass_admission_number: pass_admission_number,
+          recipient_email: sign_later_entry["participant_email"],
+          participant_name: sign_later_entry["participant_name"],
+          locale: order.locale,
+          send_email: true
+        )
       end
 
       # Idempotent: a retried issuance never duplicates a ticket's answers.

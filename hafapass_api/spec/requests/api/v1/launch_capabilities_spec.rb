@@ -118,7 +118,15 @@ RSpec.describe "General admission launch scope", type: :request do
       buyer_name: "Coach Maria",
       buyer_email: "coach@example.com",
       registration_answers: { question_id.to_s => "FD Friars 1998" },
-      waiver_acceptances: [{ event_waiver_id: waiver_id, version: "1.0" }],
+      waiver_acceptances: [{
+        event_waiver_id: waiver_id,
+        version: "1.0",
+        ticket_type_id: ticket_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Coach Maria",
+        signed_name: "Coach Maria"
+      }],
       terms_accepted: true,
       terms_version: PolicyRegistry.buyer_terms[:version],
       expected_total_cents: 0

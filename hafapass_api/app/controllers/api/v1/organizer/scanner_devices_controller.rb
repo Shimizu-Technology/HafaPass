@@ -268,7 +268,8 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       "prior_entry_at", "prior_gate_name", "elapsed_minutes", "remaining_minutes",
       "cooldown_minutes", "retry_after_at", "re_entry", "re_entry_number",
       "re_entry_count", "re_entry_max_count", "cutoff_at", "gate_name",
-      "offline_conflict", "winner_by_occurred_at", "override_action"
+      "offline_conflict", "winner_by_occurred_at", "override_action",
+      "waiver_unverified", "waiver_verified_at_door"
     )
     json = {
       action_uuid: action.action_uuid,

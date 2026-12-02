@@ -18,6 +18,8 @@ class OrganizationRoleMatrix
     { key: "contacts", label: "See attendee names & emails", permissions: %i[view_attendees],
       note: "Finance sees buyer contact in refunds and finance exports. Scanners see admission names, not email addresses." },
     { key: "attendees", label: "Guest list, waitlist & resend tickets", permissions: %i[manage_attendees] },
+    { key: "waiver_exports", label: "Export signed waivers (CSV & PDF)", permissions: %i[manage_events],
+      note: "Signed waiver CSV and PDF exports include IP address, user agent, and any minor or guardian details. Box office sees waiver status in the attendee list only." },
     { key: "door_sales", label: "Door sales", permissions: %i[box_office],
       note: "Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack." },
     { key: "scan", label: "Scan tickets", permissions: %i[scan] },

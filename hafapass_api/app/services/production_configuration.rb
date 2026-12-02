@@ -18,6 +18,7 @@ class ProductionConfiguration
         stripe_payment_context: stripe_payment_context?,
         object_storage: configured?(*%w[AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_BUCKET AWS_REGION]),
         admission_signing: configured?(*%w[ADMISSION_MANIFEST_PRIVATE_KEY_PEM]),
+        waiver_links: WaiverSigningLink.configured?,
         launch_scope: LaunchCapabilities.configured?,
         runtime_capacity: runtime_capacity?,
         admin_bootstrap_disabled: !ActiveModel::Type::Boolean.new.cast(ENV["ENABLE_FIRST_USER_ADMIN_BOOTSTRAP"])

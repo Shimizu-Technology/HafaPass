@@ -311,4 +311,83 @@ describe('sales list controls', () => {
     ))
   })
 
+  it('shows waiver status badges, resends pending waiver links, and downloads waiver CSV and PDF', async () => {
+    const csvBlob = new Blob(['Event,Participant name\nTourney,Mina Cruz'])
+    const pdfBlob = new Blob(['%PDF-1.4 waiver'], { type: 'application/pdf' })
+    apiClient.get.mockImplementation(url => {
+      if (url.includes('/waiver_acceptances/export')) return Promise.resolve({ data: csvBlob })
+      if (url.includes('/waiver_acceptances/88/pdf')) return Promise.resolve({ data: pdfBlob })
+      if (url.includes('/attendees')) {
+        return Promise.resolve({
+          data: {
+            has_waivers: true,
+            attendees: [
+              { id: 101, attendee_name: 'Mina Cruz', attendee_email: 'mina@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'signed', waiver_acceptance_ids: [88] },
+              { id: 102, attendee_name: 'Junior Reyes', attendee_email: 'parent@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'guardian_signed', waiver_acceptance_ids: [89] },
+              { id: 103, attendee_name: 'Tino Sablan', attendee_email: 'tino@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'pending', waiver_acceptance_ids: [], waiver_link_recipient: 'tino@example.invalid' },
+            ],
+            meta: { total_pages: 1, total_count: 3 },
+          },
+        })
+      }
+      if (url.includes('/sales_exports')) return Promise.resolve({ data: { exports: [] } })
+      return Promise.resolve({ data: { ...baseEvent, permissions: { view_attendees: true, manage_attendees: true, manage_events: true, scan: true } } })
+    })
+    apiClient.post.mockResolvedValue({ data: { message: 'Waiver link queued', recipient: 'tino@example.invalid' } })
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard/events/37/attendees']}>
+        <Routes><Route path="/dashboard/events/:id/attendees" element={<AttendeesPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findAllByText('Mina Cruz')
+    expect(screen.getAllByText('Signed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Guardian-signed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Pending').length).toBeGreaterThan(0)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Export waivers (CSV)' }))
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(csvBlob, 'event-37-waivers.csv'))
+
+    await user.click(screen.getAllByRole('button', { name: 'Waiver PDF for Mina Cruz' })[0])
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(pdfBlob, 'event-37-waiver-88.pdf'))
+
+    await user.click(screen.getAllByRole('button', { name: 'Resend waiver to Tino Sablan' })[0])
+    const dialog = screen.getByRole('dialog', { name: 'Resend waiver link?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Send waiver link' }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/37/attendees/103/resend_waiver', {}, expect.any(Object)))
+    expect(await screen.findByText(/Waiver link queued for tino@example.invalid/)).toBeInTheDocument()
+  })
+
+  it('shows waiver status column to box office without CSV or PDF export actions', async () => {
+    apiClient.get.mockImplementation(url => {
+      if (url.includes('/attendees')) {
+        return Promise.resolve({
+          data: {
+            has_waivers: true,
+            attendees: [
+              { id: 101, attendee_name: 'Mina Cruz', attendee_email: 'mina@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'signed', waiver_acceptance_ids: [] },
+              { id: 103, attendee_name: 'Tino Sablan', attendee_email: 'tino@example.invalid', ticket_type: 'Player', status: 'issued', sales_status: 'issued', waiver_status: 'pending', waiver_acceptance_ids: [], waiver_link_recipient: 'tino@example.invalid' },
+            ],
+            meta: { total_pages: 1, total_count: 2 },
+          },
+        })
+      }
+      if (url.includes('/sales_exports')) return Promise.resolve({ data: { exports: [] } })
+      return Promise.resolve({ data: { ...baseEvent, permissions: { view_attendees: true, manage_attendees: true, manage_events: false, scan: true } } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard/events/37/attendees']}>
+        <Routes><Route path="/dashboard/events/:id/attendees" element={<AttendeesPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findAllByText('Mina Cruz')
+    expect(screen.getAllByText('Signed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Pending').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Export waivers (CSV)' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Waiver PDF/ })).not.toBeInTheDocument()
+  })
 })

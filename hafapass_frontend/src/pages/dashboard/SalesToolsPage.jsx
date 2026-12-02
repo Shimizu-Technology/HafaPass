@@ -81,7 +81,7 @@ function questionScopeSummary(item, ticketTypes) {
   const names = (item.ticket_type_ids || []).map(id => ticketTypes.find(type => Number(type.id) === Number(id))?.name).filter(Boolean)
   return [item.scope === 'ticket' ? 'For each ticket' : 'Once per order', names.length ? names.join(', ') : 'All ticket types'].join(' · ')
 }
-const emptyWaiver = { title: '', version: '1.0', body: '', required: true }
+const emptyWaiver = { title: '', version: '1.0', body: '', required: true, ticket_type_ids: [], collect_minor_age_mode: 'none' }
 const emptyPromoter = { name: '', email: '', code: '', commission: '10' }
 const emptyCampaign = { name: '', subject: '', body: '', segment: 'all_attendees', ticket_type_id: '', scheduled_at: '' }
 
@@ -473,8 +473,48 @@ function SalesToolsSession({ eventId, identity }) {
           })}
         </ol>
       )}
-      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Field label="Waiver title"><input className="input font-normal" placeholder="e.g. Beach activity release" value={waiverForm.title} onChange={e => setWaiverForm({ ...waiverForm, title: e.target.value })} /></Field><Field label="Version"><input className="input font-normal" placeholder="e.g. 1.0" value={waiverForm.version} onChange={e => setWaiverForm({ ...waiverForm, version: e.target.value })} /></Field><Field label="Waiver text"><textarea className="input font-normal" placeholder="Full text attendees agree to" value={waiverForm.body} onChange={e => setWaiverForm({ ...waiverForm, body: e.target.value })} /></Field><button type="button" className={addButtonClass} onClick={() => create('event_waivers', waiverForm, () => setWaiverForm(emptyWaiver))}>Add waiver</button></div>
-      <div className="mt-3 flex flex-wrap gap-2">{waivers.map(item => <span key={item.id} className="rounded-full bg-neutral-100 px-3 py-1.5 text-xs">{item.title} v{item.version} <button type="button" aria-label={`Remove ${item.title}`} onClick={() => remove('event_waivers', item.id)} className="ml-1 text-red-500">×</button></span>)}</div>
+      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Waiver title"><input className="input font-normal" placeholder="e.g. Beach activity release" value={waiverForm.title} onChange={e => setWaiverForm({ ...waiverForm, title: e.target.value })} /></Field>
+        <Field label="Version"><input className="input font-normal" placeholder="e.g. 1.0" value={waiverForm.version} onChange={e => setWaiverForm({ ...waiverForm, version: e.target.value })} /></Field>
+        <Field label="If participant is under 18">
+          <select className="input font-normal" value={waiverForm.collect_minor_age_mode} onChange={e => setWaiverForm({ ...waiverForm, collect_minor_age_mode: e.target.value })}>
+            <option value="none">Guardian details only (no age/DOB)</option>
+            <option value="age">Ask minor's age (0–17)</option>
+            <option value="dob">Ask minor's date of birth</option>
+          </select>
+        </Field>
+        <Field label="Waiver text" className="sm:col-span-2 lg:col-span-3"><textarea className="input font-normal" placeholder="Full text attendees agree to" value={waiverForm.body} onChange={e => setWaiverForm({ ...waiverForm, body: e.target.value })} /></Field>
+        <button type="button" className={addButtonClass} onClick={() => create('event_waivers', waiverForm, () => setWaiverForm(emptyWaiver))}>Add waiver</button>
+      </div>
+      {(event.ticket_types || []).length > 0 && (
+        <fieldset className="mt-3 rounded-lg border border-neutral-200 p-3">
+          <legend className="px-1 text-xs font-medium text-neutral-600">Applies to ticket types (leave unchecked for all ticket types)</legend>
+          <div className="flex flex-wrap gap-3">
+            {(event.ticket_types || []).map(type => {
+              const checked = (waiverForm.ticket_type_ids || []).includes(Number(type.id))
+              return (
+                <label key={type.id} className="flex items-center gap-1.5 text-xs text-neutral-700">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={e => setWaiverForm(prev => {
+                      const id = Number(type.id)
+                      const next = e.target.checked ? [...(prev.ticket_type_ids || []), id] : (prev.ticket_type_ids || []).filter(item => item !== id)
+                      return { ...prev, ticket_type_ids: next }
+                    })}
+                  />
+                  {type.name}
+                </label>
+              )
+            })}
+          </div>
+        </fieldset>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">{waivers.map(item => {
+        const scopeNames = (item.ticket_type_ids || []).map(tid => (event.ticket_types || []).find(tt => Number(tt.id) === Number(tid))?.name).filter(Boolean)
+        const scopeText = scopeNames.length ? scopeNames.join(', ') : 'All ticket types'
+        return <span key={item.id} className="rounded-full bg-neutral-100 px-3 py-1.5 text-xs">{item.title} v{item.version} · {scopeText}{item.collect_minor_age_mode && item.collect_minor_age_mode !== 'none' ? ` · Minor ${item.collect_minor_age_mode.toUpperCase()}` : ''} <button type="button" aria-label={`Remove ${item.title}`} onClick={() => remove('event_waivers', item.id)} className="ml-1 text-red-500">×</button></span>
+      })}</div>
     </Section>)}
 
     {(advancedSalesEnabled && permission('manage_marketing')) && (<Section title="Promoters and referral commission" description="Referral codes attribute orders and commission entries reverse automatically with refunds.">

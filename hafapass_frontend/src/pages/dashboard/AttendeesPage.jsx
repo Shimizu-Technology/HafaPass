@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
 import EventWorkspace from '../../components/EventWorkspace'
 import Dialog from '../../components/Dialog'
-import { Loader2, Search, ChevronLeft, ChevronRight, Download, Mail, ScanLine, SlidersHorizontal, Printer } from 'lucide-react'
+import { Loader2, Search, ChevronLeft, ChevronRight, Download, Mail, ScanLine, SlidersHorizontal, Printer, FileSignature, FileText } from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import apiClient from '../../api/client'
@@ -151,6 +151,10 @@ function AttendeesPageSession({ id, identity }) {
  const [resendTarget, setResendTarget] = useState(null)
  const [resending, setResending] = useState(false)
  const [resendError, setResendError] = useState(null)
+ const [waiverResendTarget, setWaiverResendTarget] = useState(null)
+ const [waiverResending, setWaiverResending] = useState(false)
+ const [waiverResendError, setWaiverResendError] = useState(null)
+ const [hasWaivers, setHasWaivers] = useState(false)
  const [actionNotice, setActionNotice] = useState(null)
  const withdrawAccess = useCallback(message => {
   accessDenied.current = true
@@ -247,6 +251,7 @@ function AttendeesPageSession({ id, identity }) {
       const data = attRes.data.attendees || attRes.data
       setAttendees(Array.isArray(data) ? data : [])
       setMeta(attRes.data.meta || null)
+      setHasWaivers(Boolean(attRes.data.has_waivers))
     } catch (err) {
       if (!canApply()) return
       if (err.response?.status === 401) setError('Please sign in.')
@@ -345,12 +350,58 @@ function AttendeesPageSession({ id, identity }) {
     } finally { if (current()) setResending(false) }
   }
   const openResend = attendee => { setActionNotice(null); setResendError(null); setResendTarget(attendee) }
+  const openWaiverResend = attendee => { setActionNotice(null); setWaiverResendError(null); setWaiverResendTarget(attendee) }
+  const confirmWaiverResend = async () => {
+    if (!waiverResendTarget || waiverResending) return
+    setWaiverResending(true); setWaiverResendError(null)
+    try {
+      const response = await requestOutsideList(config => apiClient.post(`/organizer/events/${id}/attendees/${waiverResendTarget.id}/resend_waiver`, {}, config), { withdrawOnlyForSignIn: true })
+      if (!current()) return
+      setActionNotice(t('waivers.organizer.resendQueued', { email: response.data?.recipient || waiverResendTarget.waiver_link_recipient || 'the attendee' }))
+      setWaiverResendTarget(null)
+    } catch (resendFailure) {
+      if (resendFailure?.name === 'AbortError' || !current()) return
+      if (resendFailure.response?.status === 401) { setWaiverResendTarget(null); return }
+      setWaiverResendError(resendFailure.response?.data?.error || t('waivers.organizer.resendFailed'))
+    } finally { if (current()) setWaiverResending(false) }
+  }
+  const downloadWaiverPdf = async (attendee) => {
+    const acceptanceId = attendee.waiver_acceptance_ids?.[0]
+    if (!acceptanceId) return
+    setExportError(null)
+    try {
+      const response = await requestOutsideList(config => apiClient.get(`/organizer/events/${id}/waiver_acceptances/${acceptanceId}/pdf`, { responseType: 'blob', ...config }))
+      saveBlob(response.data, `${event?.slug || `event-${id}`}-waiver-${acceptanceId}.pdf`)
+    } catch (pdfError) {
+      if (pdfError?.name !== 'AbortError' && current()) setExportError(await exportFailureMessage(pdfError, t('waivers.organizer.downloadPdfFailed')))
+    }
+  }
+  const downloadWaiversCsv = async () => {
+    if (exporting) return
+    setExporting(true); setExportError(null)
+    try {
+      const response = await requestOutsideList(config => apiClient.get(`/organizer/events/${id}/waiver_acceptances/export`, { responseType: 'blob', ...config }))
+      saveBlob(response.data, `${event?.slug || `event-${id}`}-waivers.csv`)
+    } catch (csvError) {
+      if (csvError?.name !== 'AbortError' && current()) setExportError(await exportFailureMessage(csvError, t('waivers.organizer.exportCsvFailed')))
+    } finally { if (current()) setExporting(false) }
+  }
 
   const permissions = event?.permissions || {}
   const canCheckIn = attendee => filter('view') !== 'orders' && permissions.scan === true && event?.status === 'published' && attendee.status === 'issued' && (!attendee.sales_status || attendee.sales_status === 'issued')
   const canResend = attendee => filter('view') !== 'orders' && permissions.manage_attendees === true && RESENDABLE_STATUSES.has(attendee.status) && !['refunded', 'cancelled'].includes(attendee.sales_status)
+  const canResendWaiver = attendee => canResend(attendee) && attendee.waiver_status === 'pending'
+  const canExportWaivers = permissions.manage_events === true
+  const canDownloadWaiverPdf = attendee => filter('view') !== 'orders' && canExportWaivers && ['signed', 'guardian_signed'].includes(attendee.waiver_status) && attendee.waiver_acceptance_ids?.length > 0
   const showAnswers = permissions.view_attendees === true && attendees.some(row => row.registration_answers?.length)
-  const showActions = filter('view') !== 'orders' && (permissions.scan === true || permissions.manage_attendees === true)
+  const showWaivers = filter('view') !== 'orders' && permissions.view_attendees === true && (hasWaivers || attendees.some(row => row.waiver_status && row.waiver_status !== 'not_required'))
+  const showActions = filter('view') !== 'orders' && (permissions.scan === true || permissions.manage_attendees === true || (showWaivers && canExportWaivers))
+  const waiverBadge = status => {
+    if (status === 'signed') return <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">{t('waivers.organizer.statusSigned')}</span>
+    if (status === 'guardian_signed') return <span className="inline-flex items-center rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-900">{t('waivers.organizer.statusGuardianSigned')}</span>
+    if (status === 'pending') return <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">{t('waivers.organizer.statusPending')}</span>
+    return <span className="text-xs text-neutral-400">—</span>
+  }
   // Check-in hands off to the scanner, which runs the ticket lookup but leaves
   // Admit to staff so the admission uses the device's signed ticket list, the
   // offline-safe queue and Undo, exactly like a scanned QR code.
@@ -361,6 +412,8 @@ function AttendeesPageSession({ id, identity }) {
     return <>
       {canCheckIn(attendee) && <Link to={checkInPath(attendee)} aria-label={`Check in ${name}`} className={`btn-secondary gap-1.5 whitespace-nowrap text-sm ${buttonSize}`}><ScanLine aria-hidden="true" className="h-4 w-4" /> Check in</Link>}
       {canResend(attendee) && <button type="button" onClick={() => openResend(attendee)} disabled={resending} aria-label={`Resend ticket to ${name}`} className={`btn-ghost gap-1.5 whitespace-nowrap text-sm ${buttonSize}`}><Mail aria-hidden="true" className="h-4 w-4" /> Resend</button>}
+      {canResendWaiver(attendee) && <button type="button" onClick={() => openWaiverResend(attendee)} disabled={waiverResending} aria-label={`${t('waivers.organizer.resendAction')} to ${name}`} className={`btn-ghost gap-1.5 whitespace-nowrap text-sm ${buttonSize}`}><FileSignature aria-hidden="true" className="h-4 w-4" /> {t('waivers.organizer.resendAction')}</button>}
+      {canDownloadWaiverPdf(attendee) && <button type="button" onClick={() => downloadWaiverPdf(attendee)} aria-label={`${t('waivers.organizer.downloadPdf')} for ${name}`} className={`btn-ghost gap-1.5 whitespace-nowrap text-sm ${buttonSize}`}><FileText aria-hidden="true" className="h-4 w-4" /> {t('waivers.organizer.downloadPdf')}</button>}
     </>
   }
 
@@ -403,6 +456,7 @@ function AttendeesPageSession({ id, identity }) {
         {event && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setFiltersOpen(true)} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><SlidersHorizontal className="h-4 w-4" /> Filters & sort</button>
           {canExport && <button type="button" onClick={() => setExportOpen(true)} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><Download className="h-4 w-4" /> Export this list</button>}
+          {canExportWaivers && hasWaivers && <button type="button" disabled={exporting} onClick={downloadWaiversCsv} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><FileSignature className="h-4 w-4" /> {t('waivers.organizer.exportCsv')}</button>}
           {permissions.view_attendees === true && <button type="button" onClick={async () => { try { const response = await requestOutsideList(config => apiClient.get(`/organizer/events/${id}/sales_exports/door_list?${activeQuery()}`, { responseType: 'blob', ...config })); saveBlob(response.data, `${event?.slug || `event-${id}`}-door-list.pdf`) } catch (error) { if (current()) setExportError(await exportFailureMessage(error, 'Unable to prepare the door list.')) } }} className="btn-secondary min-h-11 gap-1.5 !px-4 !py-2.5 text-sm"><Printer className="h-4 w-4" /> Print door list</button>}
         </div>}
       </div>
@@ -431,6 +485,15 @@ function AttendeesPageSession({ id, identity }) {
         <div className="mt-5 flex flex-wrap justify-end gap-3">
           <button type="button" className="btn-secondary" disabled={resending} onClick={() => setResendTarget(null)}>Cancel</button>
           <button type="button" className="btn-primary gap-1.5" disabled={resending} onClick={confirmResend}>{resending ? <><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Sending…</> : 'Resend ticket'}</button>
+        </div>
+      </Dialog>}
+      {waiverResendTarget && <Dialog labelledBy="attendee-waiver-resend-title" onClose={() => setWaiverResendTarget(null)} busy={waiverResending} className="max-w-md">
+        <h3 id="attendee-waiver-resend-title" className="text-lg font-semibold text-neutral-950">{t('waivers.organizer.resendConfirmTitle')}</h3>
+        <p className="mt-3 break-words text-sm text-neutral-700">{t('waivers.organizer.resendConfirmBody', { name: waiverResendTarget.attendee_name || 'this attendee', email: waiverResendTarget.waiver_link_recipient || waiverResendTarget.attendee_email || 'the buyer' })}</p>
+        {waiverResendError && <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{waiverResendError}</p>}
+        <div className="mt-5 flex flex-wrap justify-end gap-3">
+          <button type="button" className="btn-secondary" disabled={waiverResending} onClick={() => setWaiverResendTarget(null)}>Cancel</button>
+          <button type="button" className="btn-primary gap-1.5" disabled={waiverResending} onClick={confirmWaiverResend}>{waiverResending ? <><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> {t('waivers.organizer.resendSending')}</> : t('waivers.organizer.resendSubmit')}</button>
         </div>
       </Dialog>}
 
@@ -473,6 +536,7 @@ function AttendeesPageSession({ id, identity }) {
                   {filter('view') === 'orders' && <th className="text-left px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">Purchased</th>}
                   {filter('view') === 'orders' && canSeeFinance && <th className="text-right px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">Amount</th>}
                   <th className="text-left px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">Status</th>
+                  {showWaivers && <th className="text-left px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">{t('waivers.organizer.columnHeader')}</th>}
                   <th className="text-left px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">Checked in</th>
                   {showAnswers && <th scope="col" className="px-4 py-3 text-left text-base font-medium text-neutral-800">Registration answers</th>}
                   {showActions && <th className="text-right px-4 py-3 text-xs font-medium text-neutral-500 uppercase tracking-wider">Actions</th>}
@@ -489,6 +553,7 @@ function AttendeesPageSession({ id, identity }) {
                       {filter('view') === 'orders' && <td className="px-4 py-3 text-sm text-neutral-600">{formatDate(att.purchase_date, event?.timezone)}</td>}
                       {filter('view') === 'orders' && canSeeFinance && <td className="px-4 py-3 text-right text-sm text-neutral-900 tabular-nums">{att.amount_cents == null ? '—' : `$${(att.amount_cents / 100).toFixed(2)}`}</td>}
                       <td className="px-4 py-3"><span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${style.className}`}>{att.sales_status_label || style.label}</span></td>
+                      {showWaivers && <td className="px-4 py-3">{waiverBadge(att.waiver_status)}</td>}
                       <td className="px-4 py-3 text-sm text-neutral-500">{filter('view') === 'orders' ? `${att.checked_in_count || 0}/${att.ticket_count || 0}` : formatDate(att.checked_in_at, event?.timezone)}</td>
                       {showAnswers && <td className="min-w-40 max-w-64 px-4 py-3 align-top">
                         <InlineAnswers answers={att.registration_answers} showTicket={filter('view') === 'orders'} />
@@ -519,10 +584,16 @@ function AttendeesPageSession({ id, identity }) {
                     <span className="text-xs text-neutral-600">{att.ticket_type}</span>
                     {filter('view') === 'orders' ? <span className="text-xs text-neutral-600">{att.checked_in_count || 0}/{att.ticket_count || 0} checked in</span> : att.checked_in_at && <span className="text-xs text-neutral-600">{formatDate(att.checked_in_at, event?.timezone)}</span>}
                   </div>
+                  {showWaivers && att.waiver_status && att.waiver_status !== 'not_required' && (
+                    <div className="mt-2 flex items-center gap-2 text-xs text-neutral-600">
+                      <span>{t('waivers.organizer.columnHeader')}:</span>
+                      {waiverBadge(att.waiver_status)}
+                    </div>
+                  )}
                   {showAnswers && att.registration_answers?.length > 0 && <div className="mt-3 border-t border-neutral-200 pt-2">
                     <InlineAnswers answers={att.registration_answers} showTicket={filter('view') === 'orders'} />
                   </div>}
-                  {(canCheckIn(att) || canResend(att)) && <div className="mt-3 flex gap-2">{rowActions(att, 'phone')}</div>}
+                  {(canCheckIn(att) || canResend(att) || canResendWaiver(att) || canDownloadWaiverPdf(att)) && <div className="mt-3 flex flex-wrap gap-2">{rowActions(att, 'phone')}</div>}
                 </div>
               )
             })}

@@ -14,7 +14,15 @@ RSpec.describe Commerce::OrderCreator do
       line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
       catalog_items: [{ catalog_item_id: catalog_item.id, quantity: 1 }],
       registration_answers: { question.id.to_s => "Vegetarian" },
-      waiver_acceptances: [{ event_waiver_id: waiver.id, version: waiver.version }],
+      waiver_acceptances: [{
+        event_waiver_id: waiver.id,
+        version: waiver.version,
+        ticket_type_id: ticket_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Buyer",
+        signed_name: "Buyer"
+      }],
       referral_code: promoter.code,
       attribution: { source: "partner", campaign: "summer" },
       buyer_email: "buyer@example.com",

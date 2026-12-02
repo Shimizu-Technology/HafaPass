@@ -101,6 +101,50 @@ class Rack::Attack
     req.ip if scanner_invite_join_request.call(req) && !scanner_invite_join_user.call(req)
   end
 
+  # Public sign-later waiver link lookup and signature submission (no account
+  # required). Keep a CGNAT-safe IP ceiling (matching scanner invite joins at
+  # 120/10 min) plus a tight per-token-digest limit (never storing raw tokens).
+  waiver_signing_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+waiver_signing_links/+(?:lookup|sign)(?:\.[^/]+)?/*\z}
+    )
+  end
+  waiver_signing_token_digest = lambda do |req|
+    next unless waiver_signing_request.call(req)
+    next req.env["hafapass.waiver_signing_token_digest"] if req.env.key?("hafapass.waiver_signing_token_digest")
+
+    token = begin
+      if req.media_type == "application/json"
+        raw = req.body.read(16_385)
+        req.body.rewind
+        body = raw && raw.bytesize <= 16_384 ? JSON.parse(raw) : {}
+        body.is_a?(Hash) ? body["token"].to_s.strip : ""
+      else
+        req.params["token"].to_s.strip
+      end
+    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError
+      ""
+    end
+    req.env["hafapass.waiver_signing_token_digest"] = token.present? ? Digest::SHA256.hexdigest(token) : nil
+  end
+  throttle("waiver-signing-link/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAIVER_SIGN_PER_IP_10M", 120) },
+    period: 10.minutes) do |req|
+    req.ip if waiver_signing_request.call(req)
+  end
+  throttle("waiver-signing-link/sign-ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAIVER_SIGN_SUBMIT_PER_IP_10M", 120) },
+    period: 10.minutes) do |req|
+    req.ip if req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+waiver_signing_links/+sign(?:\.[^/]+)?/*\z}
+    )
+  end
+  throttle("waiver-signing-link/token",
+    limit: proc { |_req| env_limit("RACK_ATTACK_WAIVER_SIGN_PER_TOKEN_10M", 20) },
+    period: 10.minutes) do |req|
+    waiver_signing_token_digest.call(req)
+  end
+
   # ─── General Throttles ────────────────────────────────────────────────────
 
   throttle("box-office-card-status/user-order", limit: 6, period: 1.minute) do |req|

@@ -40,6 +40,7 @@ class Order < ApplicationRecord
   has_many :catalog_item_holds, dependent: :restrict_with_error
   has_many :registration_responses, dependent: :restrict_with_error
   has_many :waiver_acceptances, dependent: :restrict_with_error
+  has_many :waiver_signing_links, dependent: :restrict_with_error
   has_one :referral_attribution, dependent: :restrict_with_error
   has_many :promoter_commission_entries, dependent: :restrict_with_error
   has_one :waitlist_offer, dependent: :restrict_with_error

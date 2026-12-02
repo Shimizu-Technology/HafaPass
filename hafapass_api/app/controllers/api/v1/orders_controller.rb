@@ -93,6 +93,8 @@ class Api::V1::OrdersController < ApplicationController
       attendee_assignments: params[:attendee_assignments],
       require_registration_answers: true,
       waiver_acceptances: params[:waiver_acceptances],
+      request_ip: request.remote_ip,
+      request_user_agent: request.user_agent.to_s.first(500),
       referral_code: params[:referral_code],
       attribution: params[:attribution],
       waitlist_offer_token: params[:waitlist_offer_token],

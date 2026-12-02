@@ -255,6 +255,19 @@
       }
     },
     {
+      "key": "waiver_exports",
+      "label": "Export signed waivers (CSV & PDF)",
+      "note": "Signed waiver CSV and PDF exports include IP address, user agent, and any minor or guardian details. Box office sees waiver status in the attendee list only.",
+      "values": {
+        "owner": "Yes",
+        "manager": "Yes",
+        "finance": "No",
+        "marketer": "No",
+        "box_office": "No",
+        "scanner": "No"
+      }
+    },
+    {
       "key": "door_sales",
       "label": "Door sales",
       "note": "Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack.",
