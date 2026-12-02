@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
 import { retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 
-export default function useOfflineCash({ scope, eventId, current, requestApi, onChange }) {
+export default function useOfflineCash({ scope, eventId, current, requestApi, onChange, offlineOnly = false }) {
   const [journal, setJournal] = useState(null)
-  const [online, setOnline] = useState(() => navigator.onLine)
-  const [active, setActive] = useState(() => !navigator.onLine)
+  const [online, setOnline] = useState(() => !offlineOnly && navigator.onLine)
+  const [active, setActive] = useState(() => offlineOnly || !navigator.onLine)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)
@@ -21,7 +21,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
 
   useEffect(() => {
     const load = () => store().catch(() => { if (current()) setError('storage') })
-    const connected = () => { setOnline(true); void load() }
+    const connected = () => { setOnline(!offlineOnly); void load() }
     const disconnected = () => { setOnline(false); setActive(true) }
     if (typeof indexedDB !== 'undefined') void load()
     window.addEventListener('online', connected)
@@ -32,7 +32,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       window.removeEventListener('offline', disconnected)
       window.removeEventListener('focus', load)
     }
-  }, [current, store])
+  }, [current, offlineOnly, store])
 
   const run = useCallback(async (failure, operation) => {
     if (busyRef.current || !current()) return
@@ -74,9 +74,9 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       const key = priorSale?.key ?? `box-office-${crypto.randomUUID()}`
       let saved
       await store(row => {
-        if (!current() || !row.pack || row.closing) throw new Error('unavailable')
+        if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing) throw new Error('unavailable')
 
-        saved = row.queue.find(sale => sale.key === key) ?? row.acknowledged[key]
+        saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ?? row.acknowledged[key]
         if (saved) return
 
         saved = buildOfflineSale(row.pack, quantities, tendered, key, Boolean(priorSale))
@@ -105,40 +105,65 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     try {
       while (current() && row.pack && row.queue.length) {
         const sale = row.queue[0]
-        const { data } = await retryCheckoutBusy(() => requestApi('post', `${path}/sync_offline_cash`, {
-          pack_token: row.pack.token,
-          occurred_at: sale.occurred_at,
-          tendered_cents: sale.tendered_cents,
-          change_cents: sale.change_cents,
-          recover_online: sale.recover_online,
-          line_items: sale.line_items.map(({ ticket_type_id, quantity }) => ({ ticket_type_id, quantity })),
-        }, { headers: { 'Idempotency-Key': sale.key }, timeout: 8000 }), { current, onRetry: () => {}, budgetMs: 6000 })
-        if (!data?.id) throw new Error('missing acknowledgement')
+        let data
+        let refusal
+        try {
+          const response = await retryCheckoutBusy(() => requestApi('post', `${path}/sync_offline_cash`, {
+            pack_token: row.pack.token,
+            device_id: row.deviceId,
+            occurred_at: sale.occurred_at,
+            tendered_cents: sale.tendered_cents,
+            change_cents: sale.change_cents,
+            recover_online: sale.recover_online,
+            line_items: sale.line_items.map(({ ticket_type_id, quantity }) => ({ ticket_type_id, quantity })),
+          }, { headers: { 'Idempotency-Key': sale.key }, timeout: 8000 }), { current, onRetry: () => {}, budgetMs: 6000 })
+          data = response.data
+          if (!data?.id) throw new Error('missing acknowledgement')
+        } catch (failure) {
+          const status = failure.response?.status
+          if (!(status >= 400 && status < 500) || [401, 408, 425, 429].includes(status)) throw failure
+
+          const { code, error: serverError } = failure.response.data ?? {}
+          refusal = { status, code, message: typeof serverError === 'string' ? serverError.slice(0, 500) : null }
+        }
         row = await store(latest => {
-          if (latest.pack?.id !== sale.pack_id) return
+          if (latest.pack?.id !== sale.pack_id || !latest.queue.some(record => record.key === sale.key)) return
           latest.queue = latest.queue.filter(record => record.key !== sale.key)
-          if (sale.recover_online) latest.acknowledged[sale.key] = sale
+          if (refusal) {
+            latest.attention ??= []
+            latest.attention.push({ ...sale, refusal })
+          } else {
+            if (data.pack_voided) latest.pack.voided = true
+            if (sale.recover_online) latest.acknowledged[sale.key] = sale
+          }
         })
-        lastOrder = data.id
+        if (data) lastOrder = data.id
       }
+      return true
     } finally {
       if (current() && lastOrder) onChange(lastOrder)
     }
   }), [current, onChange, path, requestApi, run, store])
 
-  // An API outage can outlast a browser's online event or leave navigator
-  // online throughout. Retry only while there is a saved sale to confirm.
   const hasQueue = Boolean(journal?.queue.length)
   useEffect(() => {
     if (!online || !hasQueue) return
-    void sync()
-    const timer = window.setInterval(() => { if (!document.hidden) void sync() }, 20_000)
-    return () => window.clearInterval(timer)
+    let cancelled = false
+    let timer
+    let delay = 2000
+    const retry = async () => {
+      const completed = !document.hidden && await sync()
+      if (cancelled || completed) return
+      timer = window.setTimeout(retry, delay)
+      delay = Math.min(delay * 2, 60_000)
+    }
+    void retry()
+    return () => { cancelled = true; window.clearTimeout(timer) }
   }, [hasQueue, online, sync])
 
   const close = () => run('closeError', async () => {
     const row = await store(latest => {
-      if (latest.queue.length || !latest.pack) throw new Error('pending')
+      if (latest.queue.length || latest.attention?.length || !latest.pack) throw new Error('pending')
       latest.closing = true
     })
     await requestApi('post', `${path}/close_offline_pack`, { pack_token: row.pack.token }, { timeout: 8000 })

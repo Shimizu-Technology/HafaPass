@@ -42,18 +42,46 @@ module Commerce
           pack.reload
           next if pack.closed_at
 
-          ticket_type_ids = pack.lines.pluck("ticket_type_id").uniq
-          pack.event.ticket_types.where(id: ticket_type_ids).order(:id).lock.load
-          allocations = InventoryAllocation.where(id: pack.lines.pluck("allocation_id")).order(:id).lock.index_by(&:id)
-          remaining = pack.lines.sum do |line|
-            count = line.fetch("remaining")
-            allocations.fetch(line.fetch("allocation_id")).decrement!(:offline_reserved_quantity, count) if count.positive?
-            count
-          end
+          remaining = release_reservations!(pack)
           pack.update!(closed_at: Time.current)
           audit!(pack, "box_office.offline_pack_closed", remaining)
         end
       end
+
+      def self.void!(pack, manager:, reason:)
+        reason = reason.to_s.strip
+        raise Invalid unless reason.length.between?(1, 500)
+
+        OfflineCash.with_door_locks(pack.event, manager) do
+          unless OrganizationAuthorization.allowed?(user: manager, organization: pack.event.organization,
+              event: pack.event, permission: :manage_inventory)
+            raise Forbidden
+          end
+
+          pack.reload
+          next if pack.voided_at
+          raise Conflict if pack.closed_at
+
+          remaining = release_reservations!(pack)
+          now = Time.current
+          pack.update!(closed_at: now, voided_at: now)
+          AuditLogger.record!(action: "box_office.offline_pack_voided", auditable: pack, event: pack.event,
+            actor: manager, metadata: { ticket_count: remaining, sales_location: pack.sales_location, void_reason: reason },
+            deduplication_key: "offline_cash_pack_voided/#{pack.id}")
+        end
+      end
+
+      def self.release_reservations!(pack)
+        lines = pack.lines.select { |line| line.fetch("remaining").positive? }
+        pack.event.ticket_types.where(id: lines.pluck("ticket_type_id")).order(:id).lock.load
+        allocations = InventoryAllocation.where(id: lines.pluck("allocation_id")).order(:id).lock.index_by(&:id)
+        lines.sum do |line|
+          count = line.fetch("remaining")
+          allocations.fetch(line.fetch("allocation_id")).decrement!(:offline_reserved_quantity, count)
+          count
+        end
+      end
+      private_class_method :release_reservations!
 
       def self.reserve!(event, location, quantities, at:)
         types = event.ticket_types.where(id: quantities.keys).order(:id).lock.to_a

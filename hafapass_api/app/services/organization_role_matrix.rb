@@ -19,7 +19,7 @@ class OrganizationRoleMatrix
       note: "Finance sees buyer contact in refunds and finance exports. Scanners see admission names, not email addresses." },
     { key: "attendees", label: "Guest list, waitlist & resend tickets", permissions: %i[manage_attendees] },
     { key: "door_sales", label: "Door sales", permissions: %i[box_office],
-      note: "Box office sales use eligible holds for the selected location." },
+      note: "Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack." },
     { key: "scan", label: "Scan tickets", permissions: %i[scan] },
     { key: "override_re_entry", label: "Override re-entry blocks", permissions: %i[override_re_entry],
       note: "Event-scoped Scanner lead assignments also grant Override re-entry blocks alongside Scan tickets for assigned events. Overrides require a written reason and are audited." },

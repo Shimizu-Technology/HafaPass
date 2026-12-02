@@ -11,6 +11,8 @@ module Commerce
         @pack = pack
         @event = pack.event
         @seller = pack.seller
+        raise WrongDevice unless parameters[:device_id] == pack.device_id
+
         @key = key.to_s
         @request = request
         @quantities = OfflineCash.quantities(parameters[:line_items], maximum: MAX_SALE_QUANTITY)
@@ -52,7 +54,9 @@ module Commerce
           allocation_ids = lines.values_at(*@quantities.keys).flatten.pluck("allocation_id")
           allocations = InventoryAllocation.where(id: allocation_ids).order(:id).lock.index_by(&:id)
           coverage = consume_pack!(lines, allocations, original_online_order: existing)
-          details = { pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
+          extensions = existing ? {} : extend_type_capacity!(types)
+          details = { capacity_extensions: extensions, capacity_extended_quantity: extensions.values.sum,
+            after_void: @pack.voided_at.present?, after_cancellation: @event.cancelled?, pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
             occurred_at: @occurred_at.iso8601(6), over_allotment_quantity: coverage.values.sum(&:last),
             recovered_online: existing.present? }
           order = if existing
@@ -77,7 +81,7 @@ module Commerce
       private
 
       def validate_sale_time!
-        if @pack.closed_at || @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
+        if (@pack.closed_at && !@pack.voided_at) || @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
             @occurred_at >= @pack.expires_at || @occurred_at > 30.seconds.from_now
           raise Invalid
         end
@@ -115,9 +119,11 @@ module Commerce
             draw = [remaining, line.fetch("remaining")].min
             next if draw.zero?
 
-            allocation = allocations.fetch(line.fetch("allocation_id"))
             remaining -= draw
             line["remaining"] -= draw
+            next if @pack.voided_at
+
+            allocation = allocations.fetch(line.fetch("allocation_id"))
             allocation.decrement!(:offline_reserved_quantity, draw)
 
             next if original_online_order || allocation.purpose != "box_office" || allocation.sales_location != @pack.sales_location
@@ -133,12 +139,29 @@ module Commerce
         coverage
       end
 
+      def extend_type_capacity!(types)
+        types.each_with_object({}) do |(id, type), extensions|
+          next if type.quantity_available.nil?
+
+          sold_after_sync = type.quantity_sold + @quantities.fetch(id)
+          excess = sold_after_sync - type.quantity_available
+          next unless excess.positive?
+
+          # This recognizes tickets already admitted. Raising the type limit
+          # and selling the same increment leaves zero newly saleable stock.
+          # EventCapacity reads quantity_sold and the venue limit is unchanged.
+          type.update_columns(quantity_available: sold_after_sync, updated_at: Time.current)
+          extensions[id] = excess
+        end
+      end
+
       def record_sale!(types, lines, coverage, details, total)
         order = Order.create!(event: @event, sold_by: @seller, status: :pending, source: "box_office",
           payment_method: "door_cash", sales_location: @pack.sales_location, cash_sale_key: @key,
           cash_sale_request_digest: digest, offline_cash_details: details, subtotal_cents: total, total_cents: total,
           buyer_name: "Walk-in", buyer_email: "walkin-#{SecureRandom.hex(8)}@boxoffice.local",
-          fee_policy_snapshot: @event.fee_policy, buyer_fee_percent_snapshot: @event.buyer_fee_percent)
+          fee_policy_snapshot: @event.fee_policy, buyer_fee_percent_snapshot: @event.buyer_fee_percent,
+          processing_fee_bearer_snapshot: "organizer")
         expires = 1.minute.from_now
         holds = types.map do |id, type|
           line = lines.fetch(id).first
@@ -174,7 +197,9 @@ module Commerce
         AuditLogger.record!(action: "box_office.offline_cash_synced", auditable: order, event: @event,
           organization: @event.organization, actor: @seller, request: @request, outcome: "succeeded",
           metadata: { sales_location: @pack.sales_location, ticket_count: @quantities.values.sum,
-            over_allotment_quantity: details.fetch(:over_allotment_quantity) },
+            over_allotment_quantity: details.fetch(:over_allotment_quantity),
+            capacity_extended_quantity: details.fetch(:capacity_extended_quantity), after_void: details.fetch(:after_void),
+            after_cancellation: details.fetch(:after_cancellation) },
           deduplication_key: "offline_cash_sync/#{order.id}")
       end
     end

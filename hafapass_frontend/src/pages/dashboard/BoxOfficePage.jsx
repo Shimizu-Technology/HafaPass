@@ -1,3 +1,5 @@
+import { offlineCashScope } from '../../utils/offlineCashJournal'
+import { currentScannerOwner } from '../../utils/scannerAccountBinding'
 import { isCheckoutBusy, retryCheckoutBusy } from '../../utils/retryCheckoutBusy'
 import { estimateCheckoutLine } from '../../utils/checkoutEstimate'
 import { formatMoneyCents } from '../../utils/money'
@@ -60,6 +62,30 @@ const readSavedSale = key => {
       && payload.line_items.every(item => Number.isSafeInteger(item?.ticket_type_id) && item.ticket_type_id > 0 && Number.isSafeInteger(item?.quantity) && item.quantity > 0)
     return valid ? sale : { recoveryRequired: true }
   } catch { return { recoveryRequired: true } }
+}
+
+export function SavedBoxOffice({ owner, organizationId, eventId }) {
+  const scope = offlineCashScope(owner, organizationId, eventId)
+  const current = useCallback(() => {
+    try {
+      return owner === currentScannerOwner() && organizationId === window.localStorage.getItem('hafapass_organization_id')
+    } catch { return false }
+  }, [organizationId, owner])
+  const [pending, setPending] = useState(() => readSavedSale(scope) ?? readSavedSale(`hafapass:pending-box-office:${owner}:${eventId}`))
+  const offline = useOfflineCash({ scope, eventId, current, offlineOnly: true })
+  const clearRecoveredSale = () => {
+    try {
+      window.sessionStorage.removeItem(scope)
+      const legacy = `hafapass:pending-box-office:${owner}:${eventId}`
+      if (readSavedSale(legacy)?.key === pending?.key) window.sessionStorage.removeItem(legacy)
+    } catch { /* The IndexedDB journal keeps the same sale reference. */ }
+    setPending(null)
+  }
+
+  if (!current()) return null
+  return <div className="mx-auto max-w-lg px-3 py-4">
+    <OfflineCashPanel offline={offline} pendingSale={pending} onRecover={clearRecoveredSale} current={current} />
+  </div>
 }
 
 export default function BoxOfficePage() {
@@ -130,7 +156,7 @@ function BoxOfficePageSession({ id, identity }) {
   const [salesRefreshToken, setSalesRefreshToken] = useState(0)
 
   const legacyStorageKey = `hafapass:pending-box-office:${identity.owner}:${id}`
-  const saleStorageKey = `hafapass:pending-box-office:v2:${identity.owner}:${identity.organizationId ?? 'default'}:${id}`
+  const saleStorageKey = offlineCashScope(identity.owner, identity.organizationId, id)
   const receiptStorageKey = `hafapass:box-office-receipt:${identity.owner}:${identity.organizationId ?? 'default'}:${id}`
   const [lastOrder, setLastOrder] = useState(() => {
     try {

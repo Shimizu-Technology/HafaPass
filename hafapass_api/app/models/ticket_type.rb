@@ -259,6 +259,15 @@ class TicketType < ApplicationRecord
   end
 
   def lock_settled_inventory_allocations
+    # A void releases inventory, but the original device can still send sales.
+    voided_packs = OfflineCashPack.where(event_id: event_id).where.not(voided_at: nil)
+    if voided_packs.where(<<~SQL.squish, id.to_s).exists?
+      EXISTS (SELECT 1 FROM jsonb_array_elements(lines) AS line
+        WHERE line->>'ticket_type_id' = ? AND (line->>'remaining')::integer > 0)
+    SQL
+      throw :abort
+    end
+
     if inventory_allocations.unsettled.exists?
       errors.add(:base, "Release active holds before deleting this ticket type.")
       throw :abort

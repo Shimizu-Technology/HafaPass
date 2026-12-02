@@ -23,6 +23,11 @@ export default function DrawerReportSection({
   const [fromInput, setFromInput] = useState('')
   const [toInput, setToInput] = useState('')
   const [applied, setApplied] = useState({ from: '', to: '' })
+  const [voiding, setVoiding] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidBusy, setVoidBusy] = useState(false)
+  const [voidError, setVoidError] = useState('')
+  const voidRequest = useRef(false)
   const loadVersion = useRef(0)
 
   const report = loaded?.filters === applied ? loaded.report : null
@@ -85,6 +90,25 @@ export default function DrawerReportSection({
       }
     } finally {
       if (current()) setExporting(false)
+    }
+  }
+
+  const voidPack = async event => {
+    event.preventDefault()
+    if (voidRequest.current || !voidReason.trim()) return
+    voidRequest.current = true
+    setVoidBusy(true)
+    setVoidError('')
+    try {
+      await requestApi('post', `/organizer/events/${eventId}/box_office/offline_packs/${voiding}/void`, { reason: voidReason.trim() })
+      if (!current()) return
+      setVoiding(null)
+      await fetchReport(applied)
+    } catch {
+      if (current()) setVoidError(t('offlineCash.voidError'))
+    } finally {
+      voidRequest.current = false
+      if (current()) setVoidBusy(false)
     }
   }
 
@@ -208,6 +232,45 @@ export default function DrawerReportSection({
             <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-950">
               {t('offlineCash.overAllotment', { count: report.offline_over_allotment_orders })}
             </p>
+          )}
+
+          {[
+            ['offline_capacity_extended_orders', 'capacityWarning'],
+            ['offline_after_void_orders', 'afterVoidWarning'],
+            ['offline_after_cancellation_orders', 'afterCancellationWarning'],
+          ].map(([field, key]) => report?.[field] > 0 && (
+            <p key={field} role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-950">
+              {t(`offlineCash.${key}`, { count: report[field] })}
+            </p>
+          ))}
+          {report?.offline_open_packs?.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="font-semibold">{t('offlineCash.openPacks')}</h4>
+              {report.offline_open_packs.map(pack => (
+                <div key={pack.id} className="space-y-2 rounded-lg border border-neutral-200 p-3 text-sm">
+                  <p>{t('offlineCash.packLabel', { id: pack.id, seller: pack.seller_name ?? t('offlineCash.unknownSeller'), location: pack.sales_location })}</p>
+                  {voiding === pack.id ? (
+                    <form className="space-y-2" onSubmit={voidPack}>
+                      <p>{t('offlineCash.voidHelp')}</p>
+                      <label className="block">
+                        {t('offlineCash.voidReason')}
+                        <textarea className="input mt-1 block w-full text-base" required maxLength={500} value={voidReason}
+                          onChange={event => setVoidReason(event.target.value)} disabled={voidBusy} />
+                      </label>
+                      {voidError && <p role="alert" className="text-red-800">{voidError}</p>}
+                      <div className="flex flex-wrap gap-2">
+                        <button className="btn-primary min-h-11" disabled={voidBusy || !voidReason.trim()}>{t('offlineCash.confirmVoid')}</button>
+                        <button type="button" className="btn-secondary min-h-11" disabled={voidBusy}
+                          onClick={() => setVoiding(null)}>{t('offlineCash.cancelVoid')}</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button type="button" className="btn-secondary min-h-11" disabled={voidBusy}
+                      onClick={() => { setVoidReason(''); setVoidError(''); setVoiding(pack.id) }}>{t('offlineCash.voidPack')}</button>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
 
           {report && report.totals.orders_count === 0 && (

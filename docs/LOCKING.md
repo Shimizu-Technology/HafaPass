@@ -53,10 +53,13 @@ door caps also subtract offline reservations. Auto-release skips reserved
 offline quantities. A manager's manual release or reduction may cut into a
 reservation. Sync consumes the signed local quantity and uses whatever is still
 backed by its original hold. A shortfall is flagged even when shared stock is
-available. When a released unit has already been resold, recording the completed
-cash order can take inventory above capacity. The report exposes that exception.
+available. When a released unit has already been resold, sync raises the locked ticket
+type's limit by exactly the amount needed to record the actual sale. It never
+raises the event limit. EventCapacity includes the newly issued quantity and
+clamps new sale availability to zero when the event is over capacity. The
+offline order, audit and drawer flag the extension.
 
-Issuing, syncing and closing a pack lock actor → organization → event, then
+Issuing, syncing, closing and voiding a pack lock actor → organization → event, then
 ticket types and named allocations in ID order. The event lock serializes pack
 mutations, checkout and manual release. A sync creates a new order only after
 checking the existing cash UUID. That order, payment, holds and tickets are
@@ -64,7 +67,11 @@ private to the transaction until completion and admission commit together. The
 cash UUID's global unique index fences collisions across events. A lost online
 response is matched against seller, location, ticket quantities, price and
 admissions before attaching its offline journal acknowledgement. A later sync
-replays the original order through the same UUID.
+replays the original order through the same UUID. A manager void returns the
+unsold reservation and preserves the signed remaining quota for journals
+that arrive later. A ticket type with this outstanding quota cannot be
+deleted. Those journals consume that quota without drawing any
+hold, and they are reported even if the event was cancelled.
 
 The scheduled sweep locks and rechecks each due hold. Manual and scheduled release can race
 without releasing the same tickets twice. Guest assignments stay reserved, and a later sweep

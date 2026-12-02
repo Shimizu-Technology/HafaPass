@@ -5,6 +5,7 @@ module Commerce
     class Invalid < StandardError; end
     class Conflict < Invalid; end
     class Forbidden < Invalid; end
+    class WrongDevice < Forbidden; end
 
     DEVICE_ID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i
     MAX_PACK_QUANTITY = 10_000

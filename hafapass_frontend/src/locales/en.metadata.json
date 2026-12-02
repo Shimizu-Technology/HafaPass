@@ -116,6 +116,95 @@
     },
     "releaseWarning": {
       "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "savedAccess": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "reconnect": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "opening": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attention_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attention_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attentionHelp": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attentionTender": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "exportAttention": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "refusals": {
+      "offline_cash_wrong_device": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_forbidden": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_conflict": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_unprocessable_entity": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "generic": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      }
+    },
+    "voided": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "capacityWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "capacityWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterVoidWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterVoidWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterCancellationWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterCancellationWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "openPacks": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "packLabel": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "unknownSeller": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidPack": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "confirmVoid": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "cancelVoid": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidReason": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidHelp": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidError": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
     }
   },
   "familyPass": {

@@ -6,6 +6,14 @@ require "timeout"
 RSpec.describe "Offline cash hold concurrency", :non_transactional do
   self.use_transactional_tests = false
 
+  around do |example|
+    previous = ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"]
+    ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"] = "8000"
+    example.run
+  ensure
+    ENV["HAFAPASS_CHECKOUT_LOCK_TIMEOUT_MS"] = previous
+  end
+
   before do
     @event = create(:event, :published, starts_at: 1.hour.ago, ends_at: 4.hours.from_now, max_capacity: 2)
     @type = create(:ticket_type, event: @event, quantity_available: 2, price_cents: 1700)
@@ -28,7 +36,7 @@ RSpec.describe "Offline cash hold concurrency", :non_transactional do
 
   def sync
     Commerce::OfflineCash::SyncSale.call(pack: OfflineCashPack.find(@pack.id), key: @key,
-      parameters: { line_items: @items, occurred_at: @at, tendered_cents: 2000, change_cents: 300 })
+      parameters: { device_id: @pack.device_id, line_items: @items, occurred_at: @at, tendered_cents: 2000, change_cents: 300 })
   end
 
   def while_blocked(lock, contender)

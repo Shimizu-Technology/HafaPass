@@ -904,14 +904,16 @@ class AuditActions
     define registry, area: "door", audience: %w[org_owner org_manager org_finance],
       tenant: true, event_required: true,
       snapshots: %w[order_id amount_cents currency ticket_count],
-      metadata: %w[ticket_count sales_location over_allotment_quantity],
+      metadata: %w[ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation],
       variants: { org_manager: { snapshots: %w[ticket_count],
-        metadata: %w[event_title ticket_count sales_location over_allotment_quantity], templates: {
+        metadata: %w[event_title ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation], templates: {
           "box_office.offline_pack_issued" => "%{actor} prepared a device for offline cash sales at %{event}.",
+          "box_office.offline_pack_voided" => "%{actor} voided an offline cash pack at %{event}.",
           "box_office.offline_pack_closed" => "%{actor} ended an offline cash shift at %{event}.",
           "box_office.offline_cash_synced" => "%{actor} synced an offline cash sale at %{event}."
         } } }, actions: {
         "box_office.offline_pack_issued" => "Prepared a device for offline cash sales.",
+        "box_office.offline_pack_voided" => "Voided a device’s offline cash pack.",
         "box_office.offline_pack_closed" => "Closed a device’s offline cash pack.",
         "box_office.offline_cash_synced" => "Synced an offline cash sale."
       }

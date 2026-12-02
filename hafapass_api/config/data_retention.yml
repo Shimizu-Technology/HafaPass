@@ -2086,6 +2086,7 @@
       "opens_at": "system",
       "expires_at": "system",
       "closed_at": "system",
+      "voided_at": "system",
       "lines": "financial",
       "created_at": "system",
       "updated_at": "system"

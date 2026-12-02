@@ -36,7 +36,7 @@ RSpec.describe "Offline box office cash", type: :request do
 
   def sync(pack, occurred_at, request_key: key, actor_headers: headers, **extra)
     post "#{path}/sync_offline_cash", params: {
-      pack_token: pack.fetch("token"), line_items: line_items, occurred_at: occurred_at.iso8601(6),
+      pack_token: pack.fetch("token"), device_id: pack.fetch("device_id"), line_items: line_items, occurred_at: occurred_at.iso8601(6),
       tendered_cents: 2000, change_cents: 300, **extra
     }, headers: actor_headers.merge("Idempotency-Key" => request_key), as: :json
   end
@@ -130,5 +130,81 @@ RSpec.describe "Offline box office cash", type: :request do
     sync(pack.merge("token" => "#{pack.fetch('token')}tampered"), Time.current)
     expect(response).to have_http_status(:forbidden)
     expect(event.orders).to be_empty
+  end
+
+  it "records a sold-out over-allotment and keeps the event cap exhausted" do
+    InventoryAllocationManager.new(hold).save!(quantity: 2)
+    type.update!(quantity_available: 4)
+    event.update!(max_capacity: 4)
+    pack = issue(2)
+    offline_time = Time.current
+    InventoryAllocationManager.new(hold).release!
+    post path, params: { line_items: [{ ticket_type_id: type.id, quantity: 4 }], payment_method: "door_cash",
+      sales_location: location, admit_now: true }, headers: headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
+    expect(response).to have_http_status(:created)
+
+    2.times do
+      sync(pack, offline_time, request_key: "box-office-#{SecureRandom.uuid}")
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.fetch("offline_cash_details")).to include(
+        "capacity_extended_quantity" => 1, "capacity_extensions" => { type.id.to_s => 1 }, "over_allotment_quantity" => 1)
+    end
+    expect(type.reload).to have_attributes(quantity_sold: 6, quantity_available: 6)
+    expect(EventCapacity.committed_for(event.reload)).to eq(6)
+    expect(event.max_capacity).to eq(4)
+    expect(EventCapacity.remaining_for(event)).to eq(0)
+    expect(event.orders.pluck(:total_cents)).to match_array([6800, 1700, 1700])
+    expect(AdmissionAction.where(event: event).count).to eq(6)
+
+    get "#{path}/drawer_report", headers: headers
+    expect(response.parsed_body).to include("offline_over_allotment_orders" => 2, "offline_capacity_extended_orders" => 2)
+  end
+
+  it "lets a manager void a lost pack and later records an unsynced cancelled-event sale" do
+    pack = issue(3)
+    offline_time = Time.current
+    sync(pack, offline_time)
+    expect(response).to have_http_status(:created)
+    original_id = response.parsed_body.fetch("id")
+    owner_headers = auth_headers(event.organizer_profile.user).merge("X-Organization-Id" => event.organization_id.to_s)
+    void_path = "#{path}/offline_packs/#{pack.fetch('id')}/void"
+    post void_path, params: { reason: "Lost phone" }, headers: headers, as: :json
+    expect(response).to have_http_status(:forbidden)
+    get "#{path}/drawer_report", headers: owner_headers
+    expect(response.parsed_body.fetch("offline_open_packs")).to contain_exactly(include("id" => pack.fetch("id")))
+    post void_path, params: { reason: " " }, headers: owner_headers, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    post void_path, params: { reason: "Lost phone" }, headers: owner_headers, as: :json
+    expect(response).to have_http_status(:no_content)
+    expect(hold.reload).to have_attributes(offline_reserved_quantity: 0, issued_quantity: 1)
+    expect(AuditLog.find_by!(action: "box_office.offline_pack_voided").metadata).to include("void_reason" => "Lost phone")
+    get "#{path}/drawer_report", headers: owner_headers
+    expect(response.parsed_body).to include("offline_devices_unconfirmed" => 0, "offline_open_packs" => [])
+
+    event.update_columns(status: Event.statuses.fetch("cancelled"))
+    late_key = "box-office-#{SecureRandom.uuid}"
+    sync(pack, offline_time, request_key: late_key)
+    expect(response).to have_http_status(:created)
+    order = Order.find(response.parsed_body.fetch("id"))
+    expect(order.offline_cash_details).to include("after_void" => true, "after_cancellation" => true, "over_allotment_quantity" => 1)
+    expect(order.processing_fee_bearer_snapshot).to eq("organizer")
+    expect(order.tickets.sole).to be_checked_in
+    expect(Order.find(original_id)).to be_completed
+    sync(pack, offline_time, request_key: late_key)
+    expect(response).to have_http_status(:ok)
+    expect(event.orders.count).to eq(2)
+    get "#{path}/drawer_report", headers: owner_headers
+    expect(response.parsed_body).to include("offline_after_void_orders" => 1, "offline_after_cancellation_orders" => 1)
+  end
+
+  it "refuses a pack presented by a different device without consuming the allotment" do
+    pack = issue(2)
+    offline_time = Time.current
+    sync(pack, offline_time, device_id: SecureRandom.uuid)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("code")).to eq("offline_cash_wrong_device")
+    expect(hold.reload.offline_reserved_quantity).to eq(2)
+    sync(pack, offline_time)
+    expect(response).to have_http_status(:created)
   end
 end

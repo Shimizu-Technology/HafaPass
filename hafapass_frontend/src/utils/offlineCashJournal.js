@@ -1,6 +1,9 @@
 const DATABASE = 'hafapass-offline-cash'
 const STORE = 'journals'
 
+export const offlineCashScope = (owner, organizationId, eventId) =>
+  `hafapass:pending-box-office:v2:${owner}:${organizationId ?? 'default'}:${eventId}`
+
 let databasePromise
 
 function database() {
@@ -31,7 +34,8 @@ export async function offlineCashJournal(scope, update) {
     let failure
     request.onsuccess = () => {
       try {
-        result = request.result ?? { pack: null, queue: [], acknowledged: {}, closing: false }
+        result = request.result ?? { pack: null, queue: [], acknowledged: {}, attention: [], closing: false }
+        result.attention ??= []
         if (update) {
           update(result)
           store.put(result, scope)
@@ -47,9 +51,17 @@ export async function offlineCashJournal(scope, update) {
   })
 }
 
+export async function hasSavedOfflineCash(owner, organizationId, eventId) {
+  if (!owner || typeof indexedDB === 'undefined') return false
+  const { pack, deviceId, queue, attention, closing } = await offlineCashJournal(offlineCashScope(owner, organizationId, eventId))
+  return Boolean(pack && String(pack.event_id) === String(eventId) && pack.device_id === deviceId &&
+    typeof pack.token === 'string' && pack.token && Array.isArray(pack.items) &&
+    (queue.length || attention.length || closing || (!pack.voided && Date.now() + pack.clockOffset < Date.parse(pack.expires_at))))
+}
+
 export function packSaleTime(pack) {
   const now = Date.now() + pack.clockOffset
-  return now >= Date.parse(pack.opens_at) && now < Date.parse(pack.expires_at) ? now : null
+  return !pack.voided && now >= Date.parse(pack.opens_at) && now < Date.parse(pack.expires_at) ? now : null
 }
 
 export function buildOfflineSale(pack, quantities, tendered, key, recoverOnline = false) {

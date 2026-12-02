@@ -4,6 +4,7 @@ import { Minus, Plus } from 'lucide-react'
 import { formatMoneyCents } from '../../utils/money'
 import { parseDollarInput } from '../../utils/cashTender'
 import { packSaleTime } from '../../utils/offlineCashJournal'
+import { saveBlob } from '../../utils/download'
 import QuickTenderPanel from './QuickTenderPanel'
 
 export default function OfflineCashPanel({
@@ -33,7 +34,7 @@ export default function OfflineCashPanel({
 
   const closeTime = Date.parse(pack?.expires_at)
   const packTime = clock + (pack?.clockOffset ?? 0)
-  const unavailable = !pack || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
+  const unavailable = !pack || pack.voided || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
   const recoverable = pendingSale?.payload?.payment_method === 'door_cash' && pendingSale.payload.admit_now &&
     !pendingSale.payload.seat_hold_token && pendingSale.payload.sales_location === pack?.sales_location
   const quantities = recoverable
@@ -47,8 +48,14 @@ export default function OfflineCashPanel({
     return item && quantity <= item.remaining && (!item.max_per_order || quantity <= item.max_per_order)
   }) && (!recoverable || total === pendingSale.total_cents))
   const tendered = tender.mode === 'exact' ? total : tender.mode === 'custom' ? parseDollarInput(tender.custom) : tender.cents
-  const pendingCount = journal?.queue.length ?? 0
-  const pendingTotal = journal?.queue.reduce((sum, sale) => sum + sale.total_cents, 0) ?? 0
+  const attention = journal?.attention ?? []
+  const pending = [...(journal?.queue ?? []), ...attention]
+  const pendingCount = pending.length
+  const pendingTotal = pending.reduce((sum, sale) => sum + sale.total_cents, 0)
+  const exportAttention = () => {
+    saveBlob(new Blob([JSON.stringify(attention, null, 2)], { type: 'application/json' }),
+      `offline-cash-attention-${pack.event_id}-${pack.id}.json`)
+  }
   const disabled = unavailable || saving || Boolean(pendingSale && !recoverable)
   const setQuantity = (id, quantity) => setCart(previous => ({ ...previous, [id]: quantity }))
   const resetTender = () => setTender({ mode: 'none', cents: null, custom: '' })
@@ -105,10 +112,32 @@ export default function OfflineCashPanel({
         <div className="space-y-2">
           <p role="status" className="text-sm font-medium">{t('offlineCash.pending', { count: pendingCount, total: formatMoneyCents(pendingTotal) })}</p>
           <div className="flex flex-wrap gap-2">
-            {pendingCount > 0 && <button type="button" className="btn-secondary min-h-11" disabled={!online || busy} onClick={sync}>{t('offlineCash.sync')}</button>}
+            {journal.queue.length > 0 && <button type="button" className="btn-secondary min-h-11" disabled={!online || busy} onClick={sync}>{t('offlineCash.sync')}</button>}
             {online && pendingCount === 0 && <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
               onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>}
           </div>
+        </div>
+      )}
+
+      {attention.length > 0 && (
+        <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+          <h3 className="font-semibold">{t('offlineCash.attention', { count: attention.length })}</h3>
+          <p>{t('offlineCash.attentionHelp')}</p>
+          <ul className="divide-y divide-amber-200">
+            {attention.map(sale => (
+              <li key={sale.key} className="space-y-1 py-2">
+                <p className="font-semibold">{sale.sales_location} · {formatMoneyCents(sale.total_cents)}</p>
+                <p>{new Date(sale.occurred_at).toLocaleString(undefined, { timeZoneName: 'short' })}</p>
+                <p>{sale.line_items.map(item => `${item.quantity} × ${pack.items.find(type => type.ticket_type_id === item.ticket_type_id)?.name ?? item.ticket_type_id} (${formatMoneyCents(item.unit_price_cents)})`).join(', ')}</p>
+                <p>{t('offlineCash.attentionTender', { tender: formatMoneyCents(sale.tendered_cents), change: formatMoneyCents(sale.change_cents) })}</p>
+                <p className="break-all font-mono text-xs">{sale.key}</p>
+                <p>{sale.refusal.message || t(`offlineCash.refusals.${sale.refusal.code}`, {
+                  defaultValue: t('offlineCash.refusals.generic', { status: sale.refusal.status }),
+                })}</p>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="btn-secondary min-h-11" onClick={exportAttention}>{t('offlineCash.exportAttention')}</button>
         </div>
       )}
 
@@ -117,7 +146,7 @@ export default function OfflineCashPanel({
           <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950">{t('offlineCash.mode')}</p>
           {!pack && <p className="text-sm text-neutral-700">{t('offlineCash.noPack')}</p>}
           {pack && unavailable && <p role="status" className="text-sm text-neutral-700">
-            {t(journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
+            {t(pack.voided ? 'offlineCash.voided' : journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
           </p>}
           {pack && !unavailable && pack.items.every(type => type.remaining === 0) &&
             <p role="status" className="text-sm font-medium text-amber-950">{t('offlineCash.exhausted')}</p>}

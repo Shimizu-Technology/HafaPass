@@ -58,7 +58,7 @@ Event assignments scope door staff and event-only managers to specific events (`
 - **Copy/repeat events:** Event assignments do not allow creating, copying or repeating events.
 - **Ticket types & prices:** Owners, managers and assigned event managers can manage general-admission holds.
 - **See attendee names & emails:** Finance sees buyer contact in refunds and finance exports. Scanners see admission names, not email addresses.
-- **Door sales:** Box office sales use eligible holds for the selected location.
+- **Door sales:** Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack.
 - **Override re-entry blocks:** Event-scoped Scanner lead assignments also grant Override re-entry blocks alongside Scan tickets for assigned events. Overrides require a written reason and are audited.
 - **Finance reports & sales exports:** Box office can export attendee sales data for assigned events, without financial amounts.
 - **Promo codes, promoters & buyer emails:** Buyer emails means sending campaigns; it does not grant the attendee contact list.

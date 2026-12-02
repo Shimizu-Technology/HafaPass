@@ -29,11 +29,11 @@ module Api
         end
 
         def sync_offline_cash
-          attributes = params.permit(:occurred_at, :tendered_cents, :change_cents, :recover_online,
+          attributes = params.permit(:device_id, :occurred_at, :tendered_cents, :change_cents, :recover_online,
             line_items: [:ticket_type_id, :quantity])
           result = Commerce::OfflineCash::SyncSale.call(pack: @offline_pack, key: request.headers["Idempotency-Key"],
             parameters: attributes, request: request)
-          render json: { id: result.order.id, offline_cash_details: result.order.offline_cash_details },
+          render json: { id: result.order.id, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
             status: result.replayed ? :ok : :created
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
@@ -41,6 +41,16 @@ module Api
 
         def close_offline_pack
           Commerce::OfflineCash::PackManager.close!(@offline_pack)
+          head :no_content
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
+
+        def void_offline_pack
+          pack = OfflineCashPack.find_by(event: @event, id: params[:pack_id])
+          return head :not_found unless pack
+
+          Commerce::OfflineCash::PackManager.void!(pack, manager: current_user, reason: params[:reason])
           head :no_content
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
@@ -242,7 +252,8 @@ module Api
           when Commerce::OfflineCash::Conflict then :conflict
           else :unprocessable_entity
           end
-          render json: { code: "offline_cash_#{status}" }, status: status
+          code = error.is_a?(Commerce::OfflineCash::WrongDevice) ? "offline_cash_wrong_device" : "offline_cash_#{status}"
+          render json: { code: code }, status: status
         end
 
         def render_offline_busy(_error)
@@ -258,8 +269,14 @@ module Api
             to: params[:to],
             seller_id: can_all ? params[:seller_id] : current_user.id,
             location: params[:location],
-            scope: can_all ? "all" : "own"
+            scope: can_all ? "all" : "own",
+            list_offline_packs: can_manage_offline_packs?
           )
+        end
+
+        def can_manage_offline_packs?
+          OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+            permission: :manage_inventory, event: @event)
         end
 
         def can_view_all_drawers?
@@ -473,6 +490,8 @@ module Api
               event: @event
             )
             render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
+          elsif action_name == "void_offline_pack"
+            authorize_organization!(:manage_inventory, event: @event)
           else
             authorize_organization!(:box_office, event: @event)
           end

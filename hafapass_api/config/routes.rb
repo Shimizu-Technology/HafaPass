@@ -265,6 +265,7 @@ Rails.application.routes.draw do
             post :issue_offline_pack
             post :sync_offline_cash
             post :close_offline_pack
+            post "offline_packs/:pack_id/void", action: :void_offline_pack
             get :drawer_report_export
             get :recover
             get "orders", to: "box_office_receipts#index", as: :orders

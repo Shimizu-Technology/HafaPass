@@ -43,6 +43,37 @@ describe('offline cash sync', () => {
     expect(result.current.journal.queue).toEqual([])
     expect(onChange).toHaveBeenCalledWith(42)
   })
+
+  it('quarantines permanent refusals, syncs later sales and blocks shift close', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const queued = ['first', 'second', 'third'].map(key => ({
+      key, pack_id: 15, line_items: [], total_cents: 1700,
+    }))
+    let journal = { pack: { id: 15, token: 'signed-pack' }, deviceId: 'current-device', queue: queued, attention: [] }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal)
+      update?.(journal)
+      return journal
+    })
+    const requestApi = vi.fn()
+      .mockRejectedValueOnce({ response: { status: 403, data: { code: 'offline_cash_wrong_device' } } })
+      .mockRejectedValueOnce({ response: { status: 422, data: { error: 'Invalid sale' } } })
+      .mockResolvedValueOnce({ data: { id: 42, pack_voided: true } })
+    const onChange = vi.fn()
+    const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
+      current: isCurrent, requestApi, onChange }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(42))
+    expect(result.current.journal.queue).toEqual([])
+    expect(result.current.journal.pack.voided).toBe(true)
+    expect(result.current.journal.attention.map(({ key, refusal }) => [key, refusal.status])).toEqual([
+      ['first', 403], ['second', 422],
+    ])
+    expect(requestApi.mock.calls[0][2].device_id).toBe('current-device')
+    await act(() => result.current.close())
+    expect(result.current.error).toBe('closeError')
+    expect(requestApi).toHaveBeenCalledTimes(3)
+  })
+
 })
 
 function isCurrent() {
