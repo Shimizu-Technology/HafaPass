@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import useOfflineCash from './useOfflineCash'
 import { offlineCashJournal } from '../utils/offlineCashJournal'
 
-vi.mock('../utils/offlineCashJournal', () => ({
+vi.mock('../utils/offlineCashJournal', async importOriginal => ({
+  ...await importOriginal(),
   offlineCashJournal: vi.fn(),
   buildOfflineSale: vi.fn(),
 }))
@@ -28,6 +29,7 @@ describe('offline cash sync', () => {
       .mockRejectedValueOnce(new Error('response lost'))
       .mockResolvedValueOnce({ data: { id: 41 } })
       .mockResolvedValueOnce({ data: { id: 42 } })
+      .mockResolvedValue({ data: { status: 'open' } })
     const onChange = vi.fn()
     const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
       current: isCurrent, requestApi, onChange }))
@@ -36,7 +38,7 @@ describe('offline cash sync', () => {
     expect(result.current.journal.queue.map(item => item.key)).toEqual(['first', 'second'])
     await act(() => result.current.sync())
 
-    expect(requestApi.mock.calls.map(([, , , options]) => options.headers['Idempotency-Key']))
+    expect(requestApi.mock.calls.flatMap(([, , , options]) => options.headers?.['Idempotency-Key'] ?? []))
       .toEqual(['first', 'first', 'second'])
     expect(requestApi.mock.calls[2][2]).toMatchObject({ pack_token: 'signed-pack',
       line_items: [{ ticket_type_id: 31, quantity: 1 }], tendered_cents: 2000, change_cents: 300 })
@@ -64,7 +66,7 @@ describe('offline cash sync', () => {
       current: isCurrent, requestApi, onChange }))
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(42))
     expect(result.current.journal.queue).toEqual([])
-    expect(result.current.journal.pack.voided).toBe(true)
+    expect(result.current.journal.pack.terminal).toBe('voided')
     expect(result.current.journal.attention.map(({ key, refusal }) => [key, refusal.status])).toEqual([
       ['first', 403], ['second', 422],
     ])
@@ -72,6 +74,36 @@ describe('offline cash sync', () => {
     await act(() => result.current.close())
     expect(result.current.error).toBe('closeError')
     expect(requestApi).toHaveBeenCalledTimes(3)
+  })
+
+  it('checks a pack with an empty queue on reconnect and archives both journals after manual resolution', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const cash = { key: 'manual', pack_id: 15, total_cents: 1700 }
+    let journal = { pack: { id: 15, token: 'signed-pack' }, deviceId: 'current-device',
+      queue: [], attention: [cash], synced: { original: { key: 'original', order_id: 41 } } }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal)
+      update?.(journal)
+      return journal
+    })
+    const requestApi = vi.fn().mockResolvedValueOnce({ data: { status: 'open' } })
+      .mockResolvedValueOnce({ data: { status: 'closed' } })
+    const onChange = vi.fn()
+    const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
+      current: isCurrent, requestApi, onChange }))
+    await waitFor(() => expect(requestApi).toHaveBeenCalledTimes(1))
+    act(() => window.dispatchEvent(new Event('offline')))
+    act(() => window.dispatchEvent(new Event('online')))
+    await waitFor(() => expect(result.current.journal.pack.terminal).toBe('closed'))
+    await act(() => result.current.resolveAttention(cash.key))
+
+    expect(result.current.journal.pack).toBeNull()
+    expect(result.current.journal.attention).toEqual([])
+    expect(result.current.journal.archives).toEqual([expect.objectContaining({
+      pack: { id: 15, terminal: 'closed' },
+      attention: [expect.objectContaining({ key: 'manual', recorded_by_hand: true })],
+      synced: { original: { key: 'original', order_id: 41 } },
+    })])
   })
 
 })

@@ -267,6 +267,7 @@ Rails.application.routes.draw do
             post :issue_offline_pack
             post :sync_offline_cash
             post :close_offline_pack
+            post :offline_pack_status
             post "offline_packs/:pack_id/void", action: :void_offline_pack
             get :drawer_report_export
             get :recover

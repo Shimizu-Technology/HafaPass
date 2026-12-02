@@ -51,17 +51,36 @@ export async function offlineCashJournal(scope, update) {
   })
 }
 
+export function archiveOfflinePack(row, status) {
+  if (!row.pack) return
+  row.pack.terminal = status
+  if (row.queue.length || row.attention?.length) return
+
+  row.archives ??= []
+  const { token: _token, ...pack } = row.pack
+  row.archives.push({
+    pack, archived_at: new Date().toISOString(),
+    attention: row.resolved ?? [],
+    synced: { ...row.acknowledged, ...row.synced },
+  })
+  row.pack = null
+  row.closing = false
+  row.acknowledged = {}
+  row.resolved = []
+  row.synced = {}
+}
+
 export async function hasSavedOfflineCash(owner, organizationId, eventId) {
   if (!owner || typeof indexedDB === 'undefined') return false
   const { pack, deviceId, queue, attention, closing } = await offlineCashJournal(offlineCashScope(owner, organizationId, eventId))
   return Boolean(pack && String(pack.event_id) === String(eventId) && pack.device_id === deviceId &&
     typeof pack.token === 'string' && pack.token && Array.isArray(pack.items) &&
-    (queue.length || attention.length || closing || (!pack.voided && Date.now() + pack.clockOffset < Date.parse(pack.expires_at))))
+    (queue.length || attention.length || closing || (!pack.voided && !pack.terminal && Date.now() + pack.clockOffset < Date.parse(pack.expires_at))))
 }
 
 export function packSaleTime(pack) {
   const now = Date.now() + pack.clockOffset
-  return !pack.voided && now >= Date.parse(pack.opens_at) && now < Date.parse(pack.expires_at) ? now : null
+  return !pack.voided && !pack.terminal && now >= Date.parse(pack.opens_at) && now < Date.parse(pack.expires_at) ? now : null
 }
 
 export function buildOfflineSale(pack, quantities, tendered, key, recoverOnline = false) {

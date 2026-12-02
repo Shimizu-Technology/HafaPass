@@ -140,8 +140,9 @@ RSpec.describe "Offline box office cash", type: :request do
     offline_time = Time.current
     InventoryAllocationManager.new(hold).release!
     post path, params: { line_items: [{ ticket_type_id: type.id, quantity: 4 }], payment_method: "door_cash",
-      sales_location: location, admit_now: true }, headers: headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
+      sales_location: location }, headers: headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
     expect(response).to have_http_status(:created)
+    online = Order.find(response.parsed_body.fetch("id"))
 
     2.times do
       sync(pack, offline_time, request_key: "box-office-#{SecureRandom.uuid}")
@@ -149,15 +150,73 @@ RSpec.describe "Offline box office cash", type: :request do
       expect(response.parsed_body.fetch("offline_cash_details")).to include(
         "capacity_extended_quantity" => 1, "capacity_extensions" => { type.id.to_s => 1 }, "over_allotment_quantity" => 1)
     end
-    expect(type.reload).to have_attributes(quantity_sold: 6, quantity_available: 6)
+    expect(type.reload).to have_attributes(quantity_sold: 6, quantity_available: 4, offline_overflow_quantity: 2)
     expect(EventCapacity.committed_for(event.reload)).to eq(6)
     expect(event.max_capacity).to eq(4)
     expect(EventCapacity.remaining_for(event)).to eq(0)
     expect(event.orders.pluck(:total_cents)).to match_array([6800, 1700, 1700])
-    expect(AdmissionAction.where(event: event).count).to eq(6)
+    expect(AdmissionAction.where(event: event).count).to eq(2)
+
+    expect(type.available_quantity).to eq(0)
+    owner_headers = auth_headers(event.organizer_profile.user).merge("X-Organization-Id" => event.organization_id.to_s)
+    post "#{path.delete_suffix('/box_office')}/orders/#{online.id}/refund", params: {
+      ticket_ids: [online.tickets.first.id], reason: "Cash returned",
+      cash_return: { reference: "door-return", returned_at: Time.current.iso8601(6) }
+    }, headers: owner_headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
+    expect(response).to have_http_status(:created)
+    expect(type.reload).to have_attributes(quantity_sold: 5, offline_overflow_quantity: 2, available_quantity: 0)
+    expect(EventCapacity.committed_for(event.reload)).to eq(5)
 
     get "#{path}/drawer_report", headers: headers
     expect(response.parsed_body).to include("offline_over_allotment_orders" => 2, "offline_capacity_extended_orders" => 2)
+  end
+
+  it "counts active checkout reservations before booking unbacked offline admissions" do
+    InventoryAllocationManager.new(hold).save!(quantity: 2)
+    type.update!(quantity_available: 4)
+    event.update!(max_capacity: 4)
+    pack = issue(2)
+    offline_time = Time.current
+    InventoryAllocationManager.new(hold).release!
+    post path, params: { line_items: [{ ticket_type_id: type.id, quantity: 2 }], payment_method: "door_cash",
+      sales_location: location }, headers: headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
+    expect(response).to have_http_status(:created)
+    pending = create(:order, :pending, event: event)
+    item = create(:order_item, order: pending, ticket_type: type, quantity: 2)
+    create(:inventory_hold, order: pending, order_item: item)
+
+    sync(pack, offline_time, line_items: [{ ticket_type_id: type.id, quantity: 2 }], tendered_cents: 4000, change_cents: 600)
+    expect(response).to have_http_status(:created)
+    expect(type.reload).to have_attributes(quantity_sold: 4, quantity_available: 4, offline_overflow_quantity: 2)
+    expect(type).to be_valid
+    expect(type.available_quantity).to eq(0)
+    expect(EventCapacity.committed_for(event)).to eq(6)
+    expect(Commerce::OrderLifecycle.complete!(pending)).to eq(:completed)
+    expect(type.reload).to have_attributes(quantity_sold: 6, quantity_available: 4, available_quantity: 0)
+    expect(type).to be_valid
+  end
+
+  it "draws from the voided pack's restored hold without increasing the type's overflow" do
+    pack = issue(3)
+    offline_time = Time.current
+    manager = event.organizer_profile.user
+    owner_headers = auth_headers(manager).merge("X-Organization-Id" => event.organization_id.to_s)
+    post "#{path}/offline_packs/#{pack.fetch('id')}/void", params: { reason: "Lost device" }, headers: owner_headers, as: :json
+    expect(response).to have_http_status(:no_content)
+    post "#{path}/offline_pack_status", params: { pack_token: pack.fetch("token"), device_id: pack.fetch("device_id") },
+      headers: headers, as: :json
+    expect(response.parsed_body.fetch("status")).to eq("voided")
+
+    sync(pack, offline_time, line_items: [{ ticket_type_id: type.id, quantity: 2 }], tendered_cents: 4000, change_cents: 600)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.fetch("offline_cash_details")).to include("after_void" => true, "over_allotment_quantity" => 0)
+    expect(hold.reload).to have_attributes(issued_quantity: 2, remaining_quantity: 10, offline_reserved_quantity: 0)
+    post path, params: { line_items: [{ ticket_type_id: type.id, quantity: 10 }], payment_method: "door_cash",
+      sales_location: location }, headers: headers.merge("Idempotency-Key" => SecureRandom.uuid), as: :json
+    expect(response).to have_http_status(:created)
+    expect(type.reload).to have_attributes(quantity_sold: 12, quantity_available: 12, offline_overflow_quantity: 0)
+    expect(type).to be_valid
+    expect(EventCapacity.remaining_for(event)).to eq(0)
   end
 
   it "lets a manager void a lost pack and later records an unsynced cancelled-event sale" do
@@ -186,7 +245,7 @@ RSpec.describe "Offline box office cash", type: :request do
     sync(pack, offline_time, request_key: late_key)
     expect(response).to have_http_status(:created)
     order = Order.find(response.parsed_body.fetch("id"))
-    expect(order.offline_cash_details).to include("after_void" => true, "after_cancellation" => true, "over_allotment_quantity" => 1)
+    expect(order.offline_cash_details).to include("after_void" => true, "after_cancellation" => true, "over_allotment_quantity" => 0)
     expect(order.processing_fee_bearer_snapshot).to eq("organizer")
     expect(order.tickets.sole).to be_checked_in
     expect(Order.find(original_id)).to be_completed

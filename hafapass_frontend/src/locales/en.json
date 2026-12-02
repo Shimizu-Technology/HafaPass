@@ -69,7 +69,11 @@
     "cancelVoid": "Cancel",
     "voidReason": "Reason for voiding",
     "voidHelp": "Voiding releases the remaining reservation. A device that is still offline may continue selling until its pack expires.",
-    "voidError": "Could not void this pack. Refresh the drawer and try again."
+    "voidError": "Could not void this pack. Refresh the drawer and try again.",
+    "resolve": "Mark resolved",
+    "confirmRecorded": "Confirm this cash sale was recorded by hand before clearing it from pending sales.",
+    "recordedByHand": "Recorded by hand",
+    "resolveError": "Could not mark this sale resolved. The sale is still saved on this device."
   },
   "familyPass": {
     "admissionsPerNight": "{{count}} admissions per night",

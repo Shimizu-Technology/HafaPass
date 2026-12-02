@@ -61,7 +61,7 @@ class EventReportSales
       .where("seat_hold_sessions.expires_at > ?", Time.current).group("event_seats.ticket_type_id").count
     types.transform_values do |type|
       id = type.id
-      [type.quantity_available - type.quantity_sold - holds.fetch(id, 0) - waitlist.fetch(id, 0) - seats.fetch(id, 0) - allocations.fetch(id, 0), 0].max
+      [type.sale_inventory_after_issued - holds.fetch(id, 0) - waitlist.fetch(id, 0) - seats.fetch(id, 0) - allocations.fetch(id, 0), 0].max
     end
   end
 

@@ -41,8 +41,12 @@
   location hold. Expiry stops new offline sales and preserves the reservation
   until the device confirms its journal.
 - A permanent server refusal moves to **Needs attention** so younger sales can
-  sync. Export the flagged journal for your manager to reconcile. Those entries
-  still count toward pending cash and block shift close on the device.
+  sync. Export the flagged journal and record those sales by hand. Then confirm
+  **Recorded by hand** for each entry on the original device. Unresolved entries
+  count toward pending cash and block shift close. When the server confirms
+  that a pack is voided or closed, the device archives its resolved entries
+  and synced sales once the journal is clear. The cashier can then prepare a
+  new pack.
 - Owners, managers and assigned event managers can void an open pack from
   the drawer with a reason after losing a device or reconciling an attention
   list. Void releases the unused reservation. A device can still sync its

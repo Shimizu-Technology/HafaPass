@@ -205,6 +205,18 @@
     },
     "voidError": {
       "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "resolve": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "confirmRecorded": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "recordedByHand": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "resolveError": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
     }
   },
   "familyPass": {

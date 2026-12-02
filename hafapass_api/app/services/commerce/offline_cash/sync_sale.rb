@@ -54,7 +54,7 @@ module Commerce
           allocation_ids = lines.values_at(*@quantities.keys).flatten.pluck("allocation_id")
           allocations = InventoryAllocation.where(id: allocation_ids).order(:id).lock.index_by(&:id)
           coverage = consume_pack!(lines, allocations, original_online_order: existing)
-          extensions = existing ? {} : extend_type_capacity!(types)
+          extensions = existing ? {} : record_type_overflow!(types, coverage)
           details = { capacity_extensions: extensions, capacity_extended_quantity: extensions.values.sum,
             after_void: @pack.voided_at.present?, after_cancellation: @event.cancelled?, pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
             occurred_at: @occurred_at.iso8601(6), over_allotment_quantity: coverage.values.sum(&:last),
@@ -121,14 +121,15 @@ module Commerce
 
             remaining -= draw
             line["remaining"] -= draw
-            next if @pack.voided_at
+            allocation = allocations[line.fetch("allocation_id")]
+            next unless allocation
 
-            allocation = allocations.fetch(line.fetch("allocation_id"))
-            allocation.decrement!(:offline_reserved_quantity, draw)
+            allocation.decrement!(:offline_reserved_quantity, draw) unless @pack.voided_at
 
             next if original_online_order || allocation.purpose != "box_office" || allocation.sales_location != @pack.sales_location
 
-            available = [draw, allocation.raw_remaining_quantity].min
+            remaining_on_hold = @pack.voided_at ? allocation.remaining_quantity : allocation.raw_remaining_quantity
+            available = [draw, remaining_on_hold].min
             backed[allocation] = available if available.positive?
           end
           raise Invalid unless remaining.zero?
@@ -139,18 +140,18 @@ module Commerce
         coverage
       end
 
-      def extend_type_capacity!(types)
+      def record_type_overflow!(types, coverage)
+        at = Time.current
         types.each_with_object({}) do |(id, type), extensions|
-          next if type.quantity_available.nil?
+          _, unbacked = coverage.fetch(id)
+          next unless unbacked.positive?
 
-          sold_after_sync = type.quantity_sold + @quantities.fetch(id)
-          excess = sold_after_sync - type.quantity_available
+          # A draw converts an existing commitment to sold inventory.
+          # Only the unbacked portion can add to committed inventory.
+          excess = unbacked - type.uncommitted_sale_quantity(at: at) - type.offline_overflow_quantity
           next unless excess.positive?
 
-          # This recognizes tickets already admitted. Raising the type limit
-          # and selling the same increment leaves zero newly saleable stock.
-          # EventCapacity reads quantity_sold and the venue limit is unchanged.
-          type.update_columns(quantity_available: sold_after_sync, updated_at: Time.current)
+          type.increment!(:offline_overflow_quantity, excess, touch: true)
           extensions[id] = excess
         end
       end

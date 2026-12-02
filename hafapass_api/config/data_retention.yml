@@ -3468,6 +3468,7 @@
       "name": "pii",
       "price_cents": "financial",
       "quantity_available": "financial",
+      "offline_overflow_quantity": "financial",
       "quantity_sold": "financial",
       "sales_end_at": "system",
       "sales_start_at": "system",

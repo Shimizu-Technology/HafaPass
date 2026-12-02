@@ -49,6 +49,7 @@ class TicketType < ApplicationRecord
   validates :name, presence: true
   validates :price_cents, presence: true, numericality: { greater_than_or_equal_to: 0 }
   validates :quantity_available, presence: true, numericality: { greater_than: 0 }
+  validates :offline_overflow_quantity, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :quantity_sold, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :max_per_order, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validates :max_per_buyer, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
@@ -122,12 +123,22 @@ class TicketType < ApplicationRecord
 
     reserved = allocated_quantity + active_holds_quantity(at: at) + active_waitlist_offer_quantity(at: at) +
       active_seat_holds_quantity(at: at)
-    [quantity_available - quantity_sold - reserved, 0].max
+    [sale_inventory_after_issued - reserved, 0].max
   end
 
   # Checkout holds the event and ticket type locks when deciding what to sell.
   def checkout_available_quantity(at:)
-    [quantity_available - quantity_sold - reserved_quantity(at: at), 0].max
+    [uncommitted_sale_quantity(at: at), 0].max
+  end
+
+  def sale_inventory_after_issued
+    # quantity_sold already counts the offline overflow. Start from the
+    # configured limit, not the larger validity bound used to record it.
+    quantity_available - quantity_sold
+  end
+
+  def uncommitted_sale_quantity(at:)
+    sale_inventory_after_issued - reserved_quantity(at: at)
   end
 
   # Count all reservations at the same instant. An expired checkout can
@@ -265,6 +276,8 @@ class TicketType < ApplicationRecord
       EXISTS (SELECT 1 FROM jsonb_array_elements(lines) AS line
         WHERE line->>'ticket_type_id' = ? AND (line->>'remaining')::integer > 0)
     SQL
+      errors.add(:base, :outstanding_offline_sales,
+        message: "This ticket type still has a voided offline pack that may contain unsynced sales.")
       throw :abort
     end
 
@@ -313,7 +326,7 @@ class TicketType < ApplicationRecord
 
     committed = quantity_sold
     committed += reserved_quantity(at: Time.current) if persisted?
-    return if committed <= quantity_available
+    return if committed <= quantity_available + offline_overflow_quantity
 
     errors.add(:quantity_available, "cannot be less than sold and actively held inventory")
   end

@@ -16,8 +16,10 @@ export default function OfflineCashPanel({
   const [cart, setCart] = useState({})
   const [tender, setTender] = useState({ mode: 'none', cents: null, custom: '' })
   const [last, setLast] = useState(null)
+  const [exported, setExported] = useState({})
+  const [confirming, setConfirming] = useState(null)
   const [clock, setClock] = useState(Date.now)
-  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close } = offline
+  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention } = offline
   const pack = journal?.pack
   const prepareTypes = event?.ticket_types?.flatMap(type => {
     const holds = event.box_office_held_inventory?.[type.id] ?? []
@@ -34,7 +36,7 @@ export default function OfflineCashPanel({
 
   const closeTime = Date.parse(pack?.expires_at)
   const packTime = clock + (pack?.clockOffset ?? 0)
-  const unavailable = !pack || pack.voided || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
+  const unavailable = !pack || pack.voided || pack.terminal || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
   const recoverable = pendingSale?.payload?.payment_method === 'door_cash' && pendingSale.payload.admit_now &&
     !pendingSale.payload.seat_hold_token && pendingSale.payload.sales_location === pack?.sales_location
   const quantities = recoverable
@@ -55,6 +57,7 @@ export default function OfflineCashPanel({
   const exportAttention = () => {
     saveBlob(new Blob([JSON.stringify(attention, null, 2)], { type: 'application/json' }),
       `offline-cash-attention-${pack.event_id}-${pack.id}.json`)
+    setExported(previous => ({ ...previous, ...Object.fromEntries(attention.map(sale => [sale.key, true])) }))
   }
   const disabled = unavailable || saving || Boolean(pendingSale && !recoverable)
   const setQuantity = (id, quantity) => setCart(previous => ({ ...previous, [id]: quantity }))
@@ -134,6 +137,20 @@ export default function OfflineCashPanel({
                 <p>{sale.refusal.message || t(`offlineCash.refusals.${sale.refusal.code}`, {
                   defaultValue: t('offlineCash.refusals.generic', { status: sale.refusal.status }),
                 })}</p>
+                {exported[sale.key] && (confirming === sale.key ? (
+                  <div className="space-y-2">
+                    <p>{t('offlineCash.confirmRecorded')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="btn-primary min-h-11" disabled={busy}
+                        onClick={async () => { await resolveAttention(sale.key); setConfirming(null) }}>{t('offlineCash.recordedByHand')}</button>
+                      <button type="button" className="btn-secondary min-h-11"
+                        onClick={() => setConfirming(null)}>{t('offlineCash.cancelVoid')}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" className="btn-secondary min-h-11"
+                    onClick={() => setConfirming(sale.key)}>{t('offlineCash.resolve')}</button>
+                ))}
               </li>
             ))}
           </ul>
@@ -146,7 +163,7 @@ export default function OfflineCashPanel({
           <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950">{t('offlineCash.mode')}</p>
           {!pack && <p className="text-sm text-neutral-700">{t('offlineCash.noPack')}</p>}
           {pack && unavailable && <p role="status" className="text-sm text-neutral-700">
-            {t(pack.voided ? 'offlineCash.voided' : journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
+            {t(pack.voided || pack.terminal === 'voided' ? 'offlineCash.voided' : pack.terminal || journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
           </p>}
           {pack && !unavailable && pack.items.every(type => type.remaining === 0) &&
             <p role="status" className="text-sm font-medium text-amber-950">{t('offlineCash.exhausted')}</p>}

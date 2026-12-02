@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
+import { archiveOfflinePack, buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
 import { retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 
 export default function useOfflineCash({ scope, eventId, current, requestApi, onChange, offlineOnly = false }) {
@@ -8,6 +8,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
   const [active, setActive] = useState(() => offlineOnly || !navigator.onLine)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [connection, setConnection] = useState(0)
   const busyRef = useRef(false)
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
@@ -21,7 +22,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
 
   useEffect(() => {
     const load = () => store().catch(() => { if (current()) setError('storage') })
-    const connected = () => { setOnline(!offlineOnly); void load() }
+    const connected = () => { setOnline(!offlineOnly); setConnection(value => value + 1); void load() }
     const disconnected = () => { setOnline(false); setActive(true) }
     if (typeof indexedDB !== 'undefined') void load()
     window.addEventListener('online', connected)
@@ -76,7 +77,9 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       await store(row => {
         if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing) throw new Error('unavailable')
 
-        saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ?? row.acknowledged[key]
+        saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ??
+          row.resolved?.find(sale => sale.key === key) ?? row.synced?.[key] ?? row.acknowledged[key] ??
+          row.archives?.map(archive => archive.synced[key] ?? archive.attention.find(sale => sale.key === key)).find(Boolean)
         if (saved) return
 
         saved = buildOfflineSale(row.pack, quantities, tendered, key, Boolean(priorSale))
@@ -133,12 +136,15 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
             latest.attention ??= []
             latest.attention.push({ ...sale, refusal })
           } else {
-            if (data.pack_voided) latest.pack.voided = true
-            if (sale.recover_online) latest.acknowledged[sale.key] = sale
+            latest.synced ??= {}
+            latest.synced[sale.key] = { ...sale, order_id: data.id }
+            if (data.pack_voided) archiveOfflinePack(latest, 'voided')
+            else if (latest.pack.terminal) archiveOfflinePack(latest, latest.pack.terminal)
           }
         })
         if (data) lastOrder = data.id
       }
+      if (current() && !row.pack) setActive(false)
       return true
     } finally {
       if (current() && lastOrder) onChange(lastOrder)
@@ -161,6 +167,43 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [hasQueue, online, sync])
 
+  const packId = journal?.pack?.id
+  const terminal = journal?.pack?.terminal
+  useEffect(() => {
+    if (!online || !packId || hasQueue || terminal) return
+    let cancelled = false
+    const check = async () => {
+      try {
+        const { pack, deviceId } = await offlineCashJournal(scope)
+        if (!current() || cancelled || pack?.id !== packId) return
+        const { data } = await requestApi('post', `${path}/offline_pack_status`, {
+          pack_token: pack.token, device_id: deviceId,
+        }, { timeout: 8000 })
+        if (!current() || cancelled || !['closed', 'voided'].includes(data.status)) return
+        const next = await store(row => {
+          if (row.pack?.id === packId) archiveOfflinePack(row, data.status)
+        })
+        if (current() && !next.pack) setActive(false)
+      } catch { /* Keep the journal when the server status cannot be established. */ }
+    }
+    void check()
+    return () => { cancelled = true }
+  }, [connection, current, hasQueue, online, packId, path, requestApi, scope, store, terminal])
+
+  const resolveAttention = key => run('resolveError', async () => {
+    const next = await store(row => {
+      if (!current() || !row.pack) return
+      const sale = row.attention?.find(entry => entry.key === key)
+      if (!sale) return
+
+      row.attention = row.attention.filter(entry => entry.key !== key)
+      row.resolved ??= []
+      row.resolved.push({ ...sale, resolved_at: new Date().toISOString(), recorded_by_hand: true })
+      if (row.pack.terminal) archiveOfflinePack(row, row.pack.terminal)
+    })
+    if (current() && !next.pack) setActive(false)
+  })
+
   const close = () => run('closeError', async () => {
     const row = await store(latest => {
       if (latest.queue.length || latest.attention?.length || !latest.pack) throw new Error('pending')
@@ -169,9 +212,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     await requestApi('post', `${path}/close_offline_pack`, { pack_token: row.pack.token }, { timeout: 8000 })
     await store(latest => {
       if (latest.pack?.id !== row.pack.id) return
-      latest.pack = null
-      latest.closing = false
-      latest.acknowledged = {}
+      archiveOfflinePack(latest, latest.pack.terminal ?? 'closed')
     })
     if (current()) {
       setActive(false)
@@ -179,5 +220,5 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     }
   })
 
-  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close }
+  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention }
 }

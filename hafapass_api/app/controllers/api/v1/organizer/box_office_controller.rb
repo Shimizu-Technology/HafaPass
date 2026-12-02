@@ -8,7 +8,7 @@ module Api
       class BoxOfficeController < BaseController
         include SpreadsheetExport
 
-        OFFLINE_JOURNAL_ACTIONS = %i[sync_offline_cash close_offline_pack].freeze
+        OFFLINE_JOURNAL_ACTIONS = %i[sync_offline_cash close_offline_pack offline_pack_status].freeze
 
         # The original signed-in seller can settle a previously issued pack
         # after losing event access. These endpoints only resolve that signed grant.
@@ -37,6 +37,19 @@ module Api
             status: result.replayed ? :ok : :created
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
+        end
+
+        def offline_pack_status
+          raise Commerce::OfflineCash::WrongDevice unless params[:device_id] == @offline_pack.device_id
+
+          status = if @offline_pack.voided_at
+            "voided"
+          elsif @offline_pack.closed_at
+            "closed"
+          else
+            "open"
+          end
+          render json: { status: status }
         end
 
         def close_offline_pack
