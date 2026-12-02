@@ -21,7 +21,7 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 - **Under 5:** a $0 ticket type. It sells and admits at the box office with no payment step and counts as a ticket in the drawer report and the summary.
 - **Door-only prices:** set the ticket type's visibility to **Hidden**. Box office staff can sell hidden types without a code; buyers online can't see or buy them. To let people in line buy a door price on their own phone, create an access code for that type and choose it on the **Buy here** sign (Door kit). The sign lists only active access codes that aren't single-use batches.
 - **1-day tickets:** a ticket type on each day's event.
-- **2-day pass:** a multi-night pass ticket type on its own pass event that includes both days. A day event can't sell the pass, so the door sells it from the pass event's box office. **Sell and admit now** refuses passes, so sell the pass with it off, then scan tonight's admission at the door. Day 2's admission stays unused and scans on day 2.
+- **2-day pass:** a multi-night pass ticket type on its own pass event that includes both days. A day event can't sell the pass, so the door sells it from the pass event's box office. **Sell and admit now** admits tonight's admission (every admission on a family pass) when the sale happens during an included night's door window and the seller can scan that night. Day 2's admission stays unused and scans on day 2. If tonight's night or the pass needs a signed waiver that isn't signed yet, or the ticket type uses door verification, the toggle stays off: sell the pass, then scan it to verify at the door.
 
 ## When the signal drops
 
