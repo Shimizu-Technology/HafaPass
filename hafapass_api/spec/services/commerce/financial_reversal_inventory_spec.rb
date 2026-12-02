@@ -109,15 +109,19 @@ RSpec.describe Commerce::FinancialReversalInventory do
     expect(ticket_type.reload.quantity_sold).to eq(2)
   end
 
-  it "allows actual PostgreSQL down and up when neither admission history nor retention evidence exists" do
+  it "allows actual PostgreSQL down and up when neither admission history nor retention evidence exists", :migration_spec do
     connection = ActiveRecord::Base.connection
     expect(TicketInventoryRetention.count).to eq(0)
     expect(Ticket.where.not(first_admitted_at: nil).count).to eq(0)
     migration = RetainAdmittedInventoryAfterFinancialReversal.new
     migration.down
+    connection.clear_cache!
     expect(connection.table_exists?(:ticket_inventory_retentions)).to be(false)
     expect(connection.column_exists?(:tickets, :first_admitted_at)).to be(false)
     migration.up
+    connection.clear_cache!
+    Ticket.reset_column_information
+    TicketInventoryRetention.reset_column_information
     expect(connection.table_exists?(:ticket_inventory_retentions)).to be(true)
     expect(connection.column_exists?(:tickets, :first_admitted_at)).to be(true)
     expect(TicketInventoryRetention.count).to eq(0)

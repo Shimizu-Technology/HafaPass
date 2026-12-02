@@ -1,7 +1,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261104000100_backfill_box_office_sellers")
 
-RSpec.describe BackfillBoxOfficeSellers do
+RSpec.describe BackfillBoxOfficeSellers, :migration_spec do
   it "removes staff ownership, preserves transferred holders and can run twice" do
     seller = create(:user)
     recipient = create(:user)

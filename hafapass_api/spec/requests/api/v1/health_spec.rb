@@ -68,7 +68,9 @@ RSpec.describe "Health endpoints", type: :request do
     end
 
     it "reports the database ready even when its settings can't be read" do
-      allow_any_instance_of(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter).to receive(:database_version).and_raise(StandardError)
+      allow_any_instance_of(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter).to receive(:select_value).and_call_original
+      allow_any_instance_of(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
+        .to receive(:select_value).with("SHOW statement_timeout").and_raise(StandardError)
       readiness(token: token)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("checks", "database")).to eq("ready" => true, "status" => "connected")
