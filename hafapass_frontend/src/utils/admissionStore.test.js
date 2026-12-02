@@ -2,8 +2,9 @@ import 'fake-indexeddb/auto'
 import { openDB } from 'idb'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signedManifest } from '../test/manifestFixture'
+import { effectiveLocalTicketState, evaluateLocalReEntry } from './reEntryRules'
 import {
-  applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, canonicalJson, clearEventAdmissionData, clearAllAdmissionData, loadAuthorizedScanner, loadDevice, loadPendingDeviceIdentity, loadUsableManifest, localScanState, queueAdmission, queueReversal,
+  acknowledgeScanRejections, unacknowledgedScanRejections, applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, canonicalJson, clearEventAdmissionData, clearAllAdmissionData, loadAuthorizedScanner, loadDevice, loadPendingDeviceIdentity, loadUsableManifest, localScanState, queueAdmission, queueReversal,
   queuedActions, purgeExpiredAdmissionAccess, purgeRefusedAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
   verifyManifestCandidate,
 } from './admissionStore'
@@ -29,6 +30,56 @@ describe('admissionStore', () => {
       true,
       ['sign', 'verify'],
     )
+  })
+
+  it.each(['exit_scan', 'cooldown'])('drops optimistic occupancy for a rejected %s entry', async reEntryMode => {
+    const eventId = 97801
+    const device = { id: 91, identifier: 'rejected-occupancy', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    const eventMeta = { re_entry_mode: reEntryMode, timezone: 'Pacific/Guam' }
+    const ticket = { ticket_id: 17, state: 'valid' }
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    const action = await queueAdmission({ eventId, deviceId: device.id, manifestVersion: 1, ticket,
+      credentialHash: 'a'.repeat(64), source: 'offline', reEntryMode, eventMeta })
+    const pending = await localScanState(eventId, ticket.ticket_id)
+    expect(pending).toMatchObject({ status: 'pending', occupancy_state: 'inside' })
+    await applySyncResults(eventId, device, [{ ...action, ticket_id: null, result: 'rejected', reason_code: 'device_authorization_expired' }])
+
+    const state = await localScanState(eventId, ticket.ticket_id)
+    expect(state.status).toEqual('rejected')
+    expect(state).not.toHaveProperty('occupancy_state')
+    expect(state).not.toHaveProperty('last_entry_at')
+    expect(state).not.toHaveProperty('re_entry_count')
+    // Also handle rejected states saved by older scanner versions.
+    const legacyRejected = { ...pending, status: 'rejected' }
+    expect(effectiveLocalTicketState(ticket, legacyRejected, eventMeta)).toMatchObject({ occupancyState: 'outside', enteredToday: false })
+    expect(evaluateLocalReEntry({ manifestTicket: ticket, localState: legacyRejected, eventMeta }))
+      .toMatchObject({ allowed: true, isReEntry: false, reEntryNumber: 0 })
+  })
+
+  it('rolls back acknowledgement if the scanner account changes during deletion', async () => {
+    const eventId = 97802
+    const owner = 'rejected-scan-owner'
+    window.localStorage.setItem('hafapass_scanner_user_id', owner)
+    const device = { id: 91, identifier: 'acknowledge-ownership', effective: true,
+      authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    await saveDevice(eventId, device)
+    const action = await queueAdmission({ eventId, deviceId: device.id, manifestVersion: 1, ticket: { ticket_id: 10 },
+      credentialHash: 'a'.repeat(64), source: 'offline' })
+    await applySyncResults(eventId, device, [{ ...action, result: 'rejected', reason_code: 'device_authorization_expired' }])
+    const records = await unacknowledgedScanRejections(eventId, owner)
+    expect(records).toHaveLength(1)
+
+    const originalDelete = IDBObjectStore.prototype.delete
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (...args) {
+      const request = originalDelete.apply(this, args)
+      if (this.name === 'rejected_scans') window.localStorage.setItem('hafapass_scanner_user_id', 'another-owner')
+      return request
+    })
+    expect(await acknowledgeScanRejections(eventId, records, owner)).toBe(false)
+
+    window.localStorage.setItem('hafapass_scanner_user_id', owner)
+    expect(await unacknowledgedScanRejections(eventId, owner)).toEqual(records)
   })
 
   it('uses the same stable canonical representation regardless of key order', () => {

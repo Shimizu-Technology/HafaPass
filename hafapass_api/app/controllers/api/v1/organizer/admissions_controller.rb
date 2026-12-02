@@ -86,7 +86,10 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
   end
 
   def admission_dashboard
-    actions = @event.admission_actions.includes(:scanner_device, :actor_user, :reversal_action).order(received_at: :desc).limit(50)
+    actions = @event.admission_actions.includes(:scanner_device, :actor_user, :reversal_action).order(received_at: :desc, id: :desc).limit(50)
+    can_reverse = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+      permission: :manage_attendees, event: @event)
+    offline_rejections = can_reverse ? actions.where(source: :offline, result: :rejected).map { |action| action_summary(action) } : []
     flagged = @event.tickets.scannable.where(re_entry_conflict_flagged: true)
       .preload(:ticket_type, :order, :inventory_retention, :pending_refund_tickets, :last_entry_device, parent_ticket: :pending_refund_tickets)
       .order(updated_at: :desc).limit(50)
@@ -109,14 +112,13 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       counts: Admissions::Counts.call(event: @event),
       devices: @event.scanner_devices.includes(:user).order(last_seen_at: :desc).map { |device| device_summary(device) },
       recent_actions: actions.map { |action| action_summary(action) },
+      recent_offline_rejections: offline_rejections,
       flagged_conflicts: flagged.map { |ticket| ticket_json(ticket) },
       latest_manifest: manifest_summary(@event.admission_manifests.order(version: :desc).first),
       permissions: {
         can_recover: OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
-          permission: :manage_staff, event: @event) && OrganizationAuthorization.allowed?(user: current_user,
-          organization: current_organization, permission: :manage_attendees, event: @event),
-        can_reverse: OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
-          permission: :manage_attendees, event: @event),
+          permission: :manage_staff, event: @event) && can_reverse,
+        can_reverse: can_reverse,
         can_override: @event.re_entry_enabled? && OrganizationAuthorization.allowed?(user: current_user,
           organization: current_organization, permission: :override_re_entry, event: @event)
       }
@@ -163,6 +165,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       ticket_id: action.ticket_id,
       kind: action.kind,
       result: action.result,
+      source: action.source,
       reversed: action.kind_admit? && action.reversal_action.present?,
       reason_code: action.reason_code,
       occurred_at: action.occurred_at,

@@ -31,9 +31,10 @@ module Commerce
       claim = claim_attempt if key
       return replay(claim.attempt.order) if claim&.attempt&.order_id
 
+      admission_event = nil
       result = Passes::Locking.with_lock_retry do
         Order.transaction do
-          CheckoutLock.with_timeout do
+          locked_events = CheckoutLock.with_timeout do
             if claim
               claim.attempt.lock!
               claim.attempt.verify_owner!(claim.lease_token)
@@ -45,7 +46,7 @@ module Commerce
               # Rank 0 (actor NO KEY UPDATE) -> Rank 1 (org NO KEY UPDATE) -> Rank 2 (event FOR UPDATE).
               user.lock!("FOR NO KEY UPDATE")
               event.organization.lock!("FOR NO KEY UPDATE")
-              event.lock!
+              Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"], admission: true)
             else
               # Acquire the organization FOR KEY SHARE lock before event locks,
               # matching OrderCreator and EventLifecycle#call, and keep the outer
@@ -64,7 +65,8 @@ module Commerce
           end
           resolved_location = location_entry.fetch("name")
 
-          admitted_at = validate_admit_now!(location_entry) if admit_now?
+          admitted_at = Time.current if admit_now?
+          admission_event = validate_admit_now!(location_entry, locked_events, admitted_at) if admit_now?
 
           order = OrderCreator.call(
             event: event,
@@ -91,13 +93,12 @@ module Commerce
           admitted_actions = []
           if admit_now?
             begin
-              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request, occurred_at: admitted_at)
+              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request, occurred_at: admitted_at, event: admission_event)
             rescue Ticket::AdmissionError => e
               raise OrderCreator::CheckoutError, e.message
             end
           end
 
-          ticket_count = admit_now? ? admitted_actions.size : requested_ticket_count
           AuditLogger.record!(
             action: "box_office.cash_sale_created",
             auditable: order,
@@ -107,7 +108,7 @@ module Commerce
             outcome: "succeeded",
             after_data: order.attributes.slice("status", "subtotal_cents", "service_fee_cents", "discount_cents", "total_cents", "payment_method"),
             metadata: {
-              ticket_count: ticket_count,
+              ticket_count: requested_ticket_count,
               sales_location: order.sales_location,
               admitted_count: admitted_actions.size
             }.compact,
@@ -119,7 +120,7 @@ module Commerce
         end
       end
 
-      Admissions::Counts.expire_headcount_cache!(event) if admit_now? && !result.replayed
+      Admissions::Counts.expire_headcount_cache!(admission_event) if admission_event && !result.replayed
       result
     rescue OrderCreator::CheckoutError => e
       e.terminal_failure = claim&.attempt&.reject!(claim.lease_token)
@@ -170,13 +171,30 @@ module Commerce
       @admit_now ||= ActiveModel::Type::Boolean.new.cast(parameters["admit_now"]) == true
     end
 
-    def validate_admit_now!(location_entry)
+    def validate_admit_now!(location_entry, locked_events, now)
       unless location_entry.fetch("admits_at_door", false) == true
         raise OrderCreator::CheckoutError,
           "Sell and admit now is not enabled for #{location_entry.fetch("name")}. Turn off 'Sell and admit now' to issue tickets for later check-in."
       end
 
-      now = Time.current
+      selected = event.ticket_types.where(id: requested_ticket_type_ids).includes(:ticket_type_included_events).to_a
+      if selected.any? { |type| type.door_check_mode == "verify" }
+        raise OrderCreator::CheckoutError,
+          "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
+      end
+      if selected.any?(&:pass?)
+        eligible_ids = selected.map do |type|
+          type.pass? ? type.ticket_type_included_events.map(&:included_event_id) : [event.id]
+        end.reduce(:&)
+        target = locked_events.select do |night|
+          eligible_ids.include?(night.id) && Admissions::BoxOfficeAdmitter.eligible_night?(night, actor: user) &&
+            night.admit_now_open?(at: now)
+        end.min_by { |night| [-night.admit_now_window.fetch(:opens_at).to_i, night.id] }
+        return target if target
+
+        raise OrderCreator::CheckoutError, I18n.t(:pass_admission_unavailable, scope: :box_office)
+      end
+
       unless event.admit_now_open?(at: now)
         window = event.admit_now_window
         if window && now < window[:opens_at]
@@ -190,18 +208,7 @@ module Commerce
           "Door admission is closed for this event. Turn off 'Sell and admit now' to issue tickets without check-in."
       end
 
-      ids = requested_ticket_type_ids
-      return now if ids.empty?
-
-      selected = event.ticket_types.where(id: ids).pluck(:is_pass, :door_check_mode)
-      if selected.any? { |is_pass, _| is_pass }
-        raise OrderCreator::CheckoutError, "Multi-night passes cannot be admitted at the time of sale."
-      end
-      if selected.any? { |_, door_check_mode| door_check_mode == "verify" }
-        raise OrderCreator::CheckoutError,
-          "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
-      end
-      now
+      event
     end
 
     def requested_ticket_type_ids

@@ -92,9 +92,12 @@ async function prepare(page, { enabled = true, loseResponse = false, busy = fals
 
 async function openCheckout(page, mode, email = false, beforePrepare = null) {
   await page.getByRole('button', { name: 'Add Admission' }).click()
-  if (email) await page.getByRole('textbox', { name: 'Buyer email' }).fill('player@example.test')
+  await expect(page.getByRole('textbox', { name: 'Buyer email' })).toBeHidden()
   const method = page.getByRole('button', { name: mode })
   await method.click()
+  const buyerEmail = page.getByRole('textbox', { name: 'Buyer email' })
+  await expect(buyerEmail).toBeVisible()
+  if (email) await buyerEmail.fill('player@example.test')
   await expect(method).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', { name: 'Cash', exact: true })).toHaveAttribute('aria-pressed', 'false')
   const fee = page.getByText('Buyer pays $13.23 including $1.23 service fee.')
@@ -102,6 +105,19 @@ async function openCheckout(page, mode, email = false, beforePrepare = null) {
   if (beforePrepare) await beforePrepare(fee)
   await page.getByRole('button', { name: 'Prepare Stripe checkout' }).click()
 }
+
+test('staff-keyed card opens Buyer info and cash collapses it on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await prepare(page)
+  const buyerEmail = page.getByRole('textbox', { name: 'Buyer email' })
+  await expect(buyerEmail).toBeHidden()
+  await page.getByRole('button', { name: 'Enter card on this device' }).click()
+  await expect(buyerEmail).toBeVisible()
+  await expect(buyerEmail).toHaveCSS('font-size', '16px')
+  await expect(buyerEmail).toHaveCSS('scroll-margin-bottom', '96px')
+  await page.getByRole('button', { name: 'Cash', exact: true }).click()
+  await expect(buyerEmail).toBeHidden()
+})
 
 test('an expired checkout keeps the saved key until an explicit check confirms it was unpaid', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })

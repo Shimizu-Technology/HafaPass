@@ -177,7 +177,8 @@ export function isCutoffPassed(nowMs, eventMeta, dayStr = null) {
   return Number.isFinite(cutoffMs) && nowMs > cutoffMs
 }
 
-export function effectiveLocalTicketState(manifestTicket, localState, eventMeta, nowMs = Date.now()) {
+export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta, nowMs = Date.now()) {
+  const localState = storedState?.status === 'rejected' ? null : storedState
   const today = serviceDayString(nowMs, eventMeta)
 
   const manifestTs = Math.max(

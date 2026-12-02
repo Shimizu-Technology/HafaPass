@@ -16,7 +16,7 @@ import { WORKSPACE_WIDTHS } from '../../utils/workspace'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../../api/client'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventTime'
 import {
-  applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, currentScannerOwner, clearEventAdmissionData, loadAuthorizedScanner, loadPendingDeviceIdentity, localScanState, queueAdmission, queueExit,
+  acknowledgeScanRejections, unacknowledgedScanRejections, applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, currentScannerOwner, clearEventAdmissionData, loadAuthorizedScanner, loadPendingDeviceIdentity, localScanState, queueAdmission, queueExit,
   queuedActions, queueReversal, loadDevice, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex, purgeExpiredAdmissionAccess, verifyLegacyJournalOwner,
   manifestDownloadedAt, purgeRefusedAdmissionAccess, verifyManifestCandidate,
 } from '../../utils/admissionStore'
@@ -489,11 +489,29 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const [manifest, setManifest] = useState(null)
   const [dashboard, setDashboard] = useState(null)
   const [pendingCount, setPendingCount] = useState(0)
+  const [rejectionNotice, setRejectionNotice] = useState(null)
+  const [rejectionLoadAttempt, setRejectionLoadAttempt] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+  const scannerOwner = currentScannerOwner()
+  useEffect(() => {
+    if (!eventId || !scannerOwner || syncing) return undefined
+    let current = true
+    unacknowledgedScanRejections(eventId, scannerOwner).then(records => {
+      if (current && scannerOwner === currentScannerOwner()) setRejectionNotice({ eventId, owner: scannerOwner, records })
+    }).catch(() => {
+      if (!current || scannerOwner !== currentScannerOwner()) return
+      setRejectionNotice(previous => ({
+        eventId, owner: scannerOwner, failed: true,
+        records: previous?.eventId === eventId && previous.owner === scannerOwner ? previous.records : [],
+      }))
+    })
+    return () => { current = false }
+  }, [eventId, scannerOwner, syncing, rejectionLoadAttempt])
+  const [acknowledgeBusy, setAcknowledgeBusy] = useState(false)
   const [scanDirection, setScanDirection] = useState('admit')
   const [overrideBusy, setOverrideBusy] = useState(false)
   const [online, setOnline] = useState(navigator.onLine && !offlineOnly)
   const [setupBusy, setSetupBusy] = useState(true)
-  const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState(null)
   const [scanResult, setScanResult] = useState(null)
   const [manualCode, setManualCode] = useState('')
@@ -667,6 +685,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     resultContextRef.current = null
     stopCamera()
     setEventSelection(null)
+    setRejectionNotice(null)
     setEvents([])
     setResolvedEvent(null)
     setDevice(null)
@@ -1023,7 +1042,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           const recent = new Map((current.recent_actions || []).map(action => [action.action_uuid,
             reversed.has(action.action_uuid) ? { ...action, reversed: true } : action]))
           for (const result of results) recent.set(result.action_uuid, { ...recent.get(result.action_uuid), ...result, device_name: currentDevice.name })
+          const rejected = new Map((current.recent_offline_rejections || []).map(action => [action.action_uuid, action]))
+          if (current.permissions?.can_reverse) {
+            for (const result of results) {
+              if (result.source === 'offline' && result.result === 'rejected') rejected.set(result.action_uuid, result)
+            }
+          }
           return { ...current, counts: response.data.summary,
+            recent_offline_rejections: [...rejected.values()].sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || ''))).slice(0, 50),
             recent_actions: [...recent.values()].sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || ''))).slice(0, 50) }
         })
         remaining = pendingAfterSync
@@ -2178,6 +2204,25 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   }, [eventId, online, ready, requestedEventId, requestedLookup, routeScope])
   const expiresAt = Math.min(Date.parse(device?.authorization_expires_at || ''), Date.parse(manifest?.payload.expires_at || ''))
   const eventTimezone = manifest?.payload.event?.timezone || selectedEvent?.timezone || 'Pacific/Guam'
+  const currentRejectionNotice = rejectionNotice?.eventId === eventId && rejectionNotice.owner === scannerOwner ? rejectionNotice : null
+  const rejections = currentRejectionNotice?.records || []
+  const managerRejections = dashboard?.permissions?.can_reverse
+    ? dashboard.recent_offline_rejections || []
+    : []
+  const acknowledgeRejections = async () => {
+    setAcknowledgeBusy(true)
+    try {
+      const committed = await acknowledgeScanRejections(eventId, rejections, scannerOwner)
+      if (!committed) return
+      const dismissed = new Set(rejections.map(record => record.action_uuid))
+      setRejectionNotice(notice => notice?.eventId === eventId && notice.owner === scannerOwner
+        ? { ...notice, records: notice.records.filter(record => !dismissed.has(record.action_uuid)) } : notice)
+    } catch {
+      setError(t('scannerRejected.acknowledgeFailed'))
+    } finally {
+      setAcknowledgeBusy(false)
+    }
+  }
   const expiryLabel = Number.isFinite(expiresAt) ? formatEventDateTime(expiresAt, eventTimezone) : null
   // Only this exact API refusal describes missing team membership. Other
   // authorization failures remain errors, and still use the refusal path above.
@@ -2268,6 +2313,18 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>
 
       <div className={`${isExitScanMode ? 'order-5 sm:order-none ' : ''}flex flex-col gap-3 empty:hidden sm:col-span-2 sm:row-start-6 sm:block`}>
+        {currentRejectionNotice?.failed && <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 sm:mb-4">
+          <p role="alert">{t('scannerRejected.loadFailed')}</p>
+          <button type="button" onClick={() => setRejectionLoadAttempt(value => value + 1)} className="min-h-11 font-semibold underline">{t('scannerRejected.retryLoad')}</button>
+        </div>}
+        {rejections.length > 0 && <section role="alert" className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 sm:mb-4">
+          <h2 className="font-bold">{t('scannerRejected.heading', { count: rejections.length })}</h2>
+          <p className="mt-1">{rejections.every(action => action.kind === 'admit')
+            ? t('scannerRejected.checkInUnconfirmed') : t('scannerRejected.actionUnconfirmed')}</p>
+          <RejectedScanList actions={rejections} timezone={eventTimezone} t={t} />
+          {managerRejections.length > 0 && <a href="#rejected-offline-history" className="mr-3 inline-flex min-h-11 items-center font-semibold underline">{t('scannerRejected.history')}</a>}
+          <button type="button" disabled={acknowledgeBusy} onClick={acknowledgeRejections} className="min-h-11 px-2 font-semibold underline disabled:opacity-50">{t('scannerRejected.acknowledge')}</button>
+        </section>}
         {headcountByDay.length > 1 && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs sm:mb-4" aria-label="Tickets inside by day">
             <span className="font-semibold text-neutral-700">By day:</span>
@@ -2384,7 +2441,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           <div className="mb-1 flex items-center justify-between sm:mb-4"><h2 className="font-semibold">Door totals</h2><button onClick={downloadDoorList} disabled={!online || downloading} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-brand-800 disabled:opacity-50" aria-label="Download emergency door list" title="Download emergency door list">{downloading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}</button></div>
           <p className="mb-3 text-xs text-neutral-600">Server totals at the last sync. Issued includes tickets blocked from entry. These totals do not measure saleable stock or tickets inside; offline scans are pending.</p>
           <div className="grid grid-cols-2 gap-2 sm:gap-3">
-            {[['Server check-ins', dashboard.counts.admitted], ['Eligible, not checked in', dashboard.counts.eligible_unadmitted ?? '—'], ['Issued, not checked in', dashboard.counts.issued ?? dashboard.counts.remaining], ['Conflicts', dashboard.counts.conflicts]].map(([label, value]) => (
+            {[['Server check-ins', dashboard.counts.admitted], ['Eligible, not checked in', dashboard.counts.eligible_unadmitted ?? '—'], ['Issued, not checked in', dashboard.counts.issued ?? dashboard.counts.remaining], ['Conflicts', dashboard.counts.conflicts], [t('scannerRejected.total'), dashboard.counts.rejected ?? '—']].map(([label, value]) => (
               <div key={label} className="rounded-xl bg-neutral-50 p-2 sm:p-3"><p className="text-xs text-neutral-500">{label}</p><p className="text-lg font-bold sm:text-2xl">{value}</p></div>
             ))}
           </div>
@@ -2494,6 +2551,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       {dashboard?.permissions?.can_reverse && (
         <section className={`${isExitScanMode ? 'order-12 sm:order-none ' : ''}rounded-2xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-12 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-10 lg:row-span-2`}>
           <h2 className="mb-3 font-semibold">Recent admissions</h2>
+          {managerRejections.length > 0 && <section id="rejected-offline-history" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            <h3 className="font-semibold">{t('scannerRejected.history')}</h3>
+            <RejectedScanList actions={managerRejections} timezone={eventTimezone} t={t} />
+          </section>}
           <div className="space-y-2">
             {dashboard.recent_actions.filter(action => action.kind === 'admit' && action.result === 'accepted').slice(0, 8).map(action => {
               const ticketCode = action.attendee?.code || `HP-T${action.ticket_id}`
@@ -2538,4 +2599,18 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       )}
     </div>
   )
+}
+
+
+function RejectedScanList({ actions, timezone, t }) {
+  return <ul className="mt-2 max-h-48 space-y-2 overflow-auto break-words">
+    {actions.map(action => <li key={action.action_uuid} className="border-t border-amber-200 pt-2">
+      <p className="font-semibold">{action.attendee?.attendee_name || action.attendee?.code ||
+        (action.ticket_id ? `HP-T${action.ticket_id}` : t('scannerRejected.unknownTicket'))}
+        {' · '}{formatEventDateTime(action.occurred_at, timezone)}</p>
+      <p>{t(`scannerRejected.reasons.${action.reason_code}`, {
+        defaultValue: t('scannerRejected.otherReason'),
+      })}</p>
+    </li>)}
+  </ul>
 }

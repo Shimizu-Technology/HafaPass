@@ -23,6 +23,7 @@ vi.mock('../../hooks/useOfflineCash', async importOriginal => {
 })
 
 const eventBody = { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+  box_office_locations: [{ name: 'Door', admits_at_door: true }, { name: 'Side Door', admits_at_door: true }],
   ticket_types: [{ id: 7, name: 'Admission', price_cents: 500, quantity_available: 10, quantity_sold: 0 }] }
 
 function mountBoxOffice() {
@@ -35,6 +36,7 @@ describe('box office refreshes keep the next sale’s cart', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.sessionStorage.clear()
+    window.localStorage.clear()
     offlineSync.onChange = null
     apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} }
       : url === '/organizer/card_present_account' ? { payment_ready: false } : url.endsWith('/summary') ? {}
@@ -42,10 +44,15 @@ describe('box office refreshes keep the next sale’s cart', () => {
           : url.endsWith('/drawer_report') ? {} : eventBody }))
   })
 
-  it('keeps the selected tickets when a background offline sync refreshes the counts', async () => {
+  it('keeps ticket quantities, location, admission preference, and buyer info on an offline sync refresh', async () => {
     mountBoxOffice()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
+    await user.click(screen.getByRole('button', { name: 'Side Door' }))
+    const admit = screen.getByRole('checkbox', { name: /Sell and admit now/i })
+    await user.click(admit)
+    await user.click(screen.getByRole('button', { name: 'Add buyer info' }))
+    await user.type(screen.getByRole('textbox', { name: 'Buyer name' }), 'Next customer')
     expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
     await waitFor(() => expect(offlineSync.onChange).toBeTypeOf('function'))
     const eventLoads = () => apiClient.get.mock.calls.filter(([url]) => url === '/organizer/events/37').length
@@ -55,24 +62,30 @@ describe('box office refreshes keep the next sale’s cart', () => {
     await waitFor(() => expect(eventLoads()).toBeGreaterThan(before))
     await act(async () => {})
     expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Side Door' })).toHaveAttribute('aria-pressed', 'true')
+    expect(admit).not.toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Buyer name' })).toHaveValue('Next customer')
   })
 
-  it('drops a kept choice for a ticket type the refreshed event no longer lists', async () => {
+  it('prunes removed types and resolves a replacement when the selected door is removed', async () => {
+    let locations = eventBody.box_office_locations
     let types = [{ id: 7, name: 'Admission', price_cents: 500, quantity_available: 10, quantity_sold: 0 },
       { id: 8, name: 'Child', price_cents: 300, quantity_available: 10, quantity_sold: 0 }]
     apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} }
       : url === '/organizer/card_present_account' ? { payment_ready: false } : url.endsWith('/summary') ? {}
         : url.endsWith('/box_office/orders') ? { orders: [] } : url.endsWith('/box_office_undo') ? { sale: null }
-          : url.endsWith('/drawer_report') ? {} : { ...eventBody, ticket_types: types } }))
+          : url.endsWith('/drawer_report') ? {} : { ...eventBody, ticket_types: types, box_office_locations: locations } }))
     mountBoxOffice()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
     await user.click(screen.getByRole('button', { name: 'Add Child' }))
     await waitFor(() => expect(offlineSync.onChange).toBeTypeOf('function'))
     types = [types[0]]
+    locations = [{ name: 'Lobby', admits_at_door: true }]
     await act(async () => { offlineSync.onChange() })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Child' })).not.toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
     expect(screen.getByRole('button', { name: /Process sale/ })).toHaveTextContent('$5.00 (1 ticket)')
+    expect(screen.getByTestId('active-sales-location')).toHaveTextContent('Lobby')
   })
 })

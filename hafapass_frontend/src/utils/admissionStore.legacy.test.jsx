@@ -35,7 +35,7 @@ async function seedVersionOne() {
 }
 
 async function rawQueue() {
-  const db = await openDB('hafapass-admissions', 2)
+  const db = await openDB('hafapass-admissions')
   const rows = await db.getAll('queue'); db.close(); return rows
 }
 

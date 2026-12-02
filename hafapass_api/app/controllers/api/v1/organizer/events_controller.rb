@@ -77,6 +77,8 @@ module Api
           end
           if json[:permissions][:box_office]
             json[:box_office_held_inventory] = box_office_held_inventory
+            json[:box_office_server_now] = Time.current.iso8601(3)
+            add_box_office_ticket_limits(json)
           end
           if json[:permissions][:manage_inventory]
             json[:inventory_allocations] = @event.inventory_allocations.order(:id).map(&:report)
@@ -1071,6 +1073,49 @@ module Api
           end
 
           json
+        end
+
+        def add_box_office_ticket_limits(json)
+          passes = json[:ticket_types].select { |type| type[:is_pass] }
+          links_by_type = TicketTypeIncludedEvent.where(ticket_type_id: passes.pluck(:id)).pluck(:ticket_type_id, :included_event_id)
+            .group_by(&:first)
+          nights = Event.where(id: links_by_type.values.flatten(1).map(&:last)).includes(:organization).to_a
+          eligible_nights = nights.select(&:eligible_pass_night?)
+          remaining = EventCapacity.remaining_for_events([@event, *eligible_nights])
+          waivers = EventWaiver.published.where(required: true, event_id: [@event.id, *eligible_nights.map(&:id)])
+            .group_by(&:event_id)
+          json[:box_office_capacity_remaining] = remaining[@event.id]
+
+          windows = nights.each_with_object({}) do |night, result|
+            next unless Admissions::BoxOfficeAdmitter.eligible_night?(night, actor: current_user)
+
+            window = night.admit_now_window
+            next unless window
+
+            result[night.id] = { event_id: night.id, title: night.title, **window.transform_values { |time| time.iso8601 } }
+          end
+          type_ids_by_night = Hash.new { |hash, id| hash[id] = [] }
+          json[:ticket_types].each do |type|
+            night_ids = links_by_type.fetch(type[:id], []).map(&:last)
+            waiver_events = [@event.id, *night_ids]
+            type[:box_office_waiver_required] = waiver_events.any? do |id|
+              Array(waivers[id]).any? { |waiver| waiver.applies_to_ticket_type?(type[:id]) }
+            end
+            next unless type[:is_pass]
+
+            type[:box_office_admit_windows] = type[:included_event_ids].filter_map { |id| windows[id] }
+            night_limits = night_ids.filter_map do |id|
+              next unless remaining.key?(id)
+
+              type_ids_by_night[id] << type[:id]
+              remaining.fetch(id) / type[:admissions_per_night]
+            end
+            type[:box_office_pass_capacity_remaining] = night_limits.min
+          end
+          # Report shared stock without exposing IDs or details of nights the seller can't view.
+          json[:box_office_pass_capacity_groups] = type_ids_by_night.map do |id, type_ids|
+            { ticket_type_ids: type_ids, remaining: remaining.fetch(id) }
+          end
         end
 
         def box_office_held_inventory

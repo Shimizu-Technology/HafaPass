@@ -103,6 +103,63 @@ RSpec.describe "Box office undo last sale", type: :request do
     expect(sale.fetch("void")).to include("returned_cents" => 3400, "recorded_by" => "Ana Cruz")
   end
 
+  [4500, 0].each do |price|
+    it "refuses undo for a #{price.zero? ? 'free' : 'paid'} pass admitted on tonight's included night" do
+      tonight = create(:event, :published, organizer_profile: profile, organization: organization,
+        starts_at: 1.hour.ago, ends_at: 4.hours.from_now)
+      tomorrow = create(:event, :published, organizer_profile: profile, organization: organization,
+        starts_at: 1.day.from_now)
+      pass = create(:ticket_type, event: event, name: "Two-night pass", is_pass: true, price_cents: price)
+      [tonight, tomorrow].each_with_index do |night, index|
+        pass.ticket_type_included_events.create!(included_event: night, position: index)
+      end
+      create(:event_staff_assignment, event: tonight, user: seller_a, role: :box_office)
+
+      order = sell(seller_a, [{ ticket_type_id: pass.id, quantity: 1 }])
+      expect(order.tickets.find_by!(event: tonight)).to be_checked_in
+      expect(order.tickets.find_by!(event: tomorrow)).to be_issued
+      order_before = order.attributes
+      tickets_before = order.tickets.order(:id).map(&:attributes)
+      actions = AdmissionAction.where(ticket_id: order.tickets.select(:id))
+      actions_before = actions.order(:id).map(&:attributes)
+      payments_before = order.payments.order(:id).map(&:attributes)
+      expect(actions_before.size).to eq(1)
+      reason = "Pass sales can't be undone here. Ask a manager to refund."
+
+      get undo_path, headers: org_headers(seller_a)
+      expect(response.parsed_body.fetch("sale")).to include("can_undo" => false, "unavailable_reason" => reason)
+      undo(seller_a, order)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq(reason)
+
+      expect(order.reload.attributes).to eq(order_before)
+      expect(order.tickets.order(:id).map(&:attributes)).to eq(tickets_before)
+      expect(order.payments.order(:id).map(&:attributes)).to eq(payments_before)
+      expect(actions.order(:id).map(&:attributes)).to eq(actions_before)
+      expect(pass.reload.quantity_sold).to eq(1)
+      expect(order.refunds).to be_empty
+      expect(AuditLog.where(action: "box_office.cash_sale_voided", auditable: order)).to be_empty
+    end
+  end
+
+  it "undoes a regular ticket issued for later waiver verification" do
+    create(:event_waiver, event: event, required: true, active: true)
+
+    order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }], admit_now: false)
+    ticket = order.tickets.sole
+    expect(ticket).to be_issued
+    expect(Waivers::TicketStatus.for(ticket)).to have_attributes(waiver_required?: true, waiver_signed?: false)
+
+    get undo_path, headers: org_headers(seller_a)
+    expect(response.parsed_body.fetch("sale")).to include("can_undo" => true)
+    undo(seller_a, order)
+    expect(response).to have_http_status(:created), response.body
+    expect(order.reload).to be_refunded
+    expect(ticket.reload).to be_cancelled
+    expect(adult.reload.quantity_sold).to eq(0)
+    expect(AdmissionAction.where(ticket: ticket)).to be_empty
+  end
+
   it "does not offer the undo once a ticket from the sale was scanned again" do
     order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
     ticket = order.tickets.sole

@@ -198,6 +198,26 @@ RSpec.describe "Box office sell-and-admit lock ordering", type: :request, webmoc
     expect(race[:worker].order.tickets.sole).to be_checked_in
   end
 
+  it "waits for an included night's inventory lifecycle when the night has a lower ID than the selling event" do
+    night = @event
+    pass_event = create(:event, :published, organizer_profile: night.organizer_profile, organization: @organization,
+      starts_at: 1.hour.ago, ends_at: 4.hours.from_now)
+    create(:event_staff_assignment, event: pass_event, user: @seller, role: :box_office)
+    pass = create(:ticket_type, event: pass_event, is_pass: true, quantity_available: 10)
+    pass.ticket_type_included_events.create!(included_event: night)
+
+    race = race_against_event_audit(event: night, organization: @organization) do
+      Commerce::CashSaleCreator.call(event: Event.find(pass_event.id), user: User.find(@seller.id),
+        parameters: { line_items: [{ ticket_type_id: pass.id, quantity: 1 }], admit_now: true, sales_location: "Door" },
+        idempotency_key: "race-pass-admit-#{SecureRandom.hex(4)}")
+    end
+
+    expect(race[:holder]).to eq(:committed)
+    expect(race[:worker]).to be_a(Commerce::CashSaleCreator::Result)
+    expect(race[:worker].order.tickets.find_by!(event: night)).to be_checked_in
+    expect(race[:worker].order.tickets.find_by!(event: pass_event)).to be_issued
+  end
+
   it "completes cleanly in the reverse interleaving (scanner sync acquires prefix first, sell-and-admit waits)" do
     device, manifest = prepare_device_and_manifest(@seller)
 

@@ -220,10 +220,11 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(Order.find(response.parsed_body.fetch("id")).tickets.sole).to be_issued
     end
 
-    it "rejects admit_now when the cart contains a multi-night pass ticket" do
+    it "rejects admit_now outside the included nights’ door windows" do
       pass_type = create(:ticket_type, event: event, name: "Weekend Pass", price_cents: 4500, is_pass: true)
       night = create(:event, :published, organizer_profile: profile, organization: organization, starts_at: 2.days.from_now)
       pass_type.ticket_type_included_events.create!(included_event: night)
+      create(:event_staff_assignment, event: night, user: seller_a, role: :box_office)
 
       expect {
         post sale_path, params: {
@@ -234,8 +235,101 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       }.not_to change(Order, :count)
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to match(/multi-night pass/i)
+      expect(response.parsed_body.fetch("error")).to match(/no shared included night open/i)
       expect(pass_type.reload.quantity_sold).to eq(0)
+    end
+
+    [1, 4].each do |admissions|
+      it "admits all #{admissions} pass admissions for tonight, preserving the other night's tickets and capacity" do
+        tonight = create(:event, :published, organizer_profile: profile, organization: organization,
+          starts_at: 1.hour.ago, ends_at: 3.hours.from_now, max_capacity: admissions)
+        tomorrow = create(:event, :published, organizer_profile: profile, organization: organization,
+          starts_at: 1.day.from_now, max_capacity: admissions)
+        pass_type = create(:ticket_type, event: event, name: "Weekend Pass", price_cents: 4500,
+          is_pass: true, admissions_per_night: admissions)
+        [tonight, tomorrow].each_with_index do |night, index|
+          pass_type.ticket_type_included_events.create!(included_event: night, position: index)
+        end
+        create(:event_staff_assignment, event: tonight, user: seller_a, role: :box_office)
+        other_pass = create(:ticket_type, event: event, is_pass: true, name: "Single-night Pass")
+        other_pass.ticket_type_included_events.create!(included_event: tonight)
+
+        get "/api/v1/organizer/events/#{event.id}", headers: org_headers(seller_a)
+        body = response.parsed_body
+        expect(body.fetch("box_office_pass_capacity_groups")).to include(
+          a_hash_including("ticket_type_ids" => contain_exactly(pass_type.id, other_pass.id), "remaining" => admissions)
+        )
+        row = body.fetch("ticket_types").find { |type| type.fetch("id") == pass_type.id }
+        expect(row.fetch("box_office_admit_windows").sole).to include("event_id" => tonight.id)
+
+        params = { line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }], payment_method: "door_cash",
+          admit_now: true, sales_location: "Door" }
+        headers = org_headers(seller_a).merge("Idempotency-Key" => "tonight-pass-#{admissions}")
+        post sale_path, params: params, headers: headers
+
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body).to include("admitted" => false, "admitted_count" => admissions)
+        order = Order.find(response.parsed_body.fetch("id"))
+        expect(order.tickets.find_by!(event: event)).to be_issued
+        expect(order.tickets.where(event: tonight).pluck(:status)).to eq(["checked_in"] * admissions)
+        expect(order.tickets.where(event: tomorrow).pluck(:status)).to eq(["issued"] * admissions)
+        expect(AdmissionAction.where(ticket_id: order.tickets.select(:id)).pluck(:event_id)).to eq([tonight.id] * admissions)
+        expect(EventCapacity.committed_for_events([event, tonight, tomorrow], at: Time.current))
+          .to eq(event.id => 1, tonight.id => admissions, tomorrow.id => admissions)
+
+        post sale_path, params: params, headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(AdmissionAction.where(ticket_id: order.tickets.select(:id)).count).to eq(admissions)
+
+        post sale_path, params: params, headers: headers.merge("Idempotency-Key" => "second-tonight-pass")
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "stock_unavailable", "terminal_state" => "failed")
+      end
+    end
+
+    it "flags a scoped required waiver and rolls back a cash sell-and-admit" do
+      create(:event_waiver, event: event, required: true, active: true, ticket_type_ids: [adult.id])
+      create(:event_waiver, event: event, required: false, active: true, ticket_type_ids: [child.id])
+
+      get "/api/v1/organizer/events/#{event.id}", headers: org_headers(seller_a)
+      flags = response.parsed_body.fetch("ticket_types").to_h { |type| [type["id"], type["box_office_waiver_required"]] }
+      expect(flags).to include(adult.id => true, child.id => false)
+
+      params = { line_items: [{ ticket_type_id: adult.id, quantity: 1 }], admit_now: true, payment_method: "door_cash", sales_location: "Door" }
+      expect do
+        post sale_path, params: params, headers: org_headers(seller_a).merge("Idempotency-Key" => "requires-waiver-admit")
+      end.not_to change(Order, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(I18n.t("box_office.admit_now_waiver_required"))
+      expect(adult.reload.quantity_sold).to eq(0)
+
+      post sale_path, params: params.merge(admit_now: false), headers: org_headers(seller_a).merge("Idempotency-Key" => "requires-waiver-sale")
+      expect(response).to have_http_status(:created)
+      expect(Order.find(response.parsed_body.fetch("id")).tickets.sole).to be_issued
+    end
+
+    %i[selling_event included_night].each do |waiver_scope|
+      it "refuses pass sell-and-admit for a required waiver on its #{waiver_scope}" do
+        tonight = create(:event, :published, organizer_profile: profile, organization: organization,
+          starts_at: 1.hour.ago, ends_at: 3.hours.from_now)
+        pass = create(:ticket_type, event: event, is_pass: true, admissions_per_night: 3)
+        pass.ticket_type_included_events.create!(included_event: tonight)
+        create(:event_staff_assignment, event: tonight, user: seller_a, role: :box_office)
+        create(:event_waiver, event: waiver_scope == :selling_event ? event : tonight, required: true, active: true)
+
+        get "/api/v1/organizer/events/#{event.id}", headers: org_headers(seller_a)
+        expect(response.parsed_body.fetch("ticket_types").find { |type| type["id"] == pass.id })
+          .to include("box_office_waiver_required" => true)
+
+        expect do
+          post sale_path, params: { line_items: [{ ticket_type_id: pass.id, quantity: 1 }],
+            admit_now: true, payment_method: "door_cash", sales_location: "Door" },
+            headers: org_headers(seller_a).merge("Idempotency-Key" => "pass-waiver-#{waiver_scope}")
+        end.not_to change(AdmissionAction, :count)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to eq(I18n.t("box_office.admit_now_waiver_required"))
+        expect(pass.reload.quantity_sold).to eq(0)
+      end
     end
 
     it "rolls back the entire sale if admission fails" do

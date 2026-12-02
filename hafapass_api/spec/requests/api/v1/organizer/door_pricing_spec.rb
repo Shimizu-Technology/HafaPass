@@ -99,12 +99,9 @@ RSpec.describe "Door pricing at the box office", type: :request do
     pass.ticket_type_included_events.create!(included_event: day_one, position: 0)
     pass.ticket_type_included_events.create!(included_event: day_two, position: 1)
 
-    # Sell and admit refuses passes, so the door sells the pass, then scans tonight's admission.
     sell([{ ticket_type_id: pass.id, quantity: 1 }], admit_now: true, event: weekend)
-    expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body.fetch("error")).to match(/multi-night pass/i)
-    sell([{ ticket_type_id: pass.id, quantity: 1 }], admit_now: false, event: weekend)
     expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.fetch("admitted_count")).to eq(1)
     order = Order.find(response.parsed_body.fetch("id"))
     children = order.tickets.where.not(parent_ticket_id: nil).index_by(&:event_id)
     expect(children.keys).to contain_exactly(day_one.id, day_two.id)
@@ -120,7 +117,6 @@ RSpec.describe "Door pricing at the box office", type: :request do
       }]).sole.action
     end
 
-    expect(scan.call(day_one, children.fetch(day_one.id))).to be_result_accepted
     expect(children.fetch(day_one.id).reload).to be_checked_in
     expect(children.fetch(day_two.id).reload).to be_issued
     # Day 2's admission is not on day 1's door list.

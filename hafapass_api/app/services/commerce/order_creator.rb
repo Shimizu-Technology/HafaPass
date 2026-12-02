@@ -43,6 +43,7 @@ module Commerce
       end
     end
     class PriceChanged < PricingConflict; end
+    class StockUnavailable < CheckoutError; end
     class SalesClosed < PricingConflict; end
     class RefreshRequired < PriceChanged; end
     LEGACY_REFRESH_WINDOW_DAYS = Integer(ENV.fetch("FEE_CHANGE_LEGACY_REFRESH_DAYS", "7"))
@@ -520,7 +521,7 @@ module Commerce
         return
       end
 
-      raise CheckoutError, "Only 0 tickets available for #{exhausted.name}"
+      raise StockUnavailable, "Only 0 tickets available for #{exhausted.name}"
     end
 
     def ticket_type_exhausted?(ticket_type)
@@ -776,7 +777,7 @@ module Commerce
         available = ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity + allocation_draws.values.sum +
           (offer&.ticket_type_id == ticket_type.id ? offer.quantity : 0)
         if quantity > available
-          raise CheckoutError, "Only #{available} tickets available for #{ticket_type.name}"
+          raise StockUnavailable, "Only #{available} tickets available for #{ticket_type.name}"
         end
         @inventory_exhausted = true if quantity == available
         max_per_order = max_per_order_for(ticket_type)
@@ -908,7 +909,7 @@ module Commerce
       remaining = ticket_type.door_cap_remaining
       return if requested_quantity <= remaining
 
-      raise CheckoutError, "Only #{remaining} door tickets remain for #{ticket_type.name}"
+      raise StockUnavailable, "Only #{remaining} door tickets remain for #{ticket_type.name}"
     end
 
     def enforce_buyer_limit!(ticket_type, requested_quantity)
@@ -1026,7 +1027,7 @@ module Commerce
       if event.max_capacity.present?
         reserved_seats = seat_hold_token.present? ? seat_hold_session_for_checkout.seat_holds.status_active.count : 0
         remaining = [event.max_capacity - (committed.fetch(event.id) - (offer&.quantity || 0)) + reserved_seats, 0].max
-        raise CheckoutError, "Only #{remaining} tickets remain within event capacity" if requested_quantity > remaining
+        raise StockUnavailable, "Only #{remaining} tickets remain within event capacity" if requested_quantity > remaining
 
         @inventory_exhausted = true if requested_quantity == remaining
       end
@@ -1036,7 +1037,7 @@ module Commerce
 
         remaining = [included_event.max_capacity - committed.fetch(included_event.id) + pass_offer_credit[included_event], 0].max
         if demand > remaining
-          raise CheckoutError, "Only #{remaining} spots remain for #{included_event.title}"
+          raise StockUnavailable, "Only #{remaining} spots remain for #{included_event.title}"
         end
         @inventory_exhausted = true if demand == remaining
       end

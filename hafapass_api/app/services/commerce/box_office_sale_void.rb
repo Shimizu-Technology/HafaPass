@@ -175,6 +175,10 @@ module Commerce
 
     def unavailable_reason(order, at:)
       return "This sale was already undone." if voided?(order)
+      pass_tickets = order.tickets.where(ticket_type_id: TicketType.where(is_pass: true).select(:id))
+      if pass_tickets.or(order.tickets.where.not(parent_ticket_id: nil)).exists?
+        return I18n.t(:undo_pass_unavailable, scope: :box_office)
+      end
       if self.class.offline_cash?(order)
         return "This sale was recorded offline, so it can't be undone here. Ask a manager to use Refunds."
       end

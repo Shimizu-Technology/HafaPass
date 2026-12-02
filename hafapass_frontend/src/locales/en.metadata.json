@@ -1,4 +1,5 @@
 {
+  "scannerRejected": { "context": "Offline scan rejections visible to door staff after sync. Keep placeholders for count and reason." },
   "offlineCash": {
     "retryEvent": {
       "context": "Offline cash journal kept visible while the event could not be loaded."
@@ -2783,6 +2784,13 @@
     }
   },
   "boxOfficeCashTable": {
+    "admitNowWaiverRequired": { "context": "Why a cashier must issue the ticket and use the scanner for waiver verification before entry." },
+    "admitNowNoOpenPassNight": { "context": "Box office cash sale controls for the cashier." },
+    "admitNowPassHelp": { "context": "Box office cash sale controls for the cashier." },
+    "addBuyerInfo": { "context": "Box office cash sale controls for the cashier." },
+    "hideBuyerInfo": { "context": "Box office cash sale controls for the cashier." },
+    "processSale": { "context": "Box office cash sale controls for the cashier." },
+    "adjustCartToStock": { "context": "Box office availability changed and the cart quantity must be lowered." },
     "locationLabel": {
       "context": "Label for selecting which physical cash-table or retail outlet location (for example Door or Deal Depot) a staff member is selling from."
     },

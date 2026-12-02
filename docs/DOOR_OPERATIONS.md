@@ -21,7 +21,7 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 - **Under 5:** a $0 ticket type. It sells and admits at the box office with no payment step and counts as a ticket in the drawer report and the summary.
 - **Door-only prices:** set the ticket type's visibility to **Hidden**. Box office staff can sell hidden types without a code; buyers online can't see or buy them. To let people in line buy a door price on their own phone, create an access code for that type and choose it on the **Buy here** sign (Door kit). The sign lists only active access codes that aren't single-use batches.
 - **1-day tickets:** a ticket type on each day's event.
-- **2-day pass:** a multi-night pass ticket type on its own pass event that includes both days. A day event can't sell the pass, so the door sells it from the pass event's box office. **Sell and admit now** refuses passes, so sell the pass with it off, then scan tonight's admission at the door. Day 2's admission stays unused and scans on day 2.
+- **2-day pass:** a multi-night pass ticket type on its own pass event that includes both days. A day event can't sell the pass, so the door sells it from the pass event's box office. **Sell and admit now** admits tonight's admission (every admission on a family pass) when the sale happens during an included night's door window and the seller can scan that night. Day 2's admission stays unused and scans on day 2. If tonight's night or the pass needs a signed waiver that isn't signed yet, or the ticket type uses door verification, the toggle stays off: sell the pass, then scan it to verify at the door.
 
 ## When the signal drops
 
@@ -31,7 +31,7 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 
 ## Fixing a mistake at the box office
 
-**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, once the seller's event assignment was removed, expired or changed after the sale, or after the seller ended their offline shift at that location. Then a manager refunds the sale under **Refunds**.
+**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, once the seller's event assignment was removed, expired or changed after the sale, or after the seller ended their offline shift at that location. Then a manager refunds the sale under **Refunds**. Send any sale with a pass to a manager for refund.
 
 Only the phone whose undo went through says **Hand back $X**. If the phone loses signal while undoing, it keeps the sale on screen with **Check**. If **Check** (or a second tap) says the sale was already undone, by whom and when, confirm the cash was handed back before giving any more. An offline device that later uploads a sale that was undone puts it on its attention list instead of counting it.
 

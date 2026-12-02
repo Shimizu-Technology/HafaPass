@@ -779,6 +779,8 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
         ]
       )
       expect(overlap_results[0].action).to have_attributes(result: "rejected", reason_code: "device_authorization_expired")
+      expect(overlap_results[0].action.attendee_snapshot).to eq("code" => "HP-T#{ticket_overlap_before.id}")
+      expect(overlap_results[0].action.ticket_id).to be_nil
       expect(ticket_overlap_before.reload).to be_issued
       expect(overlap_results[1].action).to be_result_accepted
       expect(ticket_overlap_after.reload).to be_checked_in
