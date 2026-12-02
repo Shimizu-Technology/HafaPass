@@ -3,6 +3,10 @@
 require "rails_helper"
 
 RSpec.describe "Order creation rate-limit contract", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  around { |example| freeze_time { example.run } }
+
   # Drive the installed middleware/config; the stub app avoids real checkouts.
   let(:app) { Rack::Attack.new(->(_env) { [201, {}, []] }) }
 
