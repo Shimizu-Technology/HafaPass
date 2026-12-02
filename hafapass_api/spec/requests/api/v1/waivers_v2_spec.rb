@@ -145,6 +145,26 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
     end
   end
 
+  describe "waiver links unavailable" do
+    it "refuses a waiver checkout before any order or charge when sign-later links could not be created" do
+      allow(WaiverSigningLink).to receive(:configured?).and_return(false)
+
+      expect do
+        post "/api/v1/orders", params: {
+          event_id: event.id, buyer_name: "Juan Cruz", buyer_email: "juan@example.test",
+          terms_accepted: true, terms_version: buyer_terms_version, expected_total_cents: 0,
+          line_items: [{ ticket_type_id: player_type.id, quantity: 1 }],
+          attendee_assignments: [{ ticket_type_id: player_type.id, index: 0, attendee_name: "Juan Cruz",
+            attendee_email: "juan@example.test" }],
+          waiver_acceptances: [{ event_waiver_id: waiver.id, version: "2.0", ticket_type_id: player_type.id, index: 0,
+            mode: "sign_later", participant_name: "Juan Cruz", participant_email: "juan@example.test" }]
+        }, as: :json
+      end.not_to change(Order, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("Waivers for this event are temporarily unavailable")
+    end
+  end
+
   describe "guardian step and minimal minor data" do
     it "records guardian details without storing age or DOB when collect_minor_age_mode is none" do
       player_type.update!(attendee_info_mode: "none")

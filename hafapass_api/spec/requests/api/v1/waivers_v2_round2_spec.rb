@@ -449,7 +449,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
       orig_v2 = ENV["WAIVER_LINK_SECRET_V2"]
       orig_ver = ENV["WAIVER_LINK_SECRET_VERSION"]
       begin
-        ENV["WAIVER_LINK_SECRET"] = "dedicated-waiver-secret-v1-test"
+        ENV["WAIVER_LINK_SECRET"] = "dedicated-waiver-secret-v1-test-32bytes-min"
         ENV.delete("WAIVER_LINK_SECRET_VERSION")
         link_v1 = Waivers::SigningLinks.issue!(ticket: ticket, recipient_email: "pat@example.test", send_email: false)[:link]
         token_v1 = link_v1.raw_token
@@ -460,7 +460,7 @@ RSpec.describe "Waivers v2 round-2 hardening", type: :request, post_rollout_scan
         expect(WaiverSigningLink.find_by_raw_token(token_v1)).to eq(link_v1)
 
         # Rotating to WAIVER_LINK_SECRET_V2 keeps v1 valid while minting v2 for new links
-        ENV["WAIVER_LINK_SECRET_V2"] = "dedicated-waiver-secret-v2-test"
+        ENV["WAIVER_LINK_SECRET_V2"] = "dedicated-waiver-secret-v2-test-32bytes-min"
         ENV["WAIVER_LINK_SECRET_VERSION"] = "2"
         ticket2 = create(:ticket, event: event, order: order, ticket_type: tt, attendee_name: "Second Player")
         link_v2 = Waivers::SigningLinks.issue!(ticket: ticket2, recipient_email: "two@example.test", send_email: false)[:link]

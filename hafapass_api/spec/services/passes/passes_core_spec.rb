@@ -224,6 +224,17 @@ RSpec.describe "Multi-night passes core behavior" do
       expect(parent.reload.pass_night_event_ids).to contain_exactly(night_1.id, night_2.id)
     end
 
+    it "makes no per-admission waiver lookups for passes when no waiver is published" do
+      pass_tt.update!(admissions_per_night: 2)
+      allow(Waivers::TicketStatus).to receive(:for).and_call_original
+
+      checkout = Commerce::OrderCreator.call(event: pass_event, buyer_name: "Family Buyer", buyer_email: "buyer@example.com",
+        payment_required: false, line_items: [{ ticket_type_id: pass_tt.id, quantity: 2 }])
+
+      expect(checkout.order.reload).to be_completed
+      expect(Waivers::TicketStatus).not_to have_received(:for).with(anything, hash_including(include_active_link: true))
+    end
+
     it "requires the first admission for every family pass and preserves an email without a name when entry is optional" do
       pass_tt.update!(admissions_per_night: 2, attendee_info_mode: "name_and_email")
       params = { event: pass_event, buyer_name: "Family Buyer", buyer_email: "buyer@example.com", payment_required: false,

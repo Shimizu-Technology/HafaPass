@@ -8,6 +8,8 @@ require "securerandom"
 class WaiverSigningLink < ApplicationRecord
   class MissingSecretError < StandardError; end
 
+  MIN_SECRET_BYTES = 32
+
   MAX_POST_EVENT_WINDOW = 3.days
   FALLBACK_EVENT_DURATION = 12.hours
   RESEND_COOLDOWN = 2.minutes
@@ -79,13 +81,24 @@ class WaiverSigningLink < ApplicationRecord
       raise MissingSecretError, "Invalid waiver link token version" unless ver&.positive?
 
       secret = secret_for_version(ver)
-      if secret.present?
+      if secret.present? && secret.bytesize >= MIN_SECRET_BYTES
         OpenSSL::HMAC.digest("SHA256", secret, "#{TOKEN_PURPOSE}:v#{ver}")
       elsif Rails.env.development? || Rails.env.test?
         Rails.application.key_generator.generate_key("#{TOKEN_PURPOSE}:v#{ver}", 32)
       else
-        raise MissingSecretError, "WAIVER_LINK_SECRET#{ver == 1 ? '' : "_V#{ver}"} must be configured"
+        raise MissingSecretError,
+          "WAIVER_LINK_SECRET#{ver == 1 ? '' : "_V#{ver}"} must be configured (at least #{MIN_SECRET_BYTES} bytes)"
       end
+    end
+
+    # True when sign-later links can be created: a long enough secret for the
+    # current version, or the derived dev/test key. Reads configuration only.
+    def configured?
+      return true if Rails.env.development? || Rails.env.test?
+
+      secret_for_version(current_token_version).to_s.bytesize >= MIN_SECRET_BYTES
+    rescue MissingSecretError
+      false
     end
 
     private

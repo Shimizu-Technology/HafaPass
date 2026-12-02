@@ -26,6 +26,8 @@ services:
     sync: false
   - key: SECRET_KEY_BASE
     sync: false
+  - key: WAIVER_LINK_SECRET
+    sync: false
   - key: CLERK_SECRET_KEY
     sync: false
   - key: CLERK_PUBLISHABLE_KEY

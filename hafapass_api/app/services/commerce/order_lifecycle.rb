@@ -736,6 +736,9 @@ module Commerce
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
             pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+            # One query per line: with no published waiver on the pass event or
+            # any night, no admission can need a signing link.
+            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *nights.map(&:id)]).exists?
           end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
@@ -765,6 +768,8 @@ module Commerce
                   waiver_plans[index * admissions + (admission_number - 1)],
                   pass_admission_number: admission_number
                 )
+                next unless pass_waivers_possible
+
                 ensure_pass_waiver_link!(
                   order,
                   ticket,

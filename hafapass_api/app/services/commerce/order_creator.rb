@@ -1363,6 +1363,11 @@ module Commerce
       # standalone donation and merch-only orders do not ask for or require them.
       @published_waivers = selections.any? ? event.event_waivers.published.to_a : []
       @waiver_plans = validated_waiver_plans(selections)
+      # Sign-later links are created when the order completes, after payment.
+      # Refuse before charging if they could not be created.
+      if @waiver_plans.present? && !WaiverSigningLink.configured?
+        raise CheckoutError, "Waivers for this event are temporarily unavailable. Please try again later."
+      end
     end
 
     def record_registration!(order)
