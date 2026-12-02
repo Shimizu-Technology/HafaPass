@@ -55,37 +55,36 @@ class EventNightSummary
   # Spreadsheet rows: section, line, count, amount (dollars), note.
   def csv_rows
     data = call
-    money = ->(cents) { cents.nil? ? nil : FinanceExports.money(cents) }
     rows = [
       ["Summary", "Event", nil, nil, event.title],
       ["Summary", "Generated", nil, nil, data[:generated_at].in_time_zone(event.event_time_zone).iso8601]
     ]
     data[:channels].each do |row|
-      rows << ["Tickets by channel", CHANNEL_LABELS.fetch(row[:key]), row[:tickets_count], money.(row[:net_cents]),
-        amounts ? "#{row[:orders_count]} orders · gross #{money.(row[:gross_cents])} · refunded #{money.(row[:refunded_cents])}" : "#{row[:orders_count]} orders"]
+      rows << ["Tickets by channel", CHANNEL_LABELS.fetch(row[:key]), row[:tickets_count], money(row[:net_cents]),
+        amounts ? "#{row[:orders_count]} orders · gross #{money(row[:gross_cents])} · refunded #{money(row[:refunded_cents])}" : "#{row[:orders_count]} orders"]
     end
     totals = data[:channel_totals]
-    rows << ["Tickets by channel", "Total", totals[:tickets_count], money.(totals[:net_cents]), "#{totals[:orders_count]} orders"]
+    rows << ["Tickets by channel", "Total", totals[:tickets_count], money(totals[:net_cents]), "#{totals[:orders_count]} orders"]
     data[:ticket_types].each do |row|
-      rows << ["Tickets by type", row[:name], row[:active_count], money.(row[:gross_cents]),
+      rows << ["Tickets by type", row[:name], row[:active_count], money(row[:gross_cents]),
         "#{row[:sold_count]} sold#{row[:free] ? ' · $0 ticket' : ''}#{row[:pass] ? ' · pass' : ''}"]
     end
     if data[:drawer]
       data[:drawer][:by_seller].each do |row|
-        rows << ["Cash expected by seller", row[:seller_name], row[:cash_orders_count], money.(row[:cash_cents]), nil]
+        rows << ["Cash expected by seller", row[:seller_name], row[:cash_orders_count], money(row[:cash_cents]), nil]
       end
       data[:drawer][:by_location].each do |row|
-        rows << ["Cash expected by location", row[:location], row[:cash_orders_count], money.(row[:cash_cents]), nil]
+        rows << ["Cash expected by location", row[:location], row[:cash_orders_count], money(row[:cash_cents]), nil]
       end
     end
     if data[:check_ins]
       CHECK_IN_LABELS.each { |key, label| rows << ["Check-ins", label, data[:check_ins][key], nil, nil] }
     end
     refunds = data[:refunds]
-    rows << ["Refunds and voids", "Refunds", refunds[:refunds_count], money.(refunds[:refunded_cents]), nil]
-    rows << ["Refunds and voids", "Undone door sales", refunds[:voids_count], money.(refunds[:voided_cents]), nil]
+    rows << ["Refunds and voids", "Refunds", refunds[:refunds_count], money(refunds[:refunded_cents]), nil]
+    rows << ["Refunds and voids", "Undone door sales", refunds[:voids_count], money(refunds[:voided_cents]), nil]
     if data[:payout]
-      PAYOUT_LABELS.each { |key, label| rows << ["Payout", label, nil, money.(data[:payout][key]), nil] }
+      PAYOUT_LABELS.each { |key, label| rows << ["Payout", label, nil, money(data[:payout][key]), nil] }
       rows << ["Payout", "Status", nil, nil, data[:payout][:status_label]]
       rows << ["Payout", "Reconciles with drawer report and payout statement", nil, nil, data[:reconciles] ? "Yes" : "No"]
     end
@@ -117,6 +116,10 @@ class EventNightSummary
   private
 
   attr_reader :event, :amounts, :counts
+
+  def money(cents)
+    cents.nil? ? nil : FinanceExports.money(cents)
+  end
 
   def with_consistent_snapshot
     if ActiveRecord::Base.connection.open_transactions.zero?
