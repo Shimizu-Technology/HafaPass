@@ -2374,8 +2374,6 @@
       "timeLeft": "Undo available for {{time}}",
       "button": "Undo last sale",
       "confirmTitle": "Undo this sale?",
-      "confirmBody": "Hand back {{amount}} in cash. The tickets from this sale will stop working and go back on sale.",
-      "confirmBodyFree": "The tickets from this sale will stop working and go back on sale.",
       "confirm": "Yes, undo sale",
       "keep": "Keep sale",
       "working": "Undoing…",
@@ -2383,14 +2381,15 @@
       "doneFree": "Sale {{reference}} undone.",
       "error": "The sale could not be undone. Ask a manager to use Refunds.",
       "help": "Only your most recent cash sale, for 5 minutes, before anyone scans its tickets. Managers can refund other sales.",
-      "alreadyReturned": "Already returned. {{amount}} for {{reference}} was recorded at {{time}} by {{name}}. Don't hand back cash again.",
-      "alreadyUndoneFree": "Already undone. {{reference}} was undone at {{time}} by {{name}}.",
+      "alreadyUndoneFree": "This sale was already undone at {{time}} by {{name}}.",
       "unconfirmed": "We couldn't confirm whether {{reference}} was undone. Check the sale before handing back any cash.",
       "checkSale": "Check {{reference}}",
       "checking": "Checking…",
       "notUndone": "{{reference}} was not undone. You can still undo it.",
       "loadError": "Your last cash sale couldn't be loaded, so Undo isn't available right now.",
-      "retry": "Try again"
+      "retry": "Try again",
+      "alreadyUndone": "This sale was already undone at {{time}} by {{name}}. Confirm the cash was handed back before giving any more.",
+      "confirmBody": "The tickets from this sale will stop working and go back on sale."
     },
     "page": {
       "title": "Door kit",
@@ -2426,7 +2425,8 @@
       "priceNote": "Prices include HåfaPass fees.",
       "qrLabel": "QR code for {{url}}",
       "salesClosed": "Tickets aren't on sale online right now: {{reason}}",
-      "beforeDiscount": "Prices before the code discount ({{discount}}), applied at checkout."
+      "beforeDiscount": "Prices before the code discount ({{discount}}), applied at checkout.",
+      "notOnSaleHeading": "Tickets not on sale right now"
     },
     "summary": {
       "title": "End-of-night summary",

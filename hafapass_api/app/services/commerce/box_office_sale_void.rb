@@ -17,8 +17,10 @@ module Commerce
   # same rules as any organizer cash refund.
   #
   # The seller's box office access is rechecked under the locks: once their
-  # event assignment is removed, expires (their shift has ended) or changes
-  # role, only a manager can return the sale. Sales with offline-cash
+  # event assignment is removed, expires (their shift has ended), or is
+  # changed or re-created in any way after the sale, only a manager can
+  # return the sale. Owners, organization managers and admins without an
+  # event assignment keep the plain own-sale rule. Sales with offline-cash
   # evidence (PR #283) also go to a manager.
   #
   # Lock order (docs/LOCKING.md): actor (rank 0, FOR NO KEY UPDATE) →
@@ -182,12 +184,23 @@ module Commerce
       if order.completed_at.nil? || order.completed_at < at - WINDOW
         return "Undo is available for 5 minutes after a sale. Ask a manager to use Refunds."
       end
+      if assignment_changed_since?(order)
+        return "Your event assignment changed after this sale. Ask a manager to use Refunds."
+      end
       if self.class.latest_cash_sale(event, user)&.id != order.id
         return "Only your most recent cash sale can be undone. Ask a manager to use Refunds."
       end
       return "This sale needs a manager's review. Ask a manager to use Refunds." if order.ticket_access_blocked?
 
       nil
+    end
+
+    # Any assignment row for this seller and event created or updated after
+    # the sale (a role change, re-creation, revocation or new expiry) is a
+    # new shift. Assignment rows are written only when they change.
+    def assignment_changed_since?(order)
+      EventStaffAssignment.where(event_id: event.id, user_id: user.id)
+        .where("created_at > :at OR updated_at > :at", at: order.completed_at).exists?
     end
 
     # Every admission on the sale's tickets must be the sale's own

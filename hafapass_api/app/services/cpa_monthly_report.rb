@@ -1126,7 +1126,9 @@ class CpaMonthlyReport
 
   # Bridges custodial Stripe closing liability to Settlements::Calculator across
   # ALL events with non-custodial activity (including Clover-only events):
-  #   + net proceeds on non-custodial non-cash orders (e.g. organizer-direct Clover)
+  #   + net proceeds on non-custodial orders the calculator still counts. Door
+  #     cash and organizer-terminal card sales (Commerce::OrganizerCustody) are
+  #     offset in the calculator itself, so they never enter the bridge.
   #   - organizer share of any non-estimated processing fees on non-custodial orders
   #   - lost disputes on non-custodial orders or non-agent payments
   #   + settlement adjustments excluded from custodial scope (linked to non-custodial orders/disputes)
@@ -1140,6 +1142,8 @@ class CpaMonthlyReport
       .where.not(id: agent_orders.select(:id))
       .where.not(id: never_fulfilled_capture_order_ids)
       .where.not(id: cash_order_ids)
+      .where.not(payment_method: Commerce::OrganizerCustody::TERMINAL_CARD_METHODS)
+      .where.not(id: Payment.where(provider: CardPresentAccount::PROVIDERS).select(:order_id))
 
     bridge = Hash.new(0)
     OrderItem.joins(:order).where(order_id: non_custodial_orders.select(:id))

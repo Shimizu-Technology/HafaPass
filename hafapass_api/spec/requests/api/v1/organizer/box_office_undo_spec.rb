@@ -130,13 +130,34 @@ RSpec.describe "Box office undo last sale", type: :request do
     expect(order.refunds).to be_empty
   end
 
+  it "refuses once the seller's assignment changed after the sale, even to a role that can still sell" do
+    order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
+    EventStaffAssignment.find_by!(event: event, user: seller_a).update!(role: :manager)
+    expect(OrganizationAuthorization.allowed?(user: seller_a, organization: organization, permission: :box_office,
+      event: event)).to be(true)
+
+    get undo_path, headers: org_headers(seller_a)
+    expect(response.parsed_body.fetch("sale")).to include("can_undo" => false,
+      "unavailable_reason" => a_string_matching(/assignment changed/))
+    undo(seller_a, order)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("error")).to match(/assignment changed after this sale/)
+    expect(order.reload).to be_completed
+  end
+
+  it "keeps the own-sale rule for an owner without an event assignment" do
+    order = sell(owner, [{ ticket_type_id: adult.id, quantity: 1 }])
+    undo(owner, order)
+    expect(response).to have_http_status(:created), response.body
+  end
+
   it "treats the most recently completed sale as the latest" do
     first = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
     second = sell(seller_a, [{ ticket_type_id: child.id, quantity: 1 }])
     # A sale completed later than a higher-numbered one (an order created
     # earlier but completed last, as offline syncs do).
     first.update_columns(completed_at: 10.seconds.from_now)
-    second.update_columns(completed_at: 1.minute.ago)
+    second.update_columns(completed_at: 2.seconds.from_now)
 
     undo(seller_a, second)
     expect(response).to have_http_status(:unprocessable_content)

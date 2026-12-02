@@ -118,6 +118,9 @@ describe('DoorKitPage', () => {
     mount('/dashboard/events/12/door-kit', <DoorKitPage />, '/dashboard/events/:id/door-kit')
     const preview = await screen.findByTestId('door-kit-sign-preview')
     expect(within(preview).getByRole('alert')).toHaveTextContent("Tickets aren't on sale online right now: Sales paused.")
+    expect(within(preview).getByText('Tickets not on sale right now')).toBeInTheDocument()
+    expect(within(preview).queryByText('Buy here')).not.toBeInTheDocument()
+    expect(document.querySelector('.door-kit-print')).not.toHaveTextContent('Buy here')
     expect(within(preview).queryByText('Pay with card on your phone, show your ticket at the door.')).not.toBeInTheDocument()
     expect(within(preview).queryByRole('img')).not.toBeInTheDocument()
     await userEvent.selectOptions(screen.getByLabelText('Access code on the sign'), 'DOOR')
@@ -191,14 +194,16 @@ describe('UndoLastSale', () => {
     expect(panel).toHaveTextContent('Undo available for 4:00')
 
     await userEvent.click(screen.getByRole('button', { name: 'Undo last sale' }))
-    expect(screen.getByText('Hand back $34.00 in cash. The tickets from this sale will stop working and go back on sale.')).toBeInTheDocument()
+    // The confirmation never tells the cashier to hand back cash before the undo is saved.
+    expect(screen.getByText('The tickets from this sale will stop working and go back on sale.')).toBeInTheDocument()
+    expect(screen.queryByText(/Hand back/)).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
     expect(requestApi).toHaveBeenCalledWith('post', '/organizer/events/12/box_office_undo', { order_id: 77 })
     expect(await screen.findByRole('status')).toHaveTextContent('Sale HP-77 undone. Hand back $34.00.')
     expect(onUndone).toHaveBeenCalled()
   })
 
-  it('says a replayed undo was already returned and never asks for cash twice', async () => {
+  it('says a replayed undo was already done and never asks for cash again', async () => {
     const requestApi = vi.fn((method) => method === 'get'
       ? Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
       : Promise.resolve({ data: { status: 'refunded', replayed: true, returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z',
@@ -207,11 +212,11 @@ describe('UndoLastSale', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Undo last sale' }))
     await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
     const message = await screen.findByRole('alert')
-    expect(message).toHaveTextContent("Already returned. $34.00 for HP-77 was recorded at 7:04 PM Guam time by Ana Cruz. Don't hand back cash again.")
+    expect(message).toHaveTextContent('This sale was already undone at 7:04 PM Guam time by Ana Cruz. Confirm the cash was handed back before giving any more.')
     expect(screen.queryByText(/Hand back \$34/)).not.toBeInTheDocument()
   })
 
-  it('keeps the sale to check when the undo response is lost, and says hand back only once', async () => {
+  it('keeps the sale to check when the undo response is lost, and never asks for cash on a check', async () => {
     const voided = { ...sale, can_undo: false, status: 'refunded',
       void: { returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z', recorded_by: 'Ana Cruz' } }
     const requestApi = vi.fn((method, url, payload) => {
@@ -227,9 +232,43 @@ describe('UndoLastSale', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Check HP-77' }))
     expect(requestApi).toHaveBeenCalledWith('get', '/organizer/events/12/box_office_undo', { params: { order_id: 77 } })
-    expect(await screen.findByRole('status')).toHaveTextContent('Sale HP-77 undone. Hand back $34.00.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This sale was already undone at 7:04 PM Guam time by Ana Cruz.')
+    expect(screen.queryByText(/Hand back/)).not.toBeInTheDocument()
     expect(onUndone).toHaveBeenCalled()
     expect(requestApi.mock.calls.filter(([method]) => method === 'post')).toHaveLength(1)
+  })
+
+  it('tells only the cashier whose undo created the void to hand back cash', async () => {
+    const voided = { ...sale, can_undo: false, status: 'refunded',
+      void: { returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z', recorded_by: 'Ana Cruz' } }
+    let undone = false
+    // Two tabs on the same sale. A's undo commits; B's request is lost, so B checks.
+    const tab = lostResponse => vi.fn((method, url, payload) => {
+      if (method === 'post') {
+        if (lostResponse) return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+        undone = true
+        return Promise.resolve({ data: { replayed: false, returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z', recorded_by: 'Ana Cruz' } })
+      }
+      if (payload?.params?.order_id === 77) return Promise.resolve({ data: { sale: undone ? voided : sale, checked_at: '2027-01-30T10:02:00Z', timezone: 'Pacific/Guam' } })
+      return Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
+    })
+    render(<>
+      <div data-testid="tab-a"><UndoLastSale eventId={12} requestApi={tab(false)} current={() => true} /></div>
+      <div data-testid="tab-b"><UndoLastSale eventId={12} requestApi={tab(true)} current={() => true} /></div>
+    </>)
+    const tabA = within(screen.getByTestId('tab-a'))
+    const tabB = within(screen.getByTestId('tab-b'))
+    await userEvent.click(await tabB.findByRole('button', { name: 'Undo last sale' }))
+    await userEvent.click(tabB.getByRole('button', { name: 'Yes, undo sale' }))
+    await tabB.findByRole('button', { name: 'Check HP-77' })
+
+    await userEvent.click(await tabA.findByRole('button', { name: 'Undo last sale' }))
+    await userEvent.click(tabA.getByRole('button', { name: 'Yes, undo sale' }))
+    expect(await tabA.findByRole('status')).toHaveTextContent('Sale HP-77 undone. Hand back $34.00.')
+
+    await userEvent.click(tabB.getByRole('button', { name: 'Check HP-77' }))
+    expect(await tabB.findByText(/This sale was already undone at 7:04 PM Guam time by Ana Cruz\./)).toBeInTheDocument()
+    expect(tabB.queryByText(/Hand back/)).not.toBeInTheDocument()
   })
 
   it('offers a retry when the last sale cannot be loaded', async () => {

@@ -7,20 +7,13 @@ import { formatMoneyCents } from '../../utils/money'
 // "Undo last sale": the seller's own most recent cash sale, for a few minutes,
 // before anyone scans its tickets. The API decides; this only offers it.
 //
-// Cash safety: "Hand back $X" is shown at most once per sale on this device.
-// A replayed undo says the return was already recorded. A lost response keeps
-// the sale on screen so the cashier can check what happened to it.
+// Cash safety: "Hand back $X" appears only when this request created the
+// void. A replay or a later check (another cashier may have undone it) says
+// when and by whom instead, and asks to confirm the cash was handed back. A
+// lost response keeps the sale on screen so the cashier can check it.
 const formatRemaining = ms => {
   const seconds = Math.max(0, Math.ceil(ms / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}
-
-const shownKey = eventId => `hafapass:undo-hand-back-shown:${eventId}`
-const readShown = eventId => {
-  try { return new Set(JSON.parse(window.sessionStorage.getItem(shownKey(eventId)) || '[]')) } catch { return new Set() }
-}
-const writeShown = (eventId, set) => {
-  try { window.sessionStorage.setItem(shownKey(eventId), JSON.stringify([...set].slice(-20))) } catch { /* Shown state stays in memory. */ }
 }
 
 export default function UndoLastSale({ eventId, requestApi, current, refreshToken = 0, onUndone }) {
@@ -34,10 +27,8 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
   const [loadError, setLoadError] = useState(false)
   const [unconfirmed, setUnconfirmed] = useState(null)
   const [checking, setChecking] = useState(false)
-  const shown = useRef(null)
   const versionRef = useRef(0)
   const path = `/organizer/events/${eventId}/box_office_undo`
-  if (shown.current === null) shown.current = readShown(eventId)
 
   const applyOffer = useCallback(data => {
     const next = data?.sale?.can_undo ? data.sale : null
@@ -75,13 +66,10 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
   const money = cents => formatMoneyCents(cents)
   const timeOf = (value, timezone) => formatEventTime(value, eventTimeZone(timezone), { locale: 'en-US' })
 
-  // Say how much cash to hand back the first time this device learns of the
-  // return; after that, say it was already returned.
-  const reportReturn = (target, record, { replayed }) => {
-    const firstTime = !replayed && !shown.current.has(target.order_id)
-    if (firstTime) {
-      shown.current.add(target.order_id)
-      writeShown(eventId, shown.current)
+  // created: this request's own POST made the void. Only then say how much
+  // cash to hand back.
+  const reportReturn = (target, record, { created }) => {
+    if (created) {
       setStatus({
         tone: 'success',
         message: record.returned_cents > 0
@@ -90,12 +78,10 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
       })
       return
     }
-    const details = { reference: target.reference, time: timeOf(record.recorded_at, record.timezone), name: record.recorded_by }
+    const details = { time: timeOf(record.recorded_at, record.timezone), name: record.recorded_by }
     setStatus({
       tone: 'warning',
-      message: record.returned_cents > 0
-        ? t('doorKit.undo.alreadyReturned', { ...details, amount: money(record.returned_cents) })
-        : t('doorKit.undo.alreadyUndoneFree', details),
+      message: record.returned_cents > 0 ? t('doorKit.undo.alreadyUndone', details) : t('doorKit.undo.alreadyUndoneFree', details),
     })
   }
 
@@ -110,7 +96,7 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
       setSale(null)
       setConfirming(false)
       setUnconfirmed(null)
-      reportReturn(target, data, { replayed: data?.replayed === true })
+      reportReturn(target, data, { created: data?.replayed === false })
       onUndone?.()
     } catch (err) {
       if (!current() || err?.name === 'AbortError' || err?.name === 'CanceledError') return
@@ -139,7 +125,7 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
       if (checked?.void) {
         setUnconfirmed(null)
         setSale(null)
-        reportReturn(target, { ...checked.void, timezone: data?.timezone }, { replayed: false })
+        reportReturn(target, { ...checked.void, timezone: data?.timezone }, { created: false })
         onUndone?.()
       } else if (checked?.can_undo) {
         setUnconfirmed(null)
@@ -194,11 +180,7 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
         </div>
         {confirming && <div role="group" aria-labelledby="undo-confirm-title" className="mt-3 rounded-lg border border-amber-300 bg-white p-3">
           <p id="undo-confirm-title" className="text-sm font-semibold text-neutral-950">{t('doorKit.undo.confirmTitle')}</p>
-          <p className="mt-1 text-sm text-neutral-700">
-            {sale.total_cents > 0
-              ? t('doorKit.undo.confirmBody', { amount: money(sale.total_cents) })
-              : t('doorKit.undo.confirmBodyFree')}
-          </p>
+          <p className="mt-1 text-sm text-neutral-700">{t('doorKit.undo.confirmBody')}</p>
           <div className="mt-3 grid grid-cols-1 gap-2 sm:flex">
             <button type="button" onClick={undo} disabled={busy} className="btn-danger min-h-11 !px-4 text-sm">
               {busy ? t('doorKit.undo.working') : t('doorKit.undo.confirm')}

@@ -35,7 +35,8 @@ module Settlements
       reserve_effect = posted_adjustments.select { |adjustment| reserve_kind?(adjustment) }.sum(&:amount_cents)
       reserves = [-reserve_effect, 0].max
       adjustment_total = posted_adjustments.select { |adjustment| general_adjustment?(adjustment) }.sum(&:amount_cents)
-      # Door cash stays with the organizer. It is earned revenue, but it is
+      # Door cash and card sales on the organizer's own terminal stay with the
+      # organizer (Commerce::OrganizerCustody). They are earned revenue, but
       # not platform-held money available for a second payment to them.
       cash_retained = cash_proceeds - cash_refunded_proceeds
       adjustment_total -= cash_retained
@@ -129,11 +130,15 @@ module Settlements
       @refund_items ||= RefundItem.where(refund_id: succeeded_refunds.map(&:id)).order(:id).to_a
     end
 
+    # Orders whose money the organizer already holds: door cash plus card
+    # sales on their own terminal (Commerce::OrganizerCustody).
     def cash_order_ids
-      # Payment.provider is immutable; a later edit to the order's display
-      # method must not turn already-collected physical cash into a payable.
-      @cash_order_ids ||= Set.new(orders.select { |order| order.payment_method == "door_cash" }.map(&:id) +
-        Payment.where(order_id: order_ids, provider: "door_cash").pluck(:order_id))
+      @cash_order_ids ||= Commerce::OrganizerCustody.cash_order_ids(orders, order_ids) | terminal_card_order_ids
+    end
+
+    def terminal_card_order_ids
+      @terminal_card_order_ids ||= Commerce::OrganizerCustody.terminal_card_order_ids(orders, order_ids) -
+        Commerce::OrganizerCustody.cash_order_ids(orders, order_ids)
     end
 
     def cash_proceeds
@@ -227,15 +232,21 @@ module Settlements
 
     def cash_custody_items
       sales = order_items.select { |item| cash_order_ids.include?(item.order_id) }.map do |item|
+        card = terminal_card_order_ids.include?(item.order_id)
         statement_item(kind: "adjustment", amount_cents: -item.organizer_proceeds_cents, source: item,
-          description: "Cash retained by organizer; excluded from platform payable", occurred_at: item.created_at,
-          metadata: { order_id: item.order_id, adjustment_kind: "organizer_retained_cash", cash_custodian: "organizer" })
+          description: card ? "Card sale on organizer's own terminal; excluded from platform payable" :
+            "Cash retained by organizer; excluded from platform payable", occurred_at: item.created_at,
+          metadata: { order_id: item.order_id, adjustment_kind: card ? "organizer_retained_card" : "organizer_retained_cash",
+            cash_custodian: "organizer" })
       end
       returns = refund_items.select { |item| cash_refund_item?(item) }.map do |item|
+        card = terminal_card_order_ids.include?(@refund_order_ids.fetch(item.refund_id))
         statement_item(kind: "adjustment", amount_cents: item.organizer_proceeds_cents, source: item,
-          description: "Cash returned by organizer; retained cash offset reduced",
+          description: card ? "Card refund on organizer's own terminal; retained card offset reduced" :
+            "Cash returned by organizer; retained cash offset reduced",
           occurred_at: item.refund.succeeded_at || item.created_at,
-          metadata: { refund_id: item.refund_id, adjustment_kind: "organizer_cash_return", cash_custodian: "organizer" })
+          metadata: { refund_id: item.refund_id, adjustment_kind: card ? "organizer_card_return" : "organizer_cash_return",
+            cash_custodian: "organizer" })
       end
       sales + returns
     end

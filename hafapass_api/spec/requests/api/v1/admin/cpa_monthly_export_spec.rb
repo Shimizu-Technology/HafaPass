@@ -401,13 +401,14 @@ RSpec.describe "Admin monthly CPA custodial & BPT export", type: :request do
     expect(row[:proceeds_collected_cents]).to eq(10_000)
     expect(row[:chargebacks_cents]).to eq(0)
     expect(row[:closing_custodial_liability_cents]).to eq(-2_000)
-    # Bridge accounts for Clover ($40) minus non-agent test dispute ($25) = +$15 in Settlements::Calculator
-    expect(row[:non_custodial_settlement_bridge_cents]).to eq(1_500)
+    # The calculator offsets the organizer-terminal Clover sale itself (organizer custody), so the
+    # bridge carries only the non-agent test dispute (-$25).
+    expect(row[:non_custodial_settlement_bridge_cents]).to eq(-2_500)
 
     calc = Settlements::Calculator.call(event).attributes
-    # Settlements::Calculator has $100 + $40 - $25 dispute - $120 paid = -$5 (negative_balance_cents = 500, payable = 0)
-    expect(calc[:negative_balance_cents]).to eq(500)
-    expect(settlement_unpaid_balance_cents(calc)).to eq(-500)
+    # Settlements::Calculator has $100 + ($40 Clover - $40 organizer custody) - $25 dispute - $120 paid = -$45
+    expect(calc[:negative_balance_cents]).to eq(4_500)
+    expect(settlement_unpaid_balance_cents(calc)).to eq(-4_500)
     expect(row[:closing_custodial_liability_cents] - row[:ending_reserve_balance_cents] + row[:non_custodial_settlement_bridge_cents])
       .to eq(settlement_unpaid_balance_cents(calc))
   end
@@ -876,19 +877,21 @@ RSpec.describe "Admin monthly CPA custodial & BPT export", type: :request do
 
     mixed_row = by_event.fetch(mixed_event.id)
     expect(mixed_row[:closing_custodial_liability_cents]).to eq(10_000)
-    expect(mixed_row[:non_custodial_settlement_bridge_cents]).to eq(3_500) # $40 Clover - $5 Clover-linked debit
+    # The Clover sale is organizer custody in the calculator; only the $5 Clover-linked debit bridges.
+    expect(mixed_row[:non_custodial_settlement_bridge_cents]).to eq(-500)
     mixed_calc = Settlements::Calculator.call(mixed_event).attributes
-    expect(settlement_unpaid_balance_cents(mixed_calc)).to eq(13_500)
+    expect(settlement_unpaid_balance_cents(mixed_calc)).to eq(9_500)
     expect(mixed_row[:closing_custodial_liability_cents] - mixed_row[:ending_reserve_balance_cents] + mixed_row[:non_custodial_settlement_bridge_cents])
       .to eq(settlement_unpaid_balance_cents(mixed_calc))
 
-    clover_only_row = by_event.fetch(clover_only_event.id)
-    expect(clover_only_row[:closing_custodial_liability_cents]).to eq(0)
-    expect(clover_only_row[:non_custodial_settlement_bridge_cents]).to eq(4_000)
+    # A Clover-only event owes the organizer nothing through HåfaPass: their processor paid them.
     clover_calc = Settlements::Calculator.call(clover_only_event).attributes
-    expect(settlement_unpaid_balance_cents(clover_calc)).to eq(4_000)
-    expect(clover_only_row[:closing_custodial_liability_cents] - clover_only_row[:ending_reserve_balance_cents] + clover_only_row[:non_custodial_settlement_bridge_cents])
-      .to eq(settlement_unpaid_balance_cents(clover_calc))
+    expect(settlement_unpaid_balance_cents(clover_calc)).to eq(0)
+    clover_only_row = by_event[clover_only_event.id]
+    if clover_only_row
+      expect(clover_only_row[:closing_custodial_liability_cents]).to eq(0)
+      expect(clover_only_row[:non_custodial_settlement_bridge_cents]).to eq(0)
+    end
   end
 
   # Round 2 Minors #1–#3: current-at-export W-9 label, cumulative unallocated
@@ -1151,7 +1154,7 @@ RSpec.describe "Admin monthly CPA custodial & BPT export", type: :request do
     nov = fetch_csv(year: 2026, month: 11).first.to_h
     expect(nov).to include(
       "chargebacks" => "20.00",
-      "non_custodial_settlement_bridge" => "35.00"
+      "non_custodial_settlement_bridge" => "-5.00"
     )
     expect(nov["prior_period_note"]).to include("Chargeback relates to Oct 2026")
     expect(nov["prior_period_note"]).to include("Bridge adjustment relates to Oct 2026")

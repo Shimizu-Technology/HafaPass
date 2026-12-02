@@ -21,7 +21,7 @@ class PayoutSchedule
   # a reserve can no longer be carved out of it (Payout::MONEY_RESERVED_STATUSES).
   COMMITTED_STATUSES = Payout::MONEY_RESERVED_STATUSES.map(&:to_s).freeze
   SKIP_ACTION = "payout_reserve.skipped"
-  ORGANIZER_DIRECT_CARD_METHODS = %w[door_card].freeze
+  ORGANIZER_DIRECT_CARD_METHODS = Commerce::OrganizerCustody::TERMINAL_CARD_METHODS
 
   def self.for(event, at: Time.current, result: nil)
     new(event, at: at, result: result)
@@ -156,10 +156,11 @@ class PayoutSchedule
 
   # The base for the chargeback reserve: net proceeds HåfaPass actually holds
   # (agent-collected online card sales after organizer-borne processing,
-  # disputes and adjustments). Door cash and organizer-direct card sales are
-  # excluded; a reserve is never carved out of money the organizer already has.
+  # disputes and adjustments). The calculator already takes door cash and
+  # organizer-direct card sales out of net proceeds as organizer custody, so
+  # a reserve is never carved out of money the organizer already has.
   def custodial_net_cents
-    net_before_reserve_cents - organizer_direct_card_cents
+    net_before_reserve_cents
   end
 
   def suggested_reserve_cents

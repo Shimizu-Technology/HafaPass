@@ -312,10 +312,10 @@ class EventNightSummary
       status_label: statement[:status_label],
       statement_reconciles: statement[:reconciles],
       door_cash_cents: totals[:door_cash_cents],
-      organizer_terminal_cents: schedule.organizer_direct_card_cents,
-      # Custodial net proceeds (online and link card sales) less what has
-      # been sent or is on its way. Never negative here; "You owe" is the
-      # statement's closing line.
+      organizer_terminal_cents: totals[:organizer_terminal_cents],
+      # Custodial net proceeds (online and link card sales; the statement
+      # already leaves out organizer custody) less what has been sent or is
+      # on its way. Never negative here; "You owe" is the closing line.
       hafapass_holds_cents: [schedule.custodial_net_cents - totals[:transferred_cents] - totals[:in_progress_cents], 0].max,
       net_proceeds_cents: totals[:net_proceeds_cents],
       transferred_cents: totals[:transferred_cents],
@@ -334,6 +334,7 @@ class EventNightSummary
       door_cash: check(by_key["door_cash"][:net_cents], drawer_totals[:cash_cents]),
       door_card: check(by_key["door_card"][:net_cents], drawer_totals[:card_cents]),
       door_cash_held: check(drawer_totals[:cash_proceeds_cents], statement[:totals][:door_cash_cents]),
+      terminal_card_held: check(schedule.organizer_direct_card_cents, statement[:totals][:organizer_terminal_cents]),
       all_channels: check(channel_totals[:net_cents], totals[:net_cents]),
       # The statement's full result: its lines add up and its words agree.
       payout_statement: { summary_cents: 0, source_cents: statement[:difference_cents],

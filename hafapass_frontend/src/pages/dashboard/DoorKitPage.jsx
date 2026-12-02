@@ -155,7 +155,7 @@ function BuyHereSign({ sign, t, print = false }) {
   const zone = eventTimeZone(event.timezone)
   const anyFee = types.some(type => type.all_in_price_cents > type.price_cents)
   return <div className="flex flex-col items-center text-center text-neutral-950">
-    <p className={`font-black uppercase tracking-wide text-brand-800 ${print ? 'text-6xl' : 'text-4xl sm:text-5xl'}`}>{t('doorKit.sign.heading')}</p>
+    <p className={`font-black uppercase tracking-wide text-brand-800 ${print ? 'text-6xl' : 'text-4xl sm:text-5xl'}`}>{onSale ? t('doorKit.sign.heading') : t('doorKit.sign.notOnSaleHeading')}</p>
     <h2 className={`mt-2 break-words font-bold [overflow-wrap:anywhere] ${print ? 'text-3xl' : 'text-xl sm:text-2xl'}`}>{event.title}</h2>
     <p className={print ? 'mt-1 text-lg' : 'mt-1 text-sm sm:text-base'}>
       {formatEventDateTime(event.starts_at, zone, { locale: 'en-US' })}
