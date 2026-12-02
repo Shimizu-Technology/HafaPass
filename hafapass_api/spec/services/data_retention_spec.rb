@@ -92,7 +92,8 @@ RSpec.describe DataRetention do
               values[column.name] = case column.type
               when :jsonb then column.name == "verified_emails" ? [sentinel] : { "value" => sentinel }
               when :boolean then true
-              when :integer, :bigint then 123_456
+              when :integer, :bigint then column.name == "minor_age" ? 15 : 123_456
+              when :date then Date.new(2012, 6, 15)
               when :inet then "127.0.0.77"
               else column.limit ? sentinel.first(column.limit) : sentinel
               end
@@ -106,10 +107,10 @@ RSpec.describe DataRetention do
               end
             end
           end
-          attrs["order_id"] = baseline_order.id if %w[message_deliveries support_notes].include?(table)
+          attrs["order_id"] = baseline_order.id if %w[message_deliveries support_notes waiver_acceptances waiver_signing_links].include?(table)
           attrs["wire_body_digest"] = Digest::SHA256.hexdigest(attrs.fetch("outbound_wire_body")) if
             table == "message_deliveries"
-          attrs["token_digest"] = Digest::SHA256.hexdigest(sentinel) if table == "event_scanner_invite_links"
+          attrs["token_digest"] = Digest::SHA256.hexdigest(sentinel) if %w[event_scanner_invite_links waiver_signing_links].include?(table)
           id = model.insert_all!([attrs], returning: %w[id]).rows.first.first
           model.find(id)
         end

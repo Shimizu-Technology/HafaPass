@@ -424,6 +424,11 @@ function ResultPanel({ result, className = '', panelRef, canOverride = false, on
               {result.ticket.attendee_name} · {result.ticket.ticket_type} · {result.ticket.code}
             </p>
           )}
+          {result.ticket?.waiver_signed === false && (
+            <p className="mt-2 inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+              Waiver missing: verify
+            </p>
+          )}
           {result.type === 'success' && result.ticket?.door_fields?.length > 0 && (
             <dl className="mt-2 text-base">
               {result.ticket.door_fields.map(({ label, value }, index) => <div key={index}><dt className="inline">{label}: </dt><dd className="inline font-semibold">{value}</dd></div>)}
@@ -1538,8 +1543,11 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       showResult({ type: 'warning', message: 'Ticket list updated', detail: 'Scan this ticket again to use the updated event list.' })
       return
     }
-    if (effectiveKind === 'admit' && !confirmed && !isReEntry && doorTicket.door_check_mode === 'verify') {
-      showResult({ type: 'verify', message: 'Verify this ticket before admitting', ticket: doorTicket,
+    if (effectiveKind === 'admit' && !confirmed && !isReEntry && (doorTicket.door_check_mode === 'verify' || doorTicket.waiver_signed === false)) {
+      const verifyMessage = doorTicket.waiver_signed === false
+        ? t('waivers.scanner.waiverMissingVerify')
+        : 'Verify this ticket before admitting'
+      showResult({ type: 'verify', message: verifyMessage, ticket: doorTicket,
         verification: { ticket: { ...doorTicket, state: ticket.state }, hash, clientStatus, presentation, scanManifest, source } })
       return
     }
@@ -1627,7 +1635,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         ? admissionAcknowledgement(existing, receipt, tz) : existing)
     }
     if (online && current()) syncQueue({ quiet: true })
-  }, [device, eventId, refreshPending, showResult, syncQueue, online, beginPrivateRead, handlePrivateReadError, scanDirection])
+  }, [device, eventId, refreshPending, showResult, syncQueue, online, beginPrivateRead, handlePrivateReadError, scanDirection, t])
 
   const processCredential = useCallback(async (raw, lookupTicket) => {
     // A background list is being saved: check this guest against it once it lands.
@@ -2491,7 +2499,20 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
               const ticketCode = action.attendee?.code || `HP-T${action.ticket_id}`
               return (
                 <div key={action.action_uuid} className="flex items-center justify-between gap-2 rounded-lg bg-neutral-50 p-2 text-xs">
-                  <span className="min-w-0 break-words"><span className="block">{action.attendee?.attendee_name || 'Attendee'}</span><span className="block font-semibold text-neutral-600">{ticketCode}</span></span>
+                  <span className="min-w-0 break-words">
+                    <span className="block">{action.attendee?.attendee_name || 'Attendee'}</span>
+                    <span className="block font-semibold text-neutral-600">{ticketCode}</span>
+                    {action.details?.waiver_unverified && (
+                      <span className="mt-1 inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                        {t('waivers.scanner.waiverUnverified')}
+                      </span>
+                    )}
+                    {action.details?.waiver_verified_at_door && (
+                      <span className="mt-1 inline-flex rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900">
+                        {t('waivers.scanner.waiverVerifiedAtDoor')}
+                      </span>
+                    )}
+                  </span>
                   <button aria-label={`${action.reversed ? 'Reversed' : 'Undo'} admission for ${ticketCode}`} disabled={action.reversed} onClick={() => reverseAdmission(action)} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-3 font-semibold text-amber-700 disabled:cursor-default disabled:text-neutral-500"><RotateCcw className="h-3.5 w-3.5" /> {action.reversed ? 'Reversed' : 'Undo'}</button>
                 </div>
               )

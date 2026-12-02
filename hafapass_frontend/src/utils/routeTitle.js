@@ -2,7 +2,7 @@ import { isWorkspacePath } from './workspacePath'
 
 // Account, order and ticket pages carry personal links; they never belong in
 // search results, even before their page-specific title loads.
-const PRIVATE_BUYER_PATH = /^\/(checkout|orders|tickets|my-tickets|saved|unsubscribe|privacy|account|ticket-transfers|organization-invitations|platform-invitations|scanner-invites|sign-in|sign-up)(?:\/|$)/
+const PRIVATE_BUYER_PATH = /^\/(checkout|orders|tickets|my-tickets|saved|unsubscribe|privacy|account|ticket-transfers|organization-invitations|platform-invitations|scanner-invites|waivers|sign-in|sign-up)(?:\/|$)/
 
 const EVENT_TOOL_TITLES = {
   edit: 'editEvent', analytics: 'eventAnalytics', 'promo-codes': 'promoCodes', 'guest-list': 'guestList',
@@ -23,7 +23,7 @@ const BUYER_TITLES = {
   checkout: 'checkout', orders: 'order', tickets: 'ticket', 'my-tickets': 'myTickets', saved: 'saved',
   unsubscribe: 'emailPreferences', privacy: 'privacyChoices', account: 'privacyChoices',
   'ticket-transfers': 'ticketTransfer', 'organization-invitations': 'invitation',
-  'platform-invitations': 'invitation', 'scanner-invites': 'scannerInvite', 'sign-in': 'signIn', 'sign-up': 'signUp',
+  'platform-invitations': 'invitation', 'scanner-invites': 'scannerInvite', waivers: 'waiverSign', 'sign-in': 'signIn', 'sign-up': 'signUp',
 }
 
 function workspaceTitle(segments) {

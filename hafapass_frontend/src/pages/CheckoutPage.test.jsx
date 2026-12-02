@@ -861,12 +861,47 @@ describe('registration error recovery', () => {
     expect(dinner.closest('label')).toHaveClass('min-h-11')
     await user.click(dinner)
     await user.click(screen.getByRole('button', { name: /Place order/ }))
-    expect(document.getElementById('waiver-19')).toHaveFocus()
-    expect(document.getElementById('waiver-19')).toHaveAttribute('aria-describedby', 'waiver-19-error')
+    const signatureInput = document.getElementById('waiver-19-7-0-signed-name')
+    expect(signatureInput).toHaveFocus()
+    expect(signatureInput).toHaveAttribute('aria-describedby', 'waiver-19-7-0-signed-name-error')
     expect(meal).toHaveValue('Vegetarian')
-    await user.click(document.getElementById('waiver-19'))
+    await user.type(signatureInput, 'Synthetic Buyer')
     await user.click(screen.getByRole('button', { name: /Place order/ }))
-    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({ registration_answers: { 17: 'Vegetarian', 18: true }, waiver_acceptances: [{ event_waiver_id: 19, version: 'qa-v1' }] })))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      registration_answers: { 17: 'Vegetarian', 18: true },
+      waiver_acceptances: [expect.objectContaining({
+        event_waiver_id: 19,
+        version: 'qa-v1',
+        ticket_type_id: 7,
+        index: 0,
+        mode: 'sign_now',
+        participant_name: 'Synthetic Buyer',
+        signed_name: 'Synthetic Buyer',
+        is_minor: false,
+      })],
+    })))
+  })
+
+  it('supports 2 participants with sign now for ticket 1 and sign later link for ticket 2', async () => {
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: { ...event, registration_questions: [] }, lineItems: [{ ticket_type_id: 7, quantity: 2 }] } }]}>
+        <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+      </MemoryRouter>
+    )
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.type(document.getElementById('waiver-19-7-0-signed-name'), 'Juan Cruz')
+    await user.type(document.getElementById('waiver-19-7-1-participant-name'), 'Maria Santos')
+    await user.type(document.getElementById('waiver-19-7-1-participant-email'), 'maria@example.invalid')
+    await user.click(screen.getByRole('button', { name: /Place order/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      waiver_acceptances: [
+        expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 0, mode: 'sign_now', participant_name: 'Juan Cruz', signed_name: 'Juan Cruz' }),
+        expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 1, mode: 'sign_later', participant_name: 'Maria Santos', participant_email: 'maria@example.invalid' }),
+      ],
+    })))
   })
 })
 

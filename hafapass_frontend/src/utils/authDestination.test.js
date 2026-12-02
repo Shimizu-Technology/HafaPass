@@ -97,6 +97,8 @@ describe('authentication destination', () => {
     for (const variant of [
       { pathname: '/dashboard', search: `?token=${secretToken}&tab=team`, hash: '' },
       { pathname: '/dashboard', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/waivers/sign', search: '', hash: `#token=${secretToken}` },
+      { pathname: '/waivers/sign', search: `?token=${secretToken}`, hash: '' },
       { pathname: '/scanner-invites%2fjoin', search: '', hash: `#token=${secretToken}` },
       { pathname: '/scanner-invites/jo%2569n', search: `?token=${secretToken}`, hash: `#token=${secretToken}` },
       { pathname: '/unknown/%E0%A4%A', search: `?token=${secretToken}`, hash: `#token=${secretToken}` },

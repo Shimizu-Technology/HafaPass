@@ -64,6 +64,7 @@ class Event < ApplicationRecord
   has_many :catalog_items, dependent: :restrict_with_error
   has_many :registration_questions, dependent: :restrict_with_error
   has_many :event_waivers, dependent: :restrict_with_error
+  has_many :waiver_signing_links, dependent: :restrict_with_error
   has_many :promoters, dependent: :restrict_with_error
   has_many :communication_campaigns, dependent: :restrict_with_error
   has_many :marketplace_collection_events, dependent: :restrict_with_error

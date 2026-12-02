@@ -45,12 +45,21 @@ test('buyer completes an organizer-absorbed checkout with an add-on, registratio
   await page.getByLabel('Email address').fill('buyer@example.com')
   await page.locator('input[aria-label="Festival shirt quantity"]:visible').fill('1')
   await page.locator('input#question-9:visible').fill('Vegetarian')
-  await page.locator('label:visible').filter({ hasText: 'I accept version 2.0' }).click()
+  await page.getByLabel('Typed signature').fill('Guam Buyer')
   await page.locator('input#termsAccepted:visible').check()
   await page.getByRole('button', { name: /Place order/ }).click()
 
   await expect(page.getByRole('heading', { name: 'Your order is confirmed' })).toBeVisible()
   expect(submitted.catalog_items).toEqual([{ catalog_item_id: 8, quantity: 1, amount_cents: null }])
   expect(submitted.registration_answers['9']).toBe('Vegetarian')
-  expect(submitted.waiver_acceptances).toEqual([{ event_waiver_id: 10, version: '2.0' }])
+  expect(submitted.waiver_acceptances).toEqual([{
+    event_waiver_id: 10,
+    version: '2.0',
+    ticket_type_id: 7,
+    index: 0,
+    mode: 'sign_now',
+    participant_name: 'Guam Buyer',
+    signed_name: 'Guam Buyer',
+    is_minor: false,
+  }])
 })

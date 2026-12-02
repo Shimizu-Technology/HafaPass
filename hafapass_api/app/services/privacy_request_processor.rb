@@ -174,6 +174,8 @@ class PrivacyRequestProcessor
           action: "anonymize", reason: "Preserve admission evidence without attendee details" },
         { table: "registration responses", count: plan.response_ids.size,
           action: "anonymize", reason: "Keep question and acceptance evidence; clear answers" },
+        { table: "signed waiver records", count: WaiverAcceptance.where(order_id: order_ids, ticket_id: [nil, *ticket_ids]).count,
+          action: "keep", reason: "Retained under legal-claims exemption for seven years after the year signed" },
         { table: "message deliveries", count: delivery_ids.size,
           action: "anonymize", reason: "Keep send outcome; clear recipient and body" },
         { table: "message provider events", count: MessageProviderEvent.where(message_delivery_id: delivery_ids).count,
@@ -289,8 +291,14 @@ class PrivacyRequestProcessor
       update_request_unless_protected!(status: "partially_completed",
         result: @request.result.merge(manual_steps: Array(@request.result["manual_steps"]) | ["Confirmation email"]))
     end
+    exempted_waivers = @request.kind == "deletion" && @request.result.is_a?(Hash) ? @request.result["retained_waiver_acceptances"].to_i : 0
+    audit_meta = { kind: @request.kind, status: @request.status, order_count: orders.count }
+    if @request.kind == "deletion" && exempted_waivers.positive?
+      audit_meta[:retained_waiver_acceptances] = exempted_waivers
+      audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
+    end
     AuditLogger.record!(action: "privacy_request.executed", auditable: @request, actor: actor,
-      metadata: { kind: @request.kind, status: @request.status, order_count: orders.count }, request: request)
+      metadata: audit_meta, request: request)
     if @request.kind == "deletion"
       confirmations = MessageDelivery.where(privacy_request_id: @request.id)
       DataRetention.update_unheld(confirmations.where(status: [:queued, :failed, :delayed]),
@@ -421,8 +429,18 @@ class PrivacyRequestProcessor
                 last_name: nil, phone: nil, updated_at: Time.current)
             end
           end
+          retained_waiver_count = WaiverAcceptance.where(
+            order_id: owned_orders.map(&:id),
+            ticket_id: [nil, *current_plan.ticket_ids],
+            retention_anonymized_at: nil
+          ).count
           update_request_unless_protected!(status: "completed", executed_by: actor, executed_at: Time.current,
-            result: { retained_financial_orders: orders.count, removed_saved_records: true })
+            result: {
+              retained_financial_orders: orders.count,
+              removed_saved_records: true,
+              retained_waiver_acceptances: retained_waiver_count,
+              exemptions: retained_waiver_count.positive? ? ["signed_waiver_legal_claims"] : []
+            })
         end
       end
     end

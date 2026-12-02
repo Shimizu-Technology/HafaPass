@@ -32,6 +32,8 @@ class Ticket < ApplicationRecord
   has_many :ticket_transfers, dependent: :restrict_with_error
   has_many :wallet_passes, dependent: :restrict_with_error
   has_many :registration_responses, dependent: :restrict_with_error
+  has_many :waiver_acceptances, dependent: :restrict_with_error
+  has_many :waiver_signing_links, dependent: :restrict_with_error
   has_one :inventory_retention, class_name: "TicketInventoryRetention", dependent: :restrict_with_error
 
   enum :status, { issued: 0, checked_in: 1, cancelled: 2, transferred: 3 }
@@ -54,6 +56,7 @@ class Ticket < ApplicationRecord
 
   before_validation :normalize_holder
   after_update :audit_assigned_seat_cancellation, if: :assigned_seat_just_cancelled?
+  after_update :revoke_active_waiver_signing_links!, if: :just_cancelled?
   after_update :refresh_wallet_passes, if: :wallet_visible_change?
 
   WALLET_VISIBLE_ATTRIBUTES = %w[status scan_credential_version holder_user_id attendee_name event_seat_id ticket_type_id].freeze
@@ -326,11 +329,19 @@ class Ticket < ApplicationRecord
       scan_credential_version: scan_credential_version + 1)
   end
 
+  def revoke_active_waiver_signing_links!(at: Time.current)
+    waiver_signing_links.where(used_at: nil, revoked_at: nil).update_all(revoked_at: at, updated_at: at)
+  end
+
   def seat_label
     event_seat&.display_label
   end
 
   private
+
+  def just_cancelled?
+    saved_change_to_status? && cancelled?
+  end
 
   def admission_error_message(block_reason)
     case block_reason

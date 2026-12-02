@@ -95,7 +95,13 @@ module Events
     def copy_waivers!
       # Active versions are the waivers currently shown at checkout.
       @source.event_waivers.published.each do |waiver|
-        @destination.event_waivers.create!(waiver.attributes.slice("title", "body", "version", "required", "active"))
+        ids = @ticket_type_ids.values_at(*waiver.ticket_type_ids).compact
+        next if ids.empty? && waiver.ticket_type_ids.any?
+
+        @destination.event_waivers.create!(
+          waiver.attributes.slice("title", "body", "version", "required", "active", "collect_minor_age_mode")
+            .merge(ticket_type_ids: ids)
+        )
       end
     end
 

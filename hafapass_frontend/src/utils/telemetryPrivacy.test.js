@@ -32,18 +32,20 @@ describe('telemetry privacy', () => {
     expect(scrubbed.string).toBe('plain')
   })
 
-  it('scrubs auth redirect destinations and scanner invite tokens from telemetry payloads', () => {
+  it('scrubs auth redirect destinations, scanner invite tokens, and waiver sign-later tokens from telemetry payloads', () => {
     const secret = 'scanner-secret-token-xyz'
+    const waiverSecret = 'waiver-secret-token-abc'
     const scrubbed = scrubTelemetry({
       returnTo: `/scanner-invites/join#token=${secret}`,
       redirect_url: `/scanner-invites/join/?token=${secret}`,
-      message: `Redirected from /scanner-invites/join#token=${secret} and /scanner-invites/join?token=${secret}`,
-      url: `https://hafapass.app/scanner-invites/join/#token=${secret}`,
+      message: `Redirected from /scanner-invites/join#token=${secret} and /waivers/sign#token=${waiverSecret}`,
+      url: `https://hafapass.app/waivers/sign#token=${waiverSecret}`,
     })
     const serialized = JSON.stringify(scrubbed)
     expect(serialized).not.toContain(secret)
+    expect(serialized).not.toContain(waiverSecret)
     expect(scrubbed.returnTo).toBe('[redacted]')
     expect(scrubbed.redirect_url).toBe('[redacted]')
-    expect(scrubbed.url).toBe('https://hafapass.app/scanner-invites/join/')
+    expect(scrubbed.url).toBe('https://hafapass.app/waivers/sign')
   })
 })

@@ -50,6 +50,10 @@ class MessageDeliveryJob < ApplicationJob
         delivery.update!(status: :cancelled, last_error: "Invitation was accepted, revoked, expired or resent")
         next :done
       end
+      if obsolete_waiver_link?(delivery)
+        delivery.update!(status: :cancelled, last_error: "Waiver signing link is no longer active")
+        next :done
+      end
       if obsolete_event_change?(delivery)
         delivery.update!(status: :cancelled, last_error: "This is not a material event change")
         next :done
@@ -190,6 +194,14 @@ class MessageDeliveryJob < ApplicationJob
     if obsolete_waitlist?(delivery)
       with_delivery_lock(delivery) do
         delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
+          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+      end
+      return
+    end
+
+    if obsolete_waiver_link?(delivery)
+      with_delivery_lock(delivery) do
+        delivery.update!(status: :cancelled, last_error: "Waiver signing link is no longer active",
           provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
       end
       return
@@ -514,6 +526,23 @@ class MessageDeliveryJob < ApplicationJob
       )
     end
     true
+  end
+
+  def obsolete_waiver_link?(delivery)
+    return false unless %w[waiver_sign_link waiver_reminder].include?(delivery.template)
+
+    link_id = delivery.metadata["waiver_signing_link_id"]
+    link = WaiverSigningLink.includes(:order, :ticket).find_by(id: link_id)
+    return true if link.nil? || !link.active?
+
+    ticket = link.ticket
+    order = link.order
+    return true if ticket.nil? || order.nil?
+    return true if ticket.cancelled? || ticket.transferred?
+    return true if link.holder_generation != ticket.waiver_generation
+    return true if order.cancelled? || order.refunded? || order.expired?
+
+    Waivers::TicketStatus.for(ticket, pass_admission_number: link.pass_admission_number, include_active_link: false).waiver_signed?
   end
 
   def mark_reminder_sent!(delivery)

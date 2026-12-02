@@ -37,6 +37,7 @@ const FinancesPage = lazy(() => import('./pages/dashboard/FinancesPage'))
 const InvitationAcceptPage = lazy(() => import('./pages/dashboard/InvitationAcceptPage'))
 const PlatformInvitationAcceptPage = lazy(() => import('./pages/PlatformInvitationAcceptPage'))
 const ScannerInviteJoinPage = lazy(() => import('./pages/dashboard/ScannerInviteJoinPage'))
+const WaiverSignPage = lazy(() => import('./pages/WaiverSignPage'))
 const EventStaffPage = lazy(() => import('./pages/dashboard/EventStaffPage'))
 const PromoCodesPage = lazy(() => import('./pages/dashboard/PromoCodesPage'))
 const GuestListPage = lazy(() => import('./pages/dashboard/GuestListPage'))
@@ -107,6 +108,7 @@ function App() {
           <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
           <Route path="/orders/recover" element={<OrderRecoveryPage />} />
           <Route path="/tickets/:credential" element={<TicketPage />} />
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
           <Route path="/policies/:policy" element={<PolicyPage />} />
           <Route path="/email-confirm/:token" element={<EmailPreferencesPage confirm />} />
           <Route path="/email-preferences/:token" element={<EmailPreferencesPage />} />
