@@ -32,9 +32,9 @@
     break-inside: avoid;
   }
 
-  .door-kit-sign-page svg {
+  .door-kit-sign-qr {
     width: 100mm;
-    height: 100mm;
+    max-width: 100%;
   }
 
   .night-summary-page {

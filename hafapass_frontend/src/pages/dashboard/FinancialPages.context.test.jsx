@@ -177,7 +177,7 @@ for (const [Page, tool] of [[AttendeesPage, 'attendees'], [EventAnalyticsPage, '
     await act(async () => replacement === 'organization' ? selectOrganization(2)
       : bind(replacement === 'account' ? 'actor-b' : 'actor-a', 'session-b'))
     const expected = tool === 'attendees' ? 'Attendee 37' : tool === 'box-office' ? 'Event 37' : tool === 'analytics' ? 'Buyer 37' : /Order #370/
-    const currentText = replacement === 'organization' ? tool === 'refunds' ? /Your refund access changed/ : tool === 'box-office' ? 'Failed to load event.' : tool === 'analytics' ? /Your event access changed/ : /Your attendee access changed/ : expected
+    const currentText = replacement === 'organization' ? tool === 'refunds' ? /Your refund access changed/ : tool === 'box-office' ? /Your role doesn’t include box office access/ : tool === 'analytics' ? /Your event access changed/ : /Your attendee access changed/ : expected
     await screen.findAllByText(currentText)
     await act(async () => old.resolve({ data: { ...event(37), title: 'Old private context', recent_orders: [], attendees: [], preview: {} } }))
     expect(screen.queryByText('Old private context')).not.toBeInTheDocument()
@@ -223,7 +223,8 @@ for (const [Page, tool, kind] of [[BoxOfficePage, 'box-office', 'box-office'], [
     await screen.findByRole('button', { name: kind === 'box-office' ? /Retry saved sale/ : 'Retry saved refund' })
     expect(JSON.parse(scopedStorage.getItem(alphaKey))).toEqual(saved)
     await act(async () => selectOrganization(2))
-    await screen.findByRole('alert')
+    if (kind === 'box-office') await screen.findByText(/Your role doesn’t include box office access/)
+    else await screen.findByRole('alert')
     expect(screen.queryByRole('button', { name: /Retry saved (sale|refund)/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/Private Alpha/)).not.toBeInTheDocument()
     expect(scopedStorage.getItem(`hafapass:pending-${kind}:v2:actor-a:2:37`)).toBeNull()
@@ -279,7 +280,8 @@ for (const [Page, tool, kind] of [[BoxOfficePage, 'box-office', 'box-office'], [
     window.sessionStorage.setItem(key, JSON.stringify(saved))
     apiClient.get.mockImplementation((url, config) => Promise.resolve({ data: url === '/organizer/events/37' ? { ...event(37), permissions: { view_events: true } } : fixtures(url, config) }))
     mount(Page, tool)
-    await screen.findByRole('alert')
+    if (kind === 'box-office') await screen.findByText(/Your role doesn’t include box office access/)
+    else await screen.findByRole('alert')
     expect(screen.queryByRole('button', { name: /Retry saved (sale|refund)/ })).not.toBeInTheDocument()
     expect(JSON.parse(window.sessionStorage.getItem(key))).toEqual(saved)
     expect(apiClient.post).not.toHaveBeenCalled()

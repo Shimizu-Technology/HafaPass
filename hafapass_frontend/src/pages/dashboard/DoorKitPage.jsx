@@ -151,6 +151,7 @@ function priceLabel(type, t) {
 function BuyHereSign({ sign, t, print = false }) {
   if (!sign) return null
   const { event, url, types, salesStatus, discountLabel } = sign
+  const queryStart = url.indexOf('?')
   const onSale = salesStatus?.on_sale !== false
   const zone = eventTimeZone(event.timezone)
   const anyFee = types.some(type => type.all_in_price_cents > type.price_cents)
@@ -162,12 +163,14 @@ function BuyHereSign({ sign, t, print = false }) {
       {event.venue_name ? ` · ${event.venue_name}` : ''}
     </p>
     {onSale && <>
-      <div className="mt-4 w-full max-w-[18rem] sm:max-w-[20rem]">
+      <div className={print ? 'door-kit-sign-qr mt-4' : 'mt-4 w-full max-w-[18rem] sm:max-w-[20rem]'}>
         <QRCodeSVG value={url} size={320} level="M" marginSize={2} role="img" aria-label={t('doorKit.sign.qrLabel', { url })}
           title={t('doorKit.sign.qrLabel', { url })} className="h-auto w-full" />
       </div>
       <p className={`mt-2 font-semibold ${print ? 'text-xl' : 'text-sm'}`}>{t('doorKit.sign.scan')}</p>
-      <p className={`mt-1 max-w-full break-all text-neutral-700 ${print ? 'text-base' : 'text-xs'}`}>{t('doorKit.sign.orVisit')} {url}</p>
+      <p className={`mt-1 max-w-full [overflow-wrap:anywhere] text-neutral-700 ${print ? 'text-base' : 'text-xs'}`}>{t('doorKit.sign.orVisit')}{' '}
+        {queryStart === -1 ? url : <>{url.slice(0, queryStart)}<wbr />{url.slice(queryStart)}</>}
+      </p>
     </>}
     {types.length > 0
       ? <ul className={`mt-4 w-full max-w-md divide-y divide-neutral-200 rounded-xl border border-neutral-300 text-left ${print ? 'text-2xl' : 'text-base'}`}>

@@ -2784,6 +2784,7 @@
     }
   },
   "boxOfficeCashTable": {
+    "denied": { "context": "Explains why an event team member cannot open the ticket sales page used by door staff." },
     "admitNowWaiverRequired": { "context": "Why a cashier must issue the ticket and use the scanner for waiver verification before entry." },
     "admitNowNoOpenPassNight": { "context": "Box office cash sale controls for the cashier." },
     "admitNowPassHelp": { "context": "Box office cash sale controls for the cashier." },

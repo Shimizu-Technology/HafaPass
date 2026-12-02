@@ -78,7 +78,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
   test.describe(`door kit at ${viewport.width}px`, () => {
     test.use({ viewport })
 
-    test('walk-up sign shows prices, adds an access code and prints on one Letter page', async ({ page, browserName }) => {
+    test('walk-up sign shows prices, adds an access code and prints on one Letter page', async ({ page, browserName }, testInfo) => {
       await routeShell(page)
       await page.route(`${base}/door_kit`, route => route.fulfill({ json: doorKit }))
       await page.goto(`/dashboard/events/${eventId}/door-kit`)
@@ -91,6 +91,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(preview.getByRole('img', { name: 'QR code for https://hafapass.example/events/copa-day-1-demo?code=COPADOOR' })).toBeVisible()
       await expect(preview.getByRole('listitem').filter({ hasText: 'Adult — door price' })).toContainText('$16.75')
       await expectNoSideScroll(page)
+      const fallback = preview.getByText(/Or go to .*copa-day-1-demo/)
+      const queryLines = await fallback.locator('wbr').evaluate(breakPoint => {
+        const query = document.createRange()
+        query.selectNodeContents(breakPoint.nextSibling)
+        return query.getClientRects().length
+      })
+      expect(queryLines).toBe(1)
       const qr = await preview.getByRole('img').first().boundingBox()
       expect(qr.width).toBeGreaterThanOrEqual(200)
 
@@ -99,10 +106,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await page.getByRole('button', { name: 'Close' }).click()
 
       await page.emulateMedia({ media: 'print' })
-      await expect(page.locator('.door-kit-print .door-kit-sign-page')).toBeVisible()
+      const printSign = page.locator('.door-kit-print .door-kit-sign-page')
+      await expect(printSign).toBeVisible()
+      const printQr = await printSign.getByRole('img', { includeHidden: true }).boundingBox()
+      const printPage = await printSign.boundingBox()
+      expect(Math.abs(printQr.x + printQr.width / 2 - (printPage.x + printPage.width / 2))).toBeLessThan(1)
       await expect(page.getByTestId('door-kit-sign-preview')).toBeHidden()
       if (browserName === 'chromium') {
-        const pdf = await page.pdf({ format: 'Letter', preferCSSPageSize: true })
+        const pdf = await page.pdf({ format: 'Letter', preferCSSPageSize: true, path: testInfo.outputPath('walk-up-sign.pdf') })
         expect(pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g)).toHaveLength(1)
       }
     })
