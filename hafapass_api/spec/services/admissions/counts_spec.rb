@@ -63,7 +63,7 @@ RSpec.describe Admissions::Counts do
       expect(instantiated).to be_empty
     end
   end
-  it "matches Ruby blankness for provider IDs across explicit Unicode whitespace and real PostgreSQL" do
+  it "matches Ruby blankness for provider IDs across explicit Unicode whitespace and real PostgreSQL", :migration_spec do
     # Exercise the locale where POSIX SQL space classes miss Unicode blanks.
     # Transactional DDL affects only this example in its isolated test database.
     ActiveRecord::Base.connection.execute(<<~SQL)

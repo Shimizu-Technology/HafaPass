@@ -197,7 +197,13 @@ RSpec.describe "Stripe webhooks", type: :request do
   end
 
   describe "rejected deliveries are counted without storing a payload" do
+    include ActiveSupport::Testing::TimeHelpers
+
     let(:stripe_header) { "t=1700000000,v1=#{'ab' * 32}" }
+
+    around do |example|
+      travel_to(Time.utc(2026, 12, 1, 12, 2, 0)) { example.run }
+    end
 
     def counts = WebhookRejectionCount.pluck(:reason, :count).to_h
 

@@ -38,7 +38,7 @@ RSpec.describe "Settlement processing-fee bearer" do
     items.map { |item| item.slice(:kind, :amount_cents, :currency, :source_type, :source_id, :description, :metadata) }
   end
 
-  describe "legacy statements" do
+  describe "legacy statements", :migration_spec do
     let(:migration) { AdoptAllInBuyerFeeDefaults.new }
 
     after { SiteSetting.reset_column_information }
@@ -48,6 +48,7 @@ RSpec.describe "Settlement processing-fee bearer" do
       create(:connected_account, organization: organization)
       SiteSetting.instance
       ActiveRecord::Migration.suppress_messages { migration.down }
+      ActiveRecord::Base.connection.clear_cache!
       SiteSetting.reset_column_information
       SiteSetting.instance.update_columns(service_fee_percent: 3.0, service_fee_flat_cents: 50)
       settlement = Settlements::Finalizer.call(event: event, actor: actor)
@@ -56,6 +57,7 @@ RSpec.describe "Settlement processing-fee bearer" do
       stored_items = settlement.settlement_items.order(:id).map { |item| item.attributes.except("id", "settlement_id", "created_at", "updated_at") }
 
       ActiveRecord::Migration.suppress_messages { migration.up }
+      ActiveRecord::Base.connection.clear_cache!
       SiteSetting.reset_column_information
       expect(SiteSetting.adopt_launch_fee_terms!).to eq(:adopted)
       expect(SiteSetting.instance.reload).to have_attributes(service_fee_percent: 5.0, service_fee_flat_cents: 100,
