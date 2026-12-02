@@ -301,7 +301,8 @@ function BoxOfficePageSession({ id, identity }) {
   const updateAfterOfflineChange = useCallback(orderId => {
     if (orderId) setLastOrder({ id: orderId })
     void fetchSummary()
-    void fetchEvent()
+    // A background sync must not clear the next customer's cart (or win over an undo's draft-keeping refresh).
+    void fetchEvent({ keepDraft: true })
     setSalesRefreshToken(value => value + 1)
   }, [fetchEvent, fetchSummary])
   const offline = useOfflineCash({ scope: saleStorageKey, eventId: id, current, requestApi,

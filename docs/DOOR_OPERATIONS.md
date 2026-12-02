@@ -26,14 +26,14 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 ## When the signal drops
 
 - **Scanners keep working offline** for up to 24 hours on the list they last downloaded, and sync when they reconnect.
-- **Cash sales offline:** coming in PR (offline cash). Until it ships, box office sales need a connection.
+- **Cash sales offline:** prepare the cash phone for offline sales before doors open, and end its offline shift after syncing (see the box office's offline cash panel).
 - Card links and keyed cards need a connection. Point card buyers to the **Buy here** sign when their own phone has signal.
 
 ## Fixing a mistake at the box office
 
-**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, or once the seller's shift on the event has ended (their event assignment was removed or expired). Then a manager refunds the sale under **Refunds**.
+**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, once the seller's event assignment was removed, expired or changed after the sale, or after the seller ended their offline shift at that location. Then a manager refunds the sale under **Refunds**.
 
-If the phone loses signal while undoing, it keeps the sale on screen with **Check**. Don't hand back cash until it confirms. If it says the cash return was already recorded, don't hand it back again.
+Only the phone whose undo went through says **Hand back $X**. If the phone loses signal while undoing, it keeps the sale on screen with **Check**. If **Check** (or a second tap) says the sale was already undone, by whom and when, confirm the cash was handed back before giving any more. An offline device that later uploads a sale that was undone puts it on its attention list instead of counting it.
 
 ## End-of-night closeout
 

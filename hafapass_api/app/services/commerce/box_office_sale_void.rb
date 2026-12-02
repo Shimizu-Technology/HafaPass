@@ -187,6 +187,9 @@ module Commerce
       if assignment_changed_since?(order)
         return "Your event assignment changed after this sale. Ask a manager to use Refunds."
       end
+      if shift_ended_since?(order)
+        return "You ended your shift at this location after this sale. Ask a manager to use Refunds."
+      end
       if self.class.latest_cash_sale(event, user)&.id != order.id
         return "Only your most recent cash sale can be undone. Ask a manager to use Refunds."
       end
@@ -201,6 +204,13 @@ module Commerce
     def assignment_changed_since?(order)
       EventStaffAssignment.where(event_id: event.id, user_id: user.id)
         .where("created_at > :at OR updated_at > :at", at: order.completed_at).exists?
+    end
+
+    # Ending an offline cash shift (closing or voiding the seller's pack at
+    # this location) hands the drawer over; earlier sales go to a manager.
+    def shift_ended_since?(order)
+      OfflineCashPack.where(event_id: event.id, seller_id: user.id, sales_location: order.sales_location)
+        .where("closed_at > ?", order.completed_at).exists?
     end
 
     # Every admission on the sale's tickets must be the sale's own

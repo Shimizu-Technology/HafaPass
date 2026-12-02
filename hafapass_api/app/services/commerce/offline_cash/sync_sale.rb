@@ -37,6 +37,7 @@ module Commerce
 
             next CashSaleCreator::Result.new(order: existing, replayed: true)
           end
+          raise NeedsAttention, changed_since_sale_message(existing) if existing && changed_since_sale?(existing)
 
           validate_sale_time!
           lines = @pack.lines.group_by { |line| line.fetch("ticket_type_id") }
@@ -99,6 +100,20 @@ module Commerce
           pack_id: @pack.id, quantities: @quantities.sort, occurred_at: @occurred_at.iso8601(6),
           tendered_cents: @tendered, change_cents: @change, recover_online: @recover_online
         }.stringify_keys)
+      end
+
+      # The online order this upload recovers was undone or refunded (or an
+      # admission was reversed) before the upload arrived. Counting it would
+      # consume the pack and report a refunded sale as synced.
+      def changed_since_sale?(order)
+        !order.completed? || order.refunds.exists? ||
+          AuditLog.exists?(action: BoxOfficeSaleVoid::AUDIT_ACTION, deduplication_key: "box_office_void/#{order.id}") ||
+          AdmissionAction.kind_reverse.result_accepted.where(ticket_id: order.tickets.select(:id)).exists?
+      end
+
+      def changed_since_sale_message(order)
+        "Sale #{order.reference} was undone or refunded after it was taken, so it was not counted again. " \
+          "Check the drawer with a manager."
       end
 
       def validate_online_match!(order, total)
