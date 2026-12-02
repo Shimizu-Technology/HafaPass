@@ -73,7 +73,8 @@
     "resolve": "Mark resolved",
     "confirmRecorded": "Confirm this cash sale was recorded by hand before clearing it from pending sales.",
     "recordedByHand": "Recorded by hand",
-    "resolveError": "Could not mark this sale resolved. The sale is still saved on this device."
+    "resolveError": "Could not mark this sale resolved. The sale is still saved on this device.",
+    "releaseUndone": "Sale was undone — release ticket"
   },
   "familyPass": {
     "admissionsPerNight": "{{count}} admissions per night",
@@ -2573,7 +2574,7 @@
       "hafapassHolds": "HåfaPass holds for you now",
       "hafapassHoldsDetail": "Online and link card sales, less what has been sent.",
       "netProceeds": "Net proceeds",
-      "netProceedsDetail": "After refunds, card processing and door cash, before transfers.",
+      "netProceedsDetail": "After refunds, card processing, door cash and card sales on your own terminal, before transfers.",
       "transferred": "Sent to you"
     }
   },

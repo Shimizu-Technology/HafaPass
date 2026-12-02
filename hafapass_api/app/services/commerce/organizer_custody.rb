@@ -24,5 +24,15 @@ module Commerce
       Set.new(orders.select { |order| TERMINAL_CARD_METHODS.include?(order.payment_method) }.map(&:id) +
         Payment.where(order_id: order_ids, provider: CardPresentAccount::PROVIDERS).pluck(:order_id))
     end
+
+    # The same rules as SQL relations, for callers that stay in the database.
+    def self.cash_orders(relation)
+      relation.where(payment_method: CASH_METHOD).or(relation.where(id: Payment.where(provider: CASH_METHOD).select(:order_id)))
+    end
+
+    def self.terminal_card_orders(relation)
+      relation.where(payment_method: TERMINAL_CARD_METHODS)
+        .or(relation.where(id: Payment.where(provider: CardPresentAccount::PROVIDERS).select(:order_id)))
+    end
   end
 end

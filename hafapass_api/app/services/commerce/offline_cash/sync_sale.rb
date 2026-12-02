@@ -37,7 +37,9 @@ module Commerce
 
             next CashSaleCreator::Result.new(order: existing, replayed: true)
           end
-          raise NeedsAttention, changed_since_sale_message(existing) if existing && changed_since_sale?(existing)
+          if existing && changed_since_sale?(existing)
+            raise NeedsAttention.new(changed_since_sale_message(existing), reason: "sale_undone")
+          end
 
           validate_sale_time!
           lines = @pack.lines.group_by { |line| line.fetch("ticket_type_id") }

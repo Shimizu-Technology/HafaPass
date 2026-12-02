@@ -282,6 +282,22 @@ describe('UndoLastSale', () => {
     expect(await screen.findByRole('button', { name: 'Undo last sale' })).toBeInTheDocument()
   })
 
+  it('stops offering a sale that a check shows can no longer be undone', async () => {
+    const refused = { ...sale, can_undo: false, unavailable_reason: 'A ticket from this sale has been scanned since. Ask a manager to use Refunds.' }
+    let checked = false
+    const requestApi = vi.fn((method, url, payload) => {
+      if (method === 'post') return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+      if (payload?.params?.order_id === 77) { checked = true; return Promise.resolve({ data: { sale: refused, checked_at: '2027-01-30T10:02:00Z' } }) }
+      return Promise.resolve({ data: { sale: checked ? refused : sale, checked_at: '2027-01-30T10:01:00Z' } })
+    })
+    renderUndo(requestApi)
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo last sale' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Check HP-77' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('scanned since')
+    expect(screen.queryByRole('button', { name: 'Undo last sale' })).not.toBeInTheDocument()
+  })
+
   it('shows the server’s reason when the undo is refused', async () => {
     const requestApi = vi.fn((method) => method === 'get'
       ? Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })

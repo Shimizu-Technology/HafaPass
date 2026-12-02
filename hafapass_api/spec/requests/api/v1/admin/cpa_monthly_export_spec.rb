@@ -844,6 +844,24 @@ RSpec.describe "Admin monthly CPA custodial & BPT export", type: :request do
   # Round 2 Finding #5: Bridge includes adjustments linked to non-custodial orders
   # and surfaces Clover-only events, preserving the exact identity against
   # Settlements::Calculator across mixed tenders.
+  it "keeps a completed legacy order with no payment method in the bridge" do
+    org = create(:organization)
+    event = create(:event, organization: org)
+    # A $50 legacy order awaiting payment backfill: no payment method, no payment row yet.
+    order = create(:order, :completed, event: event, completed_at: october_start_utc + 1.day, currency: "usd",
+      payment_method: nil, subtotal_cents: 5_000, service_fee_cents: 0, total_cents: 5_000)
+    create(:order_item, order: order, quantity: 1, unit_price_cents: 5_000, subtotal_cents: 5_000, fee_cents: 0,
+      organizer_proceeds_cents: 5_000)
+
+    row = CpaMonthlyReport.new(2026, 10).report[:rows].find { |entry| entry[:event_id] == event.id }
+    calc = Settlements::Calculator.call(event).attributes
+    expect(settlement_unpaid_balance_cents(calc)).to eq(5_000)
+    expect(row).to be_present
+    expect(row[:non_custodial_settlement_bridge_cents]).to eq(5_000)
+    expect(row[:closing_custodial_liability_cents] - row[:ending_reserve_balance_cents] + row[:non_custodial_settlement_bridge_cents])
+      .to eq(settlement_unpaid_balance_cents(calc))
+  end
+
   it "reconciles mixed-tender events (Stripe + Clover + door cash + Clover-linked debit) and Clover-only events exactly with Settlements::Calculator" do
     org = create(:organization)
     mixed_event = create(:event, organization: org)

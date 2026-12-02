@@ -20,7 +20,9 @@ function doorKit(event) {
     event: { id: event.id, title: event.title, slug: event.slug, status: event.status, starts_at: event.starts_at,
       ends_at: event.ends_at, timezone: event.timezone || 'Pacific/Guam', venue_name: event.venue_name },
     public_url: `${PUBLIC_SITE}/events/${event.slug}`,
-    sales_status: { on_sale: event.status === 'published', reason: event.status === 'published' ? null : 'not_published', message: 'On sale.' },
+    sales_status: event.status === 'published'
+      ? { on_sale: true, reason: null, message: 'On sale.' }
+      : { on_sale: false, reason: 'not_published', message: 'Not on sale yet: this event is not published.' },
     ticket_types: types.map(type => typeJson(type)),
     access_codes: [{
       code: 'DEMODOOR', discounts: false, discount_label: null, remaining_uses: null, expires_at: null,

@@ -133,7 +133,10 @@ export default function UndoLastSale({ eventId, requestApi, current, refreshToke
         applyOffer(data)
       } else {
         setUnconfirmed(null)
+        // The server refused this sale; never offer it again. Another sale may still be undoable.
+        setSale(offer => (offer?.order_id === target.order_id ? null : offer))
         setStatus({ tone: 'error', message: checked?.unavailable_reason || t('doorKit.undo.error') })
+        load()
       }
     } catch (err) {
       if (!current() || err?.name === 'AbortError' || err?.name === 'CanceledError') return

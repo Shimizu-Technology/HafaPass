@@ -34,17 +34,24 @@ class OrganizationPayoutBalance
       # Pending refunds and open disputes are deducted below for every event.
       # Only add the remaining recovery debit here to avoid reserving it twice.
       event_order_ids = event.orders.select(:id)
-      already_reserved = Refund.pending.where(order_id: event_order_ids).sum(:amount_cents) +
+      already_reserved = custodial(Refund.pending.where(order_id: event_order_ids)).sum(:amount_cents) +
         Dispute.open.where(order_id: event_order_ids).sum(:amount_cents)
       entitlement_cents -= [recovery - already_reserved, 0].max
     end
     organization_adjustments = organization.balance_adjustments.effective.where(event_id: nil).sum(:amount_cents)
     entitlement_cents += [organization_adjustments, 0].min
-    unresolved_refunds = Refund.pending.where(order_id: order_ids).sum(:amount_cents)
+    unresolved_refunds = custodial(Refund.pending.where(order_id: order_ids)).sum(:amount_cents)
     unresolved_disputes = Dispute.open.where(order_id: order_ids).sum(:amount_cents)
     committed_cents = organization.payouts.where(status: [:pending, :processing, :held, :paid]).sum(:amount_cents)
     [entitlement_cents - unresolved_refunds - unresolved_disputes - committed_cents, 0].max
   end
+
+  # A pending refund on the organizer's own card terminal is theirs to
+  # complete; it never holds back money HåfaPass owes them.
+  def self.custodial(refunds)
+    refunds.where.not(provider: CardPresentAccount::PROVIDERS)
+  end
+  private_class_method :custodial
 
   def self.net_entitlement(attributes)
     attributes[:organizer_proceeds_cents] - attributes[:processing_fee_cents] -

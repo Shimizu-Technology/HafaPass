@@ -67,7 +67,7 @@ module Api
             next unless code.usable?
 
             unlocked = code.scoped_ticket_type_ids.filter_map { |id| by_id[id] }
-              .select { |type| type.on_sale? && type.available_quantity.positive? }
+              .select { |type| type.on_sale? && available_quantity(type).positive? }
             next if unlocked.empty?
 
             {
@@ -82,6 +82,11 @@ module Api
           end
         end
 
+        # One availability calculation per ticket type per request.
+        def available_quantity(type)
+          (@available_quantities ||= {})[type.id] ||= type.available_quantity
+        end
+
         def type_json(type)
           price = type.current_price_cents
           {
@@ -91,7 +96,7 @@ module Api
             is_pass: type.is_pass?,
             price_cents: price,
             all_in_price_cents: Commerce::ServiceFee.for_event(@event, price).all_in_price_cents,
-            sold_out: type.sold_out?
+            sold_out: available_quantity(type).zero?
           }
         end
       end

@@ -20,6 +20,36 @@ RSpec.describe EventSeriesReport, type: :service do
     )
   end
 
+  it "treats own-terminal card sales like door cash in the 16% share base: $100 online + $40 Clover + $20 door cash" do
+    night = create(:event, :published, organizer_profile: profile, organization: organization)
+    create(:event_series_membership, event_series: series, event: night, role: :regular_night, position: 0)
+    sale = lambda do |payment_method, provider, cents, source: nil|
+      order = create(:order, event: night, source: source, payment_method: payment_method, subtotal_cents: cents,
+        service_fee_cents: 0, total_cents: cents)
+      create(:order_item, order: order, unit_price_cents: cents, subtotal_cents: cents, fee_cents: 0, organizer_proceeds_cents: cents)
+      create(:payment, :succeeded, order: order, provider: provider, amount_cents: cents, provider_environment: provider == "stripe" ? "simulate" : nil,
+        provider_payment_id: "#{provider}_#{SecureRandom.hex(4)}", provider_payload: { simulated: true })
+    end
+    sale.call(nil, "stripe", 10_000)
+    sale.call("door_card", "boh_clover", 4_000, source: "box_office")
+    sale.call("door_cash", "door_cash", 2_000, source: "box_office")
+
+    included = described_class.call(series)[:revenue_share]
+    expect(included).to include(revenue_share_includes_door_cash: true, base_cents: 16_000, share_cents: 2_560,
+      door_cash_retained_cents: 2_000, organizer_terminal_retained_cents: 4_000)
+
+    series.update!(revenue_share_includes_door_cash: false)
+    excluded = described_class.call(series)[:revenue_share]
+    expect(excluded).to include(revenue_share_includes_door_cash: false, base_cents: 10_000, share_cents: 1_600,
+      scope_collected_deduction_cents: 6_000)
+
+    series.update!(revenue_share_base: "admissions_gross")
+    expect(described_class.call(series)[:revenue_share]).to include(base_cents: 10_000)
+
+    row = described_class.call(series)[:events].sole
+    expect(row).to include(door_cash_retained_cents: 2_000, organizer_terminal_retained_cents: 4_000, other_adjustment_cents: 0)
+  end
+
   it "reports family pass holds as pass units on sale night and admission spots on the included night" do
     pass_event = create(:event, :published, organizer_profile: profile)
     night = create(:event, :published, organizer_profile: profile)

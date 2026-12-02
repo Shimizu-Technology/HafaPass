@@ -1142,8 +1142,9 @@ class CpaMonthlyReport
       .where.not(id: agent_orders.select(:id))
       .where.not(id: never_fulfilled_capture_order_ids)
       .where.not(id: cash_order_ids)
-      .where.not(payment_method: Commerce::OrganizerCustody::TERMINAL_CARD_METHODS)
-      .where.not(id: Payment.where(provider: CardPresentAccount::PROVIDERS).select(:order_id))
+      # By id, never `payment_method NOT IN`: that would also drop legacy orders
+      # whose payment method is still NULL.
+      .where.not(id: Commerce::OrganizerCustody.terminal_card_orders(Order.all).select(:id))
 
     bridge = Hash.new(0)
     OrderItem.joins(:order).where(order_id: non_custodial_orders.select(:id))

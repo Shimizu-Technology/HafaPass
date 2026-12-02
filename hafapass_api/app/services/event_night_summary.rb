@@ -156,7 +156,7 @@ class EventNightSummary
   # The settlement calculator's sales: settled, real-money, fulfilled orders.
   def orders
     @orders ||= event.orders.where(status: SETTLED_STATUSES).excluding_test_payments
-      .includes(:payments, :order_items, :disputes,
+      .includes(:payments, :order_items, :disputes, :refunds,
         tickets: [:order_item, :inventory_retention, :pending_refund_tickets])
       .order(:id).to_a.reject(&:never_fulfilled?)
   end
@@ -251,7 +251,8 @@ class EventNightSummary
     accepted = AdmissionAction.joins(ticket: :order)
       .where("admission_actions.event_id = :id OR orders.event_id = :id", id: event.id)
       .where(result: :accepted)
-      .where.not(id: AdmissionAction.where(kind: :reverse, result: :accepted).select(:reverses_action_id))
+      .where.not(id: AdmissionAction.where(kind: :reverse, result: :accepted).where.not(reverses_action_id: nil)
+        .select(:reverses_action_id))
     first = accepted.where(kind: :admit).where.not(reason_code: "re_entered")
       .or(accepted.where(kind: :override, reason_code: "lead_override_admitted"))
     by_source = first.group("orders.source").distinct.count(:ticket_id)

@@ -56,4 +56,23 @@ describe('box office refreshes keep the next sale’s cart', () => {
     await act(async () => {})
     expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
   })
+
+  it('drops a kept choice for a ticket type the refreshed event no longer lists', async () => {
+    let types = [{ id: 7, name: 'Admission', price_cents: 500, quantity_available: 10, quantity_sold: 0 },
+      { id: 8, name: 'Child', price_cents: 300, quantity_available: 10, quantity_sold: 0 }]
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} }
+      : url === '/organizer/card_present_account' ? { payment_ready: false } : url.endsWith('/summary') ? {}
+        : url.endsWith('/box_office/orders') ? { orders: [] } : url.endsWith('/box_office_undo') ? { sale: null }
+          : url.endsWith('/drawer_report') ? {} : { ...eventBody, ticket_types: types } }))
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
+    await user.click(screen.getByRole('button', { name: 'Add Child' }))
+    await waitFor(() => expect(offlineSync.onChange).toBeTypeOf('function'))
+    types = [types[0]]
+    await act(async () => { offlineSync.onChange() })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Child' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Process sale/ })).toHaveTextContent('$5.00 (1 ticket)')
+  })
 })

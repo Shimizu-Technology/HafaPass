@@ -247,7 +247,11 @@ function BoxOfficePageSession({ id, identity }) {
       const initial = {}
       res.data.ticket_types?.forEach(tt => { initial[tt.id] = 0 })
       if (!pendingSaleRef.current && keepDraft) {
-        setQuantities(previous => ({ ...initial, ...previous }))
+        // Keep choices only for ticket types the refreshed event still lists.
+        setQuantities(previous => ({
+          ...initial,
+          ...Object.fromEntries(Object.entries(previous).filter(([typeId]) => typeId in initial)),
+        }))
       } else if (!pendingSaleRef.current) {
         setQuantities(initial)
         setAdmitNowPref(Boolean(activeLocEntry?.admits_at_door))

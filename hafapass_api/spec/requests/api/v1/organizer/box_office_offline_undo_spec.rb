@@ -56,7 +56,7 @@ RSpec.describe "Box office undo and offline cash", type: :request do
     }, headers: headers.merge("Idempotency-Key" => key), as: :json
 
     expect(response).to have_http_status(:conflict)
-    expect(response.parsed_body).to include("code" => "offline_cash_needs_attention",
+    expect(response.parsed_body).to include("code" => "offline_cash_needs_attention", "reason" => "sale_undone",
       "error" => a_string_matching(/#{order.reference} was undone or refunded after it was taken/))
     expect(order.reload).to have_attributes(status: "refunded", offline_cash_details: nil)
     expect(hold.reload.offline_reserved_quantity).to eq(reserved_before)

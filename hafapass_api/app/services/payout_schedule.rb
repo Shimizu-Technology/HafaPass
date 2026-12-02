@@ -140,8 +140,11 @@ class PayoutSchedule
       sales = result.items.select { |item| item[:kind] == "sale_proceeds" }
       refunds = result.items.select { |item| item[:kind] == "refund" }
       order_ids = sales.filter_map { |item| meta.call(item)[:order_id] }.uniq
-      direct = Set.new(Order.where(id: order_ids, payment_method: ORGANIZER_DIRECT_CARD_METHODS).pluck(:id) +
-        Payment.where(order_id: order_ids, provider: CardPresentAccount::PROVIDERS).pluck(:order_id))
+      # Same classification as Settlements::Calculator: a cash order is cash
+      # even if it also carries a card-present payment.
+      orders = Order.where(id: order_ids).to_a
+      direct = Commerce::OrganizerCustody.terminal_card_order_ids(orders, order_ids) -
+        Commerce::OrganizerCustody.cash_order_ids(orders, order_ids)
       if direct.empty?
         0
       else

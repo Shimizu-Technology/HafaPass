@@ -40,4 +40,4 @@ Only the phone whose undo went through says **Hand back $X**. If the phone loses
 1. Each seller counts their drawer against **Cash expected** by seller in the drawer report (Box office) or the end-of-night summary.
 2. Count each location's cash against **Cash expected by location**.
 3. Open **End-of-night summary** (event → Reports). Check that it says it matches the drawer report and payout statement. If it doesn't, stop and contact HåfaPass support before closing out.
-4. Print it or download the CSV for the organizer's records. It shows tickets by channel and type, check-ins, refunds and undone sales, the door cash the organizer already holds, and the card money HåfaPass holds until the payout.
+4. Print it or download the CSV for the organizer's records. It shows tickets by channel and type, check-ins, refunds and undone sales, the money the organizer already holds (door cash and card sales on their own terminal), and the online and link card money HåfaPass holds until the payout.

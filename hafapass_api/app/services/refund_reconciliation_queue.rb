@@ -22,8 +22,18 @@ class RefundReconciliationQueue
 
     # Provider observations are verification work, not another buyer liability.
     # The existing cancellation/refund/dispute rows retain the recorded exposure.
-    new(event_id: event.id).entries.reject { |entry| entry[:type] == "exception" }
-      .sum { |entry| entry[:amount_cents] }
+    entries = new(event_id: event.id).entries.reject { |entry| entry[:type] == "exception" }
+    # A refund on the organizer's own card terminal stays on the queue for
+    # them to record, but its principal is not money HåfaPass held, so it is
+    # never recovered from their other events' payouts.
+    terminal = organizer_terminal_order_ids(entries.filter_map { |entry| entry[:order_id] }.uniq)
+    entries.reject { |entry| terminal.include?(entry[:order_id]) }.sum { |entry| entry[:amount_cents] }
+  end
+
+  def self.organizer_terminal_order_ids(order_ids)
+    return Set.new if order_ids.empty?
+
+    Commerce::OrganizerCustody.terminal_card_order_ids(Order.where(id: order_ids).to_a, order_ids)
   end
 
   def initialize(event_id: nil, organization_id: nil, status: nil, age_days: nil, page: 1, per_page: PAGE_SIZE)
