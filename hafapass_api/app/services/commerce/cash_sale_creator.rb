@@ -192,7 +192,7 @@ module Commerce
         end.min_by { |night| [-night.admit_now_window.fetch(:opens_at).to_i, night.id] }
         return target if target
 
-        raise OrderCreator::CheckoutError, I18n.t("box_office.pass_admission_unavailable")
+        raise OrderCreator::CheckoutError, I18n.t(:pass_admission_unavailable, scope: :box_office)
       end
 
       unless event.admit_now_open?(at: now)

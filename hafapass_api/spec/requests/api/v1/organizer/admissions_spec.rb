@@ -58,6 +58,34 @@ RSpec.describe "Organizer event-day admissions", type: :request do
     expect(response.parsed_body.dig("recent_actions", 0, "attendee")).to include("attendee_name" => "Mina Cruz")
   end
 
+  it "keeps the last 50 offline rejections in manager history independently of recent actions" do
+    now = Time.current
+    base = { event_id: event.id, organization_id: organization.id, actor_user_id: owner.id,
+      kind: AdmissionAction.kinds.fetch("admit"), occurred_at: now, occupancy_day: now.to_date }
+    rejections = 51.times.map do |index|
+      base.merge(action_uuid: "offline-rejected-#{index}", source: AdmissionAction.sources.fetch("offline"),
+        result: AdmissionAction.results.fetch("rejected"), reason_code: "manifest_not_active", received_at: now + index.seconds)
+    end
+    newer = 50.times.map do |index|
+      base.merge(action_uuid: "newer-admitted-#{index}", source: AdmissionAction.sources.fetch("online"),
+        result: AdmissionAction.results.fetch("accepted"), reason_code: "admitted", received_at: now + 1.minute + index.seconds)
+    end
+    AdmissionAction.insert_all!(rejections + newer)
+
+    get "/api/v1/organizer/events/#{event.id}/admissions", headers: headers
+    body = response.parsed_body
+    expect(body.fetch("recent_actions").pluck("result").uniq).to eq(["accepted"])
+    expect(body.fetch("recent_offline_rejections").pluck("action_uuid")).to eq(50.downto(1).map { |i| "offline-rejected-#{i}" })
+    expect(body.fetch("counts")).to include("rejected" => 51)
+
+    scanner = create(:user)
+    create(:organization_membership, organization: organization, user: scanner, role: :scanner)
+    create(:event_staff_assignment, event: event, user: scanner, role: :scanner)
+    get "/api/v1/organizer/events/#{event.id}/admissions", headers: auth_headers(scanner).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("recent_offline_rejections")).to be_empty
+  end
+
   it "preserves admission history while identifying the exact reversed admission" do
     device = create(:scanner_device, event: event, organization: organization, user: owner)
     manifest = Admissions::ManifestBuilder.call(event: event, actor: owner)

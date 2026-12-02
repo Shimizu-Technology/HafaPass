@@ -1035,7 +1035,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           const recent = new Map((current.recent_actions || []).map(action => [action.action_uuid,
             reversed.has(action.action_uuid) ? { ...action, reversed: true } : action]))
           for (const result of results) recent.set(result.action_uuid, { ...recent.get(result.action_uuid), ...result, device_name: currentDevice.name })
+          const rejected = new Map((current.recent_offline_rejections || []).map(action => [action.action_uuid, action]))
+          if (current.permissions?.can_reverse) {
+            for (const result of results) {
+              if (result.source === 'offline' && result.result === 'rejected') rejected.set(result.action_uuid, result)
+            }
+          }
           return { ...current, counts: response.data.summary,
+            recent_offline_rejections: [...rejected.values()].sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || ''))).slice(0, 50),
             recent_actions: [...recent.values()].sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || ''))).slice(0, 50) }
         })
         remaining = pendingAfterSync
@@ -2192,7 +2199,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const eventTimezone = manifest?.payload.event?.timezone || selectedEvent?.timezone || 'Pacific/Guam'
   const rejections = rejectionNotice?.eventId === eventId && rejectionNotice.owner === scannerOwner ? rejectionNotice.records : []
   const managerRejections = dashboard?.permissions?.can_reverse
-    ? (dashboard.recent_actions || []).filter(action => action.source === 'offline' && action.result === 'rejected')
+    ? dashboard.recent_offline_rejections || []
     : []
   const acknowledgeRejections = async () => {
     setAcknowledgeBusy(true)
@@ -2421,7 +2428,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           <div className="mb-1 flex items-center justify-between sm:mb-4"><h2 className="font-semibold">Door totals</h2><button onClick={downloadDoorList} disabled={!online || downloading} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-brand-800 disabled:opacity-50" aria-label="Download emergency door list" title="Download emergency door list">{downloading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}</button></div>
           <p className="mb-3 text-xs text-neutral-600">Server totals at the last sync. Issued includes tickets blocked from entry. These totals do not measure saleable stock or tickets inside; offline scans are pending.</p>
           <div className="grid grid-cols-2 gap-2 sm:gap-3">
-            {[['Server check-ins', dashboard.counts.admitted], ['Eligible, not checked in', dashboard.counts.eligible_unadmitted ?? '—'], ['Issued, not checked in', dashboard.counts.issued ?? dashboard.counts.remaining], ['Conflicts', dashboard.counts.conflicts]].map(([label, value]) => (
+            {[['Server check-ins', dashboard.counts.admitted], ['Eligible, not checked in', dashboard.counts.eligible_unadmitted ?? '—'], ['Issued, not checked in', dashboard.counts.issued ?? dashboard.counts.remaining], ['Conflicts', dashboard.counts.conflicts], [t('scannerRejected.total'), dashboard.counts.rejected ?? '—']].map(([label, value]) => (
               <div key={label} className="rounded-xl bg-neutral-50 p-2 sm:p-3"><p className="text-xs text-neutral-500">{label}</p><p className="text-lg font-bold sm:text-2xl">{value}</p></div>
             ))}
           </div>
@@ -2589,7 +2596,7 @@ function RejectedScanList({ actions, timezone, t }) {
         (action.ticket_id ? `HP-T${action.ticket_id}` : t('scannerRejected.unknownTicket'))}
         {' · '}{formatEventDateTime(action.occurred_at, timezone)}</p>
       <p>{t(`scannerRejected.reasons.${action.reason_code}`, {
-        defaultValue: t('scannerRejected.otherReason', { reason: action.reason_code?.replaceAll('_', ' ') || t('scannerRejected.unknownReason') }),
+        defaultValue: t('scannerRejected.otherReason'),
       })}</p>
     </li>)}
   </ul>

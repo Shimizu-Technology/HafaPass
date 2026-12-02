@@ -119,6 +119,7 @@ function BoxOfficePageSession({ id, identity }) {
   const [error, setError] = useState(null)
   const [countsStale, setCountsStale] = useState(false)
   const eventLoaded = useRef(false)
+  const lastTicketTypes = useRef(new Map())
   const saleErrorRef = useRef(null)
   const [quantities, setQuantities] = useState({})
   const [buyerInfoOpen, setBuyerInfoOpen] = useState(false)
@@ -240,7 +241,19 @@ function BoxOfficePageSession({ id, identity }) {
       setAdmitWindowClockOffsetMs(Number.isFinite(serverNowMs) ? serverNowMs - loadedAtMs : 0)
       setAdmitClockNowMs(loadedAtMs)
       setEvent(res.data)
-      if (keepDraft) return
+      const previousTypes = lastTicketTypes.current
+      const ticketTypes = new Map((res.data.ticket_types || []).map(type => [String(type.id), type.visibility]))
+      lastTicketTypes.current = ticketTypes
+      if (keepDraft) {
+        if (!pendingSaleRef.current) {
+          // Door-only hidden types are saleable. Drop types newly hidden
+          // during this draft, switched off, or removed from the catalog.
+          setQuantities(previous => Object.fromEntries(Object.entries(previous).filter(([typeId]) =>
+            ticketTypes.has(typeId) && ticketTypes.get(typeId) !== 'off' &&
+            (ticketTypes.get(typeId) !== 'hidden' || previousTypes.get(typeId) === 'hidden'))))
+        }
+        return
+      }
       const resolvedLoc = readStoredLocation(locationStorageKey, res.data.box_office_locations)
       const activeLoc = pendingSaleRef.current?.payload?.sales_location || resolvedLoc
       setSalesLocation(activeLoc)
@@ -254,7 +267,7 @@ function BoxOfficePageSession({ id, identity }) {
       } else if (!pendingSaleRef.current.recoveryRequired) {
         const payload = pendingSaleRef.current.payload
         setQuantities(Object.fromEntries(payload.line_items.map(item => [item.ticket_type_id, item.quantity])))
-        setBuyerInfoOpen(Boolean(payload.buyer_name || payload.buyer_email))
+        setBuyerInfoOpen(isOnlineCard(payload.payment_method) || Boolean(payload.buyer_name || payload.buyer_email))
         setBuyerName(payload.buyer_name || '')
         setBuyerEmail(payload.buyer_email || '')
         setPaymentMethod(payload.payment_method)
@@ -398,7 +411,8 @@ function BoxOfficePageSession({ id, identity }) {
       && (!cartTypes.some(type => !type.is_pass) || night.event_id === event.id)
       && passTypes.every(type => type.box_office_admit_windows?.some(window => window.event_id === night.event_id)))
     .sort((a, b) => Date.parse(b.opens_at) - Date.parse(a.opens_at) || a.event_id - b.event_id)[0]
-  const admitNowBlockedReason = hasVerifyInCart || verifyOnlyEvent
+  const hasWaiverInCart = cartTypes.some(type => type.box_office_waiver_required)
+  const admitNowBlockedReason = hasWaiverInCart ? 'waiver' : hasVerifyInCart || verifyOnlyEvent
     ? 'verify'
     : !locationAdmitsAtDoor
       ? 'location'
@@ -416,10 +430,15 @@ function BoxOfficePageSession({ id, identity }) {
     const type = cartTypes.find(type => type.id === line.ticket_type_id)
     return !type || line.quantity > availableAtLocation(event, type, salesLocation)
   })
-  const unreservedItems = lines.reduce((sum, line) =>
-    sum + Math.max(0, line.quantity - (heldAtLocation(event, line.ticket_type_id, salesLocation) ?? 0)), 0)
+  const unreservedByType = new Map(lines.map(line => [line.ticket_type_id,
+    Math.max(0, line.quantity - (heldAtLocation(event, line.ticket_type_id, salesLocation) ?? 0))]))
+  const unreservedItems = [...unreservedByType.values()].reduce((total, quantity) => total + quantity, 0)
+  const passDemandByType = new Map(passTypes.map(type => [type.id,
+    unreservedByType.get(type.id) * (type.admissions_per_night ?? 1)]))
+  const passNightExceedsStock = event?.box_office_pass_capacity_groups?.some(group =>
+    group.ticket_type_ids.reduce((total, typeId) => total + (passDemandByType.get(typeId) ?? 0), 0) > group.remaining)
   const cartExceedsStock = !event?.assigned_seating &&
-    (lineExceedsStock || unreservedItems > (event?.box_office_capacity_remaining ?? Infinity))
+    (lineExceedsStock || passNightExceedsStock || unreservedItems > (event?.box_office_capacity_remaining ?? Infinity))
   const feeLines = onlinePayment
     ? lines.map(line => estimateCheckoutLine(event, line, { seats: seatReservation?.seats }))
     : []
@@ -702,7 +721,7 @@ function BoxOfficePageSession({ id, identity }) {
   if (error) return <div role="alert" className="max-w-2xl mx-auto px-4 py-8 text-center text-red-700"><p>{error}</p><button type="button" onClick={fetchEvent} className="btn-primary mt-4">Retry event</button></div>
 
   return (
-    <EventWorkspace eventId={id} event={event}><div className="max-w-4xl mx-auto pb-[calc(6rem+env(safe-area-inset-bottom))] sm:pb-0">
+    <EventWorkspace eventId={id} event={event}><div className="max-w-4xl mx-auto pb-[calc(6rem+env(safe-area-inset-bottom))] max-sm:[&_:is(input,select,textarea,button,a,summary)]:scroll-mb-[calc(6rem+env(safe-area-inset-bottom))] sm:pb-0">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
@@ -871,14 +890,14 @@ function BoxOfficePageSession({ id, identity }) {
                 aria-label="Buyer name" disabled={saleLocked} placeholder="Name"
                 value={buyerName}
                 onChange={e => setBuyerName(e.target.value)}
-                className="min-h-11 px-4 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                className="min-h-11 px-4 py-2.5 rounded-xl border border-neutral-300 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
               />
               <input
                 type="email"
                 aria-label="Buyer email" disabled={saleLocked} placeholder="Email"
                 value={buyerEmail}
                 onChange={e => setBuyerEmail(e.target.value)}
-                className="min-h-11 px-4 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                className="min-h-11 px-4 py-2.5 rounded-xl border border-neutral-300 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
               />
             </div>
           </div>
@@ -889,7 +908,7 @@ function BoxOfficePageSession({ id, identity }) {
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button" aria-pressed={paymentMethod === 'door_cash'}
-                disabled={saleLocked} onClick={() => setPaymentMethod('door_cash')}
+                disabled={saleLocked} onClick={() => { setPaymentMethod('door_cash'); setBuyerInfoOpen(false) }}
                 className={`flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 text-sm font-medium transition ${
                   paymentMethod === 'door_cash'
                     ? 'border-brand-500 bg-brand-50 text-brand-700'
@@ -913,7 +932,7 @@ function BoxOfficePageSession({ id, identity }) {
             {event.online_door_card_enabled && <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {onlineCardMethods.map(([method, label]) => (
                 <button key={method} type="button" aria-pressed={paymentMethod === method}
-                  disabled={saleLocked} onClick={() => setPaymentMethod(method)}
+                  disabled={saleLocked} onClick={() => { setPaymentMethod(method); setBuyerInfoOpen(true) }}
                   className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-sm font-semibold ${paymentMethod === method
                     ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-neutral-200 text-neutral-700'}`}>
                   <CreditCard aria-hidden="true" className="h-5 w-5 shrink-0" /> {t(label)}
@@ -984,7 +1003,9 @@ function BoxOfficePageSession({ id, identity }) {
                       {t('boxOfficeCashTable.admitNowLabel')}
                     </span>
                     <p id="box-office-admit-now-help" className="mt-0.5 text-xs text-neutral-600">
-                      {admitNowBlockedReason === 'pass'
+                      {admitNowBlockedReason === 'waiver'
+                        ? t('boxOfficeCashTable.admitNowWaiverRequired')
+                        : admitNowBlockedReason === 'pass'
                         ? t('boxOfficeCashTable.admitNowNoOpenPassNight')
                         : admitNowBlockedReason === 'verify'
                           ? t('boxOfficeCashTable.admitNowVerifyDisabled')

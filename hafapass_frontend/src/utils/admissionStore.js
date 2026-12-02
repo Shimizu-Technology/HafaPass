@@ -791,6 +791,18 @@ export async function applySyncResults(eventId, device, results, owner = current
         status: state?.admission_status_before_reverse || 'accepted',
         reason_code: result.reason_code,
       })
+    } else if (result.result === 'rejected') {
+      // A refusal supplies no occupancy authority. Retire this command's
+      // optimistic state without replacing a newer pending scan.
+      if (state?.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) continue
+      await transaction.objectStore('scan_states').put({
+        event_id: key[0],
+        ticket_id: key[1],
+        status: 'rejected',
+        reason_code: result.reason_code,
+        action_uuid: result.action_uuid,
+        occurred_at: result.occurred_at,
+      })
     } else if (result.kind === 'exit') {
       await transaction.objectStore('scan_states').put({
         ...state,

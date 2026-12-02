@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { openDB } from 'idb'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signedManifest } from '../test/manifestFixture'
+import { effectiveLocalTicketState, evaluateLocalReEntry } from './reEntryRules'
 import {
   applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, canonicalJson, clearEventAdmissionData, clearAllAdmissionData, loadAuthorizedScanner, loadDevice, loadPendingDeviceIdentity, loadUsableManifest, localScanState, queueAdmission, queueReversal,
   queuedActions, purgeExpiredAdmissionAccess, purgeRefusedAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
@@ -29,6 +30,31 @@ describe('admissionStore', () => {
       true,
       ['sign', 'verify'],
     )
+  })
+
+  it.each(['exit_scan', 'cooldown'])('drops optimistic occupancy for a rejected %s entry', async reEntryMode => {
+    const eventId = 97801
+    const device = { id: 91, identifier: 'rejected-occupancy', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    const eventMeta = { re_entry_mode: reEntryMode, timezone: 'Pacific/Guam' }
+    const ticket = { ticket_id: 17, state: 'valid' }
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    const action = await queueAdmission({ eventId, deviceId: device.id, manifestVersion: 1, ticket,
+      credentialHash: 'a'.repeat(64), source: 'offline', reEntryMode, eventMeta })
+    const pending = await localScanState(eventId, ticket.ticket_id)
+    expect(pending).toMatchObject({ status: 'pending', occupancy_state: 'inside' })
+    await applySyncResults(eventId, device, [{ ...action, ticket_id: null, result: 'rejected', reason_code: 'device_authorization_expired' }])
+
+    const state = await localScanState(eventId, ticket.ticket_id)
+    expect(state.status).toEqual('rejected')
+    expect(state).not.toHaveProperty('occupancy_state')
+    expect(state).not.toHaveProperty('last_entry_at')
+    expect(state).not.toHaveProperty('re_entry_count')
+    // Also handle rejected states saved by older scanner versions.
+    const legacyRejected = { ...pending, status: 'rejected' }
+    expect(effectiveLocalTicketState(ticket, legacyRejected, eventMeta)).toMatchObject({ occupancyState: 'outside', enteredToday: false })
+    expect(evaluateLocalReEntry({ manifestTicket: ticket, localState: legacyRejected, eventMeta }))
+      .toMatchObject({ allowed: true, isReEntry: false, reEntryNumber: 0 })
   })
 
   it('uses the same stable canonical representation regardless of key order', () => {

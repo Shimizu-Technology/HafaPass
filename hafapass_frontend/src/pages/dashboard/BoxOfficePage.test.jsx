@@ -105,6 +105,77 @@ describe('uncertain box office sale', () => {
     expect(screen.getByText('Only 0 tickets available for Admission')).toBeVisible()
   })
 
+  it('drops deleted and newly hidden choices from a refreshed cart while keeping door-only choices', async () => {
+    const originalGet = apiClient.get.getMockImplementation()
+    let refreshed = false
+    apiClient.get.mockImplementation(async (...args) => {
+      const response = await originalGet(...args)
+      if (args[0] !== '/organizer/events/37') return response
+      const [base] = response.data.ticket_types
+      const types = [
+        { ...base, id: 8, name: 'Deleted admission' },
+        { ...base, id: 9, name: 'Newly hidden admission', visibility: refreshed ? 'hidden' : 'public' },
+        { ...base, id: 10, name: 'Door-only admission', visibility: 'hidden' },
+      ]
+      return { data: { ...response.data, ticket_types: refreshed ? types.slice(1) : types } }
+    })
+    apiClient.post.mockImplementationOnce(() => {
+      refreshed = true
+      return Promise.reject({ response: { status: 422, data: {
+        code: 'stock_unavailable', terminal_state: 'failed', error: 'Stock changed',
+      } } })
+    })
+    apiClient.post.mockResolvedValueOnce({ data: { id: 922, status: 'completed' } })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    for (const name of ['Deleted admission', 'Newly hidden admission', 'Door-only admission']) {
+      await user.click(await screen.findByRole('button', { name: `Add ${name}` }))
+    }
+    const sale = screen.getByRole('button', { name: /Process sale/ })
+    await user.click(sale)
+    await waitFor(() => expect(sale).toBeEnabled())
+    expect(screen.queryByRole('button', { name: 'Remove Deleted admission' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Remove Newly hidden admission' })).toBeDisabled()
+    await user.click(sale)
+    expect(apiClient.post.mock.calls[1][1].line_items).toEqual([{ ticket_type_id: 10, quantity: 1 }])
+  })
+
+  it('uses combined admissions across pass types after a shared-night stock race', async () => {
+    const originalGet = apiClient.get.getMockImplementation()
+    let remaining = 3
+    apiClient.get.mockImplementation(async (...args) => {
+      const response = await originalGet(...args)
+      if (args[0] !== '/organizer/events/37') return response
+      const [base] = response.data.ticket_types
+      return { data: { ...response.data,
+        box_office_pass_capacity_groups: [{ ticket_type_ids: [7, 8], remaining }],
+        ticket_types: [
+          { ...base, name: 'Family pass', is_pass: true, admissions_per_night: 2, box_office_pass_capacity_remaining: Math.floor(remaining / 2) },
+          { ...base, id: 8, name: 'Single pass', is_pass: true, admissions_per_night: 1, box_office_pass_capacity_remaining: remaining },
+        ],
+      } }
+    })
+    apiClient.post.mockImplementationOnce(() => {
+      remaining = 2
+      return Promise.reject({ response: { status: 422, data: {
+        code: 'stock_unavailable', terminal_state: 'failed', error: 'Only 2 spots remain',
+      } } })
+    })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add Family pass' }))
+    await user.click(screen.getByRole('button', { name: 'Add Single pass' }))
+    const sale = screen.getByRole('button', { name: /Process sale/ })
+    expect(sale).toBeEnabled()
+    await user.click(sale)
+    await screen.findByText('Only 2 spots remain')
+    const remove = screen.getByRole('button', { name: 'Remove Single pass' })
+    await waitFor(() => expect(remove).toBeEnabled())
+    expect(sale).toBeDisabled()
+    await user.click(remove)
+    expect(sale).toBeEnabled()
+  })
+
   it('retains the same key after an unfenced price conflict', async () => {
     const failure = { response: { status: 409, data: { code: 'price_changed', error: 'Ticket price changed.' } } }
     apiClient.post.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)

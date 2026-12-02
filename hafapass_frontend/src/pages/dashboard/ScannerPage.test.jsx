@@ -131,7 +131,7 @@ describe('scanner recovery and camera ownership', () => {
     expect(screen.getByText(/HP-T501/)).toBeVisible()
     expect(screen.getByText(/HP-T502/)).toBeVisible()
     expect(screen.getByText(/could not verify scanner access/)).toBeVisible()
-    expect(screen.getByText('This ticket needs verification at the door.')).toBeVisible()
+    expect(screen.getByText('Verify the ticket details and any required waiver at the door, then scan again.')).toBeVisible()
     expect(screen.getByTestId('scanner-pending-count')).toHaveTextContent('0')
     expect(await localScanState(eventId, 501)).toMatchObject({ status: 'rejected' })
     first.unmount()
@@ -144,6 +144,26 @@ describe('scanner recovery and camera ownership', () => {
     render(<ScannerPage offlineOnly />)
     await screen.findByText('Ticket list ready · 2 tickets')
     expect(screen.queryByText(/scans were not accepted/)).not.toBeInTheDocument()
+  })
+
+  it('shows the rejection count and dedicated manager history', async () => {
+    const eventId = 92001
+    const device = { id: 91, identifier: 'manager-history', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    const manifest = await signedManifest(eventId, [])
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url.startsWith('/organizer/events?') || url === '/organizer/events'
+      ? { events: [{ id: eventId, status: 'published', title: 'Manager history fixture' }] }
+      : url.endsWith('/manifest') ? manifest : { counts: { admitted: 0, conflicts: 0, rejected: 9 },
+        permissions: { can_reverse: true }, recent_actions: [],
+        recent_offline_rejections: [{ action_uuid: 'old-rejection', result: 'rejected', occurred_at: new Date().toISOString(),
+          reason_code: 'pass_container', attendee: { code: 'HP-T501' } }],
+      } }))
+    apiClient.post.mockResolvedValue({ data: device })
+
+    render(<ScannerPage />)
+    expect(await screen.findByText('Rejected scans', { selector: 'p' })).toBeVisible()
+    expect(screen.getByText('9')).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Rejected offline scans' })).toBeVisible()
+    expect(screen.getByText('This code is for the whole pass. Scan the ticket for this night.')).toBeVisible()
   })
 
   it('keeps the admission verdict prominent while scan timing is secondary', async () => {

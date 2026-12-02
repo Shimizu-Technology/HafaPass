@@ -29,6 +29,7 @@
 
 en:
   box_office:
+    admit_now_waiver_required: "Waiver required — sell, then scan to verify the waiver at the door"
     pass_admission_unavailable: "There is no shared included night open for admission with your scanner access. Turn off 'Sell and admit now' to issue tickets for later check-in."
   hello: "Hello world"
   checkout_waiting_room:

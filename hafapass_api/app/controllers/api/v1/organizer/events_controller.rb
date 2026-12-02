@@ -1080,7 +1080,10 @@ module Api
           links_by_type = TicketTypeIncludedEvent.where(ticket_type_id: passes.pluck(:id)).pluck(:ticket_type_id, :included_event_id)
             .group_by(&:first)
           nights = Event.where(id: links_by_type.values.flatten(1).map(&:last)).includes(:organization).to_a
-          remaining = EventCapacity.remaining_for_events([@event, *nights.select(&:eligible_pass_night?)])
+          eligible_nights = nights.select(&:eligible_pass_night?)
+          remaining = EventCapacity.remaining_for_events([@event, *eligible_nights])
+          waivers = EventWaiver.published.where(required: true, event_id: [@event.id, *eligible_nights.map(&:id)])
+            .group_by(&:event_id)
           json[:box_office_capacity_remaining] = remaining[@event.id]
 
           windows = nights.each_with_object({}) do |night, result|
@@ -1091,12 +1094,27 @@ module Api
 
             result[night.id] = { event_id: night.id, title: night.title, **window.transform_values { |time| time.iso8601 } }
           end
-          passes.each do |type|
+          type_ids_by_night = Hash.new { |hash, id| hash[id] = [] }
+          json[:ticket_types].each do |type|
+            night_ids = links_by_type.fetch(type[:id], []).map(&:last)
+            waiver_events = [@event.id, *night_ids]
+            type[:box_office_waiver_required] = waiver_events.any? do |id|
+              Array(waivers[id]).any? { |waiver| waiver.applies_to_ticket_type?(type[:id]) }
+            end
+            next unless type[:is_pass]
+
             type[:box_office_admit_windows] = type[:included_event_ids].filter_map { |id| windows[id] }
-            night_limits = links_by_type.fetch(type[:id], []).filter_map do |_, id|
-              remaining[id] && remaining[id] / type[:admissions_per_night]
+            night_limits = night_ids.filter_map do |id|
+              next unless remaining.key?(id)
+
+              type_ids_by_night[id] << type[:id]
+              remaining.fetch(id) / type[:admissions_per_night]
             end
             type[:box_office_pass_capacity_remaining] = night_limits.min
+          end
+          # Report shared stock without exposing IDs or details of nights the seller can't view.
+          json[:box_office_pass_capacity_groups] = type_ids_by_night.map do |id, type_ids|
+            { ticket_type_ids: type_ids, remaining: remaining.fetch(id) }
           end
         end
 

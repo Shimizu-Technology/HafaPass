@@ -209,6 +209,19 @@ describe('box office cash table UI', () => {
     expect(screen.getByText(/require door verification/i)).toBeInTheDocument()
   })
 
+  it('disables instant admission when a selected ticket requires a waiver', async () => {
+    const originalGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, ...args) => url !== '/organizer/events/37' ? originalGet(url, ...args) : Promise.resolve({
+      data: { ...baseEvent, ticket_types: baseEvent.ticket_types.map(type => type.id === 7
+        ? { ...type, box_office_waiver_required: true } : type) },
+    }))
+    const user = userEvent.setup()
+    mountBoxOffice()
+    await user.click(await screen.findByRole('button', { name: 'Add Adult Spectator' }))
+    expect(screen.getByRole('checkbox', { name: /Sell and admit now/i })).toBeDisabled()
+    expect(screen.getByText('Waiver required — sell, then scan to verify the waiver at the door')).toBeVisible()
+  })
+
   it.each([false, true])('uses the included night window for sell and admit (open: %s)', async open => {
     const originalGet = apiClient.get.getMockImplementation()
     apiClient.get.mockImplementation((url, ...args) => url !== '/organizer/events/37' ? originalGet(url, ...args) : Promise.resolve({

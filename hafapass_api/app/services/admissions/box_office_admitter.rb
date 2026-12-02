@@ -54,6 +54,8 @@ module Admissions
         raise Ticket::AdmissionError, "Ticket is not in issued status"
       end
 
+      validate_signed_waivers! unless @offline_pack
+
       gate_name = @order.sales_location.presence || @event.default_box_office_location
       scan_day = @event.occupancy_day_for(@occurred_at)
 
@@ -101,6 +103,18 @@ module Admissions
         )
 
         action
+      end
+    end
+
+    private
+
+    def validate_signed_waivers!
+      issued = @order.tickets.issued.includes(:ticket_type, parent_ticket: :ticket_type).to_a
+      waivers = EventWaiver.published.where(required: true, event_id: issued.map(&:event_id).uniq).to_a.group_by(&:event_id)
+      return if waivers.empty?
+
+      if issued.any? { |ticket| !Waivers::TicketStatus.for(ticket, required_waivers_by_event: waivers, include_active_link: false).waiver_signed? }
+        raise Ticket::AdmissionError, I18n.t(:admit_now_waiver_required, scope: :box_office)
       end
     end
   end

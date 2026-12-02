@@ -278,23 +278,23 @@ function StatementBreakdownTable({ title, firstCol, rows, totals, money, t }) {
               <tr role="row" key={row.key} className="max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:rounded-lg max-sm:border max-sm:border-neutral-200 max-sm:p-3 print:table-row">
                 <th role="rowheader" scope="row" className="font-[inherit] py-2 pr-3 break-words [overflow-wrap:anywhere] text-left max-sm:col-span-2 max-sm:p-0 print:table-cell">{row.label}</th>
                 <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
                   {row.orders_count}
                 </td>
                 <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
                   {row.tickets_count}
                 </td>
                 <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
                   {money(row.cash_cents)}
                 </td>
                 <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
                   {money(row.card_cents)}
                 </td>
                 <td role="cell" className="py-2 pl-2 text-right font-medium tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
                   {money(row.total_cents)}
                 </td>
               </tr>
@@ -304,23 +304,23 @@ function StatementBreakdownTable({ title, firstCol, rows, totals, money, t }) {
             <tr role="row" className="max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:rounded-lg max-sm:border max-sm:border-neutral-200 max-sm:p-3 print:table-row border-t border-neutral-200 font-semibold text-neutral-950">
               <th role="rowheader" scope="row" className="pt-2 pr-3 text-left max-sm:col-span-2 max-sm:p-0 print:table-cell">{t('boxOfficeCashTable.total')}</th>
               <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
                   {totals.orders_count}
                 </td>
               <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
                   {totals.tickets_count}
                 </td>
               <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
                   {money(totals.cash_cents)}
                 </td>
               <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
                   {money(totals.card_cents)}
                 </td>
               <td role="cell" className="pt-2 pl-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
-                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
+                  <span aria-hidden="true" className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
                   {money(totals.total_cents)}
                 </td>
             </tr>
