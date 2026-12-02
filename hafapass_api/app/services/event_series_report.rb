@@ -171,8 +171,9 @@ class EventSeriesReport
     @cash_order_ids = compute_cash_order_ids
     # Money the organizer collected directly: door cash and own-terminal card
     # sales (Commerce::OrganizerCustody). The revenue-share toggle covers both.
-    @collected_order_ids = @cash_order_ids |
-      Commerce::OrganizerCustody.terminal_card_order_ids(@settled_orders, @settled_order_ids)
+    @terminal_order_ids = Commerce::OrganizerCustody.terminal_card_order_ids(@settled_orders, @settled_order_ids) -
+      @cash_order_ids
+    @collected_order_ids = @cash_order_ids | @terminal_order_ids
     @order_items = OrderItem.where(order_id: @settled_order_ids)
       .includes(:ticket_type, :pricing_tier)
       .order(:id)
@@ -438,7 +439,9 @@ class EventSeriesReport
 
   def classify_order_channel(order)
     return :door_cash if @cash_order_ids.include?(order.id)
-    return :door_card if order.payment_method == "door_card"
+    # Cash first, then the shared own-terminal rule (a legacy order with no
+    # payment method but a Clover payment is still a terminal sale).
+    return :door_card if @terminal_order_ids.include?(order.id)
     return order.payment_method.to_sym if order.online_door_card?
     return :free_comp if order.total_cents.zero?
 

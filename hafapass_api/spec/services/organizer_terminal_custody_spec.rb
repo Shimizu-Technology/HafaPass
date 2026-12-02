@@ -83,6 +83,41 @@ RSpec.describe "Organizer-terminal card custody" do
     expect(OrganizationPayoutBalance.available_cents(organization)).to eq(10_000)
   end
 
+  it "keeps a pending door-cash return on a cancelled, paid-out event from reducing another event's payout" do
+    organization = event.organization
+    admin = create(:user, :admin)
+    # Event A: $100 online, paid out, then $30 refunded by card: a $30 deficit.
+    online = online_sale!(event, 10_000)
+    event.update!(status: :completed)
+    settlement = Settlements::Finalizer.call(event: event, actor: actor)
+    account = create(:connected_account, organization: organization)
+    create(:payout, connected_account: account, settlement: settlement, event: event, organization: organization,
+      provider: "manual", status: :paid, paid_at: Time.current, amount_cents: 10_000, withheld_cents: 0, carried_withholding_cents: 0)
+    refund = create(:refund, order: online, payment: online.payments.sole, amount_cents: 3000, status: :succeeded, succeeded_at: Time.current)
+    create(:refund_item, refund: refund, order_item: online.order_items.sole, amount_cents: 3000, organizer_proceeds_cents: 3000, quantity: 0)
+    online.update_columns(status: Order.statuses[:partially_refunded])
+    # A $40 door-cash sale on A, cancelled with the cash still to hand back.
+    cash = create(:order, event: event, source: "box_office", payment_method: "door_cash", subtotal_cents: 4000,
+      service_fee_cents: 0, total_cents: 4000)
+    create(:order_item, order: cash, ticket_type: ticket_type, unit_price_cents: 4000, subtotal_cents: 4000, fee_cents: 0,
+      organizer_proceeds_cents: 4000)
+    create(:payment, :succeeded, order: cash, provider: "door_cash", amount_cents: 4000, provider_environment: nil)
+    event.update_columns(status: Event.statuses[:cancelled])
+    run = event.create_event_cancellation_refund_run!(started_by: admin)
+    item = run.items.create!(order: cash, status: :needs_manual, amount_cents: 4000)
+
+    # Event B: $130 payable.
+    other = create(:event, :published, organizer_profile: profile, organization: organization, starts_at: 2.hours.ago, ends_at: 1.hour.ago)
+    online_sale!(other, 13_000)
+    other.update!(status: :completed)
+    Settlements::Finalizer.call(event: other, actor: actor)
+
+    expect(RefundReconciliationQueue.new(event_id: event.id).entries.find { |entry| entry[:type] == "cancellation" })
+      .to include(id: item.id, amount_cents: 4000)
+    expect(RefundReconciliationQueue.recovery_amount_for_event(event)).to eq(0)
+    expect(OrganizationPayoutBalance.available_cents(organization)).to eq(10_000)
+  end
+
   it "offsets a returned own-terminal sale with an organizer_card_return in the calculator, statement and summary" do
     allow(EmailService).to receive(:send_refund_notification_async)
     order = terminal_sale!(1700)

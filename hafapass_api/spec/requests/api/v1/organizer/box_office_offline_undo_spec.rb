@@ -57,11 +57,34 @@ RSpec.describe "Box office undo and offline cash", type: :request do
 
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body).to include("code" => "offline_cash_needs_attention", "reason" => "sale_undone",
-      "error" => a_string_matching(/#{order.reference} was undone or refunded after it was taken/))
+      "error" => a_string_matching(/#{order.reference} was undone after it was taken/))
     expect(order.reload).to have_attributes(status: "refunded", offline_cash_details: nil)
     expect(hold.reload.offline_reserved_quantity).to eq(reserved_before)
     expect(OfflineCashPack.find(pack.fetch("id")).lines.sum { |line| line.fetch("remaining") }).to eq(3)
     expect(AuditLog.where(action: "box_office.offline_cash_synced")).to be_empty
+  end
+
+  it "sends a partly refunded sale to manual review without releasing tickets" do
+    pack = issue
+    post path, params: { line_items: [{ ticket_type_id: type.id, quantity: 2 }], payment_method: "door_cash", admit_now: true,
+      sales_location: location }, headers: headers.merge("Idempotency-Key" => key), as: :json
+    expect(response).to have_http_status(:created)
+    order = Order.find(response.parsed_body.fetch("id"))
+    owner = event.organization.organizer_profile.user
+    Commerce::RefundCreator.call(order: order, amount_cents: 1700, reason: "One ticket returned", requested_by: owner,
+      idempotency_key: "partial-17", organizer_initiated: true,
+      cash_return: { reference: "Door drawer", returned_at: Time.current.utc.iso8601(6) })
+
+    post "#{path}/sync_offline_cash", params: {
+      pack_token: pack.fetch("token"), device_id: pack.fetch("device_id"), line_items: [{ ticket_type_id: type.id, quantity: 2 }],
+      occurred_at: Time.current.iso8601(6), tendered_cents: 3400, change_cents: 0, recover_online: true
+    }, headers: headers.merge("Idempotency-Key" => key), as: :json
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "offline_cash_needs_attention",
+      "error" => a_string_matching(/manager needs to review/))
+    expect(response.parsed_body).not_to have_key("reason")
+    expect(order.reload.offline_cash_details).to be_nil
   end
 
   it "refuses to undo a sale recorded offline" do

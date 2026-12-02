@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "csv"
 
 RSpec.describe EventSeriesReport, type: :service do
   let(:profile) { create(:organizer_profile, :verified) }
@@ -48,6 +49,68 @@ RSpec.describe EventSeriesReport, type: :service do
 
     row = described_class.call(series)[:events].sole
     expect(row).to include(door_cash_retained_cents: 2_000, organizer_terminal_retained_cents: 4_000, other_adjustment_cents: 0)
+  end
+
+  describe "organizer custody in rows and channels" do
+    let(:night) { create(:event, :published, organizer_profile: profile, organization: organization) }
+    let(:admin) { create(:user, :admin) }
+
+    before { create(:event_series_membership, event_series: series, event: night, role: :regular_night, position: 0) }
+
+    def sale!(cents, payment_method:, provider:, source: nil)
+      order = create(:order, event: night, source: source, payment_method: payment_method, subtotal_cents: cents,
+        service_fee_cents: 0, total_cents: cents)
+      item = create(:order_item, order: order, unit_price_cents: cents, subtotal_cents: cents, fee_cents: 0, organizer_proceeds_cents: cents)
+      payment = create(:payment, :succeeded, order: order, provider: provider, amount_cents: cents,
+        provider_environment: provider == "stripe" ? "simulate" : nil, provider_payment_id: "#{provider}_#{SecureRandom.hex(4)}",
+        provider_payload: { simulated: true })
+      [order, item, payment]
+    end
+
+    def returned!(order, item, payment, cents)
+      refund = create(:refund, order: order, payment: payment, provider: payment.provider, amount_cents: cents, status: :succeeded,
+        succeeded_at: Time.current)
+      create(:refund_item, refund: refund, order_item: item, amount_cents: cents, organizer_proceeds_cents: cents, quantity: 0)
+      order.update_columns(status: Order.statuses[:partially_refunded])
+    end
+
+    it "adds the own-terminal offset to every event and group row so the columns add up to the balance" do
+      sale!(10_000, payment_method: nil, provider: "stripe")
+      sale!(6_000, payment_method: "door_card_link", provider: "stripe", source: "box_office")
+      returned!(*sale!(4_000, payment_method: "door_card", provider: "boh_clover", source: "box_office"), 1_500)
+      returned!(*sale!(2_000, payment_method: "door_cash", provider: "door_cash", source: "box_office"), 500)
+      BalanceAdjustment.create!(organization: organization, event: night, kind: "manual_debit", amount_cents: -800, currency: "usd",
+        status: :posted, reason: "Venue cleaning", effective_at: Time.current)
+
+      report = described_class.call(series)
+      rows = report[:events] + report[:groups].values_at(:admissions, :combined)
+      rows.each do |row|
+        expect(row[:organizer_proceeds_cents] - row[:processing_fee_cents] - row[:door_cash_retained_cents] -
+          row[:organizer_terminal_retained_cents] - row[:reserve_cents] + row[:other_adjustment_cents] -
+          row[:unresolved_buyer_liability_cents]).to eq(row[:balance_cents])
+      end
+      event_row = report[:events].sole
+      expect(event_row).to include(organizer_terminal_retained_cents: 2_500, door_cash_retained_cents: 1_500,
+        other_adjustment_cents: -800, balance_cents: 16_000 - 800, payable_cents: 15_200)
+
+      csv = CSV.parse(EventSeriesReportExport.to_csv(report).delete_prefix("\uFEFF"))
+      [["SECTION 2: GROUP SUBTOTALS", "Combined Series Total"], ["SECTION 4: PER-EVENT BREAKDOWN", night.title]].each do |section, label|
+        start = csv.index { |line| line.first == section }
+        header = csv[start + 1]
+        data = csv[(start + 2)..].find { |line| line.include?(label) }
+        value = ->(name) { BigDecimal(data.fetch(header.index(name) || raise("missing column #{name}"))) }
+        expect(value.call("Organizer Proceeds") - value.call("Processing Fees (Organizer)") - value.call("Door Cash Retained") -
+          value.call("Own-Terminal Card Retained") - value.call("Reserves Held") + value.call("Other Adjustments") -
+          value.call("Unresolved Buyer Liability")).to eq(value.call("Balance"))
+      end
+    end
+
+    it "puts a legacy Clover sale with no payment method in the door card channel" do
+      sale!(4_000, payment_method: nil, provider: "boh_clover", source: "box_office")
+      channels = described_class.call(series)[:channels]
+      expect(channels[:door_card]).to include(orders_count: 1, gross_cents: 4_000)
+      expect(channels[:online_stripe]).to include(orders_count: 0)
+    end
   end
 
   it "reports family pass holds as pass units on sale night and admission spots on the included night" do

@@ -137,10 +137,11 @@ describe('offline cash sync', () => {
     expect(result.current.journal.resolved[0]).not.toHaveProperty('recorded_by_hand')
   })
 
-  it('does not release tickets for other refusals', async () => {
+  it('does not release tickets for a partly refunded sale sent to manual review', async () => {
     vi.stubGlobal('indexedDB', {})
-    const sale = { key: 'other', pack_id: 15, total_cents: 1700, line_items: [{ ticket_type_id: 31, quantity: 1 }],
-      refusal: { status: 422, code: 'offline_cash_unprocessable_entity' } }
+    const sale = { key: 'other', pack_id: 15, total_cents: 3400, line_items: [{ ticket_type_id: 31, quantity: 2 }],
+      refusal: { status: 409, code: 'offline_cash_needs_attention', reason: null,
+        message: 'Sale HP-1 was refunded or changed after it was taken, so it was not counted.' } }
     let journal = { pack: { id: 15, token: 'signed-pack', items: [{ ticket_type_id: 31, remaining: 0 }] },
       deviceId: 'current-device', queue: [], attention: [sale] }
     vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {

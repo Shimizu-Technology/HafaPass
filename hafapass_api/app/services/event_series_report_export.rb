@@ -88,7 +88,7 @@ class EventSeriesReportExport
     header = [
       "Group", "Events", "Tickets Issued", "Direct Paid Tickets", "Free Tickets", "Pass Child Tickets",
       "Checked In", "Gross", "Discounts", "Refunds", "Platform Fees", "Processing Fees (Organizer)",
-      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Reserves Held",
+      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Own-Terminal Card Retained", "Reserves Held",
       "Other Adjustments", "Balance", "Platform Payable", "Paid Out", "In Flight", "Held",
       "Remaining Owed", "Negative Balance", "Unresolved Buyer Liability", "Currency", "Tickets Held"
     ]
@@ -111,6 +111,7 @@ class EventSeriesReportExport
         money(row[:platform_processing_fee_cents]),
         money(row[:organizer_proceeds_cents]),
         money(row[:door_cash_retained_cents]),
+        money(row[:organizer_terminal_retained_cents]),
         money(row[:reserve_cents]),
         money(row[:other_adjustment_cents]),
         money(row[:balance_cents]),
@@ -160,7 +161,7 @@ class EventSeriesReportExport
       "Event ID", "Event", "Role", "Status", "Starts At", "Ends At",
       "Tickets Issued", "Direct Paid", "Free", "Pass Child", "Checked In",
       "Gross", "Discounts", "Refunds", "Platform Fees", "Processing Fees (Organizer)",
-      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained",
+      "Processing Fees (Platform)", "Organizer Proceeds", "Door Cash Retained", "Own-Terminal Card Retained",
       "Reserves Held", "Other Adjustments", "Balance", "Platform Payable",
       "Paid Out", "In Flight", "Held", "Remaining Owed", "Negative Balance",
       "Unresolved Buyer Liability", "Settlement State", "Payout State", "Closeout Note", "Currency", "Tickets Held"
@@ -187,6 +188,7 @@ class EventSeriesReportExport
         money(row[:platform_processing_fee_cents]),
         money(row[:organizer_proceeds_cents]),
         money(row[:door_cash_retained_cents]),
+        money(row[:organizer_terminal_retained_cents]),
         money(row[:reserve_cents]),
         money(row[:other_adjustment_cents]),
         money(row[:balance_cents]),

@@ -46,10 +46,11 @@ class OrganizationPayoutBalance
     [entitlement_cents - unresolved_refunds - unresolved_disputes - committed_cents, 0].max
   end
 
-  # A pending refund on the organizer's own card terminal is theirs to
-  # complete; it never holds back money HåfaPass owes them.
+  # A pending return of money the organizer holds (door cash or their own
+  # card terminal) is theirs to complete; it never holds back money
+  # HåfaPass owes them.
   def self.custodial(refunds)
-    refunds.where.not(provider: CardPresentAccount::PROVIDERS)
+    refunds.where.not(provider: [Commerce::OrganizerCustody::CASH_METHOD, *CardPresentAccount::PROVIDERS])
   end
   private_class_method :custodial
 

@@ -38,7 +38,13 @@ module Commerce
             next CashSaleCreator::Result.new(order: existing, replayed: true)
           end
           if existing && changed_since_sale?(existing)
-            raise NeedsAttention.new(changed_since_sale_message(existing), reason: "sale_undone")
+            # Only a committed undo of the whole sale lets the device release
+            # its tickets; any other change goes to a manager.
+            if whole_sale_undone?(existing)
+              raise NeedsAttention.new(changed_since_sale_message(existing), reason: "sale_undone")
+            end
+
+            raise NeedsAttention, changed_for_review_message(existing)
           end
 
           validate_sale_time!
@@ -113,9 +119,19 @@ module Commerce
           AdmissionAction.kind_reverse.result_accepted.where(ticket_id: order.tickets.select(:id)).exists?
       end
 
+      def whole_sale_undone?(order)
+        AuditLog.exists?(action: BoxOfficeSaleVoid::AUDIT_ACTION, deduplication_key: "box_office_void/#{order.id}") &&
+          order.tickets.where.not(status: :cancelled).none?
+      end
+
       def changed_since_sale_message(order)
-        "Sale #{order.reference} was undone or refunded after it was taken, so it was not counted again. " \
-          "Check the drawer with a manager."
+        "Sale #{order.reference} was undone after it was taken, so it was not counted again. " \
+          "Its tickets can go back on this device."
+      end
+
+      def changed_for_review_message(order)
+        "Sale #{order.reference} was refunded or changed after it was taken, so it was not counted. " \
+          "A manager needs to review it before any tickets are released."
       end
 
       def validate_online_match!(order, total)
