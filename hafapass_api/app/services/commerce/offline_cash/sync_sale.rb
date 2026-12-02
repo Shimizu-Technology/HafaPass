@@ -1,0 +1,208 @@
+# frozen_string_literal: true
+
+module Commerce
+  module OfflineCash
+    class SyncSale
+      def self.call(...)
+        new(...).call
+      end
+
+      def initialize(pack:, key:, parameters:, request: nil)
+        @pack = pack
+        @event = pack.event
+        @seller = pack.seller
+        raise WrongDevice unless parameters[:device_id] == pack.device_id
+
+        @key = key.to_s
+        @request = request
+        @quantities = OfflineCash.quantities(parameters[:line_items], maximum: MAX_SALE_QUANTITY)
+        @occurred_at = Time.iso8601(parameters[:occurred_at].to_s).utc
+        @tendered = Integer(parameters[:tendered_cents].to_s, exception: false)
+        @change = Integer(parameters[:change_cents].to_s, exception: false)
+        @recover_online = parameters[:recover_online] == true
+        unless @key.start_with?("box-office-") && DEVICE_ID.match?(@key.delete_prefix("box-office-")) &&
+            @tendered&.between?(0, MAX_TENDER_CENTS) && @change&.between?(0, @tendered)
+          raise Invalid
+        end
+      rescue ArgumentError
+        raise Invalid
+      end
+
+      def call
+        result = OfflineCash.with_door_locks(@event, @seller) do
+          @pack.reload
+          existing = Order.find_by(cash_sale_key: @key)
+          if existing&.offline_cash_details
+            raise Conflict unless existing.offline_cash_details["digest"] == digest
+
+            next CashSaleCreator::Result.new(order: existing, replayed: true)
+          end
+
+          validate_sale_time!
+          lines = @pack.lines.group_by { |line| line.fetch("ticket_type_id") }
+          types = locked_ticket_types
+          total = @quantities.sum do |id, quantity|
+            draws = lines.fetch(id) { raise Invalid }
+            original = draws.first
+            raise Invalid if original["max_per_order"] && quantity > original["max_per_order"]
+
+            quantity * original.fetch("unit_price_cents")
+          end
+          raise Invalid unless total == @tendered - @change
+
+          validate_online_match!(existing, total) if existing
+          allocation_ids = lines.values_at(*@quantities.keys).flatten.pluck("allocation_id")
+          allocations = InventoryAllocation.where(id: allocation_ids).order(:id).lock.index_by(&:id)
+          coverage = consume_pack!(lines, allocations, original_online_order: existing)
+          extensions = existing ? {} : record_type_overflow!(types, coverage)
+          details = { capacity_extensions: extensions, capacity_extended_quantity: extensions.values.sum,
+            after_void: @pack.voided_at.present?, after_cancellation: @event.cancelled?, pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
+            occurred_at: @occurred_at.iso8601(6), over_allotment_quantity: coverage.values.sum(&:last),
+            recovered_online: existing.present? }
+          order = if existing
+            existing.update!(offline_cash_details: details)
+            existing
+          else
+            record_sale!(types, lines, coverage, details, total)
+          end
+          audit!(order, details)
+          CashSaleCreator::Result.new(order: order, replayed: existing.present?)
+        end
+        unless result.replayed
+          Admissions::Counts.expire_headcount_cache!(@event)
+          PublicEventCache.bump_after_commit!
+        end
+        result
+      rescue ActiveRecord::RecordNotUnique
+        # The UUID index also fences a collision across events.
+        raise Conflict
+      end
+
+      private
+
+      def validate_sale_time!
+        if (@pack.closed_at && !@pack.voided_at) || @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
+            @occurred_at >= @pack.expires_at || @occurred_at > 30.seconds.from_now
+          raise Invalid
+        end
+      end
+
+      def locked_ticket_types
+        types = @event.ticket_types.where(id: @quantities.keys).order(:id).lock.index_by(&:id)
+        raise Invalid unless types.size == @quantities.size
+
+        types
+      end
+
+      def digest
+        @digest ||= CheckoutAttempt.fingerprint({
+          pack_id: @pack.id, quantities: @quantities.sort, occurred_at: @occurred_at.iso8601(6),
+          tendered_cents: @tendered, change_cents: @change, recover_online: @recover_online
+        }.stringify_keys)
+      end
+
+      def validate_online_match!(order, total)
+        unless @recover_online && order.event_id == @event.id && order.sold_by_id == @seller.id &&
+            order.source == "box_office" && order.payment_method == "door_cash" &&
+            order.sales_location == @pack.sales_location && order.total_cents == total &&
+            order.order_items.item_ticket.pluck(:ticket_type_id, :quantity).to_h == @quantities &&
+            AdmissionAction.kind_admit.result_accepted.where(ticket_id: order.tickets.select(:id)).count == @quantities.values.sum
+          raise Conflict
+        end
+      end
+
+      def consume_pack!(lines, allocations, original_online_order:)
+        coverage = @quantities.to_h do |id, quantity|
+          remaining = quantity
+          backed = {}
+          lines.fetch(id).each do |line|
+            draw = [remaining, line.fetch("remaining")].min
+            next if draw.zero?
+
+            remaining -= draw
+            line["remaining"] -= draw
+            allocation = allocations[line.fetch("allocation_id")]
+            next unless allocation
+
+            allocation.decrement!(:offline_reserved_quantity, draw) unless @pack.voided_at
+
+            next if original_online_order || allocation.purpose != "box_office" || allocation.sales_location != @pack.sales_location
+
+            remaining_on_hold = @pack.voided_at ? allocation.remaining_quantity : allocation.raw_remaining_quantity
+            available = [draw, remaining_on_hold].min
+            backed[allocation] = available if available.positive?
+          end
+          raise Invalid unless remaining.zero?
+
+          [id, [backed, original_online_order ? 0 : quantity - backed.values.sum]]
+        end
+        @pack.update!(lines: @pack.lines)
+        coverage
+      end
+
+      def record_type_overflow!(types, coverage)
+        at = Time.current
+        types.each_with_object({}) do |(id, type), extensions|
+          _, unbacked = coverage.fetch(id)
+          next unless unbacked.positive?
+
+          # A draw converts an existing commitment to sold inventory.
+          # Only the unbacked portion can add to committed inventory.
+          excess = unbacked - type.uncommitted_sale_quantity(at: at) - type.offline_overflow_quantity
+          next unless excess.positive?
+
+          type.increment!(:offline_overflow_quantity, excess, touch: true)
+          extensions[id] = excess
+        end
+      end
+
+      def record_sale!(types, lines, coverage, details, total)
+        order = Order.create!(event: @event, sold_by: @seller, status: :pending, source: "box_office",
+          payment_method: "door_cash", sales_location: @pack.sales_location, cash_sale_key: @key,
+          cash_sale_request_digest: digest, offline_cash_details: details, subtotal_cents: total, total_cents: total,
+          buyer_name: "Walk-in", buyer_email: "walkin-#{SecureRandom.hex(8)}@boxoffice.local",
+          fee_policy_snapshot: @event.fee_policy, buyer_fee_percent_snapshot: @event.buyer_fee_percent,
+          processing_fee_bearer_snapshot: "organizer")
+        expires = 1.minute.from_now
+        holds = types.map do |id, type|
+          line = lines.fetch(id).first
+          quantity = @quantities.fetch(id)
+          price = line.fetch("unit_price_cents")
+          subtotal = quantity * price
+          item = order.order_items.create!(ticket_type: type, item_kind: :ticket, name: line.fetch("name"),
+            unit_price_cents: price, quantity: quantity, subtotal_cents: subtotal, organizer_proceeds_cents: subtotal)
+          draws, = coverage.fetch(id)
+          hold = order.inventory_holds.create!(order_item: item, event: @event, ticket_type: type, quantity: quantity,
+            expires_at: expires, allocation_drawn: draws.any?)
+          draws.each do |allocation, count|
+            hold.inventory_allocation_draws.create!(inventory_allocation: allocation, quantity: count)
+          end
+          hold
+        end
+        payment = if total.positive?
+          order.payments.create!(provider: "door_cash", provider_payment_id: "door_cash_order_#{order.id}",
+            idempotency_key: "door_cash:order:#{order.id}", amount_cents: total, currency: order.currency,
+            status: :pending, succeeded_at: @occurred_at, provider_payload: { simulated: !Rails.env.production? })
+        end
+        result = OrderLifecycle.complete!(order, payment: payment, provider_amount_cents: total,
+          provider_currency: order.currency, event_context_locked: true, fresh_ticket_holds: holds,
+          offline_cash_at: @occurred_at)
+        raise Invalid unless result == :completed
+
+        Admissions::BoxOfficeAdmitter.call(order: order, actor: @seller, request: @request,
+          occurred_at: @occurred_at, offline_pack: @pack)
+        order
+      end
+
+      def audit!(order, details)
+        AuditLogger.record!(action: "box_office.offline_cash_synced", auditable: order, event: @event,
+          organization: @event.organization, actor: @seller, request: @request, outcome: "succeeded",
+          metadata: { sales_location: @pack.sales_location, ticket_count: @quantities.values.sum,
+            over_allotment_quantity: details.fetch(:over_allotment_quantity),
+            capacity_extended_quantity: details.fetch(:capacity_extended_quantity), after_void: details.fetch(:after_void),
+            after_cancellation: details.fetch(:after_cancellation) },
+          deduplication_key: "offline_cash_sync/#{order.id}")
+      end
+    end
+  end
+end

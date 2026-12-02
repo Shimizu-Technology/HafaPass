@@ -471,6 +471,13 @@
       "action": "cascade_with_inventory_hold",
       "pii_columns": []
     },
+    "offline_cash_packs": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "inventory_allocations": {
       "category": "logs/audit",
       "period": "account_lifetime",
@@ -2093,6 +2100,20 @@
       "inventory_hold_id": "system",
       "quantity": "financial"
     },
+    "offline_cash_packs": {
+      "id": "system",
+      "event_id": "system",
+      "seller_id": "system",
+      "device_id": "system",
+      "sales_location": "non-personal",
+      "opens_at": "system",
+      "expires_at": "system",
+      "closed_at": "system",
+      "voided_at": "system",
+      "lines": "financial",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "inventory_allocations": {
       "id": "system",
       "ticket_type_id": "system",
@@ -2102,6 +2123,7 @@
       "auto_release_at": "system",
       "quantity": "financial",
       "issued_quantity": "financial",
+      "offline_reserved_quantity": "financial",
       "released_quantity": "financial",
       "created_at": "system",
       "updated_at": "system"
@@ -2506,6 +2528,7 @@
       "user_id": "non-personal",
       "sold_by_id": "non-personal",
       "wallet_type": "non-personal",
+      "offline_cash_details": "money",
       "cash_sale_key": "non-personal",
       "cash_sale_request_digest": "non-personal",
       "checkout_key_digest": "non-personal",
@@ -3445,6 +3468,7 @@
       "name": "pii",
       "price_cents": "financial",
       "quantity_available": "financial",
+      "offline_overflow_quantity": "financial",
       "quantity_sold": "financial",
       "sales_end_at": "system",
       "sales_start_at": "system",

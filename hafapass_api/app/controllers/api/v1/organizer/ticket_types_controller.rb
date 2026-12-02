@@ -110,7 +110,8 @@ module Api
           if destroyed
             head :no_content
           else
-            render json: { error: @ticket_type.errors.where(:base, :named_by_codes).first&.message ||
+            render json: { error: (@ticket_type.errors.where(:base, :named_by_codes).first ||
+              @ticket_type.errors.where(:base, :outstanding_offline_sales).first)&.message ||
               "Ticket types with inventory or financial history cannot be deleted" },
               status: :unprocessable_entity
           end

@@ -326,3 +326,71 @@ test('an unknown-revision production build still installs the offline shell', as
     }
   }
 })
+
+test('box office cold-starts offline and keeps selling across a reload at 390 px', async ({ browser }) => {
+  let server
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  try {
+    apiFixtures = {}
+    build(B, 'B')
+    server = await serve()
+    await prepare(server)
+    const page = await context.newPage()
+    await page.goto(origin)
+    await installed(page)
+
+    // Seed a previously downloaded door pack. The production service worker
+    // must serve the document and chunks when the origin stops answering.
+    await page.evaluate(async () => {
+      const owner = 'synthetic-cashier'
+      const deviceId = '400a23be-62cd-45ad-8d38-92f03c8ca987'
+      localStorage.setItem('hafapass_scanner_user_id', owner)
+      localStorage.setItem('hafapass_organization_id', '7')
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('hafapass-offline-cash', 1)
+        request.onupgradeneeded = () => request.result.createObjectStore('journals')
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      await new Promise((resolve, reject) => {
+        const write = db.transaction('journals', 'readwrite')
+        write.objectStore('journals').put({
+          deviceId, queue: [], acknowledged: {}, closing: false,
+          pack: { id: 9, event_id: 42, event_title: 'Synthetic box office', seller_id: 7,
+            device_id: deviceId, token: 'fixture-door-pack', sales_location: 'Door', clockOffset: 0,
+            opens_at: new Date(Date.now() - 60_000).toISOString(),
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            items: [{ ticket_type_id: 1, name: 'General', unit_price_cents: 1700, remaining: 4 }] },
+        }, `hafapass:pending-box-office:v2:${owner}:7:42`)
+        write.oncomplete = resolve
+        write.onerror = () => reject(write.error)
+      })
+      db.close()
+    })
+    await stop(server)
+    await context.setOffline(true)
+    await page.goto(`${origin}/dashboard/events/42/box-office`)
+
+    const panel = page.getByRole('region', { name: 'Offline cash' })
+    const sell = async () => {
+      await panel.getByRole('button', { name: 'Add General' }).click()
+      await panel.getByRole('button', { name: '$20', exact: true }).click()
+      await panel.getByRole('button', { name: 'Sell and admit · $17.00' }).click()
+      await expect(panel.getByText('1 admitted · $3.00 change')).toBeVisible()
+    }
+    await expect(page.getByText(/Using saved box-office access/)).toBeVisible()
+    for (let index = 0; index < 3; index++) await sell()
+    await expect(panel.getByText('3 unsynced sales · $51.00 cash')).toBeVisible()
+    await page.reload()
+    await expect(panel.getByText('3 unsynced sales · $51.00 cash')).toBeVisible()
+    await sell()
+    await expect(panel.getByText('4 unsynced sales · $68.00 cash')).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Add General' })).toBeDisabled()
+  } finally {
+    try { await context.close() }
+    finally {
+      await stop(server)
+      rmSync('tmp/pwa-deploy', { recursive: true, force: true })
+    }
+  }
+})

@@ -756,7 +756,7 @@ module Api
         held = @ticket_type_hold_counts[ticket_type.id] +
           @ticket_type_waitlist_counts[ticket_type.id] +
           @ticket_type_seat_hold_counts[ticket_type.id] + @ticket_type_allocation_counts.fetch(ticket_type.id, 0)
-        remaining = [ticket_type.quantity_available - ticket_type.quantity_sold - held, 0].max
+        remaining = [ticket_type.sale_inventory_after_issued - held, 0].max
         return remaining unless ticket_type.is_pass?
 
         bottleneck = pass_included_events_bottleneck(ticket_type)

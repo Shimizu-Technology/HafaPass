@@ -41,7 +41,8 @@ export default function InventoryHolds({ event, ticketTypes, beginRequest, onRef
             <div className="mt-3 flex flex-wrap gap-2">
               {['edit', 'release', 'issue', ...(hold.deletable ? ['delete'] : [])].map(action => (
                 <button key={action} type="button" className="btn-secondary min-h-11"
-                  disabled={['release', 'issue'].includes(action) && hold.remaining_quantity <= 0}
+                  disabled={(action === 'release' && (hold.manually_releasable_quantity ?? hold.remaining_quantity) <= 0)
+                    || (action === 'issue' && hold.remaining_quantity <= 0)}
                   onClick={() => setEditor({ action, hold })}>{t(`inventoryHolds.${action}`)}</button>
               ))}
             </div>
@@ -68,7 +69,7 @@ function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest,
     name: hold?.name ?? '',
     purpose: hold?.purpose ?? 'sponsor',
     ticket_type_id: hold?.ticket_type_id ?? ticketTypes[0]?.id,
-    quantity: (action === 'release' ? hold?.remaining_quantity : hold?.quantity) ?? 1,
+    quantity: (action === 'release' ? (hold?.remaining_quantity || hold?.manually_releasable_quantity) : hold?.quantity) ?? 1,
     sales_location: configuredLocation?.name ?? hold?.sales_location ?? '',
     auto_release_at: toEventLocalInput(hold?.auto_release_at, event.timezone) || '',
   }))
@@ -158,9 +159,12 @@ function HoldEditor({ action, hold, event, ticketTypes, locations, beginRequest,
           </>}
           {(editing || action === 'release') && <label className="block text-sm font-medium">
             {t(action === 'release' ? 'inventoryHolds.releaseQuantity' : 'inventoryHolds.quantity')}
-            <input type="number" min="1" step="1" max={action === 'release' ? hold.remaining_quantity : undefined}
+            <input type="number" min="1" step="1" max={action === 'release' ? (hold.manually_releasable_quantity ?? hold.remaining_quantity) : undefined}
               className="input mt-1 w-full !text-base" required {...field('quantity')} />
           </label>}
+          {action === 'release' && Number(draft.quantity) > hold.remaining_quantity && (
+            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{t('offlineCash.releaseWarning')}</p>
+          )}
           {action === 'delete' && <p className="text-sm text-neutral-600">
             {t('inventoryHolds.deleteDescription', { name: hold.name })}
           </p>}

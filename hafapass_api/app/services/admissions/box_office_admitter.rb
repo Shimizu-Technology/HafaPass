@@ -15,21 +15,24 @@ module Admissions
       new(**).call
     end
 
-    def initialize(order:, actor:, request: nil, occurred_at: Time.current)
+    def initialize(order:, actor:, request: nil, occurred_at: Time.current, offline_pack: nil)
       @order = order
       @event = order.event
       @actor = actor
       @request = request
+      @offline_pack = offline_pack
       @occurred_at = occurred_at
     end
 
     def call
       raise Ticket::AdmissionError, "Staff identity is required for admission" unless @actor
-      unless OrganizationAuthorization.allowed?(user: @actor, organization: @event.organization,
-          permission: :scan, event: @event)
-        raise Ticket::AdmissionError, "Scanner assignment is no longer active"
+      unless @offline_pack
+        unless OrganizationAuthorization.allowed?(user: @actor, organization: @event.organization,
+            permission: :scan, event: @event)
+          raise Ticket::AdmissionError, "Scanner assignment is no longer active"
+        end
+        raise Ticket::AdmissionError, "Event is #{@event.status}; check-in is unavailable" unless @event.published?
       end
-      raise Ticket::AdmissionError, "Event is #{@event.status}; check-in is unavailable" unless @event.published?
 
       @order.lock!
       all_tickets = @order.tickets.includes(:ticket_type, :inventory_retention).order(:id).lock.to_a
@@ -41,7 +44,7 @@ module Admissions
       scannable = all_tickets.reject(&:pass_parent?)
       raise Ticket::AdmissionError, "No admissible tickets were issued for this order." if scannable.empty?
 
-      if scannable.any? { |ticket| ticket.ticket_type&.door_check_mode == "verify" }
+      if !@offline_pack && scannable.any? { |ticket| ticket.ticket_type&.door_check_mode == "verify" }
         raise Ticket::AdmissionError,
           "Tickets requiring door verification cannot be admitted at the time of sale."
       end
@@ -63,12 +66,12 @@ module Admissions
           actor_user: @actor,
           action_uuid: SecureRandom.uuid,
           kind: :admit,
-          source: :manual,
+          source: @offline_pack ? :offline : :manual,
           result: :accepted,
           reason_code: "admitted",
           credential_hash: Digest::SHA256.hexdigest(ticket.scan_credential),
           occurred_at: @occurred_at,
-          received_at: @occurred_at,
+          received_at: @offline_pack ? Time.current : @occurred_at,
           occupancy_day: scan_day,
           attendee_snapshot: {
             code: "HP-T#{ticket.id}",
@@ -77,6 +80,7 @@ module Admissions
           }.compact,
           metadata: {
             box_office: true,
+            offline_pack_id: @offline_pack&.id,
             gate_name: gate_name,
             sales_location: @order.sales_location
           }.compact

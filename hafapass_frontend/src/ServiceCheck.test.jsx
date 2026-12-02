@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBackendAvailability } from './hooks/useBackendAvailability'
 import { MemoryRouter, useNavigate } from 'react-router-dom'
 import ServiceCheck, { GATE_DELAY_MS, HEALTH_CACHE_KEY, HEALTH_CACHE_TTL_MS } from './ServiceCheck'
+import { hasSavedOfflineCash } from './utils/offlineCashJournal'
 import { loadAuthorizedScanner } from './utils/admissionStore'
 import { currentScannerOwner } from './utils/scannerAccountBinding'
 
@@ -18,6 +19,8 @@ vi.mock('./components/ClerkProviderWrapper', () => ({
   },
 }))
 
+vi.mock('./utils/offlineCashJournal', () => ({ hasSavedOfflineCash: vi.fn() }))
+vi.mock('./pages/dashboard/BoxOfficePage', () => ({ SavedBoxOffice: ({ owner, eventId }) => <p>Saved cash for {owner} at {eventId}</p> }))
 vi.mock('./utils/admissionStore', () => ({ loadAuthorizedScanner: vi.fn() }))
 vi.mock('./pages/dashboard/ScannerPage', () => ({ default: ({ offlineOnly, offlineEventId }) => <p data-event-id={offlineEventId}>{offlineOnly ? 'Cached door scanner' : 'Online scanner'}</p> }))
 
@@ -38,6 +41,7 @@ describe('ServiceCheck', () => {
     window.localStorage.clear()
     window.sessionStorage.clear()
     loadAuthorizedScanner.mockResolvedValue(null)
+    hasSavedOfflineCash.mockReset().mockResolvedValue(false)
   })
 
   it('never reads cached scanner admission data in a fictional demo build', async () => {
@@ -51,6 +55,20 @@ describe('ServiceCheck', () => {
       expect(loadAuthorizedScanner).not.toHaveBeenCalled()
       expect(screen.queryByText('Cached door scanner')).not.toBeInTheDocument()
     } finally { vi.unstubAllEnvs() }
+  })
+
+  it('opens the owner and organization bound cash journal when services are unavailable', async () => {
+    useBackendAvailability.mockReturnValue({ status: 'unavailable', retry })
+    localStorage.setItem('hafapass_scanner_user_id', 'cashier')
+    localStorage.setItem('hafapass_organization_id', '7')
+    hasSavedOfflineCash.mockResolvedValue(true)
+    render(<MemoryRouter initialEntries={['/dashboard/events/42/box-office']}><ServiceCheck /></MemoryRouter>)
+    expect(await screen.findByText('Saved cash for cashier at 42')).toBeVisible()
+    expect(hasSavedOfflineCash).toHaveBeenCalledWith('cashier', '7', '42')
+
+    localStorage.removeItem('hafapass_scanner_user_id')
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'hafapass_scanner_user_id', newValue: null })))
+    await waitFor(() => expect(screen.queryByText('Saved cash for cashier at 42')).not.toBeInTheDocument())
   })
 
   describe('loading gate', () => {
