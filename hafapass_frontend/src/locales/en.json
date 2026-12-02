@@ -2334,6 +2334,28 @@
     "occurrenceRole": "Series role for this event",
     "useDefault": "Use default"
   },
+  "scannerRejected": {
+    "heading_one": "{{count}} scan was not accepted by the server.",
+    "heading_other": "{{count}} scans were not accepted by the server.",
+    "checkInUnconfirmed": "These guests are not recorded as checked in. Ask a manager.",
+    "actionUnconfirmed": "The server did not record the requested check-in, exit, or undo. Ask a manager.",
+    "history": "Rejected offline scans",
+    "acknowledge": "Acknowledge",
+    "acknowledgeFailed": "Could not acknowledge the rejected scans. Try again.",
+    "unknownTicket": "Unknown ticket",
+    "unknownReason": "Unknown reason",
+    "otherReason": "Reason: {{reason}}",
+    "reasons": {
+      "device_authorization_expired": "The server could not verify scanner access at the time of this scan. Ask a manager to verify the ticket and record entry from an authorized scanner.",
+      "verification_required": "This ticket needs verification at the door.",
+      "manifest_not_found": "The server could not find the saved ticket list.",
+      "manifest_not_active": "The saved ticket list was not valid at the time of the scan.",
+      "credential_revoked": "This ticket code was replaced or revoked.",
+      "credential_not_in_manifest": "This ticket code was not on the saved list.",
+      "ticket_not_found": "The server could not find this ticket.",
+      "scan_time_invalid": "The scan time was ahead of the server clock."
+    }
+  },
   "boxOfficeCashTable": {
     "locationLabel": "Sales location",
     "locationHelp": "Remembered on this device for your shift.",
@@ -2348,7 +2370,12 @@
     "invalidAmount": "Enter a valid dollar amount.",
     "admitNowLabel": "Sell and admit now",
     "admitNowHelp": "Checks tickets in immediately under your name so walk-ups do not need a separate scan.",
-    "admitNowPassDisabled": "Off for multi-night passes — future nights must be scanned at each door.",
+    "admitNowNoOpenPassNight": "Available when all selected tickets share an included night open for admission and you have scanner access for that night.",
+    "admitNowPassHelp": "Check in for {{night}}. Scan the other nights at their doors.",
+    "addBuyerInfo": "Add buyer info",
+    "hideBuyerInfo": "Hide buyer info",
+    "processSale": "Process sale",
+    "adjustCartToStock": "Reduce the quantity to match the tickets available at this door.",
     "admitNowVerifyDisabled": "Off for tickets that require door verification — scan at the door to confirm.",
     "admitNowLocationDisabled": "Off at {{location}} — tickets stay issued for check-in at the door.",
     "admitNowWindowClosed": "Off outside the door admission window — tickets stay issued for check-in on event day.",

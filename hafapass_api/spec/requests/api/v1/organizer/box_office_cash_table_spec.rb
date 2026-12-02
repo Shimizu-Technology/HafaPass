@@ -220,10 +220,11 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       expect(Order.find(response.parsed_body.fetch("id")).tickets.sole).to be_issued
     end
 
-    it "rejects admit_now when the cart contains a multi-night pass ticket" do
+    it "rejects admit_now outside the included nights’ door windows" do
       pass_type = create(:ticket_type, event: event, name: "Weekend Pass", price_cents: 4500, is_pass: true)
       night = create(:event, :published, organizer_profile: profile, organization: organization, starts_at: 2.days.from_now)
       pass_type.ticket_type_included_events.create!(included_event: night)
+      create(:event_staff_assignment, event: night, user: seller_a, role: :box_office)
 
       expect {
         post sale_path, params: {
@@ -234,8 +235,50 @@ RSpec.describe "Box office cash table (sell-and-admit, recovery, locations, draw
       }.not_to change(Order, :count)
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to match(/multi-night pass/i)
+      expect(response.parsed_body.fetch("error")).to match(/no shared included night open/i)
       expect(pass_type.reload.quantity_sold).to eq(0)
+    end
+
+    [1, 4].each do |admissions|
+      it "admits all #{admissions} pass admissions for tonight, preserving the other night's tickets and capacity" do
+        tonight = create(:event, :published, organizer_profile: profile, organization: organization,
+          starts_at: 1.hour.ago, ends_at: 3.hours.from_now, max_capacity: admissions)
+        tomorrow = create(:event, :published, organizer_profile: profile, organization: organization,
+          starts_at: 1.day.from_now, max_capacity: admissions)
+        pass_type = create(:ticket_type, event: event, name: "Weekend Pass", price_cents: 4500,
+          is_pass: true, admissions_per_night: admissions)
+        [tonight, tomorrow].each_with_index do |night, index|
+          pass_type.ticket_type_included_events.create!(included_event: night, position: index)
+        end
+        create(:event_staff_assignment, event: tonight, user: seller_a, role: :box_office)
+
+        get "/api/v1/organizer/events/#{event.id}", headers: org_headers(seller_a)
+        row = response.parsed_body.fetch("ticket_types").find { |type| type.fetch("id") == pass_type.id }
+        expect(row.fetch("box_office_admit_windows").sole).to include("event_id" => tonight.id)
+
+        params = { line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }], payment_method: "door_cash",
+          admit_now: true, sales_location: "Door" }
+        headers = org_headers(seller_a).merge("Idempotency-Key" => "tonight-pass-#{admissions}")
+        post sale_path, params: params, headers: headers
+
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body).to include("admitted" => false, "admitted_count" => admissions)
+        order = Order.find(response.parsed_body.fetch("id"))
+        expect(order.tickets.find_by!(event: event)).to be_issued
+        expect(order.tickets.where(event: tonight).pluck(:status)).to eq(["checked_in"] * admissions)
+        expect(order.tickets.where(event: tomorrow).pluck(:status)).to eq(["issued"] * admissions)
+        expect(AdmissionAction.where(ticket_id: order.tickets.select(:id)).pluck(:event_id)).to eq([tonight.id] * admissions)
+        expect(EventCapacity.committed_for_events([event, tonight, tomorrow], at: Time.current))
+          .to eq(event.id => 1, tonight.id => admissions, tomorrow.id => admissions)
+
+        post sale_path, params: params, headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(AdmissionAction.where(ticket_id: order.tickets.select(:id)).count).to eq(admissions)
+
+        post sale_path, params: params, headers: headers.merge("Idempotency-Key" => "second-tonight-pass")
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "stock_unavailable", "terminal_state" => "failed")
+      end
     end
 
     it "rolls back the entire sale if admission fails" do

@@ -262,37 +262,67 @@ function StatementBreakdownTable({ title, firstCol, rows, totals, money, t }) {
     <div className="break-inside-avoid">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">{title}</h3>
       <div className="mt-2 overflow-x-auto">
-        <table className="w-full min-w-[420px] text-sm">
-          <thead>
-            <tr className="text-left text-xs text-neutral-600">
-              <th scope="col" className="pb-2 pr-3 font-medium">{firstCol}</th>
-              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.orders')}</th>
-              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.tickets')}</th>
-              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.cash')}</th>
-              <th scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.card')}</th>
-              <th scope="col" className="pb-2 pl-2 text-right font-medium">{t('boxOfficeCashTable.total')}</th>
+        <table role="table" aria-label={title} className="w-full text-sm max-sm:block sm:min-w-[420px] print:table print:min-w-0">
+          <thead className="max-sm:sr-only print:not-sr-only" role="rowgroup">
+            <tr role="row" className="text-left text-xs text-neutral-600">
+              <th role="columnheader" scope="col" className="pb-2 pr-3 font-medium">{firstCol}</th>
+              <th role="columnheader" scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.orders')}</th>
+              <th role="columnheader" scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.tickets')}</th>
+              <th role="columnheader" scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.cash')}</th>
+              <th role="columnheader" scope="col" className="pb-2 px-2 text-right font-medium">{t('boxOfficeCashTable.card')}</th>
+              <th role="columnheader" scope="col" className="pb-2 pl-2 text-right font-medium">{t('boxOfficeCashTable.total')}</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-neutral-100">
+          <tbody role="rowgroup" className="divide-y divide-neutral-100 max-sm:block max-sm:space-y-2 max-sm:divide-y-0 print:table-row-group">
             {rows.map(row => (
-              <tr key={row.key}>
-                <td className="py-2 pr-3 break-words [overflow-wrap:anywhere]">{row.label}</td>
-                <td className="py-2 px-2 text-right tabular-nums">{row.orders_count}</td>
-                <td className="py-2 px-2 text-right tabular-nums">{row.tickets_count}</td>
-                <td className="py-2 px-2 text-right tabular-nums">{money(row.cash_cents)}</td>
-                <td className="py-2 px-2 text-right tabular-nums">{money(row.card_cents)}</td>
-                <td className="py-2 pl-2 text-right font-medium tabular-nums">{money(row.total_cents)}</td>
+              <tr role="row" key={row.key} className="max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:rounded-lg max-sm:border max-sm:border-neutral-200 max-sm:p-3 print:table-row">
+                <th role="rowheader" scope="row" className="font-[inherit] py-2 pr-3 break-words [overflow-wrap:anywhere] text-left max-sm:col-span-2 max-sm:p-0 print:table-cell">{row.label}</th>
+                <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
+                  {row.orders_count}
+                </td>
+                <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
+                  {row.tickets_count}
+                </td>
+                <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
+                  {money(row.cash_cents)}
+                </td>
+                <td role="cell" className="py-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
+                  {money(row.card_cents)}
+                </td>
+                <td role="cell" className="py-2 pl-2 text-right font-medium tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
+                  {money(row.total_cents)}
+                </td>
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr className="border-t border-neutral-200 font-semibold text-neutral-950">
-              <td className="pt-2 pr-3">{t('boxOfficeCashTable.total')}</td>
-              <td className="pt-2 px-2 text-right tabular-nums">{totals.orders_count}</td>
-              <td className="pt-2 px-2 text-right tabular-nums">{totals.tickets_count}</td>
-              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.cash_cents)}</td>
-              <td className="pt-2 px-2 text-right tabular-nums">{money(totals.card_cents)}</td>
-              <td className="pt-2 pl-2 text-right tabular-nums">{money(totals.total_cents)}</td>
+          <tfoot role="rowgroup" className="max-sm:mt-2 max-sm:block print:table-footer-group">
+            <tr role="row" className="max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:rounded-lg max-sm:border max-sm:border-neutral-200 max-sm:p-3 print:table-row border-t border-neutral-200 font-semibold text-neutral-950">
+              <th role="rowheader" scope="row" className="pt-2 pr-3 text-left max-sm:col-span-2 max-sm:p-0 print:table-cell">{t('boxOfficeCashTable.total')}</th>
+              <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.orders')}</span>
+                  {totals.orders_count}
+                </td>
+              <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.tickets')}</span>
+                  {totals.tickets_count}
+                </td>
+              <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.cash')}</span>
+                  {money(totals.cash_cents)}
+                </td>
+              <td role="cell" className="pt-2 px-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.card')}</span>
+                  {money(totals.card_cents)}
+                </td>
+              <td role="cell" className="pt-2 pl-2 text-right tabular-nums max-sm:py-1 max-sm:px-0 max-sm:text-left print:table-cell">
+                  <span className="block text-xs font-medium text-neutral-600 sm:hidden print:hidden">{t('boxOfficeCashTable.total')}</span>
+                  {money(totals.total_cents)}
+                </td>
             </tr>
           </tfoot>
         </table>

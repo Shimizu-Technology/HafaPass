@@ -7,7 +7,7 @@ import { getServerNow } from './serverClock'
 export { currentScannerOwner } from './scannerAccountBinding'
 
 const DB_NAME = 'hafapass-admissions'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 const manifestContextError = message => Object.assign(new Error(message), { manifestContextChanged: true })
 let legacyOwnerProof = null
@@ -42,6 +42,7 @@ export async function verifyLegacyJournalOwner({ isCurrent = () => true, force =
 
 const database = () => openDB(DB_NAME, DB_VERSION, {
   upgrade(db, oldVersion, _newVersion, transaction) {
+    if (oldVersion < 3) db.createObjectStore('rejected_scans', { keyPath: ['owner_user_id', 'event_id', 'action_uuid'] })
     if (oldVersion < 2) db.createObjectStore('journal_devices', { keyPath: ['owner_user_id', 'event_id'] })
     if (oldVersion === 1) {
       // Legacy caches had no verified account binding. Renew online before exposing attendee data.
@@ -698,10 +699,30 @@ export async function localScanState(eventId, ticketId) {
   return (await database()).get('scan_states', [Number(eventId), Number(ticketId)])
 }
 
+export async function unacknowledgedScanRejections(eventId, owner = currentScannerOwner()) {
+  if (!owner || owner !== currentScannerOwner()) return []
+  const records = await (await database()).getAll('rejected_scans',
+    IDBKeyRange.bound([owner, Number(eventId)], [owner, Number(eventId), []], false, true))
+  return owner === currentScannerOwner() ? records.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at)) : []
+}
+
+export async function acknowledgeScanRejections(eventId, records, owner = currentScannerOwner()) {
+  const transaction = (await database()).transaction('rejected_scans', 'readwrite')
+  for (const { action_uuid } of records) {
+    if (owner !== currentScannerOwner()) {
+      transaction.abort()
+      await transaction.done.catch(() => {})
+      return
+    }
+    await transaction.store.delete([owner, Number(eventId), action_uuid])
+  }
+  await transaction.done
+}
+
 export async function applySyncResults(eventId, device, results, owner = currentScannerOwner(), { context } = {}) {
   if (!owner || owner !== currentScannerOwner()) return 0
   const db = await database()
-  const transaction = db.transaction(['devices', 'queue', 'scan_states', 'journal_devices', 'manifests', 'trusted_keys'], 'readwrite')
+  const transaction = db.transaction(['devices', 'queue', 'scan_states', 'journal_devices', 'manifests', 'trusted_keys', 'rejected_scans'], 'readwrite')
   const devices = transaction.objectStore('devices')
   const storedDevice = await devices.get(Number(eventId))
   const identity = await transaction.objectStore('journal_devices').get([owner, Number(eventId)])
@@ -728,10 +749,20 @@ export async function applySyncResults(eventId, device, results, owner = current
       await transaction.done.catch(() => {})
       return 0
     }
+    if (queued.source === 'offline' && result.result === 'rejected') {
+      // Keep only the ticket reference, reason and time. No name or credential
+      // survives sign-out in this account-bound receipt.
+      await transaction.objectStore('rejected_scans').put({
+        owner_user_id: owner, event_id: Number(eventId), action_uuid: result.action_uuid,
+        kind: result.kind, reason_code: result.reason_code,
+        occurred_at: result.occurred_at || queued.occurred_at,
+        ticket_id: result.ticket_id || queued.ticket_id,
+      })
+    }
     await transaction.objectStore('queue').delete(result.action_uuid)
     acknowledged += 1
     if (!hasAccess) continue
-    let ticketId = result.kind === 'reverse' ? queued.ticket_id || result.ticket_id : result.ticket_id
+    let ticketId = result.kind === 'reverse' ? queued.ticket_id || result.ticket_id : result.ticket_id || (result.result === 'rejected' ? queued.ticket_id : null)
     if (!ticketId && result.kind === 'reverse') {
       // Older journals did not store the reverse target. A null-ticket rejection
       // can restore only the uniquely matching local command, never another receipt.

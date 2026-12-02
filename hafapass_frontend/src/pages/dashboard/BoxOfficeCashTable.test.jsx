@@ -209,7 +209,14 @@ describe('box office cash table UI', () => {
     expect(screen.getByText(/require door verification/i)).toBeInTheDocument()
   })
 
-  it('turns Sell and admit now OFF and disables it when a multi-night pass is in the cart', async () => {
+  it.each([false, true])('uses the included night window for sell and admit (open: %s)', async open => {
+    const originalGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, ...args) => url !== '/organizer/events/37' ? originalGet(url, ...args) : Promise.resolve({
+      data: { ...baseEvent, ticket_types: baseEvent.ticket_types.map(type => type.is_pass ? {
+        ...type, box_office_admit_windows: [{ event_id: 38, title: 'Night one', opens_at: '2027-01-30T08:00:00+10:00',
+          closes_at: open ? '2027-01-30T18:00:00+10:00' : '2027-01-30T08:15:00+10:00' }],
+      } : type) },
+    }))
     apiClient.post.mockResolvedValueOnce({
       data: { id: 502, status: 'completed', total_cents: 4500, receipt: { id: 502, reference: 'HP-PASS-1', status: 'completed', total_cents: 4500, admitted: false, admissions: [] } },
     })
@@ -222,12 +229,18 @@ describe('box office cash table UI', () => {
     expect(admitToggle).toBeEnabled()
 
     await user.click(screen.getByRole('button', { name: 'Add Weekend Pass' }))
-    expect(admitToggle).not.toBeChecked()
-    expect(admitToggle).toBeDisabled()
-    expect(screen.getByText(/Off for multi-night passes/i)).toBeInTheDocument()
+    if (open) {
+      expect(admitToggle).toBeChecked()
+      expect(admitToggle).toBeEnabled()
+      expect(screen.getByText(/Check in for Night one/)).toBeVisible()
+    } else {
+      expect(admitToggle).not.toBeChecked()
+      expect(admitToggle).toBeDisabled()
+      expect(screen.getByText(/share an included night open/)).toBeVisible()
+    }
 
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
-    expect(apiClient.post.mock.calls[0][1].admit_now).toBe(false)
+    expect(apiClient.post.mock.calls[0][1].admit_now).toBe(open)
   })
 
   it('shows recent sales newest first and recovers a lost sale from the server by reference key', async () => {

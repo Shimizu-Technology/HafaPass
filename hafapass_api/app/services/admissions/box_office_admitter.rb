@@ -3,21 +3,27 @@
 require "digest"
 
 module Admissions
-  # Atomically admits all scannable single-night tickets on a box-office order
+  # Atomically admits the order’s scannable tickets for the selected night
   # under the seller's identity and existing check-in/audit/headcount paths.
   #
   # Lock contract (docs/LOCKING.md): caller must already hold Rank 0 (actor
   # FOR NO KEY UPDATE) -> Rank 1 (organization FOR NO KEY UPDATE) -> Rank 2
-  # (event FOR UPDATE) in an open transaction before invoking this service so
+  # (selling event and any included nights FOR UPDATE, in ID order) before
+  # invoking this service in an open transaction so
   # Ticket#check_in!'s ticket entry prefix never upgrades or inverts locks.
   class BoxOfficeAdmitter
     def self.call(**)
       new(**).call
     end
 
-    def initialize(order:, actor:, request: nil, occurred_at: Time.current, offline_pack: nil)
+    def self.eligible_night?(event, actor:)
+      event.published? && OrganizationAuthorization.allowed?(user: actor, organization: event.organization,
+        permission: :scan, event: event)
+    end
+
+    def initialize(order:, actor:, request: nil, occurred_at: Time.current, offline_pack: nil, event: order.event)
       @order = order
-      @event = order.event
+      @event = event
       @actor = actor
       @request = request
       @offline_pack = offline_pack
@@ -35,13 +41,9 @@ module Admissions
       end
 
       @order.lock!
-      all_tickets = @order.tickets.includes(:ticket_type, :inventory_retention).order(:id).lock.to_a
-      all_tickets.each { |ticket| ticket.association(:event).target = @event }
-      if all_tickets.any? { |ticket| ticket.pass_parent? || ticket.pass_child? }
-        raise Ticket::AdmissionError, "Multi-night passes cannot be admitted at the time of sale."
-      end
-
-      scannable = all_tickets.reject(&:pass_parent?)
+      scannable = @order.tickets.where(event_id: @event.id).includes(:ticket_type, :inventory_retention)
+        .order(:id).lock.to_a.reject(&:pass_parent?)
+      scannable.each { |ticket| ticket.association(:event).target = @event }
       raise Ticket::AdmissionError, "No admissible tickets were issued for this order." if scannable.empty?
 
       if !@offline_pack && scannable.any? { |ticket| ticket.ticket_type&.door_check_mode == "verify" }

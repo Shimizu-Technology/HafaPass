@@ -77,6 +77,8 @@ module Api
           end
           if json[:permissions][:box_office]
             json[:box_office_held_inventory] = box_office_held_inventory
+            json[:box_office_server_now] = Time.current.iso8601(3)
+            add_box_office_ticket_limits(json)
           end
           if json[:permissions][:manage_inventory]
             json[:inventory_allocations] = @event.inventory_allocations.order(:id).map(&:report)
@@ -1071,6 +1073,31 @@ module Api
           end
 
           json
+        end
+
+        def add_box_office_ticket_limits(json)
+          passes = json[:ticket_types].select { |type| type[:is_pass] }
+          links_by_type = TicketTypeIncludedEvent.where(ticket_type_id: passes.pluck(:id)).pluck(:ticket_type_id, :included_event_id)
+            .group_by(&:first)
+          nights = Event.where(id: links_by_type.values.flatten(1).map(&:last)).includes(:organization).to_a
+          remaining = EventCapacity.remaining_for_events([@event, *nights.select(&:eligible_pass_night?)])
+          json[:box_office_capacity_remaining] = remaining[@event.id]
+
+          windows = nights.each_with_object({}) do |night, result|
+            next unless Admissions::BoxOfficeAdmitter.eligible_night?(night, actor: current_user)
+
+            window = night.admit_now_window
+            next unless window
+
+            result[night.id] = { event_id: night.id, title: night.title, **window.transform_values { |time| time.iso8601 } }
+          end
+          passes.each do |type|
+            type[:box_office_admit_windows] = type[:included_event_ids].filter_map { |id| windows[id] }
+            night_limits = links_by_type.fetch(type[:id], []).filter_map do |_, id|
+              remaining[id] && remaining[id] / type[:admissions_per_night]
+            end
+            type[:box_office_pass_capacity_remaining] = night_limits.min
+          end
         end
 
         def box_office_held_inventory

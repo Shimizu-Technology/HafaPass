@@ -125,6 +125,7 @@ module Api
           render json: payload, status: :conflict
         rescue Commerce::OrderCreator::CheckoutError => e
           payload = { error: e.message, reconciliation_required: !e.terminal_failure }
+          payload[:code] = "stock_unavailable" if e.is_a?(Commerce::OrderCreator::StockUnavailable)
           payload[:terminal_state] = "failed" if e.terminal_failure
           render json: payload, status: :unprocessable_entity
         rescue CardPresentPayments::Processor::ProcessingError => e

@@ -32,6 +32,7 @@ describe('uncertain box office sale', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
     await user.click(screen.getByRole('button', { name: 'Card at Door' }))
+    await user.click(screen.getByRole('button', { name: 'Add buyer info' }))
     await user.type(screen.getByLabelText('Buyer name'), 'Door Buyer')
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
     await screen.findByText('Do not charge the card again')
@@ -69,6 +70,39 @@ describe('uncertain box office sale', () => {
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
     expect(await screen.findByText('Ticket price changed. Review the updated total before paying.')).toBeInTheDocument()
     expect(screen.queryByText('A saved sale needs confirmation')).not.toBeInTheDocument()
+  })
+
+  it('refreshes stock after a confirmed sold-out race and preserves the cart and buyer draft', async () => {
+    const originalGet = apiClient.get.getMockImplementation()
+    let sold = 0
+    apiClient.get.mockImplementation(async (...args) => {
+      const response = await originalGet(...args)
+      if (args[0] !== '/organizer/events/37') return response
+      const [ticket] = response.data.ticket_types
+      return { data: { ...response.data, ticket_types: [{ ...ticket, quantity_available: 1, quantity_sold: sold }] } }
+    })
+    apiClient.post.mockImplementationOnce(() => {
+      sold = 1
+      return Promise.reject({ response: { status: 422, data: {
+        code: 'stock_unavailable', terminal_state: 'failed', error: 'Only 0 tickets available for Admission',
+      } } })
+    })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
+    const buyerToggle = screen.getByRole('button', { name: 'Add buyer info' })
+    expect(buyerToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('textbox', { name: 'Buyer name' })).not.toBeInTheDocument()
+    await user.click(buyerToggle)
+    await user.type(screen.getByRole('textbox', { name: 'Buyer name' }), 'Door draft')
+    await user.click(screen.getByRole('button', { name: /Process sale/ }))
+
+    expect(await screen.findByText(/0 at door/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add Admission' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Remove Admission' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Process sale/ })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Buyer name' })).toHaveValue('Door draft')
+    expect(screen.getByText('Only 0 tickets available for Admission')).toBeVisible()
   })
 
   it('retains the same key after an unfenced price conflict', async () => {
@@ -132,6 +166,7 @@ describe('uncertain box office sale', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add Admission' }))
     await user.click(screen.getByRole('button', { name: 'Card at Door' }))
+    await user.click(screen.getByRole('button', { name: 'Add buyer info' }))
     await user.type(screen.getByLabelText('Buyer name'), 'Interrupted Buyer')
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
     await screen.findByText('Do not charge the card again')

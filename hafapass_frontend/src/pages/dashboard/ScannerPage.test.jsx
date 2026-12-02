@@ -104,6 +104,48 @@ describe('scanner recovery and camera ownership', () => {
     expect(await queuedActions(eventId, device.id)).toHaveLength(1)
   })
 
+  it('lists rejected offline scans after sync and reload until acknowledged', async () => {
+    const eventId = 92001
+    const device = { id: 91, identifier: 'offline-door-rejections', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    const tickets = await Promise.all([501, 502].map(async ticketId =>
+      ({ ticket_id: ticketId, state: 'valid', credential_hash: await sha256Hex(`rejected-${ticketId}`) })))
+    const manifest = await signedManifest(eventId, tickets)
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(manifest)
+    for (const ticket of tickets) {
+      await queueAdmission({ eventId, deviceId: device.id, manifestVersion: 1, ticket, credentialHash: ticket.credential_hash, source: 'offline' })
+    }
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const results = (await queuedActions(eventId, device.id)).map(action => ({
+      action_uuid: action.action_uuid, kind: action.kind, occurred_at: action.occurred_at, result: 'rejected', ticket_id: null,
+      reason_code: action.ticket_id === 501 ? 'device_authorization_expired' : 'verification_required',
+    }))
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url.startsWith('/organizer/events?') || url === '/organizer/events'
+      ? { events: [{ id: eventId, status: 'published', title: 'Rejected scans' }] }
+      : url.endsWith('/manifest') ? manifest : { counts: { conflicts: 0 }, permissions: {}, recent_actions: [] } }))
+    apiClient.post.mockImplementation(url => Promise.resolve({ data: url.endsWith('/sync')
+      ? { device, summary: { conflicts: 0, rejected: 2 }, results } : device }))
+
+    const first = render(<ScannerPage />)
+    expect(await screen.findByRole('heading', { name: '2 scans were not accepted by the server.' })).toBeVisible()
+    expect(screen.getByText(/HP-T501/)).toBeVisible()
+    expect(screen.getByText(/HP-T502/)).toBeVisible()
+    expect(screen.getByText(/could not verify scanner access/)).toBeVisible()
+    expect(screen.getByText('This ticket needs verification at the door.')).toBeVisible()
+    expect(screen.getByTestId('scanner-pending-count')).toHaveTextContent('0')
+    expect(await localScanState(eventId, 501)).toMatchObject({ status: 'rejected' })
+    first.unmount()
+
+    const second = render(<ScannerPage offlineOnly />)
+    await screen.findByRole('heading', { name: '2 scans were not accepted by the server.' })
+    await userEvent.click(screen.getByRole('button', { name: 'Acknowledge' }))
+    await waitFor(() => expect(screen.queryByText(/scans were not accepted/)).not.toBeInTheDocument())
+    second.unmount()
+    render(<ScannerPage offlineOnly />)
+    await screen.findByText('Ticket list ready · 2 tickets')
+    expect(screen.queryByText(/scans were not accepted/)).not.toBeInTheDocument()
+  })
+
   it('keeps the admission verdict prominent while scan timing is secondary', async () => {
     const eventId = 92001
     const device = { id: 91, identifier: 'result-details-ui', effective: true, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }

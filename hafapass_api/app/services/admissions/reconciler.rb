@@ -791,7 +791,7 @@ module Admissions
         occurred_at: occurred_at,
         received_at: Time.current,
         occupancy_day: device.event.occupancy_day_for(occurred_at),
-        attendee_snapshot: attendee_snapshot(ticket, entry),
+        attendee_snapshot: (ticket || entry) ? attendee_snapshot(ticket, entry) : rejection_snapshot(input, result) || {},
         metadata: {
           client_status: input[:client_status],
           confirmed: (true if input[:confirmed]),
@@ -812,6 +812,16 @@ module Admissions
         request: request
       )
       Result.new(action: action, ticket: ticket)
+    end
+
+    # Early authorization and time denials have no resolved ticket. Record
+    # a code only when this event's manifest proves which ticket was scanned.
+    def rejection_snapshot(input, result)
+      return unless result.to_s == "rejected" && input[:source] == "offline" && input[:ticket_id]
+
+      manifest = manifest_for(input[:manifest_version])
+      entry = manifest && entries_for(manifest)[input[:ticket_id].to_i]
+      { code: "HP-T#{input[:ticket_id].to_i}" } if entry && secure_equal?(entry["credential_hash"], input[:credential_hash])
     end
 
     def attendee_snapshot(ticket, entry)

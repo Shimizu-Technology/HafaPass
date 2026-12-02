@@ -20,22 +20,22 @@ module Passes
       end
 
       # Acquires Rank 2 event locks in deterministic ascending event.id order
-      # using FOR NO KEY UPDATE so concurrent multi-night pass and single-night
-      # transactions never cycle.
-      def lock_events!(events)
+      # with FOR NO KEY UPDATE for inventory and FOR UPDATE when the caller
+      # will perform admissions. Acquire the final mode without upgrading.
+      def lock_events!(events, admission: false)
         unique_events = {}
         Array(events).compact.each do |ev|
           unique_events[ev.id] ||= ev
         end
         ordered = unique_events.values.sort_by(&:id)
-        ordered.each { |ev| ev.lock!("FOR NO KEY UPDATE") }
+        ordered.each { |ev| admission ? ev.lock! : ev.lock!("FOR NO KEY UPDATE") }
         ordered
       end
 
-      def lock_events_for_line_items!(event:, line_items:)
+      def lock_events_for_line_items!(event:, line_items:, admission: false)
         ticket_type_ids = extract_ticket_type_ids(line_items)
         included = included_events_for_ticket_type_ids(event: event, ticket_type_ids: ticket_type_ids)
-        locked = lock_events!([event, *included])
+        locked = lock_events!([event, *included], admission: admission)
         if ticket_type_ids.any?
           locked_ids = locked.map(&:id)
           rechecked_ids = included_event_ids_for_ticket_type_ids(event: event, ticket_type_ids: ticket_type_ids)

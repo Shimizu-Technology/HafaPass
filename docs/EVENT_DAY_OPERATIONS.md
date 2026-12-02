@@ -93,6 +93,14 @@ Sync queues before retiring access whenever possible. If staff or their device w
 4. Select **Recover reviewed admissions**. The server requires the known device's original downloaded manifest and lease, effective historical staff authority, pre-revocation times, and current ticket eligibility. Re-granting staff access does not fill an earlier authorization gap. Missing or contradictory history, unsupported changes, or unusable legacy lease evidence can require manual investigation; never invent replacement IDs or times.
 5. Save the recovery receipt and investigate each conflict or rejection. An uncertain response is retried with the same original actions. The source journal stays retained, and recovery does not restore the revoked device or staff permission.
 
+After normal sync returns an individual rejection, the scanner retains a notice
+until staff acknowledge it. Managers can see the rejected action in **Recent
+admissions**. Ask a manager to verify the ticket and physical door record before
+recording entry with a currently authorized scanner. A rejected action already
+has a final server receipt. Importing it through journal recovery cannot turn
+that same action into an admission. Retained, unsynced journals can still use
+the review workflow above.
+
 Compatibility notes for historical and live authority boundaries:
 
 - **Legacy ownership-transfer recovery limit**: Manager journal recovery replays `organization.ownership_transferred` audits against v1 manifest download snapshots (including legacy-format transfer audits that omitted `role`/`status`/`expires_at`), and replays enriched transfer audits on snapshot-less legacy downloads. However, if a legacy manifest download without a v1 `scan_authority` snapshot is followed by a legacy pre-enrichment `organization.ownership_transferred` audit for the incoming owner, reverse replay cannot prove the incoming owner's pre-transfer role; recovery fails closed and requires manual investigation.

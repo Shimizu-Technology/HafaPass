@@ -163,6 +163,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       ticket_id: action.ticket_id,
       kind: action.kind,
       result: action.result,
+      source: action.source,
       reversed: action.kind_admit? && action.reversal_action.present?,
       reason_code: action.reason_code,
       occurred_at: action.occurred_at,
