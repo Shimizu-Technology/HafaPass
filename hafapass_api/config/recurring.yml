@@ -26,6 +26,9 @@ default: &default
   complete_past_events:
     class: CompletePastEventsJob
     schedule: every hour
+  waiver_reminders:
+    class: SendWaiverRemindersJob
+    schedule: every hour
   marketplace_retention:
     class: PurgeMarketplaceAnalyticsJob
     schedule: every day at 00:00 UTC

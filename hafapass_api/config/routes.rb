@@ -50,6 +50,8 @@ Rails.application.routes.draw do
       post "organization_invitations/accept", to: "organization_invitations#accept"
       post "platform_invitations/accept", to: "platform_invitations#accept"
       post "scanner_invites/join", to: "scanner_invites#join", format: false
+      post "waiver_signing_links/lookup", to: "waiver_signing_links#lookup", format: false
+      post "waiver_signing_links/sign", to: "waiver_signing_links#sign", format: false
 
       # Presigned upload URL (authenticated) - works in simulate mode too
       post "uploads/presign", to: "uploads#presign"
@@ -300,11 +302,14 @@ Rails.application.routes.draw do
             collection { post :apply_template }
           end
           resources :event_waivers, except: [:show]
+          get "waiver_acceptances/export", to: "waiver_acceptances#export"
+          get "waiver_acceptances/:id/pdf", to: "waiver_acceptances#pdf"
           resources :promoters, except: [:show]
           resources :communication_campaigns, only: [:index, :create, :update, :destroy] do
             member { post :send_now }
           end
           post "attendees/:ticket_id/resend", to: "attendee_deliveries#create", as: :resend_attendee_ticket
+          post "attendees/:ticket_id/resend_waiver", to: "waiver_acceptances#resend", as: :resend_attendee_waiver
           get "reports", to: "reports#show"
           get "reports/export", to: "reports#export", defaults: { format: :csv }
           post "sales_exports", to: "sales_exports#create"

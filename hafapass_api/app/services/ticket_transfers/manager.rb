@@ -78,6 +78,18 @@ module TicketTransfers
           transfer.update!(status: :accepted, accepted_by_user: user, accepted_at: accepted_at,
             token_version: transfer.token_version + 1)
           audit_seat!(transfer.ticket, "seat.transfer_accepted", user, ticket_transfer_id: transfer.id)
+          if Waivers::TicketStatus.for(ticket).waiver_required?
+            1.upto(ticket.ticket_type.admissions_for_pass) do |admission_number|
+              Waivers::SigningLinks.issue!(
+                ticket: ticket,
+                pass_admission_number: admission_number,
+                recipient_email: transfer.recipient_email,
+                participant_name: ticket.attendee_name,
+                locale: transfer.locale,
+                send_email: true
+              )
+            end
+          end
         end
         transfer
       end
@@ -134,21 +146,16 @@ module TicketTransfers
       end
 
       def assign_holder!(ticket, user, email, name)
-        attributes = {
+        ticket.update!(
           holder_user: user,
           holder_email: email,
           attendee_name: name,
           attendee_email: email,
           display_credential_version: ticket.display_credential_version + 1,
-          scan_credential_version: ticket.scan_credential_version + 1
-        }
-        # Waivers v2 must apply holder-generation invalidation to every member
-        # of the pass, under the same transaction as credential rotation.
-        if ticket.has_attribute?(:waiver_generation)
-          attributes[:waiver_generation] = ticket.waiver_generation + 1
-        end
-        ticket.update!(attributes)
-        ticket.revoke_active_waiver_signing_links! if ticket.respond_to?(:revoke_active_waiver_signing_links!)
+          scan_credential_version: ticket.scan_credential_version + 1,
+          waiver_generation: ticket.waiver_generation + 1
+        )
+        ticket.revoke_active_waiver_signing_links!
       end
 
       def validate_transferable!(ticket, children, at: Time.current)

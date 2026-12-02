@@ -333,7 +333,15 @@ RSpec.describe Commerce::OrderCreator do
 
       result = scoped_checkout(
         registration_answers: { question.id.to_s => "FD Friars" },
-        waiver_acceptances: [{ event_waiver_id: waiver.id, version: "1.0" }]
+        waiver_acceptances: [{
+          event_waiver_id: waiver.id,
+          version: "1.0",
+          ticket_type_id: ticket_type.id,
+          index: 0,
+          mode: "sign_now",
+          participant_name: "Buyer",
+          signed_name: "Buyer"
+        }]
       )
       expect(result.order).to be_persisted
       expect(result.order.registration_responses.sole.answer).to eq("value" => "FD Friars")

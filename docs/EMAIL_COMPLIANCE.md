@@ -18,6 +18,8 @@ Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its emai
 | `refund_reconciliation_digest` | Transactional/relationship | Gives platform staff a refund operations digest. |
 | `guest_list` | Transactional/relationship | Confirms a specific guest-list admission. |
 | `ticket_transfer` | Transactional | Gives the named recipient access to a transferred ticket. |
+| `waiver_sign_link` | Transactional | Sends a single-ticket link so a participant or guardian can sign a required event waiver. |
+| `waiver_reminder` | Transactional | Reminds a participant or buyer before an event that a required ticket waiver is still unsigned. |
 | `event_reminder` | Transactional/relationship | Sends a reminder the user specifically requested. |
 | `verification_request` | Transactional/relationship | Notifies staff of an organizer's verification request. |
 | `payout_method_decision` | Transactional/relationship | Notifies the owner of payout approval or a change request, including the admin note. |

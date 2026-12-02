@@ -298,12 +298,16 @@ module Admissions
         return record_admission_denial(input, ticket, result, reason,
           entry: (manifest_entry if reason == "credential_revoked"))
       end
-      if verification_required?(ticket, manifest_entry, input[:source]) && !input[:confirmed]
+      door_verify = door_check_verification_required?(ticket, manifest_entry, input[:source])
+      missing_waiver = waiver_missing?(ticket, manifest_entry, input[:source])
+      if !input[:confirmed] && (door_verify || (input[:source] == "online" && missing_waiver))
         return record_action(input, ticket: ticket, result: :rejected, reason_code: "verification_required")
       end
 
+      waiver_meta = waiver_admission_metadata(missing_waiver: missing_waiver, confirmed: input[:confirmed])
       ticket.check_in!(occurred_at: input.fetch(:occurred_at), device: device)
-      record_action(input, ticket: ticket, result: :accepted, reason_code: "admitted", entry: manifest_entry)
+      record_action(input, ticket: ticket, result: :accepted, reason_code: "admitted",
+        entry: manifest_entry, extra_metadata: waiver_meta)
     end
 
     def record_admission_denial(input, ticket, result, reason, entry: nil, details: {})
@@ -328,11 +332,14 @@ module Admissions
       end
 
       is_re_entry = details[:re_entry] == true
-      if !is_re_entry && verification_required?(ticket, manifest_entry, input[:source]) && !input[:confirmed]
+      door_verify = !is_re_entry && door_check_verification_required?(ticket, manifest_entry, input[:source])
+      missing_waiver = !is_re_entry && waiver_missing?(ticket, manifest_entry, input[:source])
+      if !input[:confirmed] && (door_verify || (input[:source] == "online" && missing_waiver))
         return record_action(input, ticket: ticket, result: :rejected, reason_code: "verification_required",
           entry: manifest_entry)
       end
 
+      waiver_meta = waiver_admission_metadata(missing_waiver: missing_waiver, confirmed: input[:confirmed])
       scan_day = device.event.occupancy_day_for(input.fetch(:occurred_at))
       if ticket.occupancy_day.present? && scan_day < ticket.occupancy_day
         # Prior-day offline entry reconciled after a later day already ran: record without clobbering today's state.
@@ -346,7 +353,7 @@ module Admissions
       end
 
       record_action(input, ticket: ticket, result: :accepted, reason_code: decision[:reason_code],
-        entry: manifest_entry, extra_metadata: details)
+        entry: manifest_entry, extra_metadata: details.merge(waiver_meta))
     end
 
     def reconcile_exit(input)
@@ -652,10 +659,35 @@ module Admissions
       }
     end
 
+    def door_check_verification_required?(ticket, entry, source)
+      entry["door_check_mode"] == "verify" ||
+        (source == "online" && ticket.ticket_type.door_check_mode == "verify")
+    end
+
     # Offline decisions use the signed list available at the door (including
-    # v1 lists). Online decisions also enforce any stricter current settings.
+    # v1 lists). Online decisions also enforce any stricter current settings,
+    # including unsigned required waivers.
     def verification_required?(ticket, entry, source)
-      entry["door_check_mode"] == "verify" || (source == "online" && ticket.ticket_type.door_check_mode == "verify")
+      door_check_verification_required?(ticket, entry, source) ||
+        waiver_missing?(ticket, entry, source)
+    end
+
+    def waiver_missing?(ticket, entry, source)
+      if source == "online"
+        !Waivers::TicketStatus.for(ticket, include_active_link: false).waiver_signed?
+      elsif entry.key?("waiver_signed")
+        entry["waiver_signed"] == false
+      else
+        # Old cached v1 manifests omit waiver_signed: fall back to live waiver status
+        # so unconfirmed offline admits are accepted and flagged as waiver_unverified.
+        !Waivers::TicketStatus.for(ticket, include_active_link: false).waiver_signed?
+      end
+    end
+
+    def waiver_admission_metadata(missing_waiver:, confirmed:)
+      return {} unless missing_waiver
+
+      confirmed ? { waiver_verified_at_door: true } : { waiver_unverified: true }
     end
 
     def reconcile_reversal(input)

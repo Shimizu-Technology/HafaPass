@@ -42,7 +42,7 @@ describe('Netlify response headers', () => {
 
   it('keeps credential-bearing pages out of search and never sends their URL as a referrer', () => {
     for (const path of ['/tickets/*', '/orders/*', '/ticket-transfers/*', '/unsubscribe/*', '/organization-invitations/*',
-      '/platform-invitations/*', '/scanner-invites/*', '/events/*/preview']) {
+      '/platform-invitations/*', '/scanner-invites/*', '/waivers/*', '/events/*/preview']) {
       expect(byPath[path], path).toEqual({ 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' })
     }
   })
