@@ -270,7 +270,7 @@
     {
       "key": "door_sales",
       "label": "Door sales",
-      "note": "Box office sales use eligible holds for the selected location.",
+      "note": "Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack.",
       "values": {
         "owner": "Yes",
         "manager": "Yes",

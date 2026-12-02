@@ -321,6 +321,8 @@ class Event < ApplicationRecord
   private_constant :DISCOVERABLE_REMAINING_CAPACITY, :DISCOVERABLE_CAPACITY_CONDITION
 
   scope :discoverable, ->(at = Time.current) {
+    # Sold counts include offline overflow. The configured limits in both
+    # listing predicates exclude that bookkeeping allowance from new sales.
     capacity_binds = { at: at, cancelled: Ticket.statuses.fetch("cancelled"),
       ineligible_statuses: Event.statuses.values_at(*INELIGIBLE_PASS_NIGHT_STATUSES) }
     discoverable_base(at)

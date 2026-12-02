@@ -8,7 +8,66 @@ module Api
       class BoxOfficeController < BaseController
         include SpreadsheetExport
 
-        before_action :set_event
+        OFFLINE_JOURNAL_ACTIONS = %i[sync_offline_cash close_offline_pack offline_pack_status].freeze
+
+        # The original signed-in seller can settle a previously issued pack
+        # after losing event access. These endpoints only resolve that signed grant.
+        skip_before_action :require_current_organization, only: OFFLINE_JOURNAL_ACTIONS
+        before_action :set_event, except: OFFLINE_JOURNAL_ACTIONS
+        before_action :set_offline_pack, only: OFFLINE_JOURNAL_ACTIONS
+
+        rescue_from Commerce::OfflineCash::Invalid, with: :render_offline_error
+
+        def issue_offline_pack
+          response.headers["Cache-Control"] = "private, no-store"
+          attributes = params.permit(:device_id, :sales_location, line_items: [:ticket_type_id, :quantity])
+          pack = Commerce::OfflineCash::PackManager.issue!(event: @event, seller: current_user,
+            device_id: attributes[:device_id], location: attributes[:sales_location], line_items: attributes[:line_items])
+          render json: pack.reload.as_door_pack
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
+
+        def sync_offline_cash
+          attributes = params.permit(:device_id, :occurred_at, :tendered_cents, :change_cents, :recover_online,
+            line_items: [:ticket_type_id, :quantity])
+          result = Commerce::OfflineCash::SyncSale.call(pack: @offline_pack, key: request.headers["Idempotency-Key"],
+            parameters: attributes, request: request)
+          render json: { id: result.order.id, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
+            status: result.replayed ? :ok : :created
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
+
+        def offline_pack_status
+          raise Commerce::OfflineCash::WrongDevice unless params[:device_id] == @offline_pack.device_id
+
+          status = if @offline_pack.voided_at
+            "voided"
+          elsif @offline_pack.closed_at
+            "closed"
+          else
+            "open"
+          end
+          render json: { status: status }
+        end
+
+        def close_offline_pack
+          Commerce::OfflineCash::PackManager.close!(@offline_pack)
+          head :no_content
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
+
+        def void_offline_pack
+          pack = OfflineCashPack.find_by(event: @event, id: params[:pack_id])
+          return head :not_found unless pack
+
+          Commerce::OfflineCash::PackManager.void!(pack, manager: current_user, reason: params[:reason])
+          head :no_content
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
 
         # POST /api/v1/organizer/events/:event_id/box_office
         def create
@@ -194,6 +253,27 @@ module Api
 
         private
 
+        def set_offline_pack
+          response.headers["Cache-Control"] = "private, no-store"
+          @offline_pack = Commerce::OfflineCash.find_pack(event_id: params[:event_id], seller: current_user,
+            token: params[:pack_token])
+        end
+
+        def render_offline_error(error)
+          status = case error
+          when Commerce::OfflineCash::Forbidden then :forbidden
+          when Commerce::OfflineCash::Conflict then :conflict
+          else :unprocessable_entity
+          end
+          code = error.is_a?(Commerce::OfflineCash::WrongDevice) ? "offline_cash_wrong_device" : "offline_cash_#{status}"
+          render json: { code: code }, status: status
+        end
+
+        def render_offline_busy(_error)
+          response.headers["Retry-After"] = Commerce::CheckoutLock::RETRY_AFTER_SECONDS.to_s
+          render json: { code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
+        end
+
         def build_drawer_report
           can_all = can_view_all_drawers?
           Commerce::DrawerReport.new(
@@ -202,8 +282,14 @@ module Api
             to: params[:to],
             seller_id: can_all ? params[:seller_id] : current_user.id,
             location: params[:location],
-            scope: can_all ? "all" : "own"
+            scope: can_all ? "all" : "own",
+            list_offline_packs: can_manage_offline_packs?
           )
+        end
+
+        def can_manage_offline_packs?
+          OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+            permission: :manage_inventory, event: @event)
         end
 
         def can_view_all_drawers?
@@ -417,6 +503,8 @@ module Api
               event: @event
             )
             render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
+          elsif action_name == "void_offline_pack"
+            authorize_organization!(:manage_inventory, event: @event)
           else
             authorize_organization!(:box_office, event: @event)
           end

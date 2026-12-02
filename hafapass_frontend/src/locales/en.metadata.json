@@ -1,4 +1,224 @@
 {
+  "offlineCash": {
+    "retryEvent": {
+      "context": "Offline cash journal kept visible while the event could not be loaded."
+    },
+    "title": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "useOffline": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "useOnline": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepare": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepareHelp": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "download": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "noHold": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "mode": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "noPack": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "available_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "available_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "pending_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "pending_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "sync": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "close": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "early": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "expired": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "closing": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "exhausted": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "recover": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "unresolved": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "add": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "remove": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "sell": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "admitted_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "admitted_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "prepareError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "saveError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "syncError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "closeError": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "storage": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "drawerWarning_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "drawerWarning_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "overAllotment_one": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "overAllotment_other": {
+      "context": "Box-office staff screen for an offline cash sell-and-admit shift."
+    },
+    "reserved_one": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "reserved_other": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "releaseWarning": {
+      "context": "Named inventory hold counts and manual release warning when a box-office offline device still has reserved tickets."
+    },
+    "savedAccess": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "reconnect": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "opening": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attention_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attention_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attentionHelp": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "attentionTender": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "exportAttention": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "refusals": {
+      "offline_cash_wrong_device": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_forbidden": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_conflict": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "offline_cash_unprocessable_entity": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      },
+      "generic": {
+        "context": "Cash journal recovery and pack management in the organizer box office."
+      }
+    },
+    "voided": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "capacityWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "capacityWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterVoidWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterVoidWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterCancellationWarning_one": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "afterCancellationWarning_other": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "openPacks": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "packLabel": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "unknownSeller": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidPack": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "confirmVoid": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "cancelVoid": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidReason": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidHelp": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "voidError": {
+      "context": "Cash journal recovery and pack management in the organizer box office."
+    },
+    "resolve": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "confirmRecorded": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "recordedByHand": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    },
+    "resolveError": {
+      "context": "Manual resolution of a refused cash sale in the offline box office journal."
+    }
+  },
   "familyPass": {
     "admissionsPerNight": {
       "context": "Multi-night family passes, whole-pass transfer, and individual admissions on HåfaPass."

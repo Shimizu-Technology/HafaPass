@@ -20,13 +20,14 @@ module Commerce
       new(**).call
     end
 
-    def initialize(event:, from: nil, to: nil, seller_id: nil, location: nil, scope: "all")
+    def initialize(event:, from: nil, to: nil, seller_id: nil, location: nil, scope: "all", list_offline_packs: false)
       @event = event
       @from = parse_time(from, field: "from")
       @to = parse_time(to, field: "to")
       @seller_id = seller_id.present? ? Integer(seller_id, exception: false) : nil
       @location = location.to_s.strip.presence
       @scope = scope.to_s
+      @list_offline_packs = list_offline_packs
       validate_filters!
     end
 
@@ -61,6 +62,12 @@ module Commerce
             seller_id: seller_id,
             location: location
           },
+          offline_devices_unconfirmed: open_packs.distinct.count(:device_id),
+          offline_open_packs: @list_offline_packs ? open_pack_details : [],
+          offline_capacity_extended_orders: rows.count { |row| row[:offline_capacity_extended] },
+          offline_after_void_orders: rows.count { |row| row[:offline_after_void] },
+          offline_after_cancellation_orders: rows.count { |row| row[:offline_after_cancellation] },
+          offline_over_allotment_orders: rows.count { |row| row[:offline_over_allotment] },
           totals: totals,
           by_seller: by_seller,
           by_location: by_location,
@@ -115,6 +122,20 @@ module Commerce
       end
     end
 
+    def open_packs
+      packs = OfflineCashPack.open.where(event: event)
+      packs = packs.where(seller_id: seller_id) if seller_id
+      packs = packs.where("LOWER(sales_location) = ?", location.downcase) if location
+      packs
+    end
+
+    def open_pack_details
+      open_packs.includes(:seller).order(:id).map do |pack|
+        { id: pack.id, seller_name: BoxOfficeReceipt.seller_display_name(pack.seller), sales_location: pack.sales_location,
+          expires_at: pack.expires_at }
+      end
+    end
+
     def base_orders
       relation = event.orders.where(source: "box_office", status: SETTLED_STATUSES).excluding_test_payments
       relation = relation.where(sold_by_id: seller_id) if seller_id
@@ -166,7 +187,12 @@ module Commerce
         [sold_qty - refunded_qty, 0].max
       end
 
+      offline = order.offline_cash_details.to_h
       {
+        offline_over_allotment: offline["over_allotment_quantity"].to_i.positive?,
+        offline_capacity_extended: offline["capacity_extended_quantity"].to_i.positive?,
+        offline_after_void: offline["after_void"] == true,
+        offline_after_cancellation: offline["after_cancellation"] == true,
         seller_id: order.sold_by_id,
         seller_name: BoxOfficeReceipt.seller_display_name(order.sold_by) || UNASSIGNED_SELLER,
         location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,

@@ -91,7 +91,7 @@ module Commerce
       # receiving a signed webhook. Together with the exact amount and
       # currency it is the evidence a never-fulfilled classification needs.
       def complete!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
         if event_context_locked && !Order.connection.transaction_open?
           raise ArgumentError, "event_context_locked requires the caller's open transaction"
         end
@@ -100,16 +100,20 @@ module Commerce
           raise ArgumentError, "Fresh holds require immediate local checkout completion"
         end
 
+        if offline_cash_at && (!fresh_ticket_holds || order.offline_cash_details.blank? || order.payment_method != "door_cash")
+          raise ArgumentError, "Offline cash completion requires a journaled cash sale and fresh holds"
+        end
+
         AuditContext.set(fail_open: true) do
           complete_with_audit!(order, payment: payment, webhook_event: webhook_event,
             provider_amount_cents: provider_amount_cents, provider_currency: provider_currency, wallet_type: wallet_type,
             late_completion: late_completion, event_context_locked: event_context_locked, provider_lookup: provider_lookup,
-            fresh_ticket_holds: fresh_ticket_holds)
+            fresh_ticket_holds: fresh_ticket_holds, offline_cash_at: offline_cash_at)
         end
       end
 
       def complete_with_audit!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
         evidence = capture_evidence(webhook_event, provider_lookup, provider_amount_cents, provider_currency)
         completed_now = false
         completed_late = false
@@ -255,7 +259,7 @@ module Commerce
           mark_payment_succeeded!(payment)
           # The verified payment that fulfilled the order, recorded once so a
           # later distinct capture can be told apart without guessing.
-          order.update!(status: :completed, completed_at: Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
+          order.update!(status: :completed, completed_at: offline_cash_at || Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
             fulfilled_by_payment_id: payment&.id)
           # A night cancelled while this pass checkout was in flight was issued
           # no ticket; add the order's share to that night's refund run.
@@ -267,7 +271,7 @@ module Commerce
             after_data: { status: order.status }, metadata: { payment_id: payment&.id, late_completion: completed_late || nil }.compact,
             **(webhook_event ? { source: "provider" } : {}))
           record_marketplace_purchase!(order, new_order: fresh_ticket_holds.present?)
-          EmailService.send_order_confirmation_async(order)
+          EmailService.send_order_confirmation_async(order) unless offline_cash_at
           completed_now = true
           end
         end

@@ -21,7 +21,7 @@ class OrganizationRoleMatrix
     { key: "waiver_exports", label: "Export signed waivers (CSV & PDF)", permissions: %i[manage_events],
       note: "Signed waiver CSV and PDF exports include IP address, user agent, and any minor or guardian details. Box office sees waiver status in the attendee list only." },
     { key: "door_sales", label: "Door sales", permissions: %i[box_office],
-      note: "Box office sales use eligible holds for the selected location." },
+      note: "Box office sales use eligible holds for the selected location. Users who can manage general-admission holds can also void a lost offline device pack." },
     { key: "scan", label: "Scan tickets", permissions: %i[scan] },
     { key: "override_re_entry", label: "Override re-entry blocks", permissions: %i[override_re_entry],
       note: "Event-scoped Scanner lead assignments also grant Override re-entry blocks alongside Scan tickets for assigned events. Overrides require a written reason and are audited." },

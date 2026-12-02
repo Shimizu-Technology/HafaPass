@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1141,8 +1141,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.integer "released_quantity", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "offline_reserved_quantity", default: 0, null: false
     t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
     t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
+    t.check_constraint "offline_reserved_quantity >= 0", name: "inventory_allocations_offline_reserved_nonnegative"
     t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
   end
 
@@ -1583,6 +1585,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.check_constraint "provenance::text = ANY (ARRAY['lifecycle'::character varying::text, 'backfill'::character varying::text])", name: "never_fulfilled_captures_provenance_valid"
   end
 
+  create_table "offline_cash_packs", force: :cascade do |t|
+    t.bigint "event_id", null: false
+    t.bigint "seller_id", null: false
+    t.string "device_id", null: false
+    t.string "sales_location", null: false
+    t.datetime "opens_at", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "closed_at"
+    t.jsonb "lines", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "voided_at"
+    t.index ["event_id", "seller_id", "device_id"], name: "index_offline_cash_packs_on_open_device", unique: true, where: "(closed_at IS NULL)"
+    t.index ["event_id"], name: "index_offline_cash_packs_on_event_id"
+  end
+
   create_table "order_items", force: :cascade do |t|
     t.bigint "catalog_item_id"
     t.datetime "created_at", null: false
@@ -1673,6 +1691,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.datetime "never_fulfilled_at"
     t.bigint "fulfilled_by_payment_id"
     t.string "sales_location"
+    t.jsonb "offline_cash_details"
     t.index "lower((buyer_email)::text), event_id, created_at DESC, id DESC", name: "index_orders_on_event_and_consent_email"
     t.index "lower(btrim((buyer_email)::text))", name: "index_orders_on_normalized_guest_buyer_email", where: "(user_id IS NULL)"
     t.index ["cash_sale_key"], name: "index_orders_on_cash_sale_key", unique: true
@@ -3033,6 +3052,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.string "sales_pause_reason"
     t.integer "admissions_per_night", default: 1, null: false
     t.integer "pass_transfer_cap", default: 0, null: false
+    t.integer "offline_overflow_quantity", default: 0, null: false
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
     t.check_constraint "admissions_per_night >= 1 AND admissions_per_night <= 10", name: "ticket_types_admissions_per_night_valid"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
@@ -3040,10 +3060,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
     t.check_constraint "door_check_mode::text = ANY (ARRAY['instant'::character varying::text, 'verify'::character varying::text])", name: "ticket_types_door_check_mode_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "ticket_types_max_per_buyer_positive"
     t.check_constraint "max_per_order IS NULL OR max_per_order > 0", name: "ticket_types_max_per_order_positive"
+    t.check_constraint "offline_overflow_quantity >= 0", name: "ticket_types_offline_overflow_nonnegative"
     t.check_constraint "pass_transfer_cap >= 0", name: "ticket_types_pass_transfer_cap_nonnegative"
     t.check_constraint "price_cents >= 0", name: "ticket_types_price_nonnegative"
     t.check_constraint "quantity_available > 0", name: "ticket_types_quantity_positive"
-    t.check_constraint "quantity_sold <= quantity_available", name: "ticket_types_sold_within_capacity"
+    t.check_constraint "quantity_sold <= (quantity_available::bigint + offline_overflow_quantity)", name: "ticket_types_sold_within_capacity_including_offline_overflow"
     t.check_constraint "quantity_sold >= 0", name: "ticket_types_sold_nonnegative"
     t.check_constraint "visibility::text = ANY (ARRAY['public'::character varying::text, 'hidden'::character varying::text, 'off'::character varying::text])", name: "ticket_types_visibility_valid"
   end
@@ -3581,6 +3602,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_200200) do
   add_foreign_key "message_provider_events", "message_deliveries", on_delete: :nullify
   add_foreign_key "never_fulfilled_captures", "orders"
   add_foreign_key "never_fulfilled_captures", "payments", column: ["payment_id", "order_id"], primary_key: ["id", "order_id"], name: "fk_never_fulfilled_captures_same_order_payment"
+  add_foreign_key "offline_cash_packs", "events", on_delete: :cascade
   add_foreign_key "order_items", "catalog_items", on_delete: :restrict
   add_foreign_key "order_items", "orders", on_delete: :restrict
   add_foreign_key "order_items", "pricing_tiers", on_delete: :restrict

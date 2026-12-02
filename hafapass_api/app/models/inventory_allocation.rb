@@ -21,10 +21,12 @@ class InventoryAllocation < ApplicationRecord
 
   COMMITTED_SUM_SQL = "SUM(#{COMMITTED_SQL})".freeze
 
-  UNASSIGNED_SQL = <<~SQL.squish.freeze
+  RAW_UNASSIGNED_SQL = <<~SQL.squish.freeze
     (#{COMMITTED_SQL}) - COALESCE((SELECT SUM(entries.quantity) FROM guest_list_entries entries
       WHERE entries.inventory_allocation_id = inventory_allocations.id AND NOT entries.redeemed), 0)
   SQL
+
+  UNASSIGNED_SQL = "GREATEST((#{RAW_UNASSIGNED_SQL}) - inventory_allocations.offline_reserved_quantity, 0)".freeze
 
   UNASSIGNED_SELECT_SQL = "#{UNASSIGNED_SQL} AS unassigned_quantity".freeze
   UNASSIGNED_POSITIVE_SQL = "#{UNASSIGNED_SQL} > 0".freeze
@@ -79,8 +81,12 @@ class InventoryAllocation < ApplicationRecord
     guest_list_entries.unredeemed.sum(:quantity)
   end
 
-  def remaining_quantity(at: Time.current)
+  def raw_remaining_quantity(at: Time.current)
     quantity - issued_quantity - released_quantity - pending_quantity(at: at) - guest_quantity
+  end
+
+  def remaining_quantity(at: Time.current)
+    [raw_remaining_quantity(at: at) - offline_reserved_quantity, 0].max
   end
 
   def report
@@ -92,7 +98,9 @@ class InventoryAllocation < ApplicationRecord
       returned_quantity: returned, net_issued_quantity: issued_quantity - returned,
       deletable: deletable?,
       released_quantity: released_quantity, pending_quantity: pending, guest_quantity: guests,
-      remaining_quantity: quantity - issued_quantity - released_quantity - pending - guests }
+      offline_reserved_quantity: offline_reserved_quantity,
+      manually_releasable_quantity: quantity - issued_quantity - released_quantity - pending - guests,
+      remaining_quantity: [quantity - issued_quantity - released_quantity - pending - guests - offline_reserved_quantity, 0].max }
   end
 
   private
@@ -109,7 +117,7 @@ class InventoryAllocation < ApplicationRecord
   end
 
   def deletable?
-    issued_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
+    issued_quantity.zero? && offline_reserved_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
   end
 
   def require_unused

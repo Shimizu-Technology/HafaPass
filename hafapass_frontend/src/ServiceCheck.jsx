@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router-dom'
 import ClerkProviderWrapper from './components/ClerkProviderWrapper'
 import App from './App'
@@ -7,10 +7,12 @@ import { useBackendAvailability } from './hooks/useBackendAvailability'
 import PrivatePreviewPage from './pages/PrivatePreviewPage'
 import EnvironmentBanner from './components/EnvironmentBanner'
 import { loadAuthorizedScanner } from './utils/admissionStore'
-import { currentScannerOwner } from './utils/scannerAccountBinding'
+import { currentScannerOwner, scannerBindingRevision, subscribeScannerBinding } from './utils/scannerAccountBinding'
+import { hasSavedOfflineCash } from './utils/offlineCashJournal'
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1').replace(/\/$/, '')
 const HEALTH_URL = `${API_BASE_URL}/health`
+const SavedBoxOffice = lazy(() => import('./pages/dashboard/BoxOfficePage').then(module => ({ default: module.SavedBoxOffice })))
 const ScannerPage = lazy(() => import('./pages/dashboard/ScannerPage'))
 
 // Fast checks never flash a loading screen; slow ones get a quiet light gate.
@@ -71,9 +73,12 @@ function ConnectedApp({ owner, onMount, degraded, onRetry }) {
 }
 
 export default function ServiceCheck() {
+  const { t } = useTranslation()
+  const binding = useSyncExternalStore(subscribeScannerBinding, scannerBindingRevision)
   const { status: checkedStatus, retry } = useBackendAvailability(HEALTH_URL)
   const location = useLocation()
   // Match React Router's optional trailing slash and case-insensitive paths.
+  const boxOfficeEventId = /^\/dashboard\/events\/(\d+)\/box-office\/?$/i.exec(location.pathname)?.[1]
   const isScannerRoute = /^\/dashboard\/scanner\/?$/i.test(location.pathname)
   // Read once per mount: a failed check clears it, so retries show the gate again.
   const [recentSuccess, setRecentSuccess] = useState(readRecentSuccess)
@@ -83,7 +88,8 @@ export default function ServiceCheck() {
   const markAppMounted = useCallback(owner => setAppOwner(owner), [])
   // The door scanner never uses the session shortcut: while checking, saved
   // door access must open first instead of being swapped in mid-scan.
-  const useRecentSuccess = recentSuccess && !isScannerRoute
+  const coldOfflineCash = boxOfficeEventId && !navigator.onLine
+  const useRecentSuccess = recentSuccess && !isScannerRoute && !coldOfflineCash
   const status = checkedStatus === 'checking' && useRecentSuccess ? 'available' : checkedStatus
   useEffect(() => {
     if (checkedStatus === 'checking') return
@@ -110,6 +116,35 @@ export default function ServiceCheck() {
     return () => { current = false }
   }, [isScannerRoute, location.search, scannerRoute, status])
 
+  const [cachedCash, setCachedCash] = useState(null)
+  useEffect(() => {
+    let current = true
+    if (!boxOfficeEventId || import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') return
+    const owner = currentScannerOwner()
+    let organizationId
+    try { organizationId = window.localStorage.getItem('hafapass_organization_id') } catch { return }
+    hasSavedOfflineCash(owner, organizationId, boxOfficeEventId).then(saved => {
+      if (current && owner === currentScannerOwner() && organizationId === window.localStorage.getItem('hafapass_organization_id')) {
+        setCachedCash(saved ? { owner, organizationId, eventId: boxOfficeEventId, route: scannerRoute } : null)
+      }
+    }).catch(() => { if (current) setCachedCash(null) })
+    return () => { current = false }
+  }, [binding, boxOfficeEventId, scannerRoute, status])
+
+  const cachedBoxOffice = cachedCash?.route === scannerRoute && cachedCash.owner === currentScannerOwner() ? (
+    <main className="min-h-screen bg-neutral-50">
+      <EnvironmentBanner offlineOnly />
+      <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+        {t('offlineCash.savedAccess')}
+        <button type="button" className="ml-3 inline-flex min-h-11 items-center font-semibold underline"
+          onClick={() => window.location.reload()}>{t('offlineCash.reconnect')}</button>
+      </div>
+      <Suspense fallback={<p className="px-4 py-8" role="status">{t('offlineCash.opening')}</p>}>
+        <SavedBoxOffice key={cachedCash.owner + scannerRoute} owner={cachedCash.owner}
+          organizationId={cachedCash.organizationId} eventId={cachedCash.eventId} />
+      </Suspense>
+    </main>
+  ) : null
   // Previously authorized door access must survive an API or authentication-service outage.
   const cachedDoor = import.meta.env.VITE_HAFAPASS_DEMO_DATA !== '1' && isScannerRoute && cachedScanner?.route === scannerRoute ? <main className="min-h-screen bg-neutral-50">
       <EnvironmentBanner offlineOnly />
@@ -126,14 +161,16 @@ export default function ServiceCheck() {
     // Elsewhere a mounted application stays mounted for its owner.
     if (cachedDoor && cachedScanner.owner === scannerOwner && status !== 'available') return cachedDoor
     if (!isScannerRoute && appOwner !== undefined && appOwner === scannerOwner) return app
+    if (cachedBoxOffice && cachedCash.owner === scannerOwner && status !== 'available') return cachedBoxOffice
     // Public browsing can start while health is pending. A later failure adds
     // the degraded banner without discarding the mounted page or its state.
-    if (!isScannerRoute && status === 'checking') return app
+    if (!isScannerRoute && !coldOfflineCash && status === 'checking') return app
     if (status === 'checking') return <ServiceGate />
     if (status === 'unavailable') return <PrivatePreviewPage onRetry={retry} />
     return app
   }
   // Health transitions must not unmount the observer of definitive Clerk
   // sign-out/account changes, including while the saved scanner is open.
-  return <ClerkProviderWrapper loadingFallback={cachedScanner?.owner === currentScannerOwner() ? cachedDoor : null} loadingFallbackOwner={cachedScanner?.owner}>{renderServices}</ClerkProviderWrapper>
+  const savedFallback = cachedBoxOffice ?? (cachedScanner?.owner === currentScannerOwner() ? cachedDoor : null)
+  return <ClerkProviderWrapper loadingFallback={savedFallback} loadingFallbackOwner={cachedBoxOffice ? cachedCash.owner : cachedScanner?.owner}>{renderServices}</ClerkProviderWrapper>
 }

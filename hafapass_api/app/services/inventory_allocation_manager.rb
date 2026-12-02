@@ -31,7 +31,7 @@ class InventoryAllocationManager
       end
       @allocation.validate!
       delta = @allocation.quantity - (@allocation.quantity_in_database || 0)
-      if @allocation.remaining_quantity.negative?
+      if @allocation.raw_remaining_quantity.negative?
         raise Invalid, "Quantity cannot be lower than the tickets already issued, released, or assigned."
       end
       if delta.positive?
@@ -56,7 +56,7 @@ class InventoryAllocationManager
       @allocation.lock!
       next if due_at && (!@allocation.auto_release_at || @allocation.auto_release_at > due_at)
 
-      remaining = @allocation.remaining_quantity
+      remaining = due_at ? @allocation.remaining_quantity(at: due_at) : @allocation.raw_remaining_quantity
       count = quantity.nil? ? remaining : Integer(quantity.to_s, exception: false)
       unless count && count >= 0 && count <= remaining && (quantity.nil? || count.positive?)
         raise Invalid, "Enter a release quantity within the tickets remaining in this hold."
