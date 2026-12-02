@@ -843,7 +843,7 @@ RSpec.describe "Commerce concurrency", :non_transactional do
   end
 
   %i[admission retention].each do |evidence|
-    it "rechecks committed #{evidence} evidence after rollback waits on the actual ticket writer" do
+    it "rechecks committed #{evidence} evidence after rollback waits on the actual ticket writer", :migration_spec do
       event = create(:event, :published)
       type = create(:ticket_type, event: event, quantity_sold: 1)
       order = create(:order, event: event)
@@ -917,7 +917,7 @@ RSpec.describe "Commerce concurrency", :non_transactional do
     end
   end
 
-  it "blocks a first admission until the zero-evidence rollback transaction and schema restoration finish" do
+  it "blocks a first admission until the zero-evidence rollback transaction and schema restoration finish", :migration_spec do
     event = create(:event, :published)
     type = create(:ticket_type, event: event, quantity_sold: 1)
     order = create(:order, event: event)
@@ -996,13 +996,10 @@ RSpec.describe "Commerce concurrency", :non_transactional do
   def restore_retention_schema_for_test
     connection = ActiveRecord::Base.connection
     RetainAdmittedInventoryAfterFinancialReversal.new.up unless connection.column_exists?(:tickets, :first_admitted_at)
-    connection.schema_cache.clear!
-    # DDL invalidates plans on other pooled connections too. All inventory
-    # workers have finished before this helper runs; do not leak stale plans
-    # into the next example (or its in-transaction queries).
-    ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-    Ticket.reset_column_information
-    TicketInventoryRetention.reset_column_information
+    # DDL invalidates plans on all pooled connections and changes physical
+    # column order. Disconnect and reload schema/column info so neither the
+    # assertions below nor later examples hit PreparedStatementCacheExpired.
+    MigrationSpecSchemaReset.reset!
   end
 
   def assigned_inventory
@@ -1065,13 +1062,6 @@ RSpec.describe "Commerce concurrency", :non_transactional do
   end
 
   def clean_test_data
-    connection = ActiveRecord::Base.connection
-    connection.execute("SET lock_timeout = '5s'")
-    connection.execute(<<~SQL)
-      TRUNCATE TABLE audit_logs, audit_write_failures, users, organizer_profiles, events, site_settings, webhook_events, checkout_attempts
-      RESTART IDENTITY CASCADE
-    SQL
-  ensure
-    connection&.execute("SET lock_timeout = 0")
+    NonTransactionalCleanup.truncate_all!
   end
 end
