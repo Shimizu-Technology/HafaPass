@@ -55,7 +55,8 @@ const summary = {
     totals: drawerRow({ orders_count: 4 }, 15200),
   },
   payout: { status: 'sales_open', status_label: 'Sales open', statement_reconciles: true, door_cash_cents: 15200,
-    net_proceeds_cents: 5100, transferred_cents: 0, in_progress_cents: 0, reserve_held_cents: 0, still_to_come_cents: 5100 },
+    organizer_terminal_cents: 0, hafapass_holds_cents: 5100, net_proceeds_cents: 5100, transferred_cents: 0, in_progress_cents: 0,
+    reserve_held_cents: 0, still_to_come_label: 'Still to come', still_to_come_cents: 5100 },
   reconciliation: {},
   reconciles: true,
 }
@@ -114,8 +115,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(screenCopy.getByText('Matches the drawer report and payout statement to the cent.')).toBeVisible()
       await expect(screenCopy.getByRole('rowheader', { name: 'Door cash' }).locator('..')).toContainText('$152.00')
       await expect(screenCopy.getByRole('rowheader', { name: 'Benedicto Jonathan Santos-Taitano' }).locator('..')).toContainText('$60.00')
-      await expect(screenCopy.getByText('Door cash you already hold').locator('..')).toContainText('$152.00')
-      await expect(screenCopy.getByText('Card money HåfaPass holds for you').locator('..')).toContainText('$51.00')
+      await expect(screenCopy.getByText('Door cash you collected').locator('..')).toContainText('$152.00')
+      await expect(screenCopy.getByText('HåfaPass holds for you now').locator('..')).toContainText('$51.00')
       await expect(screenCopy.getByText('Door-sold tickets admitted').locator('..')).toContainText('7')
       await expectNoSideScroll(page)
 
@@ -133,7 +134,7 @@ test.describe('undo last sale at the box office', () => {
     let undone = false
     const checkedAt = new Date().toISOString()
     const sale = { order_id: 39, reference: 'HP-DEMO-39', status: 'completed', total_cents: 3400, sales_location: 'Door',
-      completed_at: checkedAt, undo_until: new Date(Date.now() + 4 * 60_000).toISOString(), can_undo: true, unavailable_reason: null,
+      completed_at: checkedAt, timezone: 'Pacific/Guam', undo_until: new Date(Date.now() + 4 * 60_000).toISOString(), can_undo: true, unavailable_reason: null,
       ticket_count: 2, admitted_count: 2, lines: [{ name: 'Adult', quantity: 2 }] }
     await routeShell(page)
     await page.route('**/api/v1/organizer/card_present_account', route => route.fulfill({ json: { payment_ready: false } }))
@@ -146,7 +147,8 @@ test.describe('undo last sale at the box office', () => {
       if (route.request().method() === 'POST') {
         expect(route.request().postDataJSON()).toEqual({ order_id: 39 })
         undone = true
-        return route.fulfill({ status: 201, json: { order_id: 39, reference: 'HP-DEMO-39', status: 'refunded', refunded_cents: 3400, replayed: false } })
+        return route.fulfill({ status: 201, json: { order_id: 39, reference: 'HP-DEMO-39', status: 'refunded', refunded_cents: 3400,
+          replayed: false, returned_cents: 3400, recorded_at: new Date().toISOString(), recorded_by: 'Ana Cruz', timezone: 'Pacific/Guam' } })
       }
       return route.fulfill({ json: { sale: undone ? { ...sale, can_undo: false } : sale, checked_at: new Date().toISOString() } })
     })

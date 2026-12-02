@@ -53,7 +53,8 @@ const summary = {
     by_location: [{ location: 'Door', cash_orders_count: 2, cash_cents: 3400 }, { location: 'Gate B', cash_orders_count: 1, cash_cents: 1200 }],
     totals: { orders_count: 4 },
   },
-  payout: { status_label: 'Sales open', door_cash_cents: 4600, net_proceeds_cents: 4910, transferred_cents: 0, in_progress_cents: 0,
+  payout: { status_label: 'Sales open', door_cash_cents: 4600, organizer_terminal_cents: 1700, hafapass_holds_cents: 3210,
+    net_proceeds_cents: 4910, transferred_cents: 0, in_progress_cents: 0,
     reserve_held_cents: 0, still_to_come_cents: 4910 },
   reconciles: true,
 }
@@ -73,7 +74,7 @@ function mount(path, element, pattern) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.localStorage.clear()
+  vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.localStorage.clear(); window.sessionStorage.clear()
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
   window.localStorage.setItem('hafapass_scanner_user_id', 'actor-a'); window.localStorage.setItem('hafapass_organization_id', '1')
   clearAuth = setAuthTokenGetter(() => Promise.resolve('synthetic-token'), { userId: 'actor-a', sessionId: 'session-a', ready: true })
@@ -110,6 +111,19 @@ describe('DoorKitPage', () => {
     expect(document.querySelector('.door-kit-print .door-kit-sign-page')).toHaveTextContent('?code=DOOR')
   })
 
+  it('labels code prices as before the discount and hides buying prompts when sales are paused', async () => {
+    const paused = { ...doorKit, sales_status: { on_sale: false, reason: 'sales_paused', message: 'Sales paused.' },
+      access_codes: [{ ...doorKit.access_codes[0], discounts: true, discount_label: '50% off each ticket' }] }
+    respond({ '/organizer/events/12/door_kit': paused })
+    mount('/dashboard/events/12/door-kit', <DoorKitPage />, '/dashboard/events/:id/door-kit')
+    const preview = await screen.findByTestId('door-kit-sign-preview')
+    expect(within(preview).getByRole('alert')).toHaveTextContent("Tickets aren't on sale online right now: Sales paused.")
+    expect(within(preview).queryByText('Pay with card on your phone, show your ticket at the door.')).not.toBeInTheDocument()
+    expect(within(preview).queryByRole('img')).not.toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Access code on the sign'), 'DOOR')
+    expect(within(preview).getByText('Prices before the code discount (50% off each ticket), applied at checkout.')).toBeInTheDocument()
+  })
+
   it('explains when the role does not include the door kit', async () => {
     respond({ '/organizer/events/12/door_kit': () => Promise.reject(Object.assign(new Error('denied'), { response: { status: 403 } })) })
     mount('/dashboard/events/12/door-kit', <DoorKitPage />, '/dashboard/events/:id/door-kit')
@@ -126,8 +140,10 @@ describe('NightSummaryPage', () => {
     expect(within(page).getByRole('rowheader', { name: 'Door cash' }).closest('tr')).toHaveTextContent('43$17.00$46.00')
     expect(within(page).getByRole('rowheader', { name: /Under 5/ }).closest('tr')).toHaveTextContent('$0')
     expect(within(page).getByRole('rowheader', { name: 'Ana Cruz' }).closest('tr')).toHaveTextContent('2$34.00')
-    expect(within(page).getByText('Door cash you already hold').closest('div')).toHaveTextContent('$46.00')
-    expect(within(page).getByText('Card money HåfaPass holds for you').closest('div')).toHaveTextContent('$49.10')
+    expect(within(page).getByText('Door cash you collected').closest('div')).toHaveTextContent('$46.00Already with you.')
+    expect(within(page).getByText('Card sales on your own terminal').closest('div')).toHaveTextContent('$17.00Paid to you by your card processor. Already with you.')
+    expect(within(page).getByText('HåfaPass holds for you now').closest('div')).toHaveTextContent('$32.10')
+    expect(within(page).getByText('Net proceeds').closest('div')).toHaveTextContent('$49.10')
     expect(within(page).getByText('Door-sold tickets admitted').closest('div')).toHaveTextContent('3')
     expect(within(page).getByText('Undone door sales').closest('div')).toHaveTextContent('1$12.00')
 
@@ -168,7 +184,7 @@ describe('UndoLastSale', () => {
   it('offers the seller’s last cash sale, asks before undoing it, and says how much cash to hand back', async () => {
     const requestApi = vi.fn((method) => method === 'get'
       ? Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
-      : Promise.resolve({ data: { status: 'refunded' } }))
+      : Promise.resolve({ data: { status: 'refunded', replayed: false, returned_cents: 3400 } }))
     const onUndone = renderUndo(requestApi)
     const panel = await screen.findByTestId('undo-last-sale')
     expect(panel).toHaveTextContent('HP-77 · 2 × Adult · $34.00 · 2 admitted')
@@ -180,6 +196,51 @@ describe('UndoLastSale', () => {
     expect(requestApi).toHaveBeenCalledWith('post', '/organizer/events/12/box_office_undo', { order_id: 77 })
     expect(await screen.findByRole('status')).toHaveTextContent('Sale HP-77 undone. Hand back $34.00.')
     expect(onUndone).toHaveBeenCalled()
+  })
+
+  it('says a replayed undo was already returned and never asks for cash twice', async () => {
+    const requestApi = vi.fn((method) => method === 'get'
+      ? Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
+      : Promise.resolve({ data: { status: 'refunded', replayed: true, returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z',
+        recorded_by: 'Ana Cruz', timezone: 'Pacific/Guam' } }))
+    renderUndo(requestApi)
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo last sale' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
+    const message = await screen.findByRole('alert')
+    expect(message).toHaveTextContent("Already returned. $34.00 for HP-77 was recorded at 7:04 PM Guam time by Ana Cruz. Don't hand back cash again.")
+    expect(screen.queryByText(/Hand back \$34/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the sale to check when the undo response is lost, and says hand back only once', async () => {
+    const voided = { ...sale, can_undo: false, status: 'refunded',
+      void: { returned_cents: 3400, recorded_at: '2027-01-30T09:04:00Z', recorded_by: 'Ana Cruz' } }
+    const requestApi = vi.fn((method, url, payload) => {
+      if (method === 'post') return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+      if (payload?.params?.order_id === 77) return Promise.resolve({ data: { sale: voided, checked_at: '2027-01-30T10:02:00Z', timezone: 'Pacific/Guam' } })
+      return Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
+    })
+    const onUndone = renderUndo(requestApi)
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo last sale' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't confirm whether HP-77 was undone. Check the sale before handing back any cash.")
+    expect(screen.queryByRole('button', { name: 'Undo last sale' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Check HP-77' }))
+    expect(requestApi).toHaveBeenCalledWith('get', '/organizer/events/12/box_office_undo', { params: { order_id: 77 } })
+    expect(await screen.findByRole('status')).toHaveTextContent('Sale HP-77 undone. Hand back $34.00.')
+    expect(onUndone).toHaveBeenCalled()
+    expect(requestApi.mock.calls.filter(([method]) => method === 'post')).toHaveLength(1)
+  })
+
+  it('offers a retry when the last sale cannot be loaded', async () => {
+    let fail = true
+    const requestApi = vi.fn(() => (fail ? Promise.reject(Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }))
+      : Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })))
+    renderUndo(requestApi)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Your last cash sale couldn't be loaded")
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: 'Undo last sale' })).toBeInTheDocument()
   })
 
   it('shows the server’s reason when the undo is refused', async () => {

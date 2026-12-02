@@ -56,6 +56,8 @@ function DoorKitSession({ id, path, identity }) {
   const sign = useMemo(() => data && {
     event: data.event,
     url: signUrl(data.public_url, selectedCode?.code),
+    salesStatus: data.sales_status,
+    discountLabel: selectedCode?.discounts ? selectedCode.discount_label : null,
     types: [...data.ticket_types, ...(selectedCode?.ticket_types || []).filter(type => !data.ticket_types.some(listed => listed.id === type.id))],
   }, [data, selectedCode])
 
@@ -148,7 +150,8 @@ function priceLabel(type, t) {
 
 function BuyHereSign({ sign, t, print = false }) {
   if (!sign) return null
-  const { event, url, types } = sign
+  const { event, url, types, salesStatus, discountLabel } = sign
+  const onSale = salesStatus?.on_sale !== false
   const zone = eventTimeZone(event.timezone)
   const anyFee = types.some(type => type.all_in_price_cents > type.price_cents)
   return <div className="flex flex-col items-center text-center text-neutral-950">
@@ -158,12 +161,14 @@ function BuyHereSign({ sign, t, print = false }) {
       {formatEventDateTime(event.starts_at, zone, { locale: 'en-US' })}
       {event.venue_name ? ` · ${event.venue_name}` : ''}
     </p>
-    <div className="mt-4 w-full max-w-[18rem] sm:max-w-[20rem]">
-      <QRCodeSVG value={url} size={320} level="M" marginSize={2} role="img" aria-label={t('doorKit.sign.qrLabel', { url })}
-        title={t('doorKit.sign.qrLabel', { url })} className="h-auto w-full" />
-    </div>
-    <p className={`mt-2 font-semibold ${print ? 'text-xl' : 'text-sm'}`}>{t('doorKit.sign.scan')}</p>
-    <p className={`mt-1 max-w-full break-all text-neutral-700 ${print ? 'text-base' : 'text-xs'}`}>{t('doorKit.sign.orVisit')} {url}</p>
+    {onSale && <>
+      <div className="mt-4 w-full max-w-[18rem] sm:max-w-[20rem]">
+        <QRCodeSVG value={url} size={320} level="M" marginSize={2} role="img" aria-label={t('doorKit.sign.qrLabel', { url })}
+          title={t('doorKit.sign.qrLabel', { url })} className="h-auto w-full" />
+      </div>
+      <p className={`mt-2 font-semibold ${print ? 'text-xl' : 'text-sm'}`}>{t('doorKit.sign.scan')}</p>
+      <p className={`mt-1 max-w-full break-all text-neutral-700 ${print ? 'text-base' : 'text-xs'}`}>{t('doorKit.sign.orVisit')} {url}</p>
+    </>}
     {types.length > 0
       ? <ul className={`mt-4 w-full max-w-md divide-y divide-neutral-200 rounded-xl border border-neutral-300 text-left ${print ? 'text-2xl' : 'text-base'}`}>
         {types.map(type => <li key={type.id} className="flex items-baseline justify-between gap-3 px-4 py-2">
@@ -173,6 +178,11 @@ function BuyHereSign({ sign, t, print = false }) {
       </ul>
       : <p className="mt-4 text-sm text-neutral-700">{t('doorKit.page.noTypes')}</p>}
     {anyFee && <p className={`mt-1 text-neutral-600 ${print ? 'text-sm' : 'text-xs'}`}>{t('doorKit.sign.priceNote')}</p>}
-    <p className={`mt-4 font-semibold ${print ? 'text-2xl' : 'text-base sm:text-lg'}`}>{t('doorKit.sign.instructions')}</p>
+    {discountLabel && <p className={`mt-1 font-medium text-neutral-800 ${print ? 'text-base' : 'text-sm'}`}>{t('doorKit.sign.beforeDiscount', { discount: discountLabel })}</p>}
+    {onSale
+      ? <p className={`mt-4 font-semibold ${print ? 'text-2xl' : 'text-base sm:text-lg'}`}>{t('doorKit.sign.instructions')}</p>
+      : <p role={print ? undefined : 'alert'} className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-950">
+        {t('doorKit.sign.salesClosed', { reason: salesStatus?.message || '' })}
+      </p>}
   </div>
 }

@@ -218,6 +218,50 @@ RSpec.describe Commerce::BoxOfficeSaleVoid, "concurrency", type: :request do
     expect(Admissions::Counts.call(event: @event.reload)).to include(admitted: 0, currently_inside: 0)
   end
 
+  it "refuses the undo when the seller's assignment is removed while it waits for the locks" do
+    order = sell(quantity: 1).order
+    locked = Queue.new
+    release = Queue.new
+    outcomes = Queue.new
+    pids = Queue.new
+
+    # A manager's team change holds the organization, as EventStaffAssignmentsController does.
+    holder = spawn_worker(:team_change, outcomes, pids) do
+      Order.transaction do
+        Organization.find(@organization.id).lock!("FOR NO KEY UPDATE")
+        locked << true
+        Timeout.timeout(8) { release.pop }
+        EventStaffAssignment.find_by!(event_id: @event.id, user_id: @seller.id).update!(status: :revoked)
+      end
+      :revoked
+    end
+    holder_pid = Timeout.timeout(8) { pids.pop }.last
+    Timeout.timeout(8) { locked.pop }
+
+    worker = spawn_worker(:void, outcomes, pids) do
+      # The request passed its permission check before the change committed.
+      raise "seller should still have access" unless OrganizationAuthorization.allowed?(user: User.find(@seller.id),
+        organization: Organization.find(@organization.id), permission: :box_office, event: Event.find(@event.id))
+
+      void(order)
+    end
+    void_pid = Timeout.timeout(8) { pids.pop }.last
+    await { blocked_by?(void_pid, holder_pid) }
+    release << true
+    Timeout.timeout(12) { [holder, worker].each(&:join) }
+
+    results = 2.times.map { outcomes.pop }.to_h
+    expect(results.fetch(:team_change)).to eq(:revoked)
+    expect(results.fetch(:void)).to be_a(described_class::Refused)
+    expect(results.fetch(:void).message).to match(/access for this event has ended/)
+    expect(order.reload).to be_completed
+    expect(order.refunds).to be_empty
+    expect(order.tickets).to all(be_checked_in)
+  ensure
+    release << true if release
+    Timeout.timeout(12) { [holder, worker].compact.each(&:join) }
+  end
+
   it "lets a scan win when it commits first, and then refuses the undo" do
     order = sell(quantity: 1).order
     ticket = order.tickets.sole

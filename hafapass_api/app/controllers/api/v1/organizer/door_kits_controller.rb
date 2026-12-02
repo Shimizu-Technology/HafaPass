@@ -27,6 +27,9 @@ module Api
               venue_city: @event.venue_city
             },
             public_url: PublicSiteUrl.event(@event),
+            # The storefront's own gate: when sales are paused or closed the
+            # sign must not tell people to buy.
+            sales_status: @event.sales_status,
             ticket_types: ticket_types.select { |type| type.publicly_listed? && type.on_sale? }.map { |type| type_json(type) },
             access_codes: codes,
             can_manage_codes: can_manage_codes?
@@ -56,18 +59,22 @@ module Api
         end
 
         # Access codes a crowd can share from one sign: usable now, not part
-        # of a bulk batch of single-use codes, and unlocking a type on sale.
+        # of a bulk batch of single-use codes, and unlocking a type that is
+        # on sale with tickets left (the storefront's checks).
         def sign_codes(ticket_types)
           by_id = ticket_types.index_by(&:id)
           @event.promo_codes.includes(:promo_code_ticket_types).where(kind: "access", batch_id: nil).order(:code).filter_map do |code|
             next unless code.usable?
 
-            unlocked = code.scoped_ticket_type_ids.filter_map { |id| by_id[id] }.select { |type| !type.switched_off? && type.on_sale? }
+            unlocked = code.scoped_ticket_type_ids.filter_map { |id| by_id[id] }
+              .select { |type| type.on_sale? && type.available_quantity.positive? }
             next if unlocked.empty?
 
             {
               code: code.code,
               discounts: code.discounts?,
+              # Sign prices are before this discount; the sign says so.
+              discount_label: code.description,
               remaining_uses: code.max_uses && [code.max_uses - code.current_uses, 0].max,
               expires_at: code.expires_at,
               ticket_types: unlocked.map { |type| type_json(type) }

@@ -168,7 +168,9 @@ function BoxOfficePageSession({ id, identity }) {
     setCustomTenderInput('')
   }
 
-  const fetchEvent = useCallback(async () => {
+  // keepDraft: refresh counts (after an undo) without clearing the next sale's ticket choices.
+  const fetchEvent = useCallback(async options => {
+    const keepDraft = options?.keepDraft === true
     const generation = ++eventLoadGeneration.current
     const canApply = () => current() && generation === eventLoadGeneration.current
     if (!current()) return
@@ -216,7 +218,9 @@ function BoxOfficePageSession({ id, identity }) {
       // Initialize quantities to 0
       const initial = {}
       res.data.ticket_types?.forEach(tt => { initial[tt.id] = 0 })
-      if (!pendingSaleRef.current) {
+      if (!pendingSaleRef.current && keepDraft) {
+        setQuantities(previous => ({ ...initial, ...previous }))
+      } else if (!pendingSaleRef.current) {
         setQuantities(initial)
         setAdmitNowPref(Boolean(activeLocEntry?.admits_at_door))
       } else if (!pendingSaleRef.current.recoveryRequired) {
@@ -973,7 +977,7 @@ function BoxOfficePageSession({ id, identity }) {
             refreshToken={salesRefreshToken}
             onOpenReceipt={openReceiptOrder}
             onOpenCardSale={setRecoveredOrderId}
-            onSaleUndone={() => { fetchEvent(); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
+            onSaleUndone={() => { fetchEvent({ keepDraft: true }); fetchSummary(); setSalesRefreshToken(value => value + 1) }}
           />
         </div>
       </div>

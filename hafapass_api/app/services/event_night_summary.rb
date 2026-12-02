@@ -15,7 +15,10 @@
 # already shows them to finance.
 class EventNightSummary
   SETTLED_STATUSES = %i[completed partially_refunded refunded].freeze
-  CHANNELS = %w[online door_card door_cash comps].freeze
+  CHANNELS = %w[online online_free door_card door_cash comps].freeze
+  # Admission eligibility for "valid" tickets, ignoring whether the event is
+  # still published (a completed event's tickets were still valid that night).
+  IGNORED_BLOCKS = %w[event_unavailable].freeze
   CSV_HEADER = %w[section line count amount note].freeze
 
   def self.call(**)
@@ -85,6 +88,7 @@ class EventNightSummary
     rows << ["Refunds and voids", "Undone door sales", refunds[:voids_count], money(refunds[:voided_cents]), nil]
     if data[:payout]
       PAYOUT_LABELS.each { |key, label| rows << ["Payout", label, nil, money(data[:payout][key]), nil] }
+      rows << ["Payout", data[:payout][:still_to_come_label], nil, money(data[:payout][:still_to_come_cents]), nil]
       rows << ["Payout", "Status", nil, nil, data[:payout][:status_label]]
       rows << ["Payout", "Reconciles with drawer report and payout statement", nil, nil, data[:reconciles] ? "Yes" : "No"]
     end
@@ -93,6 +97,7 @@ class EventNightSummary
 
   CHANNEL_LABELS = {
     "online" => "Online card",
+    "online_free" => "Online free",
     "door_card" => "Door card (terminal, link or keyed)",
     "door_cash" => "Door cash",
     "comps" => "Comps and guest list"
@@ -104,13 +109,17 @@ class EventNightSummary
     guest_list_admitted_count: "Guest list admitted",
     re_entry_count: "Re-entries"
   }.freeze
+  # The payout statement's own labels, plus where the money physically is:
+  # door cash and organizer-terminal card sales are already with the
+  # organizer; HåfaPass holds only the custodial balance.
   PAYOUT_LABELS = {
-    door_cash_cents: "Door cash you already hold",
-    net_proceeds_cents: "Card money HåfaPass holds for you",
-    transferred_cents: "Already sent to you",
+    door_cash_cents: "Door cash you collected (already with you)",
+    organizer_terminal_cents: "Card sales on your own terminal (already with you)",
+    hafapass_holds_cents: "HåfaPass holds for you now",
+    net_proceeds_cents: "Net proceeds",
+    transferred_cents: "Sent to you",
     in_progress_cents: "On the way",
-    reserve_held_cents: "Chargeback reserve held",
-    still_to_come_cents: "Still to come"
+    reserve_held_cents: "Reserve held"
   }.freeze
 
   private
@@ -147,7 +156,9 @@ class EventNightSummary
   # The settlement calculator's sales: settled, real-money, fulfilled orders.
   def orders
     @orders ||= event.orders.where(status: SETTLED_STATUSES).excluding_test_payments
-      .includes(:payments, :order_items, tickets: :order_item).order(:id).to_a.reject(&:never_fulfilled?)
+      .includes(:payments, :order_items, :disputes,
+        tickets: [:order_item, :inventory_retention, :pending_refund_tickets])
+      .order(:id).to_a.reject(&:never_fulfilled?)
   end
 
   def refunds_by_order
@@ -162,12 +173,26 @@ class EventNightSummary
     elsif order.source == "guest_list"
       "comps"
     else
-      "online"
+      order.total_cents.zero? ? "online_free" : "online"
     end
   end
 
   def active_tickets(order)
-    order.tickets.select { |ticket| ticket.parent_ticket_id.nil? && !ticket.cancelled? }
+    order.tickets.select { |ticket| ticket.parent_ticket_id.nil? && !ticket.cancelled? }.each do |ticket|
+      ticket.association(:order).target = order
+    end
+  end
+
+  # Could this ticket still get someone in? A refunded ticket kept after
+  # admission, a pending refund or a disputed order does not count.
+  def valid_ticket?(ticket)
+    return false if ticket.cancelled?
+    if ticket.pass_parent?
+      return !(ticket.inventory_retained? || ticket.refund_pending? || ticket.order.ticket_access_blocked?)
+    end
+
+    reason = ticket.admission_block_reason(allow_checked_in: true)
+    reason.nil? || IGNORED_BLOCKS.include?(reason)
   end
 
   def channels
@@ -198,7 +223,8 @@ class EventNightSummary
     items = orders.flat_map(&:order_items).select(&:item_ticket?)
     ticket_type_ids = items.map(&:ticket_type_id).compact.uniq
     passes = TicketType.where(id: ticket_type_ids, is_pass: true).pluck(:id).to_set
-    active = orders.flat_map { |order| active_tickets(order) }.group_by { |ticket| label(ticket.order_item) }
+    active = orders.flat_map { |order| active_tickets(order) }.select { |ticket| valid_ticket?(ticket) }
+      .group_by { |ticket| label(ticket.order_item) }
     items.group_by { |item| label(item) }.map do |name, group|
       row = {
         name: name,
@@ -218,12 +244,17 @@ class EventNightSummary
     [order_item.name, order_item.tier_name].compact_blank.uniq.join(" — ")
   end
 
+  # Admissions at this event, plus a pass event's own tickets admitted on its
+  # included nights. First admissions include a scanner lead's admitting
+  # override; reversed admissions are left out.
   def check_ins
-    admits = AdmissionAction.where(event_id: event.id, kind: :admit, result: :accepted)
-    reversed = AdmissionAction.where(event_id: event.id, kind: :reverse, result: :accepted).select(:reverses_action_id)
-    standing = admits.where.not(id: reversed)
-    by_source = standing.where.not(reason_code: "re_entered").joins(ticket: :order)
-      .group("orders.source").distinct.count(:ticket_id)
+    accepted = AdmissionAction.joins(ticket: :order)
+      .where("admission_actions.event_id = :id OR orders.event_id = :id", id: event.id)
+      .where(result: :accepted)
+      .where.not(id: AdmissionAction.where(kind: :reverse, result: :accepted).select(:reverses_action_id))
+    first = accepted.where(kind: :admit).where.not(reason_code: "re_entered")
+      .or(accepted.where(kind: :override, reason_code: "lead_override_admitted"))
+    by_source = first.group("orders.source").distinct.count(:ticket_id)
     door = by_source.fetch("box_office", 0)
     guest = by_source.fetch("guest_list", 0)
     total = by_source.values.sum
@@ -232,16 +263,23 @@ class EventNightSummary
       door_sold_admitted_count: door,
       online_admitted_count: total - door - guest,
       guest_list_admitted_count: guest,
-      re_entry_count: standing.where(reason_code: "re_entered").count
+      re_entry_count: accepted.where(kind: :admit, reason_code: "re_entered").count
     }
+  end
+
+  # Undone sales come from the committed void audit and the refund it names,
+  # never from a refund's reason text.
+  def void_audits
+    @void_audits ||= AuditLog.where(action: Commerce::BoxOfficeSaleVoid::AUDIT_ACTION, event_id: event.id).pluck(:metadata)
   end
 
   def refunds
     all = refunds_by_order.values.flatten
-    voids = all.select { |refund| refund.reason == Commerce::BoxOfficeSaleVoid::REASON }
+    void_refund_ids = void_audits.filter_map { |metadata| metadata.to_h["refund_id"]&.to_i }.to_set
+    voids = all.select { |refund| void_refund_ids.include?(refund.id) }
     row = {
       refunds_count: all.size - voids.size,
-      voids_count: AuditLog.where(action: Commerce::BoxOfficeSaleVoid::AUDIT_ACTION, event_id: event.id).count
+      voids_count: void_audits.size
     }
     if amounts
       row[:refunded_cents] = (all - voids).sum(&:amount_cents)
@@ -252,6 +290,14 @@ class EventNightSummary
 
   def statement
     @statement ||= PayoutStatement.call(event: event)
+  end
+
+  def calculator
+    @calculator ||= Settlements::Calculator.call(event)
+  end
+
+  def schedule
+    @schedule ||= PayoutSchedule.for(event, result: calculator)
   end
 
   def drawer
@@ -265,20 +311,33 @@ class EventNightSummary
       status: statement[:status],
       status_label: statement[:status_label],
       statement_reconciles: statement[:reconciles],
-      **PAYOUT_LABELS.keys.index_with { |key| totals.fetch(key) }
+      door_cash_cents: totals[:door_cash_cents],
+      organizer_terminal_cents: schedule.organizer_direct_card_cents,
+      # Custodial net proceeds (online and link card sales) less what has
+      # been sent or is on its way. Never negative here; "You owe" is the
+      # statement's closing line.
+      hafapass_holds_cents: [schedule.custodial_net_cents - totals[:transferred_cents] - totals[:in_progress_cents], 0].max,
+      net_proceeds_cents: totals[:net_proceeds_cents],
+      transferred_cents: totals[:transferred_cents],
+      in_progress_cents: totals[:in_progress_cents],
+      reserve_held_cents: totals[:reserve_held_cents],
+      still_to_come_label: statement[:closing][:total_label],
+      still_to_come_cents: statement[:closing][:total_cents]
     }
   end
 
   def reconciliation
     by_key = channels.index_by { |row| row[:key] }
     drawer_totals = statement[:box_office_breakdown][:totals]
-    calculator = Settlements::Calculator.call(event).attributes
+    totals = calculator.attributes
     {
       door_cash: check(by_key["door_cash"][:net_cents], drawer_totals[:cash_cents]),
       door_card: check(by_key["door_card"][:net_cents], drawer_totals[:card_cents]),
       door_cash_held: check(drawer_totals[:cash_proceeds_cents], statement[:totals][:door_cash_cents]),
-      all_channels: check(channel_totals[:net_cents], calculator[:net_cents]),
-      payout_statement: check(0, statement[:difference_cents])
+      all_channels: check(channel_totals[:net_cents], totals[:net_cents]),
+      # The statement's full result: its lines add up and its words agree.
+      payout_statement: { summary_cents: 0, source_cents: statement[:difference_cents],
+        contradictions: statement[:contradictions], matches: statement[:reconciles] == true }
     }
   end
 

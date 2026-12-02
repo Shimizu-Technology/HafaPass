@@ -16,6 +16,11 @@ module Commerce
   # draws, the drawer report, settlements and the audit trail follow the
   # same rules as any organizer cash refund.
   #
+  # The seller's box office access is rechecked under the locks: once their
+  # event assignment is removed, expires (their shift has ended) or changes
+  # role, only a manager can return the sale. Sales with offline-cash
+  # evidence (PR #283) also go to a manager.
+  #
   # Lock order (docs/LOCKING.md): actor (rank 0, FOR NO KEY UPDATE) →
   # organization (rank 1, FOR NO KEY UPDATE) → event (rank 2) → order
   # (rank 3) → tickets by ID (rank 3a). RefundCreator and
@@ -29,7 +34,7 @@ module Commerce
     REVERSAL_REASON = "box_office_sale_voided"
     AUDIT_ACTION = "box_office.cash_sale_voided"
 
-    Result = Data.define(:order, :replayed)
+    Result = Data.define(:order, :replayed, :returned_cents, :recorded_at, :recorded_by)
 
     def self.call(**)
       new(**).call
@@ -37,17 +42,38 @@ module Commerce
 
     # The seller's latest cash sale for the event and whether it can still be
     # undone. Read without locks for the box office screen; `call` decides.
-    def self.candidate(event:, user:, at: Time.current)
-      order = latest_cash_sale(event, user)
+    # With order_id, that sale of the seller's instead, so a cashier whose
+    # undo response was lost can check what happened to it.
+    def self.candidate(event:, user:, order_id: nil, at: Time.current)
+      order = if order_id
+        seller_cash_sales(event, user).find_by(id: order_id)
+      else
+        latest_cash_sale(event, user)
+      end
       return unless order
 
-      reason = new(event: event, user: user, order_id: order.id).send(:unavailable_reason, order, at: at)
-      { order: order, undo_until: order.completed_at && (order.completed_at + WINDOW), unavailable_reason: reason }
+      service = new(event: event, user: user, order_id: order.id)
+      reason = service.send(:unavailable_reason, order, at: at)
+      reason ||= service.send(:ticket_unavailable_reason,
+        order.tickets.includes(:ticket_type, :inventory_retention, :admission_actions).order(:id).to_a)
+      { order: order, undo_until: order.completed_at && (order.completed_at + WINDOW), unavailable_reason: reason,
+        void: service.send(:void_record, order) }
+    end
+
+    def self.seller_cash_sales(event, user)
+      event.orders.where(source: "box_office", payment_method: "door_cash", sold_by_id: user.id).where.not(completed_at: nil)
     end
 
     def self.latest_cash_sale(event, user)
-      event.orders.where(source: "box_office", payment_method: "door_cash", sold_by_id: user.id)
-        .where.not(completed_at: nil).order(id: :desc).first
+      seller_cash_sales(event, user).order(completed_at: :desc, id: :desc).first
+    end
+
+    # Hook for PR #283 (offline cash): an order synced from an offline pack,
+    # or an online sale recovered after an offline timeout, carries
+    # offline_cash_details. Detected defensively so this works before and
+    # after that column exists.
+    def self.offline_cash?(order)
+      order.has_attribute?(:offline_cash_details) && order[:offline_cash_details].present?
     end
 
     def initialize(event:, user:, order_id:, request: nil)
@@ -66,12 +92,18 @@ module Commerce
           event.organization.lock!("FOR NO KEY UPDATE")
           event.lock!
         end
+        # Team changes take the same organization and event locks, so this
+        # sees any removal that committed while this request waited.
+        unless OrganizationAuthorization.allowed?(user: user, organization: event.organization, permission: :box_office,
+            event: event)
+          raise Refused, "Your box office access for this event has ended. Ask a manager to use Refunds."
+        end
         order = event.orders.lock.find_by(id: order_id)
         raise Refused, "This sale was not found for this event." unless order
         unless order.source == "box_office" && order.payment_method == "door_cash" && order.sold_by_id == user.id
           raise Refused, "You can only undo your own cash sales."
         end
-        next Result.new(order: order, replayed: true) if voided?(order)
+        next replay_result(order) if voided?(order)
 
         reason = unavailable_reason(order, at: Time.current)
         raise Refused, reason if reason
@@ -82,7 +114,7 @@ module Commerce
         raise Refused, reason if reason
 
         reversed = reverse_box_office_admissions!(order, tickets)
-        return_sale!(order, tickets)
+        refund = return_sale!(order, tickets)
         AuditLogger.record!(
           action: AUDIT_ACTION,
           auditable: order,
@@ -94,12 +126,13 @@ module Commerce
           metadata: {
             ticket_count: tickets.count { |ticket| ticket.parent_ticket_id.nil? },
             sales_location: order.sales_location,
-            reversed_admission_count: reversed
+            reversed_admission_count: reversed,
+            refund_id: refund&.id
           }.compact,
           deduplication_key: audit_key(order),
           request: request
         )
-        Result.new(order: order, replayed: false)
+        replay_result(order, replayed: false)
       end
       Admissions::Counts.expire_headcount_cache!(event) unless result.replayed
       result
@@ -119,8 +152,30 @@ module Commerce
       AuditLog.where(action: AUDIT_ACTION, deduplication_key: audit_key(order)).exists?
     end
 
+    # What the committed void recorded: the cash returned, when, and by whom.
+    def void_record(order)
+      audit = AuditLog.find_by(action: AUDIT_ACTION, deduplication_key: audit_key(order))
+      return unless audit
+
+      refund_id = audit.metadata.to_h["refund_id"]
+      {
+        returned_cents: refund_id ? order.refunds.where(id: refund_id).sum(:amount_cents) : 0,
+        recorded_at: audit.occurred_at,
+        recorded_by: BoxOfficeReceipt.seller_display_name(audit.actor_user) || "Unassigned"
+      }
+    end
+
+    def replay_result(order, replayed: true)
+      record = void_record(order) || {}
+      Result.new(order: order, replayed: replayed, returned_cents: record[:returned_cents].to_i,
+        recorded_at: record[:recorded_at], recorded_by: record[:recorded_by])
+    end
+
     def unavailable_reason(order, at:)
       return "This sale was already undone." if voided?(order)
+      if self.class.offline_cash?(order)
+        return "This sale was recorded offline, so it can't be undone here. Ask a manager to use Refunds."
+      end
       unless order.completed? && order.refunds.none?
         return "This sale has a refund or another change. Ask a manager to use Refunds."
       end
@@ -202,7 +257,7 @@ module Commerce
       if order.total_cents.zero?
         FreeTicketCancellation.call(order: order, tickets: tickets.select { |ticket| ticket.parent_ticket_id.nil? },
           actor: user, reason: REASON, idempotency_key: key, voided_sale: true)
-        return
+        return nil
       end
 
       refund = RefundCreator.call(
@@ -214,6 +269,8 @@ module Commerce
         cash_return: { reference: "Undo of #{order.reference}", returned_at: Time.current.utc.iso8601(6) }
       )
       raise Refused, "The sale could not be undone. Ask a manager to use Refunds." unless refund.succeeded?
+
+      refund
     end
   end
 end

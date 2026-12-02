@@ -113,7 +113,7 @@ function NightSummarySession({ id, path, identity }) {
   </EventWorkspace>
 }
 
-const CHANNELS = ['online', 'door_card', 'door_cash', 'comps']
+const CHANNELS = ['online', 'online_free', 'door_card', 'door_cash', 'comps']
 
 function Section({ title, children, help, print }) {
   return <section className={`mt-5 rounded-2xl border border-neutral-200 bg-white ${print ? 'p-3' : 'p-4 sm:p-5'}`}>
@@ -151,8 +151,11 @@ function SummaryBody({ data, eventId, t, print = false }) {
 
     {amounts && data.payout && <Section title={t('doorKit.summary.payoutTitle')} print={print}>
       <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Figure label={t('doorKit.summary.doorCash')} value={money(data.payout.door_cash_cents)} detail={t('doorKit.summary.doorCashDetail')} />
-        <Figure label={t('doorKit.summary.cardHeld')} value={money(data.payout.net_proceeds_cents)} detail={t('doorKit.summary.cardHeldDetail')} />
+        <Figure label={t('doorKit.summary.doorCash')} value={money(data.payout.door_cash_cents)} detail={t('doorKit.summary.withYou')} />
+        {data.payout.organizer_terminal_cents !== 0 && <Figure label={t('doorKit.summary.terminal')} value={money(data.payout.organizer_terminal_cents)}
+          detail={`${t('doorKit.summary.terminalDetail')} ${t('doorKit.summary.withYou')}`} />}
+        <Figure label={t('doorKit.summary.hafapassHolds')} value={money(data.payout.hafapass_holds_cents)} detail={t('doorKit.summary.hafapassHoldsDetail')} />
+        <Figure label={t('doorKit.summary.netProceeds')} value={money(data.payout.net_proceeds_cents)} detail={t('doorKit.summary.netProceedsDetail')} />
         <Figure label={t('doorKit.summary.transferred')} value={money(data.payout.transferred_cents)}
           detail={data.payout.in_progress_cents > 0 ? `${t('doorKit.summary.inProgress')}: ${money(data.payout.in_progress_cents)}` : null} />
         {data.payout.reserve_held_cents > 0 && <Figure label={t('doorKit.summary.reserve')} value={money(data.payout.reserve_held_cents)} />}

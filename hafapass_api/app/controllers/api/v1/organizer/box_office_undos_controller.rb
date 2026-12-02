@@ -11,8 +11,8 @@ module Api
 
         # GET /api/v1/organizer/events/:event_id/box_office_undo
         def show
-          candidate = Commerce::BoxOfficeSaleVoid.candidate(event: @event, user: current_user)
-          render json: { sale: candidate && sale_json(candidate), checked_at: Time.current }
+          candidate = Commerce::BoxOfficeSaleVoid.candidate(event: @event, user: current_user, order_id: params[:order_id].presence)
+          render json: { sale: candidate && sale_json(candidate), checked_at: Time.current, timezone: event_timezone }
         end
 
         # POST /api/v1/organizer/events/:event_id/box_office_undo
@@ -25,7 +25,11 @@ module Api
             reference: order.reference,
             status: order.status,
             refunded_cents: order.refunded_cents,
-            replayed: result.replayed
+            replayed: result.replayed,
+            returned_cents: result.returned_cents,
+            recorded_at: result.recorded_at,
+            recorded_by: result.recorded_by,
+            timezone: event_timezone
           }, status: result.replayed ? :ok : :created
         rescue ActionController::ParameterMissing
           render json: { error: "order_id is required" }, status: :unprocessable_entity
@@ -44,6 +48,10 @@ module Api
           authorize_organization!(:box_office, event: @event) if @event
         end
 
+        def event_timezone
+          @event.event_time_zone.tzinfo.name
+        end
+
         def sale_json(candidate)
           order = candidate.fetch(:order)
           tickets = order.tickets.includes(:ticket_type).order(:id).to_a.select { |ticket| ticket.parent_ticket_id.nil? }
@@ -57,6 +65,7 @@ module Api
             undo_until: candidate.fetch(:undo_until),
             can_undo: candidate.fetch(:unavailable_reason).nil?,
             unavailable_reason: candidate.fetch(:unavailable_reason),
+            void: candidate.fetch(:void),
             ticket_count: tickets.count { |ticket| !ticket.cancelled? },
             admitted_count: tickets.count(&:checked_in?),
             lines: tickets.group_by { |ticket| ticket.ticket_type&.name.to_s }.map { |name, group|

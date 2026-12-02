@@ -88,11 +88,81 @@ RSpec.describe "Box office undo last sale", type: :request do
     expect(Settlements::Calculator.call(event).attributes).to include(organizer_proceeds_cents: 0, payable_cents: 0)
     expect(EmailService).not_to have_received(:send_refund_notification_async)
 
-    # A double tap replays instead of failing.
+    # A double tap replays and says the cash was already returned, by whom and when.
     undo(seller_a, order)
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to include("replayed" => true)
+    expect(response.parsed_body).to include("replayed" => true, "returned_cents" => 3400, "recorded_by" => "Ana Cruz",
+      "timezone" => event.event_time_zone.tzinfo.name)
+    expect(Time.zone.parse(response.parsed_body.fetch("recorded_at"))).to be_within(1.minute).of(Time.current)
     expect(order.refunds.count).to eq(1)
+
+    # A cashier whose response was lost can check that sale's state.
+    get undo_path, params: { order_id: order.id }, headers: org_headers(seller_a)
+    sale = response.parsed_body.fetch("sale")
+    expect(sale).to include("order_id" => order.id, "can_undo" => false, "status" => "refunded")
+    expect(sale.fetch("void")).to include("returned_cents" => 3400, "recorded_by" => "Ana Cruz")
+  end
+
+  it "does not offer the undo once a ticket from the sale was scanned again" do
+    order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
+    ticket = order.tickets.sole
+    device = Admissions::DeviceRegistrar.call(event: event, user: scanner_user, identifier: "gate-offer", name: "Gate")
+    manifest = Admissions::ManifestBuilder.call(event: event, actor: scanner_user)
+    Admissions::Reconciler.call(device: device, actor: scanner_user, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: 1, kind: "admit", source: "online", ticket_id: ticket.id,
+      credential_hash: Digest::SHA256.hexdigest(ticket.scan_credential), manifest_version: manifest.version,
+      occurred_at: Time.current.iso8601
+    }])
+
+    get undo_path, headers: org_headers(seller_a)
+    expect(response.parsed_body.fetch("sale")).to include("can_undo" => false,
+      "unavailable_reason" => a_string_matching(/scanned since/))
+  end
+
+  it "refuses once the seller's shift on this event has ended" do
+    order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
+    EventStaffAssignment.find_by!(event: event, user: seller_a).update!(expires_at: 1.second.ago)
+
+    expect {
+      Commerce::BoxOfficeSaleVoid.call(event: event, user: seller_a, order_id: order.id)
+    }.to raise_error(Commerce::BoxOfficeSaleVoid::Refused, /access for this event has ended/)
+    expect(order.reload).to be_completed
+    expect(order.refunds).to be_empty
+  end
+
+  it "treats the most recently completed sale as the latest" do
+    first = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
+    second = sell(seller_a, [{ ticket_type_id: child.id, quantity: 1 }])
+    # A sale completed later than a higher-numbered one (an order created
+    # earlier but completed last, as offline syncs do).
+    first.update_columns(completed_at: 10.seconds.from_now)
+    second.update_columns(completed_at: 1.minute.ago)
+
+    undo(seller_a, second)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("error")).to match(/most recent/)
+    undo(seller_a, first)
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  it "recognizes offline-cash evidence without needing the column" do
+    order = Order.new
+    allow(order).to receive(:has_attribute?).and_call_original
+    allow(order).to receive(:has_attribute?).with(:offline_cash_details).and_return(true)
+    allow(order).to receive(:[]).and_call_original
+    allow(order).to receive(:[]).with(:offline_cash_details).and_return({ "digest" => "offline" })
+    expect(Commerce::BoxOfficeSaleVoid.offline_cash?(order)).to be(true)
+    expect(Commerce::BoxOfficeSaleVoid.offline_cash?(Order.new)).to be(false)
+  end
+
+  it "refuses a sale with offline-cash evidence" do
+    skip "Runs once PR #283 adds orders.offline_cash_details" unless Order.column_names.include?("offline_cash_details")
+
+    order = sell(seller_a, [{ ticket_type_id: adult.id, quantity: 1 }])
+    order.update_columns(offline_cash_details: { "digest" => "offline" })
+    undo(seller_a, order)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("error")).to match(/recorded offline/)
   end
 
   it "voids a $0 under-5 sale through the free-ticket cancellation" do

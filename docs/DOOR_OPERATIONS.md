@@ -31,7 +31,9 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 
 ## Fixing a mistake at the box office
 
-**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, or for an older sale. Then a manager refunds the sale under **Refunds**.
+**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, or once the seller's shift on the event has ended (their event assignment was removed or expired). Then a manager refunds the sale under **Refunds**.
+
+If the phone loses signal while undoing, it keeps the sale on screen with **Check**. Don't hand back cash until it confirms. If it says the cash return was already recorded, don't hand it back again.
 
 ## End-of-night closeout
 

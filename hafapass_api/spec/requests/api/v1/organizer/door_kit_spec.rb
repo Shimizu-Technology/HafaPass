@@ -54,6 +54,28 @@ RSpec.describe "Door kit walk-up sign", type: :request do
     expect(body.dig("access_codes", 0, "ticket_types").map { |type| type["name"] }).to eq(["Adult (door)"])
   end
 
+  it "skips codes whose ticket types are sold out or paused, and labels discounted codes" do
+    sold_out = create(:ticket_type, event: event, name: "Door (sold out)", price_cents: 1200, visibility: "hidden",
+      quantity_available: 2, quantity_sold: 2)
+    paused = create(:ticket_type, event: event, name: "Door (paused)", price_cents: 1200, visibility: "hidden",
+      sales_paused_at: 1.hour.ago)
+    access_code("SOLDOUT", types: [sold_out])
+    access_code("PAUSED", types: [paused])
+    access_code("HALF", discount_type: "percentage", discount_value: 50, discount_scope: "ticket")
+
+    get path, headers: org_headers(owner)
+    codes = response.parsed_body.fetch("access_codes")
+    expect(codes.map { |code| code["code"] }).to eq(["HALF"])
+    expect(codes.sole).to include("discounts" => true, "discount_label" => "50% off each ticket")
+    expect(codes.sole.dig("ticket_types", 0, "price_cents")).to eq(1200)
+  end
+
+  it "reports when sales are paused so the sign does not tell people to buy" do
+    event.update!(sales_suspended_at: Time.current, sales_suspension_reason: "Weather")
+    get path, headers: org_headers(owner)
+    expect(response.parsed_body.fetch("sales_status")).to include("on_sale" => false, "reason" => "sales_paused")
+  end
+
   it "gives box office staff the sign without access codes, and refuses door scanners" do
     access_code("DOOR")
     get path, headers: org_headers(seller)

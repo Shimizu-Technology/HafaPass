@@ -903,7 +903,7 @@ class AuditActions
 
     define registry, area: "door", audience: %w[org_owner org_manager org_finance],
       tenant: true, event_required: true,
-      snapshots: %w[status amount_cents total_cents refund_amount_cents currency], metadata: %w[ticket_count sales_location reversed_admission_count],
+      snapshots: %w[status amount_cents total_cents refund_amount_cents currency], metadata: %w[ticket_count sales_location reversed_admission_count refund_id],
       variants: { org_manager: { snapshots: %w[status], metadata: %w[event_title ticket_count sales_location reversed_admission_count], templates: {
         "box_office.cash_sale_voided" => "%{actor} undid a door sale%{tickets} for %{event}."
       } } }, actions: {
