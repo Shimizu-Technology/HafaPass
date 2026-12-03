@@ -65,17 +65,6 @@
       "Bash(git branch:*)",
       "Bash(git checkout:*)"
     ],
-    "deny": [
-      "Bash(sudo:*)",
-      "Bash(rm -rf /*)",
-      "Bash(rm -rf ~/*)",
-      "Read(./.env)",
-      "Read(./.env.*)",
-      "Read(./hafapass_api/.env)",
-      "Read(./hafapass_frontend/.env.local)",
-      "Read(~/.ssh/**)",
-      "Read(~/.aws/**)"
-    ],
     "ask": [
       "Bash(git push:*)",
       "Bash(rm -rf:*)"
