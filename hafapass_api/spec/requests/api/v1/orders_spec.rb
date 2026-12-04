@@ -294,6 +294,7 @@ RSpec.describe "Api::V1::Orders", type: :request do
 
       expect(response).to have_http_status(:created)
       expect(response.parsed_body).to include("client_secret" => "pi_live_checkout_secret")
+      expect(Order.last.payments.sole).to have_attributes(provider_environment: "live", provider_payment_id: "pi_live_checkout")
       expect(authorization.reload).to have_attributes(order_id: Order.last.id, consumed_at: be_present)
 
       post_json "/api/v1/orders", params: proof_params, headers: auth_headers(buyer)
