@@ -148,9 +148,13 @@ class EmailService
       unless delivery.provider == "resend" && configured?
         raise ProviderDisabled, "The prepared email provider is unavailable"
       end
+      if delivery.content_replay_blocked?
+        raise MessageWirePayload::Unavailable,
+          "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+      end
       verify_transport_context!(delivery)
 
-      deliver_payload(delivery.outbound_payload, delivery: delivery)
+      deliver_payload(delivery.effective_outbound_payload, delivery: delivery)
     end
 
     # ── Async Methods (use these from controllers) ──────────────────
@@ -1177,11 +1181,12 @@ class EmailService
     end
 
     def deliver_payload(params, delivery: nil)
-      if Rails.env.staging? && configured? && !ProviderRehearsal.email_payload_allowed?(params)
+      effective_params = delivery&.prepared_payload_present? ? delivery.effective_outbound_payload : params
+      if Rails.env.staging? && configured? && !ProviderRehearsal.email_payload_allowed?(effective_params)
         raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
       end
       unless configured?
-        if Rails.env.production? || (delivery&.provider == "resend" && delivery.outbound_payload.present?)
+        if Rails.env.production? || (delivery&.provider == "resend" && delivery.prepared_request?)
           raise ProviderDisabled, "Production email is disabled until current Resend evidence is approved"
         end
         Rails.logger.info("[EmailService SIMULATE] delivery=#{delivery&.id} template=#{delivery&.template}")
@@ -1189,6 +1194,10 @@ class EmailService
       end
 
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
+      if delivery.content_replay_blocked?
+        raise MessageWirePayload::Unavailable,
+          "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+      end
 
       options = { idempotency_key: delivery.idempotency_key }
       verify_transport_context!(delivery)

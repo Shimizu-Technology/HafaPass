@@ -17,6 +17,9 @@ RSpec.describe StageSafety do
       "PUBLIC_API_URL" => "https://api-staging.hafapass.example",
       "SECRET_KEY_BASE" => SecureRandom.hex(64),
       "ADMISSION_MANIFEST_PRIVATE_KEY_PEM" => OpenSSL::PKey::RSA.generate(2048).to_pem,
+      "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY" => SecureRandom.hex(32),
+      "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY" => SecureRandom.hex(32),
+      "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT" => SecureRandom.hex(32),
       "ALLOWED_ORIGINS" => "https://staging.hafapass.example",
       "CLERK_AUTHORIZED_PARTIES" => nil,
       "ENABLE_FIRST_USER_ADMIN_BOOTSTRAP" => "false",
@@ -74,6 +77,28 @@ RSpec.describe StageSafety do
     end
     ENV["ADMISSION_MANIFEST_PRIVATE_KEY_PEM"] = valid_key.to_pem
     expect(described_class.call.dig(:checks, :admission_signing)).to be(true)
+  end
+
+  it "requires Active Record encryption keys on staging and verifies runtime usability without disclosing keys" do
+    EncryptionConfiguration::REQUIRED_ENV_KEYS.each do |name|
+      original = ENV[name]
+      [nil, "", "   ", " #{original}", "#{original} ",
+        EncryptionConfiguration::LOCAL_FALLBACK_VALUES.first].each do |invalid_value|
+        invalid_value.nil? ? ENV.delete(name) : ENV[name] = invalid_value
+        expect(described_class.call.dig(:checks, :active_record_encryption)).to be(false), "#{name}=#{invalid_value.inspect}"
+        expect { described_class.validate! }.to raise_error(
+          described_class::ConfigurationError, "Staging configuration failed: active_record_encryption"
+        )
+        expect(described_class.call.to_json).not_to include(original)
+      end
+      ENV[name] = original
+    end
+
+    expect(described_class.call(runtime: true).dig(:checks, :active_record_encryption)).to be(true)
+    allow(ActiveRecord::Encryption).to receive(:encryptor).and_raise(ActiveRecord::Encryption::Errors::Configuration, "bad key")
+    expect(described_class.call(runtime: false).dig(:checks, :active_record_encryption)).to be(true)
+    expect(described_class.call(runtime: true).dig(:checks, :active_record_encryption)).to be(false)
+    expect(described_class.call(runtime: true).to_json).not_to include("bad key", ENV["ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY"])
   end
 
 

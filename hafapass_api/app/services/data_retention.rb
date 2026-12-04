@@ -3,6 +3,7 @@
 class DataRetention
   Protected = Class.new(StandardError)
   DestructiveDisabled = Class.new(StandardError)
+  InFlightDelivery = Class.new(StandardError)
   CONFIG = Rails.root.join("config/data_retention.yml")
   BATCH_SIZE = 100
   # Only abandoned checkout artifacts may be removed with an order. New foreign
@@ -179,10 +180,7 @@ class DataRetention
     deliveries = deliveries.where("lower(recipient) IN (?)", privacy_emails) if privacy_emails
     update_unheld(MessageProviderEvent.where(message_delivery_id: deliveries.select(:id)), payload: {},
       processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
-    update_unheld(deliveries.where(status: [:queued, :delayed, :failed]), status: MessageDelivery.statuses.fetch("cancelled"))
-    update_unheld(deliveries, recipient: replacement, metadata: {},
-      outbound_payload: {}, outbound_wire_body: nil, wire_body_digest: nil, last_error: nil,
-      retention_anonymized_at: Time.current, updated_at: Time.current)
+    anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?)
     update_unheld(Payment.where(order_id: order.id), provider_payload: {}, failure_message: nil, stripe_checkout_url: nil, updated_at: Time.current)
     refunds = Refund.where(order_id: order.id)
     refunds = refunds.where(requested_by_id: [nil, privacy_user_id]) if privacy_user_id
@@ -246,14 +244,11 @@ class DataRetention
     reconciliation_digests_for_orders([order]).find_each do |delivery|
       next if privacy_emails
 
-      delivery.with_lock do
-        next if RetentionGuard.protected?(delivery)
+      anonymized = anonymize_message_delivery!(delivery, preserve_recipient: true, cancel_pending: false)
+      next unless anonymized
 
-        update_unheld(MessageProviderEvent.where(message_delivery_id: delivery.id), payload: {},
-          processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
-        delivery.update_columns(metadata: {}, outbound_payload: {}, outbound_wire_body: nil,
-          wire_body_digest: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
-      end
+      update_unheld(MessageProviderEvent.where(message_delivery_id: delivery.id), payload: {},
+        processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
     end
     raise Protected if RetentionGuard.protected?(order)
 
@@ -353,11 +348,74 @@ class DataRetention
         row = record.class.where(id: record.id)
         if record.is_a?(AuditLog)
           AuditLog.redact!(row, attributes)
+        elsif record.is_a?(MessageDelivery)
+          raise ArgumentError, "Use DataRetention.anonymize_message_delivery! for MessageDelivery redaction"
         else
           row.update_all(attributes)
         end
       end
     end
+  end
+
+  def self.anonymize_message_deliveries!(scope, **options)
+    ensure_destructive_enabled!
+    scope.order(:id).find_each(batch_size: BATCH_SIZE) do |delivery|
+      anonymize_message_delivery!(delivery, **options)
+    end
+  end
+
+  def self.anonymize_message_delivery!(delivery, recipient: "deleted@privacy.invalid",
+    preserve_recipient: false, cancel_pending: true, clear_digests: false,
+    stamp_retention: true, raise_on_in_flight: false)
+    ensure_destructive_enabled!
+    written = false
+    LegalHold.with_retention_lock do
+      delivery.with_lock do
+        ensure_destructive_enabled!
+        if RetentionGuard.protected?(delivery)
+          Rails.logger.info("[DataRetention] skipped protected message_deliveries record")
+          next
+        end
+        if delivery.active_send_lease?
+          raise InFlightDelivery, "An email delivery is currently in flight; retry after it settles" if raise_on_in_flight
+
+          Rails.logger.info("[DataRetention] skipped in-flight message_deliveries record")
+          next
+        end
+
+        now = Time.current
+        preserved_metadata = delivery.metadata.is_a?(Hash) ? delivery.metadata.slice("provider_address_invalid") : {}
+        attrs = {
+          metadata: preserved_metadata,
+          outbound_payload: {},
+          encrypted_outbound_payload: nil,
+          outbound_wire_body: nil,
+          encrypted_outbound_wire_body: nil,
+          wire_body_digest: nil,
+          last_error: nil,
+          send_lease_token: nil,
+          send_lease_expires_at: nil
+        }
+        attrs[:recipient] = recipient unless preserve_recipient
+        attrs[:status] = :cancelled if cancel_pending && %w[queued delayed failed].include?(delivery.status)
+        if clear_digests
+          attrs[:payload_digest] = nil
+          attrs[:transport_context_digest] = nil
+        end
+        attrs[:retention_anonymized_at] = now if stamp_retention
+        if delivery.prepared_request? || (!preserve_recipient && delivery.recipient != recipient) ||
+            delivery.content_replay_blocked?
+          attrs[:content_replay_blocked_at] = delivery.content_replay_blocked_at || now
+          attrs[:content_replay_block_reason] = delivery.content_replay_block_reason || "privacy_redacted"
+        end
+
+        delivery.with_content_redaction_bypass(reason: "privacy_redacted") do
+          delivery.update!(attrs)
+        end
+        written = true
+      end
+    end
+    written
   end
 
   def self.unresolved_money?(order)
@@ -457,10 +515,7 @@ class DataRetention
       AuditLog.redact!(AuditLog.where(id: record.id), { ip_address: nil, before_data: {}, after_data: {}, metadata: {},
         retention_anonymized_at: Time.current, updated_at: Time.current })
     when MessageDelivery
-      record.update_columns(recipient: "deleted@privacy.invalid", outbound_payload: {}, outbound_wire_body: nil,
-        wire_body_digest: nil, payload_digest: nil, send_lease_token: nil, transport_context_digest: nil,
-        metadata: {}, last_error: nil, retention_anonymized_at: Time.current,
-        updated_at: Time.current)
+      anonymize_message_delivery!(record, clear_digests: true)
     when WaiverSigningLink
       WaiverSigningLink.where(id: record.id).update_all(
         recipient_email: "deleted+waiver-link-#{record.id}@privacy.invalid",

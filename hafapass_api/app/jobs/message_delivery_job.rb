@@ -13,6 +13,55 @@ class MessageDeliveryJob < ApplicationJob
   SEND_LEASE = 5.minutes
   PROVIDER_TIMEOUT = 30.seconds
 
+  class << self
+    def template_eligibility_predicates
+      @template_eligibility_predicates ||= {}
+    end
+
+    # Per-template live eligibility hook consumed before preparation and again
+    # under lock right before provider transport on every dispatch and retry.
+    # Predicates accept (delivery) or (delivery, phase:) and return:
+    #   true / nil / { allowed: true } -> eligible
+    #   false / { allowed: false, reason: "...", status: :cancelled | :suppressed } -> blocked
+    def register_template_eligibility(template, predicate = nil, &block)
+      handler = predicate || block
+      raise ArgumentError, "A callable eligibility predicate is required" unless handler.respond_to?(:call)
+
+      template_eligibility_predicates[template.to_s] = handler
+    end
+
+    def unregister_template_eligibility(template)
+      @template_eligibility_predicates = template_eligibility_predicates.except(template.to_s)
+    end
+
+    def evaluate_template_eligibility(delivery, phase: :prepare)
+      predicate = template_eligibility_predicates[delivery.template.to_s]
+      return { allowed: true } unless predicate
+
+      result = predicate.arity == 1 ? predicate.call(delivery) : predicate.call(delivery, phase: phase)
+      normalize_template_eligibility(result)
+    end
+
+    private
+
+    def normalize_template_eligibility(result)
+      return { allowed: true } if result.nil? || result == true
+      return { allowed: false, status: :cancelled, reason: "Delivery is no longer eligible" } if result == false
+
+      if result.is_a?(Hash)
+        allowed = result.key?(:allowed) ? result[:allowed] : result["allowed"]
+        return { allowed: true } if allowed
+
+        raw_status = (result[:status] || result["status"]).to_s
+        status = raw_status == "suppressed" ? :suppressed : :cancelled
+        reason = (result[:reason] || result["reason"]).to_s.presence || "Delivery is no longer eligible"
+        return { allowed: false, status: status, reason: reason }
+      end
+
+      raise ArgumentError, "Unsupported template eligibility result: #{result.class}"
+    end
+  end
+
   def perform(delivery_id)
     unless PROVIDER_TIMEOUT.positive? && PROVIDER_TIMEOUT < SEND_LEASE
       raise ArgumentError, "Email provider deadline must be shorter than the send lease"
@@ -27,114 +76,143 @@ class MessageDeliveryJob < ApplicationJob
         mark_reminder_sent!(delivery) if delivery.sent? || delivery.delivered?
         next :done
       end
+      previously_unknown = delivery.unconfirmed_provider_result?
+      if delivery.content_replay_blocked?
+        block_delivery!(delivery, status: :cancelled,
+          reason: "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
       if delivery.template == "fee_change_notice" &&
           !FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")).effective_owner?
-        delivery.update!(status: :cancelled, last_error: "Recipient is no longer an effective owner")
+        block_delivery!(delivery, status: :cancelled, reason: "Recipient is no longer an effective owner",
+          previously_unknown: previously_unknown, clear_lease: false)
         AuditLogger.record!(action: "site_settings.fee_change_notice_skipped", auditable: delivery,
           metadata: { fee_change_notice_id: delivery.metadata.fetch("fee_change_notice_id"), reason: "owner_removed" })
         next :done
       end
-      if delivery.send_lease_expires_at.present? && delivery.send_lease_expires_at > Time.current
+      if delivery.active_send_lease?
         self.class.set(wait_until: delivery.send_lease_expires_at).perform_later(delivery.id)
         next :busy
       end
       if delivery.template == "door_payment_link" && !Commerce::OnlineDoorSale.link_available?(delivery.order)
-        delivery.update!(status: :cancelled, last_error: "Door payment link is no longer active")
+        block_delivery!(delivery, status: :cancelled, reason: "Door payment link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_reminder?(delivery)
-        delivery.update!(status: :cancelled, last_error: "Reminder was cancelled or rescheduled")
+        block_delivery!(delivery, status: :cancelled, reason: "Reminder was cancelled or rescheduled",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_invitation?(delivery)
-        delivery.update!(status: :cancelled, last_error: "Invitation was accepted, revoked, expired or resent")
+        block_delivery!(delivery, status: :cancelled, reason: "Invitation was accepted, revoked, expired or resent",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_waiver_link?(delivery)
-        delivery.update!(status: :cancelled, last_error: "Waiver signing link is no longer active")
+        block_delivery!(delivery, status: :cancelled, reason: "Waiver signing link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_event_change?(delivery)
-        delivery.update!(status: :cancelled, last_error: "This is not a material event change")
+        block_delivery!(delivery, status: :cancelled, reason: "This is not a material event change",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if superseded_event_change?(delivery)
-        delivery.update!(status: :cancelled, last_error: "A newer event change notice replaces this one")
+        block_delivery!(delivery, status: :cancelled, reason: "A newer event change notice replaces this one",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.template == "pass_event_change" && unattempted_event_change?(delivery) &&
           !resolve_pass_event_change!(delivery)
-        delivery.update!(status: :cancelled, last_error: "Recipient no longer holds an eligible pass for this event")
+        block_delivery!(delivery, status: :cancelled, reason: "Recipient no longer holds an eligible pass for this event",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if withdrawn_event_update?(delivery)
-        delivery.update!(status: :cancelled, last_error: "The update was removed or event sales are suspended")
+        block_delivery!(delivery, status: :cancelled, reason: "The update was removed or event sales are suspended",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_event_notice_recipient?(delivery)
-        delivery.update!(status: :cancelled, last_error: "Recipient no longer has an eligible order or ticket for this event")
+        block_delivery!(delivery, status: :cancelled, reason: "Recipient no longer has an eligible order or ticket for this event",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if reversed_event_change?(delivery)
-        delivery.update!(status: :cancelled, last_error: "The event change was reversed before this notice was sent")
+        block_delivery!(delivery, status: :cancelled, reason: "The event change was reversed before this notice was sent",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if obsolete_waitlist?(delivery)
-        delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active")
+        block_delivery!(delivery, status: :cancelled, reason: "Waitlist request or offer is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if (closed_reason = waitlist_offer_closed_reason(delivery))
-        release_closed_waitlist_offer!(delivery, reason: closed_reason)
+        release_closed_waitlist_offer!(delivery, reason: closed_reason, previously_unknown: previously_unknown)
         next :done
       end
       if waitlist_delivery?(delivery) && !delivery.event&.publicly_visible?
-        delivery.update!(status: :cancelled, last_error: "Event is no longer public")
+        block_delivery!(delivery, status: :cancelled, reason: "Event is no longer public",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      template_eligibility = self.class.evaluate_template_eligibility(delivery, phase: :prepare)
+      unless template_eligibility[:allowed]
+        block_delivery!(delivery, status: template_eligibility[:status], reason: template_eligibility[:reason],
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(delivery.recipient)
-        delivery.update!(status: :suppressed, suppressed_at: Time.current, last_error: "Privacy deletion suppression")
+        block_delivery!(delivery, status: :suppressed, reason: "Privacy deletion suppression",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.undeliverable_recipient?
-        delivery.update!(status: :cancelled, last_error: "Recipient address is a reserved placeholder")
+        block_delivery!(delivery, status: :cancelled, reason: "Recipient address is a reserved placeholder",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
-        if delivery.provider == "resend" && delivery.outbound_wire_body.blank?
+        if delivery.provider == "resend" && !delivery.prepared_wire_present?
           raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"
         end
         raise MessageWirePayload::Unavailable, "Legacy promotional delivery lacks organizer consent context; reconcile before replay"
       end
       if delivery.marketing_unsubscribed?
-        delivery.update!(status: :suppressed, suppressed_at: Time.current, last_error: "Recipient unsubscribed from this organizer")
+        block_delivery!(delivery, status: :suppressed, reason: "Recipient unsubscribed from this organizer",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.requires_marketing_consent? && delivery.event &&
           !MarketingConsent.opted_in?(organization: delivery.event.organization, email: delivery.recipient)
-        delivery.update!(status: :suppressed, suppressed_at: Time.current, last_error: "Recipient has not opted in")
+        block_delivery!(delivery, status: :suppressed, reason: "Recipient has not opted in",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.suppressed_recipient?
-        delivery.update!(status: :suppressed, suppressed_at: Time.current,
-          last_error: "Recipient has a prior hard bounce, applicable complaint, or provider suppression")
+        block_delivery!(delivery, status: :suppressed,
+          reason: "Recipient has a prior hard bounce, applicable complaint, or provider suppression",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
-      if waitlist_delivery?(delivery) && delivery.outbound_payload.blank?
+      if waitlist_delivery?(delivery) && !delivery.prepared_payload_present?
         organization = delivery.event.organization.reload
         delivery.update!(metadata: delivery.metadata.merge("mailing_address" => organization.marketing_mailing_address,
           "organizer_name" => organization.name))
       end
       if delivery.promotional? && !current_marketing_address?(delivery)
-        delivery.update!(status: :suppressed, suppressed_at: Time.current,
-          last_error: "Promotional send blocked by missing mailing address")
+        block_delivery!(delivery, status: :suppressed, reason: "Promotional send blocked by missing mailing address",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       raise ReplayExpired, "Provider result requires reconciliation before replay" if delivery.provider_replay_expired?
 
-      previously_unknown = delivery.provider_outcome_unknown? ||
-        (delivery.provider == "resend" && delivery.provider_attempted_at.nil? && delivery.attempts.positive?)
       available = EmailService.configured?
-      frozen_request = delivery.outbound_payload.present? || delivery.provider_attempted_at.present? || previously_unknown ||
+      frozen_request = delivery.prepared_request? || delivery.provider_attempted_at.present? || previously_unknown ||
         (%w[resend simulated].include?(delivery.provider) && delivery.attempts.positive?)
       real_provider = frozen_request ? delivery.provider == "resend" : available
       if (real_provider && !available) || (!real_provider && Rails.env.production?)
@@ -143,7 +221,7 @@ class MessageDeliveryJob < ApplicationJob
       if real_provider && (delivery.transport_context_digest.present? || delivery.provider_attempted_at.present? || previously_unknown)
         EmailService.verify_transport_context!(delivery)
       end
-      if real_provider && delivery.outbound_payload.blank? &&
+      if real_provider && !delivery.prepared_payload_present? &&
           (delivery.provider_attempted_at.present? || (delivery.provider == "resend" && delivery.attempts.positive?))
         raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"
       end
@@ -151,19 +229,45 @@ class MessageDeliveryJob < ApplicationJob
         if delivery.attempts.positive?
           raise MessageWirePayload::Unavailable, "Legacy promotional delivery lacks organizer consent context; reconcile before replay"
         end
-        delivery.update!(status: :suppressed, suppressed_at: Time.current,
-          last_error: "Promotional delivery is missing its organizer event")
+        block_delivery!(delivery, status: :suppressed, reason: "Promotional delivery is missing its organizer event",
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
-      payload = delivery.outbound_payload.presence || EmailService.prepare_delivery_payload(delivery)
-      wire = real_provider ? MessageWirePayload.prepare(delivery, payload) : {}
-      delivery.update!(outbound_payload: payload, payload_digest: Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h)),
-        **wire,
+
+      payload = delivery.prepared_payload_present? ? delivery.effective_outbound_payload : EmailService.prepare_delivery_payload(delivery)
+      content_attrs = if real_provider
+        if delivery.prepared_wire_present? || delivery.wire_body_digest.present?
+          MessageWirePayload.verify!(delivery, payload)
+          {}
+        else
+          prepared = MessageWirePayload.prepare(delivery, payload)
+          delivery.prepared_payload_present? ? prepared.except(:outbound_payload, :encrypted_outbound_payload) : prepared
+        end
+      elsif delivery.prepared_payload_present?
+        {}
+      else
+        delivery.prepared_content_attributes(payload: payload, wire_body: nil, wire_body_digest: nil)
+      end
+
+      payload_digest_value = if delivery.prepared_payload_present? && delivery.payload_digest.present?
+        delivery.payload_digest
+      else
+        Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h))
+      end
+
+      delivery.update!(
+        **content_attrs,
+        payload_digest: payload_digest_value,
         transport_context_digest: real_provider ? (delivery.transport_context_digest || EmailService.transport_context_digest) : nil,
-        provider: real_provider ? "resend" : "simulated", attempts: delivery.attempts + 1, status: :queued, last_error: nil,
+        provider: real_provider ? "resend" : "simulated",
+        attempts: delivery.attempts + 1,
+        status: :queued,
+        last_error: nil,
         provider_attempted_at: real_provider ? (delivery.provider_attempted_at || Time.current) : nil,
-        provider_outcome_unknown: real_provider, send_lease_token: lease_token,
-        send_lease_expires_at: SEND_LEASE.from_now)
+        provider_outcome_unknown: real_provider,
+        send_lease_token: lease_token,
+        send_lease_expires_at: SEND_LEASE.from_now
+      )
       :send
     end
     unless outcome == :send
@@ -174,94 +278,40 @@ class MessageDeliveryJob < ApplicationJob
       return
     end
 
-    if delivery.template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(delivery.recipient)
-      with_delivery_lock(delivery) do
-        delivery.update!(status: :suppressed, suppressed_at: Time.current,
-          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil,
-          last_error: "Privacy deletion suppression")
+    # Recheck live gates and verify lease ownership immediately before provider
+    # I/O, releasing the delivery row lock before networking (docs/LOCKING.md).
+    dispatch_ready = with_delivery_lock(delivery) do
+      next false if terminal?(delivery)
+      unless delivery.send_lease_token == lease_token && delivery.active_send_lease?
+        raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
       end
-      WaitlistDelivery.reconcile_failure!(delivery)
-      return
-    end
-    if withdrawn_event_update?(delivery)
-      with_delivery_lock(delivery) do
-        delivery.update!(status: :cancelled, last_error: "The update was removed or event sales are suspended",
-          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+      if delivery.content_replay_blocked?
+        block_delivery!(delivery, status: :cancelled,
+          reason: "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}",
+          previously_unknown: previously_unknown, clear_lease: true)
+        next false
       end
-      return
-    end
-
-    if obsolete_waitlist?(delivery)
-      with_delivery_lock(delivery) do
-        delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
-          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
-      end
-      return
-    end
-
-    if obsolete_waiver_link?(delivery)
-      with_delivery_lock(delivery) do
-        delivery.update!(status: :cancelled, last_error: "Waiver signing link is no longer active",
-          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
-      end
-      return
-    end
-
-    if delivery.suppressed_recipient? || (delivery.promotional? &&
-        (delivery.event || delivery.audience_mailing) &&
-        (delivery.marketing_unsubscribed? ||
-          (delivery.requires_marketing_consent? &&
-            !MarketingConsent.opted_in?(organization: delivery.event.organization, email: delivery.recipient)) ||
-          !current_marketing_address?(delivery)))
-      with_delivery_lock(delivery) do
-        delivery.update!(status: :suppressed, suppressed_at: Time.current,
-          provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil,
-          last_error: "Send blocked by applicable unsubscribe, provider suppression, or missing mailing address")
-      end
-      WaitlistDelivery.reconcile_failure!(delivery)
-      return
-    end
-
-    if delivery.template == "fee_change_notice" &&
-        !FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")).effective_owner?
-      delivery.with_lock do
-        delivery.update!(status: :cancelled, last_error: "Recipient is no longer an effective owner",
-          send_lease_token: nil, send_lease_expires_at: nil, provider_outcome_unknown: false)
-        AuditLogger.record!(action: "site_settings.fee_change_notice_skipped", auditable: delivery,
-          metadata: { fee_change_notice_id: delivery.metadata.fetch("fee_change_notice_id"), reason: "owner_removed" })
-      end
-      return
-    end
-
-    if delivery.template == "waitlist_offer"
-      # Final locked sales/offer gate immediately before the provider call
-      # (docs/LOCKING.md): runs under WaitlistLocks.for_delivery after all
-      # suppression and mailing-address checks, releasing the DB lock before HTTP.
-      cancelled = with_delivery_lock(delivery) do
-        next true if terminal?(delivery)
-        unless delivery.send_lease_token == lease_token
-          raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
-        end
-        if obsolete_waitlist?(delivery)
-          delivery.update!(status: :cancelled, last_error: "Waitlist request or offer is no longer active",
-            provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
-          next true
-        end
-        if (reason = waitlist_offer_closed_reason(delivery))
-          release_closed_waitlist_offer!(delivery, reason: reason, clear_lease: true, previously_unknown: previously_unknown)
-          next true
-        end
-        unless delivery.event&.reload&.publicly_visible?
-          release_closed_waitlist_offer!(delivery, reason: "Event is no longer public", clear_lease: true,
+      if (blocked = evaluate_dispatch_gate(delivery))
+        if blocked[:waitlist_offer_close]
+          release_closed_waitlist_offer!(delivery, reason: blocked[:reason], clear_lease: true,
             previously_unknown: previously_unknown)
-          next true
+        else
+          block_delivery!(delivery, status: blocked[:status], reason: blocked[:reason],
+            previously_unknown: previously_unknown, clear_lease: true)
+          blocked[:after_block]&.call(delivery)
         end
-
-        false
+        next false
       end
-      return if cancelled
+
+      true
+    end
+    unless dispatch_ready
+      WaitlistDelivery.reconcile_failure!(delivery)
+      MessageProviderEventProcessor.reconcile_for!(delivery)
+      return
     end
 
+    @current_lease_token = lease_token
     # Lease, payload and unknown marker are durable before any network activity.
     # This works with transaction-pooled PostgreSQL, without session affinity.
     response = dispatch_with_campaign_authorization(delivery, previously_unknown) do
@@ -289,7 +339,7 @@ class MessageDeliveryJob < ApplicationJob
       if !terminal?(delivery) && (delivery.send_lease_token.nil? || delivery.send_lease_token == lease_token)
         # A definite rejection can clear uncertainty only if no older attempt
         # was already unknown. Never reinterpret an earlier lost response.
-        unknown = delivery.provider_outcome_unknown?
+        unknown = delivery.unconfirmed_provider_result? || previously_unknown == true
         unknown = false if !previously_unknown && known_rejection?(error)
         invalid_recipient = MessageAddressFailure.synchronous?(error)
         delivery.update!(status: invalid_recipient ? :suppressed : :failed,
@@ -308,6 +358,77 @@ class MessageDeliveryJob < ApplicationJob
 
   private
 
+  def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
+    attrs = { status: status, last_error: reason }
+    attrs[:suppressed_at] = Time.current if status == :suppressed
+    if clear_lease
+      attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
+    elsif previously_unknown
+      attrs[:provider_outcome_unknown] = true
+    end
+    delivery.update!(attrs)
+  end
+
+  def evaluate_dispatch_gate(delivery)
+    if delivery.template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(delivery.recipient)
+      return { status: :suppressed, reason: "Privacy deletion suppression" }
+    end
+    if withdrawn_event_update?(delivery)
+      return { status: :cancelled, reason: "The update was removed or event sales are suspended" }
+    end
+    if delivery.template == "door_payment_link" && !Commerce::OnlineDoorSale.link_available?(delivery.order)
+      return { status: :cancelled, reason: "Door payment link is no longer active" }
+    end
+    if obsolete_reminder?(delivery)
+      return { status: :cancelled, reason: "Reminder was cancelled or rescheduled" }
+    end
+    if obsolete_invitation?(delivery)
+      return { status: :cancelled, reason: "Invitation was accepted, revoked, expired or resent" }
+    end
+    if obsolete_waitlist?(delivery)
+      return { status: :cancelled, reason: "Waitlist request or offer is no longer active" }
+    end
+    if obsolete_waiver_link?(delivery)
+      return { status: :cancelled, reason: "Waiver signing link is no longer active" }
+    end
+    if delivery.template == "fee_change_notice" &&
+        !FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")).effective_owner?
+      return {
+        status: :cancelled,
+        reason: "Recipient is no longer an effective owner",
+        after_block: ->(row) do
+          AuditLogger.record!(action: "site_settings.fee_change_notice_skipped", auditable: row,
+            metadata: { fee_change_notice_id: row.metadata.fetch("fee_change_notice_id"), reason: "owner_removed" })
+        end
+      }
+    end
+    if delivery.suppressed_recipient? || (delivery.promotional? &&
+        (delivery.event || delivery.audience_mailing) &&
+        (delivery.marketing_unsubscribed? ||
+          (delivery.requires_marketing_consent? &&
+            !MarketingConsent.opted_in?(organization: delivery.event.organization, email: delivery.recipient)) ||
+          !current_marketing_address?(delivery)))
+      return {
+        status: :suppressed,
+        reason: "Send blocked by applicable unsubscribe, provider suppression, or missing mailing address"
+      }
+    end
+    if delivery.template == "waitlist_offer"
+      if (reason = waitlist_offer_closed_reason(delivery))
+        return { waitlist_offer_close: true, reason: reason }
+      end
+      unless delivery.event&.reload&.publicly_visible?
+        return { waitlist_offer_close: true, reason: "Event is no longer public" }
+      end
+    end
+    template_eligibility = self.class.evaluate_template_eligibility(delivery, phase: :dispatch)
+    unless template_eligibility[:allowed]
+      return { status: template_eligibility[:status], reason: template_eligibility[:reason] }
+    end
+
+    nil
+  end
+
   # Authorization is checked after pacing, in a short transaction. Revocation
   # after this check cannot withdraw an in-flight provider request. Never hold
   # an organizer lock across HTTP; the durable lease/key govern retries.
@@ -324,8 +445,11 @@ class MessageDeliveryJob < ApplicationJob
     return yield if authorized
 
     delivery.with_lock do
+      if @current_lease_token.present? && delivery.send_lease_token != @current_lease_token
+        raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+      end
       delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
-        provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+        provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     end
     delivery.communication_campaign&.with_lock do
       campaign = delivery.communication_campaign
@@ -371,7 +495,9 @@ class MessageDeliveryJob < ApplicationJob
   def release_closed_waitlist_offer!(delivery, reason:, clear_lease: false, previously_unknown: nil)
     attrs = { status: :cancelled, last_error: reason, reconciled_at: Time.current }
     if clear_lease
-      attrs.merge!(provider_outcome_unknown: previously_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+      attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
+    elsif previously_unknown
+      attrs[:provider_outcome_unknown] = true
     end
     delivery.update!(attrs)
 
@@ -416,11 +542,10 @@ class MessageDeliveryJob < ApplicationJob
     reminder.nil? || !reminder.pending? || scheduled_for.blank? || reminder.remind_at.iso8601(6) != scheduled_for
   end
 
-  # An unsent invitation email whose link is no longer the current one must
-  # never go out: a newer email (or no email) replaces it.
+  # An invitation email whose link is no longer active or current must never go
+  # out, including on retry after preparation: a newer link (or revocation)
+  # supersedes it while preserving any prior unknown outcome for reconciliation.
   def obsolete_invitation?(delivery)
-    return false if delivery.outbound_payload.present?
-
     invitation, open = case delivery.template
     when "organization_invitation"
       membership = delivery.organization_membership
@@ -455,7 +580,7 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def obsolete_event_notice_recipient?(delivery)
-    return false unless delivery.attempts.zero? && delivery.outbound_payload.blank? && delivery.provider_attempted_at.nil?
+    return false unless delivery.attempts.zero? && !delivery.prepared_request? && delivery.provider_attempted_at.nil?
 
     email = delivery.recipient
     case delivery.template
@@ -485,7 +610,7 @@ class MessageDeliveryJob < ApplicationJob
   # Never withdraw a notice once a provider attempt may have happened.
   def unattempted_event_change?(delivery)
     %w[event_change pass_event_change].include?(delivery.template) && delivery.attempts.zero? &&
-      delivery.outbound_payload.blank? && delivery.provider_attempted_at.nil?
+      !delivery.prepared_request? && delivery.provider_attempted_at.nil?
   end
 
   def superseded_event_change?(delivery)

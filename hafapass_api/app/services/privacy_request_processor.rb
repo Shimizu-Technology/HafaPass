@@ -139,6 +139,11 @@ class PrivacyRequestProcessor
       end
       items << "A legal hold covers saved activity or an upload" if held_activity
     end
+    candidate_delivery_ids = (plan.delivery_ids | plan.recipient_delivery_ids | plan.metadata_delivery_ids).uniq
+    if candidate_delivery_ids.any? &&
+        MessageDelivery.where(id: candidate_delivery_ids).where("send_lease_expires_at > ?", Time.current).exists?
+      items << "An email delivery is currently in flight; retry after it settles"
+    end
     items.uniq
   end
 
@@ -216,7 +221,8 @@ class PrivacyRequestProcessor
       platform_subscribers: PlatformSubscriber.where(email: buyer_emails).as_json(except: :confirmation_nonce),
       email_consents: EmailConsent.where(email: buyer_emails).as_json,
       email_preferences: EmailPreference.where(email: buyer_emails).as_json,
-      audience_recipients: MessageDelivery.where(recipient: buyer_emails).where.not(audience_mailing_id: nil).as_json(except: [:outbound_payload, :outbound_wire_body]),
+      audience_recipients: MessageDelivery.where(recipient: buyer_emails).where.not(audience_mailing_id: nil).as_json(
+        except: [:outbound_payload, :outbound_wire_body, :encrypted_outbound_payload, :encrypted_outbound_wire_body]),
       account: @request.user&.attributes&.slice("id", "email", "first_name", "last_name", "phone", "created_at"),
       orders: orders.map do |order|
         {
@@ -301,12 +307,12 @@ class PrivacyRequestProcessor
       metadata: audit_meta, request: request)
     if @request.kind == "deletion"
       confirmations = MessageDelivery.where(privacy_request_id: @request.id)
-      DataRetention.update_unheld(confirmations.where(status: [:queued, :failed, :delayed]),
-        status: MessageDelivery.statuses.fetch("cancelled"))
-      DataRetention.update_unheld(MessageProviderEvent.where(message_delivery_id: confirmations.select(:id)), payload: {},
-        processing_error: nil, updated_at: Time.current)
-      DataRetention.update_unheld(confirmations, recipient: "deleted@privacy.invalid", metadata: {}, outbound_payload: {},
-        outbound_wire_body: nil, wire_body_digest: nil, updated_at: Time.current)
+      LegalHold.with_retention_lock do
+        DataRetention.update_unheld(MessageProviderEvent.where(message_delivery_id: confirmations.select(:id)), payload: {},
+          processing_error: nil, updated_at: Time.current)
+        DataRetention.anonymize_message_deliveries!(confirmations, recipient: "deleted@privacy.invalid",
+          stamp_retention: false)
+      end
       related_privacy_requests.find_each do |item|
         item.with_lock do
           if RetentionGuard.protected?(item)
@@ -319,6 +325,9 @@ class PrivacyRequestProcessor
         end
       end
     end
+  rescue DataRetention::InFlightDelivery => error
+    raise Blocked, error.message
+  ensure
     @request
   end
 
@@ -472,6 +481,8 @@ class PrivacyRequestProcessor
     update_request_unless_protected!(status: manual.any? ? "partially_completed" : "completed",
       result: @request.result.merge(manual_steps: manual.uniq, deleted_uploads: uploads.count -
         ImageUploadReceipt.where(id: uploads.map(&:id)).count))
+  rescue DataRetention::InFlightDelivery => error
+    raise Blocked, error.message
   end
 
   def redact_references!(current_plan, _user, owned_references, personal_values)
@@ -513,21 +524,19 @@ class PrivacyRequestProcessor
         AuditLog.redact!(AuditLog.where(id: audit.id), attrs)
       end
     end
-    MessageDelivery.where(id: current_plan.metadata_delivery_ids).find_each do |delivery|
+    MessageDelivery.where(id: current_plan.metadata_delivery_ids).order(:id).find_each do |delivery|
       delivery.with_lock do
         if RetentionGuard.protected?(delivery)
           Rails.logger.info("[PrivacyRequest] skipped protected message_deliveries record")
           next
         end
+        if delivery.active_send_lease?
+          raise Blocked, "An email delivery is currently in flight; retry after it settles"
+        end
         tokens = personal_values + Array(delivery.metadata["items"]).filter_map do |item|
           item["reason"] if item.is_a?(Hash) && owned_references.include?(item["order_reference"])
         end
-        body = redact_personal_value(delivery.outbound_wire_body, owned_references, tokens)
-        MessageDelivery.where(id: delivery.id).update_all(
-          metadata: redact_personal_value(delivery.metadata, owned_references, tokens),
-          outbound_payload: redact_personal_value(delivery.outbound_payload, owned_references, tokens),
-          outbound_wire_body: body, wire_body_digest: body && Digest::SHA256.hexdigest(body),
-          updated_at: Time.current)
+        redact_metadata_delivery!(delivery, owned_references, tokens)
         MessageProviderEvent.where(message_delivery_id: delivery.id).find_each do |event|
           event.with_lock do
             next if RetentionGuard.protected?(event)
@@ -542,10 +551,48 @@ class PrivacyRequestProcessor
     end
     DataRetention.update_unheld(MessageProviderEvent.where(message_delivery_id: current_plan.recipient_delivery_ids),
       payload: {}, processing_error: nil, updated_at: Time.current)
-    DataRetention.update_unheld(MessageDelivery.where(id: current_plan.recipient_delivery_ids),
-        status: MessageDelivery.statuses.fetch("cancelled"), recipient: "deleted@privacy.invalid",
-        metadata: {}, outbound_payload: {}, outbound_wire_body: nil, wire_body_digest: nil,
-        last_error: nil, updated_at: Time.current)
+    DataRetention.anonymize_message_deliveries!(MessageDelivery.where(id: current_plan.recipient_delivery_ids),
+      recipient: "deleted@privacy.invalid", stamp_retention: false, raise_on_in_flight: true)
+  end
+
+  def redact_metadata_delivery!(delivery, owned_references, tokens)
+    redacted_metadata = redact_personal_value(delivery.metadata, owned_references, tokens)
+    original_payload = delivery.effective_outbound_payload
+    original_wire = delivery.effective_outbound_wire_body
+    redacted_payload = original_payload.present? ? redact_personal_value(original_payload, owned_references, tokens) : {}
+    payload_changed = redacted_payload != original_payload
+    raw_wire_redacted = original_wire.present? ? redact_personal_value(original_wire, owned_references, tokens) : nil
+    wire_changed = original_wire.present? && (payload_changed || raw_wire_redacted != original_wire)
+
+    if payload_changed || wire_changed
+      now = Time.current
+      redacted_wire = if original_wire.present? && redacted_payload.present?
+        JSON.generate(redacted_payload)
+      end
+      redacted_digest = redacted_wire && Digest::SHA256.hexdigest(redacted_wire)
+      use_encrypted = delivery.encrypted_content? ||
+        (MessageDelivery.encrypted_writes_enabled? && MessageDelivery.encryption_usable?)
+      content_attrs = delivery.prepared_content_attributes(
+        payload: redacted_payload,
+        wire_body: redacted_wire,
+        wire_body_digest: redacted_digest,
+        encrypted: use_encrypted
+      )
+      attrs = content_attrs.merge(
+        metadata: redacted_metadata,
+        content_replay_blocked_at: delivery.content_replay_blocked_at || now,
+        content_replay_block_reason: delivery.content_replay_block_reason || "privacy_redacted"
+      )
+      if delivery.payload_digest.present?
+        attrs[:payload_digest] = redacted_payload.present? ?
+          Digest::SHA256.hexdigest(JSON.generate(redacted_payload.sort.to_h)) : nil
+      end
+      delivery.with_content_redaction_bypass(reason: "privacy_redacted") do
+        delivery.update!(attrs)
+      end
+    elsif redacted_metadata != delivery.metadata
+      delivery.update!(metadata: redacted_metadata)
+    end
   end
 
   def personal_tokens
