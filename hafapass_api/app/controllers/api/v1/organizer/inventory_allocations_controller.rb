@@ -46,6 +46,10 @@ module Api
         end
 
         def issue_comp
+          if @allocation.sponsor_package_id
+            raise InventoryAllocationManager::Invalid, InventoryAllocation::LINKED_WRITE_ERROR
+          end
+
           key = request.headers["Idempotency-Key"].to_s
           if key.blank?
             return render json: { error: "Idempotency-Key is required" }, status: :bad_request

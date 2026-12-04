@@ -10,6 +10,9 @@ module Api
         rescue_from InventoryAllocationManager::Invalid, Commerce::OrderCreator::CheckoutError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
+        rescue_from Sponsors::PackageManager::Forbidden do |error|
+          render json: { error: error.message }, status: :forbidden
+        end
         rescue_from ActiveRecord::RecordInvalid do |error|
           render json: { errors: error.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -20,7 +23,7 @@ module Api
         # GET /api/v1/organizer/events/:event_id/guest_list
         def index
           entries = @event.guest_list_entries
-            .includes(:ticket_type, :order)
+            .includes(:ticket_type, :order, :inventory_allocation)
             .order(created_at: :desc)
 
           pagy, paginated_entries = paginate(entries)
@@ -86,6 +89,7 @@ module Api
             complimentary: true,
             source: "guest_list",
             guest_list_entry: @entry,
+            guest_list_actor: current_user,
             registration_answers: params[:registration_answers]
           )
           render json: entry_json(@entry.reload)
@@ -99,6 +103,9 @@ module Api
             if (allocation = entry.inventory_allocation)
               allocation.ticket_type.lock!
               allocation.lock!("FOR NO KEY UPDATE")
+              if allocation.sponsor_package_id
+                raise InventoryAllocationManager::Invalid, InventoryAllocation::LINKED_WRITE_ERROR
+              end
             end
             yield
           end
@@ -161,6 +168,7 @@ module Api
             },
             order_id: entry.order_id,
             inventory_allocation_id: entry.inventory_allocation_id,
+            sponsor_package_id: entry.inventory_allocation&.sponsor_package_id,
             added_by: entry.added_by,
             created_at: entry.created_at
           }

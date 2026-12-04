@@ -23,6 +23,7 @@ const PolicyPage = lazy(() => import('./pages/PolicyPage'))
 const UnsubscribePage = lazy(() => import('./pages/UnsubscribePage'))
 const MyTicketsPage = lazy(() => import('./pages/MyTicketsPage'))
 const DashboardPage = lazy(() => import('./pages/dashboard/DashboardPage'))
+const SponsorsPage = lazy(() => import('./pages/dashboard/SponsorsPage'))
 const EventSeriesPage = lazy(() => import('./pages/dashboard/EventSeriesPage'))
 const EventSeriesReportPage = lazy(() => import('./pages/dashboard/EventSeriesReportPage'))
 const CreateEventPage = lazy(() => import('./pages/dashboard/CreateEventPage'))
@@ -121,6 +122,7 @@ function App() {
           <Route path="/saved" element={<ProtectedRoute><SavedPage /></ProtectedRoute>} />
           <Route path="/ticket-transfers/accept" element={<ProtectedRoute><TicketTransferAcceptPage /></ProtectedRoute>} />
           <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
+          <Route path="/dashboard/sponsors" element={<ProtectedRoute><SponsorsPage /></ProtectedRoute>} />
           <Route path="/dashboard/series" element={<ProtectedRoute><EventSeriesPage /></ProtectedRoute>} />
           <Route path="/dashboard/series/:seriesId/report" element={<ProtectedRoute><EventSeriesReportPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/new" element={<ProtectedRoute><CreateEventPage /></ProtectedRoute>} />

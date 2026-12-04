@@ -79,7 +79,7 @@ module Commerce
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil,
-      inventory_allocation_id: nil, guest_list_entry: nil, request_ip: nil, request_user_agent: nil)
+      inventory_allocation_id: nil, guest_list_entry: nil, guest_list_actor: nil, request_ip: nil, request_user_agent: nil)
       @event = event
       @line_items = line_items
       @buyer_email = buyer_email
@@ -138,6 +138,7 @@ module Commerce
       @sales_location = sales_location
       @inventory_allocation_id = inventory_allocation_id
       @guest_list_entry = guest_list_entry
+      @guest_list_actor = guest_list_actor
       if (@inventory_allocation_id || @guest_list_entry) && !(source == "guest_list" && complimentary && !enforce_buyer_limits)
         raise ArgumentError, "Only staff complimentary orders may specify an inventory hold or guest entry"
       end
@@ -171,6 +172,7 @@ module Commerce
         @inventory_exhausted = false
         @sales_snapshot = nil
         @locked_events_by_id = nil
+        @sponsor_package_context_locked = false
         Order.transaction do
         lock_checkout_context!
         if (previous = @checkout_attempt&.order)
@@ -198,7 +200,7 @@ module Commerce
 
           raise SalesClosed.new("This event is not currently on sale", at: at)
         end
-        lock_guest_list_entry!
+        lock_guest_list_entry! unless @sponsor_package_context_locked
         offer = claimable_waitlist_offer!
         # Kept for the code check: a staff-issued offer may name a hidden type.
         @claimed_offer = offer
@@ -452,7 +454,8 @@ module Commerce
     def lock_checkout_events!
       # Serialize capacity decisions across this event and any pass-included
       # night events in ascending event.id order (FOR NO KEY UPDATE).
-      locked = Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
+      locked = lock_linked_guest_redemption! ||
+        Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
       @locked_events_by_id = locked.index_by(&:id)
       locked
     end
@@ -707,15 +710,46 @@ module Commerce
       end
     end
 
+    def lock_linked_guest_redemption!
+      return unless @guest_list_entry&.inventory_allocation_id
+
+      hold = InventoryAllocation.find(@guest_list_entry.inventory_allocation_id)
+      return unless hold.sponsor_package_id
+
+      expected = guest_entry_snapshot
+      package = SponsorPackage.find(hold.sponsor_package_id)
+      if package.organization_id != event.organization_id || waitlist_offer_token.present? || seat_hold_token.present? ||
+          catalog_items.present? || normalized_quantities != { @guest_list_entry.ticket_type_id => @guest_list_entry.quantity }
+        raise CheckoutError, "Only this guest's reserved quantity can be redeemed from the sponsor package."
+      end
+
+      events = Sponsors::PackageManager.new(package, actor: @guest_list_actor).lock_redemption!(hold, @guest_list_entry) do
+        validate_locked_guest_entry!(expected)
+      end
+      event.reload
+      @sponsor_package_context_locked = true
+      events
+    rescue ActiveRecord::RecordNotFound
+      raise CheckoutError, "The guest list entry or its hold no longer exists."
+    rescue Sponsors::PackageManager::Invalid => error
+      raise CheckoutError, error.message
+    end
+
+    def guest_entry_snapshot
+      @guest_list_entry.attributes.slice("ticket_type_id", "inventory_allocation_id", "quantity", "guest_name", "guest_email", "guest_phone")
+    end
+
     def lock_guest_list_entry!
       return unless @guest_list_entry
 
-      expected = @guest_list_entry.attributes.slice("ticket_type_id", "quantity", "guest_name", "guest_email", "guest_phone")
+      expected = guest_entry_snapshot
       @guest_list_entry.lock!
-      if @guest_list_entry.redeemed?
-        raise CheckoutError, "Already redeemed"
-      end
-      unless @guest_list_entry.event_id == event.id && expected == @guest_list_entry.attributes.slice(*expected.keys)
+      validate_locked_guest_entry!(expected)
+    end
+
+    def validate_locked_guest_entry!(expected)
+      raise CheckoutError, "Already redeemed" if @guest_list_entry.redeemed?
+      if @guest_list_entry.event_id != event.id || expected != guest_entry_snapshot
         raise CheckoutError, "The guest list entry changed. Refresh and try again."
       end
 
@@ -738,6 +772,13 @@ module Commerce
     def allocation_draws_for(allocations, quantity)
       if @inventory_allocation_id
         allocation = allocations.find { |row| row.id == @inventory_allocation_id.to_i }
+        if allocation&.sponsor_package_id && !@sponsor_package_context_locked
+          if @guest_list_entry
+            raise Passes::Locking::LockSetChanged, "Sponsor hold linked before guest redemption"
+          end
+
+          raise CheckoutError, InventoryAllocation::LINKED_WRITE_ERROR
+        end
         unless allocation && (@guest_list_entry || allocation.unassigned_quantity >= quantity)
           raise CheckoutError, "There are not enough tickets remaining in this hold."
         end
