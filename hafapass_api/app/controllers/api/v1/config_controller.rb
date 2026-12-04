@@ -9,6 +9,7 @@ class Api::V1::ConfigController < ApplicationController
   # Global frontend configuration with an optional authorized organization override.
   def show
     settings = SiteSetting.instance
+    policy_approval = PolicyRegistry::ProductionApproval.new
 
     config = {
       server_now: Time.current.utc.iso8601(3),
@@ -17,7 +18,7 @@ class Api::V1::ConfigController < ApplicationController
       paid_checkout_admin_only: Rails.env.production? && settings.test_mode?,
       environment: Rails.env.to_s,
       provider_rehearsal: ProviderRehearsal.enabled?,
-      launch_capabilities: LaunchCapabilities.public_configuration,
+      launch_capabilities: LaunchCapabilities.configuration(policy_approval: policy_approval),
       stripe_publishable_key: settings.stripe_publishable_key,
       platform_name: settings.platform_name,
       support_email: settings.public_support_email,
@@ -26,7 +27,7 @@ class Api::V1::ConfigController < ApplicationController
       service_fee_flat_cents: settings.service_fee_flat_cents,
       processing_fee_bearer: settings.processing_fee_bearer,
       payout_schedule_text: settings.payout_schedule_text,
-      organizer_payout_terms: PolicyRegistry.organizer_payout_terms,
+      organizer_payout_terms: PolicyRegistry.organizer_payout_terms(policy_approval: policy_approval),
       public_web_url: PublicSiteUrl.base,
       buyer_terms_version: PolicyRegistry.buyer_terms[:version],
       policy_effective_date: PolicyRegistry.effective_date,
@@ -38,7 +39,7 @@ class Api::V1::ConfigController < ApplicationController
     if organization_id && current_user && current_user.organization_memberships.effective.exists?(organization_id: organization_id)
       config[:organization_capabilities] = {
         organization_id: organization_id,
-        capabilities: LaunchCapabilities.configuration(organization_id: organization_id)
+        capabilities: LaunchCapabilities.configuration(organization_id: organization_id, policy_approval: policy_approval)
       }
     end
     render json: config

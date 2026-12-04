@@ -21,6 +21,16 @@ class PolicyRegistry
   # Drafting notes in square brackets belong in review_notes, never in the
   # public text; one left in a document is a technical blocker.
   REVIEW_MARKER = /\[[^\]\n]+\]/
+  # Share one lazy decision within a response. Each request or standalone
+  # evaluation gets a fresh check so approval expiry and revocation take effect.
+  class ProductionApproval
+    def approved?
+      return @approved if defined?(@approved)
+
+      @approved = PolicyRegistry.production_approved?
+    end
+  end
+
   class << self
     def version
       registry.fetch("version")
@@ -122,7 +132,7 @@ class PolicyRegistry
       snapshot(["organizer-agreement"])
     end
 
-    def organizer_payout_terms
+    def organizer_payout_terms(policy_approval: ProductionApproval.new)
       # The payout section carries the copy variant through promotion to any
       # approved version. The register digest covers the section and its terms.
       section = templates.fetch("organizer-agreement").fetch("sections")
@@ -131,7 +141,7 @@ class PolicyRegistry
       return if terms.blank? || draft? || effective_date.blank?
       return if Date.iso8601(effective_date) > Time.current.in_time_zone("Pacific/Guam").to_date
 
-      terms if production_approved?
+      terms if policy_approval.approved?
     rescue Date::Error
       nil
     end

@@ -84,11 +84,12 @@ class PlatformCapabilities
     def active_approval(name, at: Time.current)
       name = name.to_s
       revoked_ids = PlatformCapabilityReview.where(capability: name).revocations.select(:parent_review_id)
+      digest = nil
       PlatformCapabilityReview.where(capability: name).approvals
         .where("effective_at <= ? AND expires_at > ?", at, at)
         .where.not(id: revoked_ids)
         .order(created_at: :desc)
-        .detect { |review| review.configuration_digest == configuration_digest(name) }
+        .detect { |review| review.configuration_digest == (digest ||= configuration_digest(name)) }
     rescue ActiveRecord::StatementInvalid
       nil
     end

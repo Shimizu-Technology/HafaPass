@@ -44,10 +44,10 @@ class LaunchCapabilities
     raise ConfigurationError, error if error
   end
 
-  def self.enabled?(feature, organization_id: nil)
+  def self.enabled?(feature, organization_id: nil, policy_approval: nil)
     feature = feature.to_s
     return false unless SCOPES.include?(scope)
-    return policy_enabled?(feature, organization_id) if POLICY_SWITCHES.include?(feature)
+    return policy_enabled?(feature, organization_id, policy_approval) if POLICY_SWITCHES.include?(feature)
     return false unless FEATURES.include?(feature)
 
     scope == "full" || additional_capabilities.include?(feature)
@@ -57,17 +57,19 @@ class LaunchCapabilities
     configuration
   end
 
-  def self.configuration(organization_id: nil)
-    (FEATURES + POLICY_SWITCHES).index_with { |feature| enabled?(feature, organization_id: organization_id) }
+  def self.configuration(organization_id: nil, policy_approval: PolicyRegistry::ProductionApproval.new)
+    (FEATURES + POLICY_SWITCHES).index_with do |feature|
+      enabled?(feature, organization_id: organization_id, policy_approval: policy_approval)
+    end
   end
 
-  def self.policy_enabled?(feature, organization_id)
+  def self.policy_enabled?(feature, organization_id, policy_approval)
     revision = ENV["HAFAPASS_POLICY_REVISION_#{feature.upcase}"].to_s
     allowlist = policy_allowlist("HAFAPASS_ALLOWLIST_#{feature.upcase}")
     return false unless allowlist && valid_policy_revision?(feature, revision, allow_activation: !Rails.env.staging?)
     return true if allowlist.include?(organization_id)
 
-    !revision.empty? && PolicyRegistry.production_approved?
+    !revision.empty? && (policy_approval || PolicyRegistry::ProductionApproval.new).approved?
   end
 
   def self.policy_configuration_error(allow_activation:)

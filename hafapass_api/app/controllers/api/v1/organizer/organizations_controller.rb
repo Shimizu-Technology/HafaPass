@@ -72,6 +72,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
     permissions = OrganizationAuthorization.permissions_for(user: current_user, organization: organization)
     can_view_marketing = permissions[:manage_marketing] || permissions[:manage_organization]
     can_view_payout_status = permissions[:view_finance] || permissions[:manage_payout_settings] || permissions[:manage_events]
+    @policy_approval ||= PolicyRegistry::ProductionApproval.new
     {
       id: organization.id,
       name: organization.name,
@@ -80,7 +81,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
       timezone: organization.timezone,
       currency: organization.currency,
       role: role,
-      launch_capabilities: LaunchCapabilities.configuration(organization_id: effective_organization_id),
+      launch_capabilities: LaunchCapabilities.configuration(organization_id: effective_organization_id, policy_approval: @policy_approval),
       activity_access: activity.allowed?,
       activity_scope: activity.fingerprint,
       permissions: permissions,
