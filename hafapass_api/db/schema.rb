@@ -2370,7 +2370,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_040200) do
     t.string "category", limit: 32
     t.index ["event_id", "code"], name: "index_promoters_on_event_id_and_code", unique: true
     t.index ["event_id"], name: "index_promoters_on_event_id"
-    t.check_constraint "category IS NULL OR (category::text = ANY (ARRAY['bar'::character varying, 'gym'::character varying, 'business'::character varying, 'promoter'::character varying, 'other'::character varying]::text[]))", name: "promoters_category_valid"
+    t.check_constraint "category IS NULL OR (category::text = ANY (ARRAY['bar'::character varying::text, 'gym'::character varying::text, 'business'::character varying::text, 'promoter'::character varying::text, 'other'::character varying::text]))", name: "promoters_category_valid"
     t.check_constraint "commission_bps >= 0 AND commission_bps <= 10000", name: "promoters_commission_valid"
   end
 
