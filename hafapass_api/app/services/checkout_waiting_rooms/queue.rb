@@ -143,8 +143,13 @@ module CheckoutWaitingRooms
       end
 
       if entry.available_admission?
-        result("admitted", admission_token: Admission.token_for(entry), expires_at: entry.expires_at.iso8601(3),
-          expires_in_seconds: [(entry.expires_at - Time.current).floor, 0].max)
+        admitted_details = {
+          admission_token: Admission.token_for(entry),
+          expires_at: entry.expires_at.iso8601(3),
+          expires_in_seconds: [(entry.expires_at - Time.current).floor, 0].max
+        }
+        admitted_details[:previous_slugs] = retired_slugs if retired_slugs.any?
+        result("admitted", **admitted_details)
       elsif entry.admitted_at.nil?
         position, position_band = position_info(room, entry, now)
         result("waiting",
@@ -165,7 +170,13 @@ module CheckoutWaitingRooms
     attr_reader :event, :visitor_digest, :ip_digest
 
     def disabled
-      { status: "disabled", slug: event.slug }
+      payload = { status: "disabled", event_id: event.id, slug: event.slug }
+      payload[:previous_slugs] = retired_slugs if retired_slugs.any?
+      payload
+    end
+
+    def retired_slugs
+      @retired_slugs ||= event.slug_redirects.order(:id).pluck(:slug)
     end
 
     def enabled?
@@ -173,7 +184,7 @@ module CheckoutWaitingRooms
     end
 
     def result(status, **details)
-      { status: status, title: event.title, slug: event.slug }.merge(details)
+      { status: status, event_id: event.id, title: event.title, slug: event.slug }.merge(details)
     end
 
     def current_entry(room)

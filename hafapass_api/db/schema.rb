@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_040200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1458,13 +1458,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.integer "stage", null: false
     t.datetime "updated_at", null: false
     t.string "visitor_hash", null: false
+    t.bigint "promoter_id"
+    t.date "event_local_date"
     t.index ["distribution_link_id"], name: "index_marketplace_funnel_events_on_distribution_link_id"
     t.index ["event_id", "stage", "occurred_at"], name: "index_funnel_event_stage_time"
     t.index ["event_id"], name: "index_marketplace_funnel_events_on_event_id"
     t.index ["event_referral_id"], name: "index_marketplace_funnel_events_on_event_referral_id"
     t.index ["order_id", "stage"], name: "index_funnel_order_stage_unique", unique: true, where: "(order_id IS NOT NULL)"
     t.index ["order_id"], name: "index_marketplace_funnel_events_on_order_id"
+    t.index ["promoter_id", "stage", "event_local_date"], name: "index_marketplace_funnel_events_on_promoter_stage_local_date", where: "(promoter_id IS NOT NULL)"
+    t.index ["promoter_id", "visitor_hash", "event_local_date"], name: "index_marketplace_funnel_events_on_promoter_landing_daily", unique: true, where: "((promoter_id IS NOT NULL) AND (stage = 0))"
     t.index ["visitor_hash", "occurred_at"], name: "index_funnel_visitor_time"
+    t.check_constraint "promoter_id IS NULL OR distribution_link_id IS NULL AND event_referral_id IS NULL", name: "marketplace_funnel_events_promoter_exclusive"
+    t.check_constraint "promoter_id IS NULL OR stage <> 0 OR event_local_date IS NOT NULL AND btrim(visitor_hash::text) <> ''::text", name: "marketplace_funnel_events_promoter_landing_fields"
     t.check_constraint "stage = ANY (ARRAY[0, 1, 2, 3])", name: "marketplace_funnel_stage_valid"
   end
 
@@ -2361,8 +2367,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.bigint "event_id", null: false
     t.string "name", null: false
     t.datetime "updated_at", null: false
+    t.string "category", limit: 32
     t.index ["event_id", "code"], name: "index_promoters_on_event_id_and_code", unique: true
     t.index ["event_id"], name: "index_promoters_on_event_id"
+    t.check_constraint "category IS NULL OR (category::text = ANY (ARRAY['bar'::character varying::text, 'gym'::character varying::text, 'business'::character varying::text, 'promoter'::character varying::text, 'other'::character varying::text]))", name: "promoters_category_valid"
     t.check_constraint "commission_bps >= 0 AND commission_bps <= 10000", name: "promoters_commission_valid"
   end
 
@@ -3597,6 +3605,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
   add_foreign_key "marketplace_funnel_events", "event_referrals", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "events", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "orders", on_delete: :restrict
+  add_foreign_key "marketplace_funnel_events", "promoters", on_delete: :nullify
   add_foreign_key "message_deliveries", "audience_mailings"
   add_foreign_key "message_deliveries", "communication_campaigns", on_delete: :restrict
   add_foreign_key "message_deliveries", "events", on_delete: :restrict

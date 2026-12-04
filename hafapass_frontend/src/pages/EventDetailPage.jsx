@@ -32,7 +32,15 @@ import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../util
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
-import { MAX_LOOKUP_CODE_LENGTH, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import {
+  MAX_LOOKUP_CODE_LENGTH,
+  captureQueryAttribution,
+  checkoutCarrySearch,
+  confirmApiEventIdentity,
+  resolvePartnerNavigation,
+  trackFunnel,
+} from '../utils/marketplaceAttribution'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import EventCodeEntry from '../components/EventCodeEntry'
 
 // React 18 does not know `inert` and only renders it from a string (''), while React 19
@@ -186,10 +194,6 @@ function EventDetailContent() {
     let active = true
     const current = () => active && liveRoute.current.slug === slug
     if (!current() || legacyPreviewToken) return undefined
-    if (!previewToken) {
-      captureQueryAttribution(window.location.search)
-      capturePromoterRef(window.location.search, slug)
-    }
     const initialEvent = handedOffEvent.current
     if (initialEvent && loadAttempt === 0) {
       resolvedEventHandoff = null
@@ -227,11 +231,17 @@ function EventDetailContent() {
         if (res.data.redirected_from === slug && res.data.slug && res.data.slug !== slug) {
           // An old link: show the event at its current address.
           const { search, hash, state } = liveLocation.current
+          if (!res.data.private_preview && !isPreview && !isLiveMoneyProof && !previewToken) {
+            confirmApiEventIdentity(res.data)
+          }
           resolvedEventHandoff = { slug: res.data.slug, event: res.data }
           navigate(`/events/${encodeURIComponent(res.data.slug)}${tokenRoute ? '/preview' : ''}${search}${hash}`, { replace: true, state })
           return
         }
         if (res.data.slug !== slug) throw new Error('Event response does not match its route')
+        if (!res.data.private_preview && !isPreview && !isLiveMoneyProof && !previewToken) {
+          confirmApiEventIdentity(res.data)
+        }
         setEvent(res.data)
         if (!res.data.private_preview) trackFunnel(apiClient, res.data.id, 'event_view')
         setLoading(false)
@@ -244,6 +254,33 @@ function EventDetailContent() {
       } })
     return () => { active = false }
   }, [slug, isPreview, previewToken, tokenRoute, legacyPreviewToken, isLiveMoneyProof, loadAttempt, navigate])
+
+  useEffect(() => {
+    if (!previewToken) captureQueryAttribution(location.search)
+  }, [previewToken, location.search])
+
+  const publicEventId = !previewToken && !isPreview && !isLiveMoneyProof && !event?.private_preview ? event?.id : null
+  const publicEventSlug = event?.slug || slug
+  const publicEventPreviousSlugs = event?.previous_slugs
+  const publicEventRedirectedFrom = event?.redirected_from
+  if (publicEventId != null && event) {
+    confirmApiEventIdentity(event)
+  }
+  const {
+    getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
+  } = usePartnerRefValidation({
+    search: location.search,
+    routeSlug: slug,
+    eventSlug: publicEventSlug,
+    eventId: publicEventId,
+    previousSlugs: publicEventPreviousSlugs,
+    redirectedFrom: publicEventRedirectedFrom,
+    carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
+    enabled: Boolean(publicEventId),
+    apiClient,
+  })
 
   usePricingScheduleRefresh(event, tokenRoute || isPreview ? null
     : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : publicEventUrl(slug, codeParam), setEvent)
@@ -316,10 +353,29 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
+  const partnerNavigationContext = () => {
+    const target = {
+      slug: publicEventSlug,
+      eventId: publicEventId,
+      previousSlugs: publicEventPreviousSlugs,
+      redirectedFrom: publicEventRedirectedFrom,
+    }
+    const nav = resolvePartnerNavigation(
+      location.search,
+      target,
+      getLatestRefValidation(),
+      { eventId: publicEventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
+    )
+    const handoff = !nav.carry && !nav.dropInvalidRef && nav.ref
+      ? getActiveRefHandoff(target, nav.ref)
+      : null
+    return { ...nav, handoff }
+  }
+
   // Only a code the server accepted travels on; a rejected one stays here with its message.
-  const checkoutSearch = () => checkoutCarrySearch({
+  const checkoutSearch = (partnerRef = partnerNavigationContext().ref) => checkoutCarrySearch({
     code: event?.applied_code?.valid ? event.applied_code.code : null,
-    ref: searchParams.get('ref') || promoterRefFor(slug),
+    ref: partnerRef,
   })
   const setCode = code => {
     // The same code again after a refused lookup: retry it.
@@ -330,13 +386,26 @@ function EventDetailContent() {
     navigate(`${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`, { replace: true, state: location.state })
   }
 
-  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${checkoutSearch()}`, { state })
+  const joinCheckoutWaitingRoom = state => {
+    const { ref, carry, handoff } = partnerNavigationContext()
+    const nextState = { ...state }
+    if (carry) {
+      nextState.partnerRefCarry = carry
+      delete nextState.partnerRefHandoff
+    } else {
+      delete nextState.partnerRefCarry
+      if (handoff) nextState.partnerRefHandoff = handoff
+      else delete nextState.partnerRefHandoff
+    }
+    navigate(`${waitingRoomPath(slug)}${checkoutSearch(ref)}`, { state: nextState })
+  }
 
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
+    const { ref, carry, handoff } = partnerNavigationContext()
     const state = {
       event,
       lineItems,
@@ -345,9 +414,10 @@ function EventDetailContent() {
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
     }
     if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
-    else navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
+    else navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }
 
   const handleCatalogCheckout = (catalogSelections) => {
@@ -359,8 +429,16 @@ function EventDetailContent() {
       const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
       return item?.kind === 'donation' && item.quantity_remaining == null
     })
-    const refSearch = checkoutCarrySearch({ ref: searchParams.get('ref') || promoterRefFor(slug) })
-    const state = { event, lineItems: [], catalogSelections, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    const { ref, carry, handoff } = partnerNavigationContext()
+    const refSearch = checkoutCarrySearch({ ref })
+    const state = {
+      event,
+      lineItems: [],
+      catalogSelections,
+      liveMoneyProof: isLiveMoneyProof,
+      browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
+    }
     if (event.checkout_waiting_room_enabled && !isDonationOnly && !getWaitingRoomAdmission(slug)) {
       navigate(`${waitingRoomPath(slug)}${refSearch}`, { state })
     } else {
@@ -371,8 +449,17 @@ function EventDetailContent() {
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const state = { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom }
-    navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
+    const { ref, carry, handoff } = partnerNavigationContext()
+    const state = {
+      event,
+      lineItems,
+      seatHoldToken,
+      seatHoldExpiresAt,
+      selectedSeats: seats,
+      browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
+    }
+    navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }
 
   const marketplaceAction = async (kind, ensureOn = false) => {
