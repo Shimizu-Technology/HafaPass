@@ -159,7 +159,7 @@ module AgeRestrictions
 
         {
           selling_ticket_type_id: ticket.ticket_type_id,
-          selling_ticket_type_name: localized_ticket_type_name(ticket.ticket_type, locale),
+          selling_ticket_type_name: ticket.ticket_type.name,
           admission_event_id: ticket.event_id,
           admission_event_title: localized_event_title(ticket.event, locale),
           admission_starts_at: ticket.event.starts_at,
@@ -212,7 +212,8 @@ module AgeRestrictions
             event: ticket.event,
             ticket_types: [ticket.ticket_type],
             locale: locale,
-            policy_approval: policy_approval
+            policy_approval: policy_approval,
+            localize_ticket_names: false
           ).map do |entry|
             reconcile_order_entry(
               order: ticket_order,
@@ -523,7 +524,7 @@ module AgeRestrictions
           ev = events_by_id[event_id]
           {
             selling_ticket_type_id: type_id,
-            selling_ticket_type_name: localized_ticket_type_name(tt, locale),
+            selling_ticket_type_name: tt&.name,
             admission_event_id: event_id,
             admission_event_title: localized_event_title(ev, locale),
             is_pass_night: tt&.pass? || event_id != order.event_id,
@@ -536,7 +537,7 @@ module AgeRestrictions
         end
       end
 
-      def build_entries(event:, ticket_types:, locale:, policy_approval:, public_only: false)
+      def build_entries(event:, ticket_types:, locale:, policy_approval:, public_only: false, localize_ticket_names: true)
         types = Array(ticket_types).compact.uniq(&:id)
         return [] if types.empty?
 
@@ -561,7 +562,7 @@ module AgeRestrictions
           is_pass_night = ticket_type&.pass? || entry.fetch("admission_event_id") != event.id
           next if public_only && is_pass_night && !publicly_visible_pass_night?(admission_event)
 
-          type_name = localized_ticket_type_name(ticket_type, locale)
+          type_name = localize_ticket_names ? localized_ticket_type_name(ticket_type, locale) : ticket_type&.name
           event_title = localized_event_title(admission_event, locale)
           {
             selling_ticket_type_id: entry.fetch("selling_ticket_type_id"),
@@ -611,7 +612,8 @@ module AgeRestrictions
                 event: order.event,
                 ticket_types: [ticket.ticket_type],
                 locale: locale,
-                policy_approval: policy_approval
+                policy_approval: policy_approval,
+                localize_ticket_names: false
               ).each do |entry|
                 pair_key = [entry[:selling_ticket_type_id], entry[:admission_event_id]]
                 transferred_pairs << pair_key if parent_transferred
@@ -674,7 +676,8 @@ module AgeRestrictions
           event: order.event,
           ticket_types: ticket_types,
           locale: locale,
-          policy_approval: policy_approval
+          policy_approval: policy_approval,
+          localize_ticket_names: false
         ).map { |entry| reconcile_order_entry(order: order, entry: entry) }
         partial_pass = ticket_types.select(&:pass?).any? do |ticket_type|
           total = Resolver.admission_events_for(event: order.event, ticket_type: ticket_type).map(&:id).uniq.size

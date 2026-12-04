@@ -101,6 +101,7 @@ RSpec.describe "Buyer email language" do
   end
 
   it "uses the organizer's own ticket names on issued tickets in every language" do
+    event.update!(age_restriction: :eighteen_plus)
     ticket_type.update_columns(translations: { "name" => AppLocale::TRANSLATION_TARGETS.index_with { |locale| "#{locale}:GA" }
       .merge("_digest" => Translatable.digest("General Admission")) })
     order = create(:order, event: event, locale: "ko")
@@ -108,7 +109,7 @@ RSpec.describe "Buyer email language" do
 
     html = EmailService.prepare_delivery_payload(create(:message_delivery, order: order)).fetch("html")
 
-    expect(html).to include("General Admission")
+    expect(html).to include("General Admission", "18+")
     expect(html).not_to include("ko:GA")
   end
 
