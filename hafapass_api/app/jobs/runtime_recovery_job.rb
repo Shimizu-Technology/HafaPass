@@ -169,7 +169,19 @@ class RuntimeRecoveryJob < ApplicationJob
 
     PrivacyRequest.where(kind: "deletion")
       .where.not(executed_at: nil)
-      .where("(result ? 'pending_confirmation_redaction_delivery_ids') OR (result ->> 'confirmation_cleanup_pending' = 'true')")
+      .where(
+        "(result ? 'pending_confirmation_redaction_delivery_ids') " \
+        "OR (result ->> 'confirmation_cleanup_pending' = 'true') " \
+        "OR CASE " \
+        "WHEN result ->> 'confirmation_handoff_pending' = 'true' THEN " \
+        "CASE " \
+        "WHEN NULLIF(result ->> 'confirmation_handoff_lease_expires_at', '') IS NULL THEN TRUE " \
+        "ELSE (result ->> 'confirmation_handoff_lease_expires_at')::timestamptz <= :now " \
+        "END " \
+        "ELSE FALSE " \
+        "END",
+        now: now
+      )
       .where("NOT EXISTS (?)", active_jobs.select(1))
       .where("NOT EXISTS (?)", non_old_worker_failures.select(1))
       .where("NOT EXISTS (?)", pending_confirmations.select(1))
@@ -236,12 +248,26 @@ class RuntimeRecoveryJob < ApplicationJob
 
   def privacy_cleanup_eligible?(privacy_request, now:)
     return false unless privacy_request.kind == "deletion" && privacy_request.executed_at.present?
-    return false unless privacy_request.result.is_a?(Hash) &&
-      (privacy_request.result.key?("pending_confirmation_redaction_delivery_ids") ||
-        privacy_request.result["confirmation_cleanup_pending"] == true)
+    return false unless privacy_request.result.is_a?(Hash)
+
+    cleanup_pending = privacy_request.result.key?("pending_confirmation_redaction_delivery_ids") ||
+      privacy_request.result["confirmation_cleanup_pending"] == true
+    handoff_recoverable = privacy_handoff_recoverable?(privacy_request.result, now: now)
+    return false unless cleanup_pending || handoff_recoverable
 
     !pending_confirmation_deliveries_scope(now: now)
       .where(privacy_request_id: privacy_request.id).exists?
+  end
+
+  def privacy_handoff_recoverable?(result, now:)
+    return false unless result["confirmation_handoff_pending"] == true
+
+    raw_expires_at = result["confirmation_handoff_lease_expires_at"]
+    return true if raw_expires_at.blank?
+
+    Time.iso8601(raw_expires_at.to_s) <= now
+  rescue ArgumentError
+    true
   end
 
   # Insert the SolidQueue::Job inside the locked recovery transaction so a

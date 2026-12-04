@@ -370,6 +370,379 @@ RSpec.describe "Phase 1 p1.03 privacy persistence rework", :webmock do
       expect(privacy_request.reload.result["confirmation_cleanup_pending"]).to be_nil
       expect(privacy_request.result["pending_confirmation_redaction_delivery_ids"]).to be_nil
     end
+
+    it "recovers through RuntimeRecoveryJob when interrupted after DB commit and before handoff without repeating S3/Clerk or leaking identifiers" do
+      synthetic_email = "synthetic-crash-before-handoff@example.test"
+      synthetic_clerk_id = "user_clerk_secret_crash_123"
+      buyer = create(:user, email: synthetic_email, clerk_id: synthetic_clerk_id, first_name: "Rosa", last_name: "Leon")
+      order = create(:order, user: buyer, buyer_email: synthetic_email, buyer_name: "Rosa Leon", event: create(:event, :past))
+      upload = ImageUploadReceipt.create!(
+        user: buyer,
+        organization: order.event.organization,
+        event: order.event,
+        final_key: "uploads/final-crash-secret-key.jpg",
+        source_key: "uploads/source-crash-secret-key.jpg",
+        public_url: "https://cdn.example.test/final-crash-secret-key.jpg"
+      )
+      privacy_request = PrivacyRequest.create!(
+        kind: "deletion",
+        user: buyer,
+        requester_email: synthetic_email,
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin
+      )
+
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend).to receive(:api_key).and_return("re_synthetic_crash_handoff_key")
+      allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
+      sent_payloads = []
+      allow(http).to receive(:request) do |req|
+        sent_payloads << {
+          body: JSON.parse(req.body),
+          idempotency_key: req["Idempotency-Key"]
+        }
+        provider_response(200, '{"id":"re_confirm_recovered_1"}')
+      end
+
+      s3_calls = 0
+      allow(S3Service).to receive(:delete_upload!) do |_key|
+        s3_calls += 1
+        raise RuntimeError, "simulated worker interruption after db deletion commit"
+      end
+      clerk_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) do |_id|
+        clerk_calls += 1
+        true
+      end
+
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      end.to raise_error(RuntimeError, "simulated worker interruption after db deletion commit")
+
+      privacy_request.reload
+      expect(privacy_request.executed_at).to be_present
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.requester_email).to eq(synthetic_email)
+      expect(MessageDelivery.where(privacy_request_id: privacy_request.id)).to be_empty
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request)).to be_empty
+      expect(privacy_request.result.to_json).not_to include(
+        synthetic_email,
+        synthetic_clerk_id,
+        upload.final_key,
+        upload.source_key,
+        upload.public_url,
+        "token"
+      )
+
+      # Re-entering execute! is rejected because DB deletion already committed.
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      end.to raise_error(PrivacyRequestProcessor::Blocked, /already been completed/)
+
+      # Resume ONLY through the normal recovery entry point (RuntimeRecoveryJob -> enqueued cleanup job).
+      RuntimeRecoveryJob.perform_now
+      cleanup_jobs = SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json)
+      expect(cleanup_jobs.count).to eq(1)
+
+      cleanup_jobs.each do |sq_job|
+        PrivacyRequestConfirmationCleanupJob.perform_now(*sq_job.arguments.fetch("arguments"))
+        sq_job.update!(finished_at: Time.current)
+      end
+
+      # External side effects with unknown outcomes were NOT retried automatically.
+      expect(s3_calls).to eq(1)
+      expect(clerk_calls).to eq(0)
+
+      # One valid confirmation was sent with the original idempotency key and partially_completed copy.
+      expect(sent_payloads.size).to eq(1)
+      expect(sent_payloads.sole[:body]["to"]).to eq(synthetic_email)
+      expect(sent_payloads.sole[:body]["subject"]).to eq("Update on your HåfaPass privacy request")
+      expect(sent_payloads.sole[:idempotency_key]).to eq("privacy-confirmation/#{privacy_request.id}")
+
+      confirmation = MessageDelivery.find_by!(idempotency_key: "privacy-confirmation/#{privacy_request.id}")
+      expect(confirmation).to have_attributes(
+        recipient: "deleted@privacy.invalid",
+        status: "sent",
+        provider_id: "re_confirm_recovered_1",
+        content_replay_block_reason: "privacy_redacted"
+      )
+
+      privacy_request.reload
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.requester_email).to eq("deleted+request-#{privacy_request.id}@privacy.invalid")
+      expect(privacy_request.verified_emails).to eq([])
+      expect(privacy_request.result).to eq("manual_steps" => ["S3 upload deletion", "Clerk user deletion"])
+      expect(privacy_request.result.to_json).not_to include(
+        synthetic_email,
+        synthetic_clerk_id,
+        upload.final_key,
+        upload.source_key,
+        upload.public_url
+      )
+
+      audits = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).to_a
+      expect(audits.size).to eq(1)
+      expect(audits.sole.actor_user_id).to eq(admin.id)
+      expect(audits.sole.metadata).to include(
+        "kind" => "deletion",
+        "status" => "partially_completed",
+        "order_count" => 1,
+        "manual_steps" => ["S3 upload deletion", "Clerk user deletion"],
+        "redacted_delivery_ids" => [confirmation.id],
+        "protected_delivery_ids" => []
+      )
+
+      # Repeated recovery is an idempotent no-op (no duplicate confirmation, no duplicate audit).
+      expect do
+        RuntimeRecoveryJob.perform_now
+        PrivacyRequestConfirmationCleanupJob.perform_now(privacy_request.id)
+      end.not_to change { AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).count }
+      expect(sent_payloads.size).to eq(1)
+    end
+
+    it "protects an active post-commit flow during the handoff lease, recovers after hard-crash lease expiry, and fences a delayed synchronous continuation" do
+      synthetic_email = "synthetic-delayed-sync@example.test"
+      buyer = create(:user, email: synthetic_email, clerk_id: "user_clerk_delayed_456", first_name: "Diego", last_name: "Taitano")
+      create(:order, user: buyer, buyer_email: synthetic_email, buyer_name: "Diego Taitano", event: create(:event, :past))
+      privacy_request = PrivacyRequest.create!(
+        kind: "deletion",
+        user: buyer,
+        requester_email: synthetic_email,
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin
+      )
+
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend).to receive(:api_key).and_return("re_synthetic_delayed_sync_key")
+      allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
+      sent_payloads = []
+      allow(http).to receive(:request) do |req|
+        sent_payloads << {
+          body: JSON.parse(req.body),
+          idempotency_key: req["Idempotency-Key"]
+        }
+        provider_response(200, '{"id":"re_confirm_delayed_1"}')
+      end
+
+      # Simulate a synchronous worker that stalls inside ClerkIdentity.delete_user past the
+      # handoff lease so normal recovery takes over, then the delayed synchronous worker wakes up
+      # and returns true from ClerkIdentity.delete_user and continues through execute!.
+      allow(ClerkIdentity).to receive(:delete_user) do
+        # While the handoff lease is still fresh, an overlapping recovery sweep does NOT take over.
+        RuntimeRecoveryJob.perform_now
+        expect(
+          SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+            .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json)
+        ).to be_empty
+        expect(PrivacyRequest.find(privacy_request.id).requester_email).to eq(synthetic_email)
+
+        # Now time passes beyond the handoff lease (simulating a stalled/crashed worker)
+        # and normal recovery takes over and completes confirmation + audit.
+        travel(PrivacyRequestProcessor::CONFIRMATION_HANDOFF_LEASE + 5.seconds) do
+          RuntimeRecoveryJob.perform_now
+          sq_job = SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+            .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json).sole
+          PrivacyRequestConfirmationCleanupJob.perform_now(*sq_job.arguments.fetch("arguments"))
+          sq_job.update!(finished_at: Time.current)
+        end
+
+        # The old synchronous worker now wakes up late and returns true!
+        true
+      end
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      # Recovery outcome must NOT be overwritten by the delayed synchronous continuation.
+      expect(sent_payloads.size).to eq(1)
+      expect(sent_payloads.sole[:body]["to"]).to eq(synthetic_email)
+      expect(sent_payloads.sole[:body]["subject"]).to eq("Update on your HåfaPass privacy request")
+      expect(sent_payloads.sole[:idempotency_key]).to eq("privacy-confirmation/#{privacy_request.id}")
+
+      confirmation = MessageDelivery.find_by!(idempotency_key: "privacy-confirmation/#{privacy_request.id}")
+      expect(confirmation).to have_attributes(
+        recipient: "deleted@privacy.invalid",
+        status: "sent",
+        provider_id: "re_confirm_delayed_1",
+        content_replay_block_reason: "privacy_redacted"
+      )
+
+      privacy_request.reload
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.requester_email).to eq("deleted+request-#{privacy_request.id}@privacy.invalid")
+      expect(privacy_request.result).to eq("manual_steps" => ["Clerk user deletion"])
+
+      audits = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).to_a
+      expect(audits.size).to eq(1)
+      expect(audits.sole.metadata).to include(
+        "kind" => "deletion",
+        "status" => "partially_completed",
+        "manual_steps" => ["Clerk user deletion"],
+        "redacted_delivery_ids" => [confirmation.id]
+      )
+    end
+
+    it "recovers a guest deletion interrupted after DB commit and before handoff with completed confirmation copy and one audit" do
+      synthetic_email = "synthetic-guest-prehandoff@example.test"
+      guest_order = create(:order, user: nil, buyer_email: synthetic_email, buyer_name: "Guest Prehandoff", event: create(:event, :past))
+      privacy_request = PrivacyRequest.create!(
+        kind: "deletion",
+        order: guest_order,
+        requester_email: synthetic_email,
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin,
+        guest_challenge_passed_at: Time.current
+      )
+
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend).to receive(:api_key).and_return("re_synthetic_guest_prehandoff_key")
+      allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
+      sent_payloads = []
+      allow(http).to receive(:request) do |req|
+        sent_payloads << {
+          body: JSON.parse(req.body),
+          idempotency_key: req["Idempotency-Key"]
+        }
+        provider_response(200, '{"id":"re_guest_prehandoff_1"}')
+      end
+
+      processor = PrivacyRequestProcessor.new(privacy_request)
+      allow(processor).to receive(:handoff_deletion_confirmation!)
+        .and_raise(RuntimeError, "simulated interruption right before handoff")
+
+      expect do
+        processor.execute!(actor: admin)
+      end.to raise_error(RuntimeError, "simulated interruption right before handoff")
+
+      expect(MessageDelivery.where(privacy_request_id: privacy_request.id)).to be_empty
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request)).to be_empty
+
+      # Resume ONLY through RuntimeRecoveryJob -> enqueued cleanup job.
+      RuntimeRecoveryJob.perform_now
+      sq_job = SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json).sole
+      PrivacyRequestConfirmationCleanupJob.perform_now(*sq_job.arguments.fetch("arguments"))
+      sq_job.update!(finished_at: Time.current)
+
+      expect(sent_payloads.size).to eq(1)
+      expect(sent_payloads.sole[:body]["to"]).to eq(synthetic_email)
+      expect(sent_payloads.sole[:body]["subject"]).to eq("Your HåfaPass privacy request is complete")
+      expect(sent_payloads.sole[:idempotency_key]).to eq("privacy-confirmation/#{privacy_request.id}")
+
+      confirmation = MessageDelivery.find_by!(idempotency_key: "privacy-confirmation/#{privacy_request.id}")
+      expect(confirmation).to have_attributes(
+        recipient: "deleted@privacy.invalid",
+        status: "sent",
+        provider_id: "re_guest_prehandoff_1",
+        content_replay_block_reason: "privacy_redacted"
+      )
+      expect(privacy_request.reload).to have_attributes(
+        status: "completed",
+        requester_email: "deleted+request-#{privacy_request.id}@privacy.invalid",
+        result: {}
+      )
+      audits = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).to_a
+      expect(audits.size).to eq(1)
+      expect(audits.sole.metadata).to include(
+        "kind" => "deletion",
+        "status" => "completed",
+        "order_count" => 1,
+        "redacted_delivery_ids" => [confirmation.id]
+      )
+    end
+
+    it "records exact manual steps and one audit when confirmation creation fails during post-commit crash recovery" do
+      synthetic_email = "synthetic-recovery-mail-fail@example.test"
+      buyer = create(:user, email: synthetic_email, clerk_id: "user_clerk_recovery_fail_789")
+      create(:order, user: buyer, buyer_email: synthetic_email, event: create(:event, :past))
+      privacy_request = PrivacyRequest.create!(
+        kind: "deletion",
+        user: buyer,
+        requester_email: synthetic_email,
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin
+      )
+
+      allow(ClerkIdentity).to receive(:delete_user).and_raise(RuntimeError, "simulated crash during clerk cleanup")
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      end.to raise_error(RuntimeError, "simulated crash during clerk cleanup")
+
+      # During recovery, confirmation delivery creation also fails.
+      allow(EmailService).to receive(:send_privacy_request_confirmation_async)
+        .and_raise(ActiveRecord::StatementInvalid, "simulated delivery creation failure during recovery")
+
+      RuntimeRecoveryJob.perform_now
+      sq_job = SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json).sole
+      PrivacyRequestConfirmationCleanupJob.perform_now(*sq_job.arguments.fetch("arguments"))
+      sq_job.update!(finished_at: Time.current)
+
+      expect(MessageDelivery.where(privacy_request_id: privacy_request.id)).to be_empty
+      privacy_request.reload
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.requester_email).to eq("deleted+request-#{privacy_request.id}@privacy.invalid")
+      expect(privacy_request.result).to eq("manual_steps" => ["Clerk user deletion", "Confirmation email"])
+
+      audits = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).to_a
+      expect(audits.size).to eq(1)
+      expect(audits.sole.metadata).to include(
+        "kind" => "deletion",
+        "status" => "partially_completed",
+        "manual_steps" => ["Clerk user deletion", "Confirmation email"]
+      )
+    end
+
+    it "prevents a delayed synchronous continuation paused before finalization from overwriting recovery or duplicating the audit" do
+      synthetic_email = "synthetic-delayed-finalize@example.test"
+      guest_order = create(:order, user: nil, buyer_email: synthetic_email, buyer_name: "Delayed Finalize", event: create(:event, :past))
+      privacy_request = PrivacyRequest.create!(
+        kind: "deletion",
+        order: guest_order,
+        requester_email: synthetic_email,
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin,
+        guest_challenge_passed_at: Time.current
+      )
+
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend).to receive(:api_key).and_return("re_synthetic_delayed_finalize_key")
+      allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
+      sent_count = 0
+      allow(http).to receive(:request) do |_req|
+        sent_count += 1
+        provider_response(200, '{"id":"re_delayed_finalize_1"}')
+      end
+
+      processor = PrivacyRequestProcessor.new(privacy_request)
+      allow(processor).to receive(:finalize_synchronous_deletion!).and_wrap_original do |original, **kwargs|
+        # Before the delayed synchronous worker reaches finalize_synchronous_deletion!,
+        # normal recovery runs and completes settlement + audit.
+        RuntimeRecoveryJob.perform_now
+        sq_job = SolidQueue::Job.where(class_name: "PrivacyRequestConfirmationCleanupJob")
+          .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json).sole
+        PrivacyRequestConfirmationCleanupJob.perform_now(*sq_job.arguments.fetch("arguments"))
+        sq_job.update!(finished_at: Time.current)
+
+        # Now the delayed synchronous continuation runs with stale cleanup_failed: true.
+        original.call(**kwargs.merge(cleanup_failed: true))
+      end
+
+      processor.execute!(actor: admin)
+
+      expect(sent_count).to eq(1)
+      expect(privacy_request.reload).to have_attributes(
+        status: "completed",
+        requester_email: "deleted+request-#{privacy_request.id}@privacy.invalid",
+        result: {}
+      )
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).count).to eq(1)
+    end
   end
 
   describe "Finding 3: MessageProviderEventProcessor error-branch locking and retention respect" do
