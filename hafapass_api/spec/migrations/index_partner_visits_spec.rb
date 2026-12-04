@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require Rails.root.join("db/migrate/20261204040000_add_partner_category_and_visit_fields")
 require Rails.root.join("db/migrate/20261204040100_index_partner_visits")
+require Rails.root.join("db/migrate/20261204040200_validate_partner_category_and_visit_constraints")
 
 RSpec.describe IndexPartnerVisits, :non_transactional do
   self.use_transactional_tests = false
@@ -119,5 +121,104 @@ RSpec.describe IndexPartnerVisits, :non_transactional do
     expect(results.count(&:recorded)).to eq(1)
     expect(results.count { |r| !r.recorded }).to eq(1)
     expect(MarketplaceFunnelEvent.where(promoter: promoter).count).to eq(1)
+  end
+
+  it "completes both up and down expansion migrations without deadlocking against a concurrent old checkout holding promoters" do
+    event = create(:event, :published, timezone: "Pacific/Guam")
+    promoter = create(:promoter, event: event, code: "LOCKTEST", active: true)
+    visitor_hash = Marketplace::VisitorIdentity.hash("visitor_lock_overlap_123456")
+
+    # Drop concurrent indexes first, as rollback does before reversing 20261204040000.
+    ActiveRecord::Migration.suppress_messages { described_class.new.migrate(:down) }
+
+    # 1. Rollback overlap: checkout holds promoters FOR UPDATE, down migration runs
+    #    and waits on promoters (never taking marketplace_funnel_events first),
+    #    checkout inserts into marketplace_funnel_events and commits -> both succeed!
+    run_overlap = lambda do |direction, suffix|
+      checkout_holding = Queue.new
+      migration_blocked = Queue.new
+      errors = []
+      mutex = Mutex.new
+      checkout_pid = nil
+      migration_pid = nil
+
+      checkout_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |c|
+          checkout_pid = c.select_value("SELECT pg_backend_pid()").to_i
+          c.transaction do
+            c.execute("SET LOCAL deadlock_timeout = '500ms'")
+            c.select_value("SELECT id FROM promoters WHERE id = #{promoter.id} FOR UPDATE")
+            checkout_holding << checkout_pid
+            migration_blocked.pop
+            c.execute(ActiveRecord::Base.sanitize_sql_array([
+              <<~SQL.squish,
+                INSERT INTO marketplace_funnel_events (event_id, stage, visitor_hash, occurred_at, created_at, updated_at)
+                VALUES (?, 3, ?, NOW(), NOW(), NOW())
+              SQL
+              event.id,
+              "#{visitor_hash}_#{suffix}"
+            ]))
+          end
+        end
+      rescue StandardError => e
+        mutex.synchronize { errors << [:checkout, e] }
+      end
+
+      holder_pid = checkout_holding.pop
+
+      migration_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |c|
+          migration_pid = c.select_value("SELECT pg_backend_pid()").to_i
+          c.execute("SET lock_timeout = '5s'")
+          c.execute("SET deadlock_timeout = '500ms'")
+          ActiveRecord::Migration.suppress_messages do
+            AddPartnerCategoryAndVisitFields.new.migrate(direction)
+          end
+        ensure
+          c.execute("RESET lock_timeout")
+          c.execute("RESET deadlock_timeout")
+        end
+      rescue StandardError => e
+        mutex.synchronize { errors << [:migration, e] }
+      end
+
+      # Wait until migration connection is genuinely blocked on checkout_pid (observing pg_blocking_pids)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
+      blocked = false
+      while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        if migration_pid
+          blocking = conn.select_value("SELECT #{holder_pid} = ANY(pg_blocking_pids(#{migration_pid}))")
+          if ActiveModel::Type::Boolean.new.cast(blocking)
+            blocked = true
+            break
+          end
+        end
+        sleep 0.02
+      end
+      migration_blocked << true
+      checkout_thread.join
+      migration_thread.join
+
+      expect(blocked).to be(true), "Expected #{direction} migration to wait on checkout-owned promoters lock"
+      expect(errors).to be_empty, "Expected both #{direction} migration and checkout to complete without deadlock, got: #{errors.inspect}"
+    end
+
+    begin
+      run_overlap.call(:down, "down")
+      expect(conn.column_exists?(:promoters, :category)).to be(false)
+      expect(conn.column_exists?(:marketplace_funnel_events, :promoter_id)).to be(false)
+
+      run_overlap.call(:up, "up")
+      expect(conn.column_exists?(:promoters, :category)).to be(true)
+      expect(conn.column_exists?(:marketplace_funnel_events, :promoter_id)).to be(true)
+    ensure
+      unless conn.column_exists?(:promoters, :category)
+        ActiveRecord::Migration.suppress_messages { AddPartnerCategoryAndVisitFields.new.migrate(:up) }
+      end
+      ActiveRecord::Migration.suppress_messages { described_class.new.migrate(:up) }
+      ActiveRecord::Migration.suppress_messages { ValidatePartnerCategoryAndVisitConstraints.new.migrate(:up) }
+      Promoter.reset_column_information
+      MarketplaceFunnelEvent.reset_column_information
+    end
   end
 end

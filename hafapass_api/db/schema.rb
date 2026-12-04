@@ -3605,7 +3605,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_040200) do
   add_foreign_key "marketplace_funnel_events", "event_referrals", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "events", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "orders", on_delete: :restrict
-  add_foreign_key "marketplace_funnel_events", "promoters", on_delete: :restrict
+  add_foreign_key "marketplace_funnel_events", "promoters", on_delete: :nullify
   add_foreign_key "message_deliveries", "audience_mailings"
   add_foreign_key "message_deliveries", "communication_campaigns", on_delete: :restrict
   add_foreign_key "message_deliveries", "events", on_delete: :restrict

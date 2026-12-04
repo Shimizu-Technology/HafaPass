@@ -32,7 +32,17 @@ import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../util
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
-import { MAX_LOOKUP_CODE_LENGTH, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, resolvePromoterRef, trackFunnel } from '../utils/marketplaceAttribution'
+import {
+  MAX_LOOKUP_CODE_LENGTH,
+  capturePromoterRef,
+  captureQueryAttribution,
+  checkoutCarrySearch,
+  createPartnerRefCarry,
+  parsePromoterRef,
+  promoterRefEntryFor,
+  trackFunnel,
+  validationMatchesTarget,
+} from '../utils/marketplaceAttribution'
 import EventCodeEntry from '../components/EventCodeEntry'
 
 // React 18 does not know `inert` and only renders it from a string (''), while React 19
@@ -248,16 +258,22 @@ function EventDetailContent() {
 
   const publicEventId = !previewToken && !isPreview && !isLiveMoneyProof && !event?.private_preview ? event?.id : null
   const publicEventSlug = event?.slug || slug
+  const publicEventPreviousSlugs = event?.previous_slugs
+  const publicEventRedirectedFrom = event?.redirected_from
   useEffect(() => {
+    setRefValidation(null)
     if (!publicEventId) return undefined
     let active = true
     capturePromoterRef(location.search, publicEventSlug, {
       eventId: publicEventId,
+      previousSlugs: publicEventPreviousSlugs,
+      redirectedFrom: publicEventRedirectedFrom,
+      carried: location.state?.partnerRefCarry,
       apiClient,
       onValidated: outcome => { if (active) setRefValidation(outcome) },
     })
     return () => { active = false }
-  }, [location.search, publicEventId, publicEventSlug])
+  }, [location.search, location.state?.partnerRefCarry, publicEventId, publicEventSlug, publicEventPreviousSlugs, publicEventRedirectedFrom])
 
   usePricingScheduleRefresh(event, tokenRoute || isPreview ? null
     : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : publicEventUrl(slug, codeParam), setEvent)
@@ -330,12 +346,70 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
-  const activePartnerRef = resolvePromoterRef(location.search, publicEventSlug, publicEventId, refValidation)
+  const partnerNavigationContext = () => {
+    const target = {
+      slug: publicEventSlug,
+      eventId: publicEventId,
+      previousSlugs: publicEventPreviousSlugs,
+      redirectedFrom: publicEventRedirectedFrom,
+    }
+    const urlRef = parsePromoterRef(location.search)
+    const priorEntry = promoterRefEntryFor(target)
+    if (urlRef) {
+      if (validationMatchesTarget(refValidation, target, urlRef)) {
+        if (refValidation.status === 'valid') {
+          const code = refValidation.code || urlRef
+          return {
+            ref: code,
+            carry: createPartnerRefCarry({
+              eventId: publicEventId,
+              slug: publicEventSlug,
+              ref: code,
+              capturedAt: refValidation.capturedAt || priorEntry?.captured_at,
+              validated: true,
+            }),
+          }
+        }
+        if (refValidation.status === 'invalid') {
+          return {
+            ref: priorEntry?.code || null,
+            carry: priorEntry
+              ? createPartnerRefCarry({
+                eventId: publicEventId,
+                slug: publicEventSlug,
+                ref: priorEntry.code,
+                capturedAt: priorEntry.captured_at,
+                validated: true,
+              })
+              : null,
+          }
+        }
+        if (refValidation.status === 'unavailable') {
+          return { ref: urlRef, carry: null }
+        }
+      }
+      // Validation still pending: carry the URL candidate unvalidated so the
+      // next route can complete validation while protecting prior credit.
+      return { ref: urlRef, carry: null }
+    }
+    return {
+      ref: priorEntry?.code || null,
+      carry: priorEntry
+        ? createPartnerRefCarry({
+          eventId: publicEventId,
+          slug: publicEventSlug,
+          ref: priorEntry.code,
+          capturedAt: priorEntry.captured_at,
+          validated: true,
+        })
+        : null,
+    }
+  }
 
   // Only a code the server accepted travels on; a rejected one stays here with its message.
-  const checkoutSearch = () => checkoutCarrySearch({
+  const checkoutSearch = (partnerRef = partnerNavigationContext().ref) => checkoutCarrySearch({
     code: event?.applied_code?.valid ? event.applied_code.code : null,
-    ref: activePartnerRef,
+    ref: partnerRef,
   })
   const setCode = code => {
     // The same code again after a refused lookup: retry it.
@@ -346,13 +420,18 @@ function EventDetailContent() {
     navigate(`${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`, { replace: true, state: location.state })
   }
 
-  const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${checkoutSearch()}`, { state })
+  const joinCheckoutWaitingRoom = state => {
+    const { ref, carry } = partnerNavigationContext()
+    const nextState = carry ? { ...state, partnerRefCarry: carry } : state
+    navigate(`${waitingRoomPath(slug)}${checkoutSearch(ref)}`, { state: nextState })
+  }
 
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
+    const { ref, carry } = partnerNavigationContext()
     const state = {
       event,
       lineItems,
@@ -361,9 +440,10 @@ function EventDetailContent() {
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : {}),
     }
     if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
-    else navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
+    else navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }
 
   const handleCatalogCheckout = (catalogSelections) => {
@@ -375,8 +455,16 @@ function EventDetailContent() {
       const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
       return item?.kind === 'donation' && item.quantity_remaining == null
     })
-    const refSearch = checkoutCarrySearch({ ref: activePartnerRef })
-    const state = { event, lineItems: [], catalogSelections, liveMoneyProof: isLiveMoneyProof, browseFrom }
+    const { ref, carry } = partnerNavigationContext()
+    const refSearch = checkoutCarrySearch({ ref })
+    const state = {
+      event,
+      lineItems: [],
+      catalogSelections,
+      liveMoneyProof: isLiveMoneyProof,
+      browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : {}),
+    }
     if (event.checkout_waiting_room_enabled && !isDonationOnly && !getWaitingRoomAdmission(slug)) {
       navigate(`${waitingRoomPath(slug)}${refSearch}`, { state })
     } else {
@@ -387,8 +475,17 @@ function EventDetailContent() {
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const state = { event, lineItems, seatHoldToken, seatHoldExpiresAt, selectedSeats: seats, browseFrom }
-    navigate(`/checkout/${slug}${checkoutSearch()}`, { state })
+    const { ref, carry } = partnerNavigationContext()
+    const state = {
+      event,
+      lineItems,
+      seatHoldToken,
+      seatHoldExpiresAt,
+      selectedSeats: seats,
+      browseFrom,
+      ...(carry ? { partnerRefCarry: carry } : {}),
+    }
+    navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }
 
   const marketplaceAction = async (kind, ensureOn = false) => {

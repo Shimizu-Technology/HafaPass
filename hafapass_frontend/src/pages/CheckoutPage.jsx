@@ -20,7 +20,19 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { MAX_LOOKUP_CODE_LENGTH, anonymousId, capturePromoterRef, checkoutCarrySearch, currentAttribution, parsePromoterRef, resolvePromoterRef, trackFunnel } from '../utils/marketplaceAttribution'
+import {
+  MAX_LOOKUP_CODE_LENGTH,
+  anonymousId,
+  capturePromoterRef,
+  checkoutCarrySearch,
+  createPartnerRefCarry,
+  currentAttribution,
+  parsePromoterRef,
+  promoterRefEntryFor,
+  resolvePromoterRef,
+  trackFunnel,
+  validationMatchesTarget,
+} from '../utils/marketplaceAttribution'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -194,13 +206,63 @@ function CheckoutContent({ buyerId }) {
   const selectedSeats = location.state?.selectedSeats || []
   const liveMoneyProof = location.state?.liveMoneyProof === true
   const [refValidation, setRefValidation] = useState(null)
+  const refValidationRef = useRef(null)
+  const pendingRefValidationRef = useRef(null)
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
   // keeps the selection. A partner's ?ref= rides along independently.
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
   const rawUrlRef = parsePromoterRef(location.search)
-  const carriedRef = resolvePromoterRef(location.search, slug, event?.id, refValidation)
-  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: refValidation?.status === 'invalid' && refValidation?.ref === rawUrlRef ? carriedRef : (rawUrlRef || carriedRef) })}`
+  const checkoutPartnerTarget = {
+    slug: event?.slug || slug,
+    eventId: event?.id ?? null,
+    previousSlugs: event?.previous_slugs,
+    redirectedFrom: event?.redirected_from,
+  }
+  const activeRefValidation = validationMatchesTarget(refValidation, checkoutPartnerTarget, rawUrlRef) ? refValidation : null
+  refValidationRef.current = activeRefValidation
+  const priorPartnerEntry = promoterRefEntryFor(checkoutPartnerTarget)
+  const eventPathRef = rawUrlRef
+    ? (activeRefValidation?.status === 'invalid' ? (priorPartnerEntry?.code || null)
+      : activeRefValidation?.status === 'valid' ? (activeRefValidation.code || rawUrlRef)
+        : rawUrlRef)
+    : (priorPartnerEntry?.code || null)
+  const eventPathCarry = rawUrlRef
+    ? (activeRefValidation?.status === 'valid'
+      ? createPartnerRefCarry({
+        eventId: event?.id ?? null,
+        slug: event?.slug || slug,
+        ref: activeRefValidation.code || rawUrlRef,
+        capturedAt: activeRefValidation.capturedAt || priorPartnerEntry?.captured_at,
+        validated: true,
+      })
+      : activeRefValidation?.status === 'invalid' && priorPartnerEntry
+        ? createPartnerRefCarry({
+          eventId: event?.id ?? null,
+          slug: event?.slug || slug,
+          ref: priorPartnerEntry.code,
+          capturedAt: priorPartnerEntry.captured_at,
+          validated: true,
+        })
+        : null)
+    : (priorPartnerEntry
+      ? createPartnerRefCarry({
+        eventId: event?.id ?? null,
+        slug: event?.slug || slug,
+        ref: priorPartnerEntry.code,
+        capturedAt: priorPartnerEntry.captured_at,
+        validated: true,
+      })
+      : null)
+  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: eventPathRef })}`
+  const eventPathState = {
+    ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
+    ...(eventPathCarry ? { partnerRefCarry: eventPathCarry } : {}),
+  }
+  const eventPathNavOptionsRef = useRef({ replace: true })
+  eventPathNavOptionsRef.current = Object.keys(eventPathState).length > 0
+    ? { replace: true, state: eventPathState }
+    : { replace: true }
   const autoCode = useRef(carriedCode)
   const validateCode = useRef(null)
   validateCode.current = null
@@ -288,15 +350,41 @@ function CheckoutContent({ buyerId }) {
   const [secondsRemaining, setSecondsRemaining] = useState(null)
 
   useEffect(() => {
-    if (!event?.id) return undefined
+    setRefValidation(null)
+    refValidationRef.current = null
+    pendingRefValidationRef.current = null
+    const urlRef = parsePromoterRef(location.search)
+    if (!event?.id || !urlRef) return undefined
     let active = true
-    capturePromoterRef(location.search, event.slug || slug, {
+    let settled = false
+    const pendingEntry = { promise: null, eventId: event.id, ref: urlRef }
+    const promise = capturePromoterRef(location.search, event.slug || slug, {
       eventId: event.id,
+      previousSlugs: event.previous_slugs,
+      redirectedFrom: event.redirected_from,
+      carried: location.state?.partnerRefCarry,
       apiClient,
-      onValidated: outcome => { if (active) setRefValidation(outcome) },
+      onValidated: outcome => {
+        settled = true
+        if (!active) return
+        if (pendingRefValidationRef.current === pendingEntry) {
+          pendingRefValidationRef.current = null
+        }
+        refValidationRef.current = outcome
+        setRefValidation(outcome)
+      },
     })
-    return () => { active = false }
-  }, [location.search, slug, event?.id, event?.slug])
+    if (!settled) {
+      pendingEntry.promise = promise
+      pendingRefValidationRef.current = pendingEntry
+    }
+    return () => {
+      active = false
+      if (pendingRefValidationRef.current === pendingEntry) {
+        pendingRefValidationRef.current = null
+      }
+    }
+  }, [location.search, location.state?.partnerRefCarry, slug, event?.id, event?.slug, event?.previous_slugs, event?.redirected_from])
 
   useEffect(() => {
     if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return
@@ -417,7 +505,7 @@ function CheckoutContent({ buyerId }) {
     setError(null)
     setSubmitError(null)
     // Re-select against current inventory and load fresh buyer terms/config.
-    navigate(eventPath, { replace: true })
+    navigate(eventPath, eventPathNavOptionsRef.current)
   }
 
   useEffect(() => {
@@ -444,11 +532,11 @@ function CheckoutContent({ buyerId }) {
       || canStartNewCheckout || checkoutNeedsRecovery) return
     if (!lineItems || (lineItems.length === 0 && !hasInitialCatalogSelection)) {
       const activeOrderId = getActiveCheckout(slug)
-      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, { replace: true })
+      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     if (event && !selectionMatchesEvent(event, lineItems, slug, catalogSelections) && !(lineItems.length === 0 && hasInitialCatalogSelection)) {
-      navigate(eventPath, { replace: true })
+      navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     if (!event) {
@@ -460,7 +548,7 @@ function CheckoutContent({ buyerId }) {
         .then(res => {
           if (!current()) return
           if (!selectionMatchesEvent(res.data, lineItems, slug, catalogSelections)) {
-            navigate(eventPath, { replace: true })
+            navigate(eventPath, eventPathNavOptionsRef.current)
             return
           }
           setEvent(res.data)
@@ -733,7 +821,7 @@ function CheckoutContent({ buyerId }) {
         return
       }
       if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) retrySavedCheckout()
-      else navigate(eventPath, { replace: true })
+      else navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     const selectedCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
@@ -762,6 +850,25 @@ function CheckoutContent({ buyerId }) {
     const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
+      let latestRefValidation = refValidationRef.current
+      const pendingValidation = pendingRefValidationRef.current
+      const currentUrlRef = parsePromoterRef(location.search)
+      if (pendingValidation && currentUrlRef && String(pendingValidation.eventId) === String(event.id) && pendingValidation.ref === currentUrlRef) {
+        const settled = await pendingValidation.promise
+        if (!current()) return
+        latestRefValidation = settled
+      }
+      const effectiveReferralCode = resolvePromoterRef(
+        location.search,
+        {
+          slug: event.slug || slug,
+          eventId: event.id,
+          previousSlugs: event.previous_slugs,
+          redirectedFrom: event.redirected_from,
+        },
+        event.id,
+        latestRefValidation,
+      )
       trackFunnel(apiClient, event.id, 'checkout_started')
       const storedAttribution = currentAttribution()
       const payload = {
@@ -830,7 +937,7 @@ function CheckoutContent({ buyerId }) {
             })
           )
           : [],
-        referral_code: carriedRef,
+        referral_code: effectiveReferralCode,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
           medium: new URLSearchParams(location.search).get('utm_medium') || storedAttribution.medium,
@@ -941,7 +1048,7 @@ function CheckoutContent({ buyerId }) {
           : canStartNewCheckout
           ? <button type="button" onClick={startNewCheckout} className="btn-primary mb-3">{t('buyer.Checkout.startANewCheckout')}</button>
           : <button type="button" onClick={retrySavedCheckout} className="btn-primary mb-3">{t('buyer.Checkout.retrySavedCheckout')}</button>}
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={eventPathState} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -983,7 +1090,7 @@ function CheckoutContent({ buyerId }) {
       <div className="card p-8 text-center" role="alert">
         <p className="text-red-600 mb-4">{t('checkout.feesUnavailable')}</p>
         <button type="button" onClick={retryFees} className="btn-primary mb-3">{t('checkout.retryFees')}</button>
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={eventPathState} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -1045,7 +1152,7 @@ function CheckoutContent({ buyerId }) {
       <SEO title={event ? t('buyer.Checkout.checkout', { value1: event.title }) : t('buyer.Checkout.checkout2')} noIndex />
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8">
         {/* Back link */}
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
+        <Link to={eventPath} state={eventPathState} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
           <ArrowLeft className="w-4 h-4" />
           {t('checkout.backToEvent')}
         </Link>
@@ -1114,7 +1221,7 @@ function CheckoutContent({ buyerId }) {
               )}
             </> : <>
               <p className="font-semibold">{t('buyer.Checkout.salesClosed')}</p>
-              <Link to={eventPath} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
+              <Link to={eventPath} state={eventPathState} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
             </>}
           </div>
         )}
@@ -1717,7 +1824,7 @@ function CheckoutContent({ buyerId }) {
                   if (checkoutRecovered) {
                     // Recovery has the server order, not the original editable
                     // selection and buyer form. Re-select against fresh inventory.
-                    navigate(eventPath, { replace: true, state: { browseFrom: location.state?.browseFrom } })
+                    navigate(eventPath, eventPathNavOptionsRef.current)
                     return
                   }
                   setStep('info')
@@ -1745,7 +1852,7 @@ function CheckoutContent({ buyerId }) {
               </div>
             )}
             {checkoutExpired && !submitting && (
-              <Link to={eventPath} replace className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
+              <Link to={eventPath} replace state={eventPathState} className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
             )}
             <PaymentModeBanner mode={paymentMode} />
             <div className="relative z-[60]">

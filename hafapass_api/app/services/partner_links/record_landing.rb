@@ -83,7 +83,7 @@ module PartnerLinks
         event_local_date,
         "partner_link",
         "partner_link",
-        promoter.code,
+        promoter.code.first(255),
         now,
         now,
         now

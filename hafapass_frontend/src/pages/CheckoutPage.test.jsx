@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-route
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
-import { promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
+import { createPartnerRefCarry, promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -1181,4 +1181,88 @@ it('carries URL ref and code through direct checkout even when browser localStor
     getItemSpy.mockRestore()
     setItemSpy.mockRestore()
   }
+})
+
+it('waits for pending URL referral validation before constructing /orders payload and preserves prior credit on explicit valid:false', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'ORIGINAL_PARTNER' })
+  const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+  let rejectLanding
+  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return new Promise((_resolve, reject) => { rejectLanding = reject })
+    }
+    return Promise.resolve({ data: { id: 926, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=WRONG_PENDING', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Pending order confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'WRONG_PENDING' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Pending Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'pending@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  // /orders waits while /partner_landings is pending
+  expect(apiClient.post.mock.calls.some(([path]) => path === '/orders')).toBe(false)
+
+  // Explicit valid:false resolves -> /orders sends ORIGINAL_PARTNER
+  rejectLanding({ response: { status: 422, data: { valid: false } } })
+  expect(await screen.findByRole('heading', { name: 'Pending order confirmed' })).toBeInTheDocument()
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ referral_code: 'ORIGINAL_PARTNER' })
+})
+
+it('uses verified same-event passive carry on checkout reload without posting /partner_landings, and refuses wrong-event carry', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+  const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+  const validCarry = createPartnerRefCarry({ eventId: 39, slug: 'direct-ref-event', ref: 'CARRIED10', capturedAt: day29, validated: true })
+
+  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.post.mockResolvedValue({ data: { id: 927, status: 'completed', guest_access_token: 'guest-token' } })
+
+  const first = render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=CARRIED10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: validCarry } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Carried order confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Carried Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'carried@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+  expect(await screen.findByRole('heading', { name: 'Carried order confirmed' })).toBeInTheDocument()
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+  expect(apiClient.post.mock.calls.find(([path]) => path === '/orders')[1]).toMatchObject({ referral_code: 'CARRIED10' })
+  first.unmount()
+
+  // Wrong-event carry must NOT be trusted and must validate against /partner_landings
+  vi.clearAllMocks()
+  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.reject({ response: { status: 422, data: { valid: false } } })
+    }
+    return Promise.resolve({ data: { id: 928, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+  const wrongEventCarry = createPartnerRefCarry({ eventId: 999, slug: 'other-event', ref: 'STOLEN10', capturedAt: day29, validated: true })
+  render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=STOLEN10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: wrongEventCarry } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Rejected carry confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'STOLEN10' })))
 })

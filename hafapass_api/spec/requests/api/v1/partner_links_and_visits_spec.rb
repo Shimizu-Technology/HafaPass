@@ -295,5 +295,111 @@ RSpec.describe "Partner links and validated visits", type: :request do
       expect(priced_result.order.discount_cents).to eq(500)
       expect(priced_result.order.referral_attribution.promoter).to eq(promoter)
     end
+
+    it "accepts valid partner codes over 40 characters on landings and checkout" do
+      long_code = "PARTNER_#{"A" * 45}"
+      promoter = create(:promoter, event: event, code: long_code, active: true)
+
+      post "/api/v1/partner_landings",
+        params: { event_id: event.id, referral_code: long_code, anonymous_id: anonymous_id },
+        as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body).to include("valid" => true, "referral_code" => long_code, "recorded" => true)
+
+      free_type = create(:ticket_type, event: event, name: "Free GA", price_cents: 0, quantity_available: 10)
+      post "/api/v1/orders", params: {
+        event_id: event.id,
+        line_items: [{ ticket_type_id: free_type.id, quantity: 1 }],
+        buyer_email: "longcode@example.com",
+        buyer_name: "Long Code Buyer",
+        referral_code: long_code,
+        terms_accepted: true,
+        terms_version: PolicyRegistry.buyer_terms[:version],
+        expected_total_cents: 0
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      order = Order.find(response.parsed_body.fetch("id"))
+      expect(order.referral_attribution.promoter).to eq(promoter)
+      expect(order.referral_attribution.code_snapshot).to eq(long_code)
+    end
+
+    it "exposes verified previous_slugs on public event and waiting room responses for retired-slug legacy attribution" do
+      old_slug = event.slug
+      event.update!(slug: "#{old_slug}-renamed")
+
+      get "/api/v1/events/#{event.slug}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["previous_slugs"]).to include(old_slug)
+
+      get "/api/v1/events/#{old_slug}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("slug" => event.slug, "redirected_from" => old_slug)
+      expect(response.parsed_body["previous_slugs"]).to include(old_slug)
+
+      get "/api/v1/events/#{old_slug}/waiting_room",
+        headers: { "X-Waiting-Room-Id" => "b" * 64 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status" => "disabled", "event_id" => event.id, "slug" => event.slug, "redirected_from" => old_slug)
+      expect(response.parsed_body["previous_slugs"]).to include(old_slug)
+    end
+  end
+
+  describe "promoter removal and inactive promoter compatibility on expanded schema" do
+    it "allows deleting a promoter with recorded visits via new API and old-controller SQL while retaining anonymous landing evidence" do
+      visit_only = create(:promoter, event: event, code: "VISITONLY", active: true)
+      old_api_promoter = create(:promoter, event: event, code: "OLDAPI", active: true)
+      inactive_promoter = create(:promoter, event: event, code: "INACTIVE1", active: true)
+
+      [visit_only, old_api_promoter, inactive_promoter].each_with_index do |promoter, idx|
+        post "/api/v1/partner_landings",
+          params: { event_id: event.id, referral_code: promoter.code, anonymous_id: "visitor_delete_test_#{idx}_123456" },
+          as: :json
+        expect(response).to have_http_status(:created)
+      end
+
+      # Deactivating a promoter preserves its visits intact.
+      patch "/api/v1/organizer/events/#{event.id}/promoters/#{inactive_promoter.id}",
+        params: { active: false },
+        headers: headers,
+        as: :json
+      expect(response).to have_http_status(:ok)
+      expect(MarketplaceFunnelEvent.where(promoter_id: inactive_promoter.id).count).to eq(1)
+
+      # New API deletion succeeds when only visits exist, retaining anonymous landing row with promoter_id NULL.
+      visit_row = MarketplaceFunnelEvent.find_by!(promoter_id: visit_only.id)
+      delete "/api/v1/organizer/events/#{event.id}/promoters/#{visit_only.id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+      expect(Promoter.exists?(visit_only.id)).to be(false)
+      expect(visit_row.reload.promoter_id).to be_nil
+      expect(visit_row).to be_landing
+      expect(visit_row.event_local_date).to be_present
+
+      # Old API controller (which runs DELETE FROM promoters without knowing about marketplace_funnel_events)
+      # also succeeds on the expanded DB thanks to ON DELETE SET NULL.
+      old_visit_row = MarketplaceFunnelEvent.find_by!(promoter_id: old_api_promoter.id)
+      expect { Promoter.where(id: old_api_promoter.id).delete_all }.not_to raise_error
+      expect(Promoter.exists?(old_api_promoter.id)).to be(false)
+      expect(old_visit_row.reload.promoter_id).to be_nil
+      expect(MarketplaceFunnelEvent.where(promoter_id: old_api_promoter.id).count).to eq(0)
+    end
+
+    it "still blocks promoter deletion when attributed orders or commission entries exist and keeps their visits intact" do
+      credited = create(:promoter, event: event, code: "CREDITED10", commission_bps: 1000, active: true)
+      post "/api/v1/partner_landings",
+        params: { event_id: event.id, referral_code: credited.code, anonymous_id: anonymous_id },
+        as: :json
+      expect(response).to have_http_status(:created)
+
+      order = create(:order, :completed, event: event)
+      ReferralAttribution.create!(order: order, promoter: credited, code_snapshot: credited.code, attributed_at: Time.current)
+
+      delete "/api/v1/organizer/events/#{event.id}/promoters/#{credited.id}", headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(Promoter.exists?(credited.id)).to be(true)
+      expect(MarketplaceFunnelEvent.where(promoter_id: credited.id).count).to eq(1)
+
+      # Database FK RESTRICT still blocks raw delete while attribution exists.
+      expect { Promoter.where(id: credited.id).delete_all }.to raise_error(ActiveRecord::InvalidForeignKey)
+    end
   end
 end

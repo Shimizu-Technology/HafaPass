@@ -12,8 +12,11 @@ import {
 } from '../utils/checkoutWaitingRoom'
 import {
   capturePromoterRef,
+  createPartnerRefCarry,
+  isValidPartnerRefCarry,
   parsePromoterRef,
-  resolvePromoterRef,
+  promoterRefEntryFor,
+  validationMatchesTarget,
   waitingRoomCarrySearch,
 } from '../utils/marketplaceAttribution'
 
@@ -35,6 +38,61 @@ function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
   return t(`checkoutWaitingRoom.estimatedWaitAbout${suffix}`, { count: 1 })
 }
 
+function resolveWaitingRoomCarryOutcome(search, target, validation) {
+  const incomingRef = parsePromoterRef(search)
+  const priorEntry = promoterRefEntryFor(target)
+  if (incomingRef) {
+    if (validationMatchesTarget(validation, target, incomingRef)) {
+      if (validation.status === 'valid') {
+        const code = validation.code || incomingRef
+        return {
+          ref: code,
+          dropInvalidRef: false,
+          carry: createPartnerRefCarry({
+            eventId: target.eventId,
+            slug: target.slug,
+            ref: code,
+            capturedAt: validation.capturedAt || priorEntry?.captured_at,
+            validated: true,
+          }),
+        }
+      }
+      if (validation.status === 'invalid') {
+        return {
+          ref: priorEntry?.code || null,
+          dropInvalidRef: true,
+          carry: priorEntry
+            ? createPartnerRefCarry({
+              eventId: target.eventId,
+              slug: target.slug,
+              ref: priorEntry.code,
+              capturedAt: priorEntry.captured_at,
+              validated: true,
+            })
+            : null,
+        }
+      }
+      if (validation.status === 'unavailable') {
+        return { ref: incomingRef, dropInvalidRef: false, carry: null }
+      }
+    }
+    return { ref: incomingRef, dropInvalidRef: false, carry: null }
+  }
+  return {
+    ref: priorEntry?.code || null,
+    dropInvalidRef: false,
+    carry: priorEntry
+      ? createPartnerRefCarry({
+        eventId: target.eventId,
+        slug: target.slug,
+        ref: priorEntry.code,
+        capturedAt: priorEntry.captured_at,
+        validated: true,
+      })
+      : null,
+  }
+}
+
 export default function CheckoutWaitingRoomPage() {
   const { slug } = useParams()
   const location = useLocation()
@@ -42,23 +100,59 @@ export default function CheckoutWaitingRoomPage() {
   const { t, i18n } = useTranslation()
   const retryNoticeId = useId()
   const selection = location.state
-  const [entry, setEntry] = useState(null)
+  const selectionMatchesSlug = Boolean(
+    selection?.event && (selection.event.slug === slug || selection.event.redirected_from === slug),
+  )
+  const [entryState, setEntryState] = useState(null)
+  const entry = entryState?.requestedSlug === slug ? entryState.data : null
   const [refValidation, setRefValidation] = useState(null)
   const refValidationRef = useRef(null)
-  refValidationRef.current = refValidation
+  const lastCaptureKeyRef = useRef(null)
   const [error, setError] = useState(null)
   const [placeLost, setPlaceLost] = useState(false)
   const [retryAt, setRetryAt] = useState(0)
   const [retrySeconds, setRetrySeconds] = useState(0)
   const refresh = useRef(null)
-  const eventTitle = selection?.event?.title || entry?.title
-  const resolvedEventId = selection?.event?.id ?? entry?.event_id ?? null
+  const eventTitle = (selectionMatchesSlug ? selection.event.title : null) || entry?.title
+  const resolvedEventId = (selectionMatchesSlug ? selection.event.id : null) ?? entry?.event_id ?? null
+  const resolvedPreviousSlugs = entry?.previous_slugs || (selectionMatchesSlug ? selection.event.previous_slugs : null)
+  const resolvedRedirectedFrom = entry?.redirected_from || (selectionMatchesSlug ? selection.event.redirected_from : null)
+  const urlRef = parsePromoterRef(location.search)
+  const activeValidation = validationMatchesTarget(
+    refValidation,
+    { slug: entry?.slug || slug, eventId: resolvedEventId, previousSlugs: resolvedPreviousSlugs, redirectedFrom: resolvedRedirectedFrom },
+    urlRef,
+  ) ? refValidation : null
+  refValidationRef.current = activeValidation
 
   useEffect(() => {
-    if (!parsePromoterRef(location.search)) return undefined
+    setEntryState(null)
+    setError(null)
+    setPlaceLost(false)
+    setRetryAt(0)
+    setRetrySeconds(0)
+  }, [slug])
+
+  useEffect(() => {
+    setRefValidation(null)
+    refValidationRef.current = null
+    lastCaptureKeyRef.current = null
+  }, [slug, urlRef])
+
+  useEffect(() => {
+    if (!urlRef) return undefined
+    const captureKey = `${slug}|${urlRef}`
+    const carried = location.state?.partnerRefCarry
+    const validCarry = isValidPartnerRefCarry(carried, { eventId: resolvedEventId, ref: urlRef })
+    if (lastCaptureKeyRef.current === captureKey && !validCarry) return undefined
+    lastCaptureKeyRef.current = captureKey
+
     let active = true
     capturePromoterRef(location.search, slug, {
       eventId: resolvedEventId,
+      previousSlugs: resolvedPreviousSlugs,
+      redirectedFrom: resolvedRedirectedFrom,
+      carried,
       apiClient,
       onValidated: outcome => {
         if (!active) return
@@ -67,7 +161,7 @@ export default function CheckoutWaitingRoomPage() {
       },
     })
     return () => { active = false }
-  }, [location.search, slug, resolvedEventId])
+  }, [location.search, location.state?.partnerRefCarry, slug, urlRef, resolvedEventId, resolvedPreviousSlugs, resolvedRedirectedFrom])
   const salesOpenAt = entry?.sales_open_at && Date.parse(entry.sales_open_at)
   const salesOpenLabel = Number.isFinite(salesOpenAt) && new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -128,35 +222,44 @@ export default function CheckoutWaitingRoomPage() {
         setError(null)
         if (data.status === 'admitted' || data.status === 'disabled') {
           const destination = data.slug || slug
-          const destinationEventId = data.event_id ?? selection?.event?.id ?? null
+          const destinationEventId = data.event_id ?? (selectionMatchesSlug ? selection?.event?.id : null) ?? null
+          const destinationTarget = {
+            slug: destination,
+            eventId: destinationEventId,
+            previousSlugs: data.previous_slugs || (selectionMatchesSlug ? selection?.event?.previous_slugs : null),
+            redirectedFrom: data.redirected_from || (destination !== slug ? slug : null),
+          }
           clearWaitingRoomBestPosition(slug)
           if (destination !== slug) clearWaitingRoomBestPosition(destination)
           if (data.status === 'admitted') saveWaitingRoomAdmission(destination, data)
           else clearWaitingRoomAdmission(destination)
 
-          const currentValidation = refValidationRef.current
-          const urlRef = parsePromoterRef(location.search)
-          const carryRef = resolvePromoterRef(location.search, destination, destinationEventId, currentValidation)
+          const { ref: carryRef, dropInvalidRef, carry: nextCarry } = resolveWaitingRoomCarryOutcome(location.search, destinationTarget, refValidationRef.current)
           const carrySearch = waitingRoomCarrySearch(location.search, {
             ref: carryRef,
-            dropInvalidRef: Boolean(urlRef && currentValidation?.ref === urlRef && currentValidation?.status === 'invalid'),
+            dropInvalidRef,
           })
 
           const freshSeatHold = !selection?.seatHoldToken || Date.parse(selection.seatHoldExpiresAt) > Date.now()
-          const hasSelection = Boolean(selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0)))
+          const hasSelection = Boolean(selectionMatchesSlug && (selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0))))
           if (destination === slug && hasSelection && freshSeatHold) {
-            const state = data.status === 'disabled' && selection.event
+            const baseState = data.status === 'disabled' && selection.event
               ? { ...selection, event: { ...selection.event, checkout_waiting_room_enabled: false } }
-              : selection
-            navigate(`/checkout/${slug}${carrySearch}`, { replace: true, state })
+              : { ...selection }
+            if (nextCarry) baseState.partnerRefCarry = nextCarry
+            else delete baseState.partnerRefCarry
+            navigate(`/checkout/${slug}${carrySearch}`, { replace: true, state: baseState })
           } else {
-            navigate(`/events/${destination}${carrySearch}#tickets`, { replace: true })
+            navigate(`/events/${destination}${carrySearch}#tickets`, {
+              replace: true,
+              state: nextCarry ? { partnerRefCarry: nextCarry } : undefined,
+            })
           }
           return
         }
         if (data.status === 'rejoin') {
           clearWaitingRoomBestPosition(slug)
-          setEntry(null)
+          setEntryState(null)
           setPlaceLost(true)
           needsRejoin = true
           // Keep checking whether the room has been turned off.
@@ -167,7 +270,7 @@ export default function CheckoutWaitingRoomPage() {
         needsRejoin = false
         setPlaceLost(false)
         const progress = updateWaitingRoomProgress(slug, data)
-        setEntry({ ...data, ...progress })
+        setEntryState({ requestedSlug: slug, data: { ...data, ...progress } })
         // An older API can omit the interval during a rolling deploy.
         const delay = typeof data.poll_after === 'number' ? data.poll_after : 2 + Math.random()
         timer = setTimeout(() => { void poll() }, delay * 1_000)
@@ -213,7 +316,7 @@ export default function CheckoutWaitingRoomPage() {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [slug, location.search, selection, navigate])
+  }, [slug, location.search, selection, selectionMatchesSlug, navigate])
 
   const retryCoolingDown = retrySeconds > 0
   const showAction = placeLost || error === 'pollError'
@@ -279,15 +382,26 @@ export default function CheckoutWaitingRoomPage() {
             {t(placeLost ? 'checkoutWaitingRoom.rejoin' : 'checkoutWaitingRoom.tryAgain')}
           </button>
         )}
-        <Link
-          to={`/events/${slug}${waitingRoomCarrySearch(location.search, {
-            ref: resolvePromoterRef(location.search, slug, resolvedEventId, refValidation),
-            dropInvalidRef: Boolean(parsePromoterRef(location.search) && refValidation?.ref === parsePromoterRef(location.search) && refValidation?.status === 'invalid'),
-          })}`}
-          className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline"
-        >
-          {t('checkout.backToEvent')}
-        </Link>
+        {(() => {
+          const backOutcome = resolveWaitingRoomCarryOutcome(location.search, {
+            slug: entry?.slug || slug,
+            eventId: resolvedEventId,
+            previousSlugs: resolvedPreviousSlugs,
+            redirectedFrom: resolvedRedirectedFrom,
+          }, activeValidation)
+          return (
+            <Link
+              to={`/events/${slug}${waitingRoomCarrySearch(location.search, {
+                ref: backOutcome.ref,
+                dropInvalidRef: backOutcome.dropInvalidRef,
+              })}`}
+              state={backOutcome.carry ? { partnerRefCarry: backOutcome.carry } : undefined}
+              className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline"
+            >
+              {t('checkout.backToEvent')}
+            </Link>
+          )
+        })()}
       </div>
     </div>
   )

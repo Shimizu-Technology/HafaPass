@@ -4,6 +4,10 @@ const VISITOR_ID_FORMAT = /^[A-Za-z0-9_-]{16,128}$/
 
 let memoryAnonymousId = null
 const memoryPromoterRefs = new Map()
+const knownEventSlugs = new Map()
+let promoterCaptureSeq = 0
+const latestAcceptedSeqByEvent = new Map()
+const latestCaptureSeqByEvent = new Map()
 
 function generateVisitorId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -15,6 +19,10 @@ function generateVisitorId() {
 export function resetMemoryAttribution() {
   memoryAnonymousId = null
   memoryPromoterRefs.clear()
+  knownEventSlugs.clear()
+  promoterCaptureSeq = 0
+  latestAcceptedSeqByEvent.clear()
+  latestCaptureSeqByEvent.clear()
 }
 
 export function anonymousId() {
@@ -85,9 +93,17 @@ export function trackFunnel(apiClient, eventId, stage) {
 // keyed by server event ID (`event:<id>`), while historic slug-keyed shapes
 // remain readable with their original 30-day capture timestamp.
 const PROMOTER_REF_KEY = 'hafapass_promoter_ref'
-const PROMOTER_REF_FORMAT = /^[A-Za-z0-9_-]{1,40}$/
+// Match Promoter model's accepted format (/\A[A-Z0-9_-]+\z/) without silently
+// narrowing existing partner codes over 40 characters before server validation.
+const PROMOTER_REF_FORMAT = /^[A-Za-z0-9_-]+$/
 const PROMOTER_REF_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const PROMOTER_REF_MAX_EVENTS = 20
+
+function normalizePromoterRef(value) {
+  const ref = String(value || '').trim()
+  if (!ref || !PROMOTER_REF_FORMAT.test(ref)) return null
+  return ref.toUpperCase()
+}
 
 const freshPromoterRef = entry => {
   if (!entry || typeof entry !== 'object' || !PROMOTER_REF_FORMAT.test(entry.code || '')) return false
@@ -96,15 +112,64 @@ const freshPromoterRef = entry => {
 }
 
 export function parsePromoterRef(search) {
-  const ref = new URLSearchParams(search || '').get('ref')?.trim()
-  if (!ref || !PROMOTER_REF_FORMAT.test(ref)) return null
-  return ref.toUpperCase()
+  return normalizePromoterRef(new URLSearchParams(search || '').get('ref'))
 }
 
 function promoterEventKey(eventId) {
   if (eventId === null || eventId === undefined) return null
   const normalized = String(eventId).trim()
   return normalized ? `event:${normalized}` : null
+}
+
+function collectAliasSlugs(slug, redirectedFrom = null, previousSlugs = null) {
+  const result = []
+  const seen = new Set()
+  const add = value => {
+    if (typeof value !== 'string') return
+    const trimmed = value.trim()
+    if (!trimmed) return
+    for (const candidate of [trimmed, trimmed.toLowerCase()]) {
+      if (!seen.has(candidate)) {
+        seen.add(candidate)
+        result.push(candidate)
+      }
+    }
+  }
+  add(slug)
+  add(redirectedFrom)
+  if (Array.isArray(previousSlugs)) {
+    for (const prev of previousSlugs) add(prev)
+  }
+  return result
+}
+
+function recordEventSlugs(eventKey, slugs) {
+  if (!eventKey || !slugs?.length) return
+  let known = knownEventSlugs.get(eventKey)
+  if (!known) {
+    known = new Set()
+    knownEventSlugs.set(eventKey, known)
+  }
+  for (const s of slugs) known.add(s)
+}
+
+function normalizePromoterTarget(eventSlugOrTarget, eventId = null) {
+  if (typeof eventSlugOrTarget === 'object' && eventSlugOrTarget !== null) {
+    const slug = typeof eventSlugOrTarget.slug === 'string' && eventSlugOrTarget.slug.trim()
+      ? eventSlugOrTarget.slug.trim()
+      : null
+    const resolvedEventId = eventSlugOrTarget.eventId ?? eventSlugOrTarget.id ?? eventId ?? null
+    const aliases = collectAliasSlugs(
+      slug,
+      eventSlugOrTarget.redirectedFrom ?? eventSlugOrTarget.redirected_from,
+      eventSlugOrTarget.previousSlugs ?? eventSlugOrTarget.previous_slugs,
+    )
+    return { slug, eventId: resolvedEventId, aliases }
+  }
+  const slug = typeof eventSlugOrTarget === 'string' && eventSlugOrTarget.trim()
+    ? eventSlugOrTarget.trim()
+    : null
+  return { slug, eventId, aliases: collectAliasSlugs(slug) }
 }
 
 function storedPromoterRefs() {
@@ -121,22 +186,85 @@ function storedPromoterRefs() {
   }
 }
 
-export function saveValidatedPromoterRef({ eventId, slug, code, capturedAt = new Date().toISOString() }) {
-  const normalizedCode = String(code || '').trim().toUpperCase()
+export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = null, validated = true } = {}) {
+  const normalizedRef = normalizePromoterRef(ref)
+  if (!normalizedRef || eventId == null || !validated) return null
+  const timestamp = capturedAt || new Date().toISOString()
+  const capturedMs = Date.parse(timestamp)
+  if (!Number.isFinite(capturedMs) || Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS) return null
+  return {
+    eventId,
+    slug: slug || null,
+    ref: normalizedRef,
+    capturedAt: timestamp,
+    validated: true,
+  }
+}
+
+export function isValidPartnerRefCarry(carry, { eventId = null, ref = null } = {}) {
+  if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
+  const normalizedRef = normalizePromoterRef(ref)
+  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
+  if (eventId == null || carry.eventId == null || String(carry.eventId) !== String(eventId)) return false
+  const capturedMs = Date.parse(carry.capturedAt)
+  if (!Number.isFinite(capturedMs) || Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS) return false
+  return true
+}
+
+export function validationMatchesTarget(validation, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!validation || typeof validation !== 'object') return false
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(validation.ref) !== normalizedRef) return false
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  if (target.eventId != null && validation.eventId != null) {
+    return String(target.eventId) === String(validation.eventId)
+  }
+  const validationSlugs = collectAliasSlugs(validation.eventSlug, validation.requestedSlug)
+  if (validationSlugs.length === 0 || target.aliases.length === 0) return false
+  return validationSlugs.some(candidate => target.aliases.includes(candidate))
+}
+
+export function saveValidatedPromoterRef({
+  eventId,
+  slug = null,
+  previousSlugs = null,
+  redirectedFrom = null,
+  code,
+  capturedAt = new Date().toISOString(),
+  seq = null,
+}) {
+  const normalizedCode = normalizePromoterRef(code)
   const key = promoterEventKey(eventId)
-  if (!key || !PROMOTER_REF_FORMAT.test(normalizedCode)) return null
+  if (!key || !normalizedCode) return null
+
+  const writeSeq = seq ?? ++promoterCaptureSeq
+  const aliases = collectAliasSlugs(slug, redirectedFrom, previousSlugs)
+  if (aliases.length > 0) recordEventSlugs(key, aliases)
 
   const entry = {
     code: normalizedCode,
     event_id: Number.isFinite(Number(eventId)) ? Number(eventId) : eventId,
     captured_at: capturedAt,
+    seq: writeSeq,
   }
   memoryPromoterRefs.set(key, entry)
+  const prevAccepted = latestAcceptedSeqByEvent.get(key) || 0
+  if (writeSeq > prevAccepted) latestAcceptedSeqByEvent.set(key, writeSeq)
 
   try {
     const refs = { ...storedPromoterRefs() }
-    if (slug && slug !== key) delete refs[slug]
-    refs[key] = entry
+    const slugsToClear = new Set(aliases)
+    if (knownEventSlugs.has(key)) {
+      for (const known of knownEventSlugs.get(key)) slugsToClear.add(known)
+    }
+    for (const candidateSlug of slugsToClear) {
+      if (candidateSlug && candidateSlug !== key) delete refs[candidateSlug]
+    }
+    refs[key] = {
+      code: entry.code,
+      event_id: entry.event_id,
+      captured_at: entry.captured_at,
+    }
     const newest = Object.entries(refs)
       .sort(([, a], [, b]) => Date.parse(b.captured_at) - Date.parse(a.captured_at))
       .slice(0, PROMOTER_REF_MAX_EVENTS)
@@ -148,16 +276,56 @@ export function saveValidatedPromoterRef({ eventId, slug, code, capturedAt = new
 }
 
 export function capturePromoterRef(search, eventSlug, options = {}) {
-  const { eventId = null, apiClient = null, onValidated = null } = options || {}
+  const {
+    eventId = null,
+    previousSlugs = null,
+    redirectedFrom = null,
+    carried = null,
+    apiClient = null,
+    onValidated = null,
+  } = options || {}
   const urlRef = parsePromoterRef(search)
+  const eventKey = promoterEventKey(eventId)
+  const aliases = collectAliasSlugs(eventSlug, redirectedFrom, previousSlugs)
+  if (eventKey && aliases.length > 0) recordEventSlugs(eventKey, aliases)
+
   if (!urlRef) {
-    const outcome = { status: 'none', ref: null, code: null }
+    const outcome = { status: 'none', ref: null, code: null, eventId, eventSlug: eventSlug || null, requestedSlug: eventSlug || null }
     onValidated?.(outcome)
     return Promise.resolve(outcome)
   }
-  if (!apiClient || (eventId == null && !eventSlug)) {
-    return Promise.resolve({ status: 'pending', ref: urlRef, code: null })
+
+  // Passive carry across event -> waiting room -> checkout creates zero new
+  // visits and never refreshes the original attribution timestamp.
+  if (isValidPartnerRefCarry(carried, { eventId, ref: urlRef })) {
+    const outcome = {
+      status: 'valid',
+      carried: true,
+      ref: urlRef,
+      code: urlRef,
+      eventId,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+      capturedAt: carried.capturedAt,
+    }
+    onValidated?.(outcome)
+    return Promise.resolve(outcome)
   }
+
+  if (!apiClient || (eventId == null && !eventSlug)) {
+    return Promise.resolve({
+      status: 'pending',
+      ref: urlRef,
+      code: null,
+      eventId,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+    })
+  }
+
+  const captureSeq = ++promoterCaptureSeq
+  const capturedAt = new Date().toISOString()
+  if (eventKey) latestCaptureSeqByEvent.set(eventKey, captureSeq)
 
   const payload = {
     referral_code: urlRef,
@@ -168,62 +336,157 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
   return Promise.resolve(apiClient.post('/partner_landings', payload))
     .then(response => {
       const data = response?.data
-      if (data?.valid === true) {
-        const resolvedEventId = data.event_id ?? eventId
-        const resolvedSlug = data.event_slug || eventSlug
-        const canonicalCode = (data.referral_code || urlRef).trim().toUpperCase()
-        if (resolvedEventId != null) {
-          saveValidatedPromoterRef({ eventId: resolvedEventId, slug: resolvedSlug, code: canonicalCode })
+      const resolvedEventId = data?.event_id ?? eventId
+      const resolvedSlug = data?.event_slug || eventSlug || null
+      const resolvedKey = promoterEventKey(resolvedEventId)
+
+      if (eventId != null && data?.event_id != null && String(data.event_id) !== String(eventId)) {
+        const outcome = {
+          status: 'unavailable',
+          ref: urlRef,
+          code: null,
+          eventId,
+          eventSlug: eventSlug || null,
+          requestedSlug: eventSlug || null,
         }
-        const outcome = { status: 'valid', ref: urlRef, code: canonicalCode, eventId: resolvedEventId }
         onValidated?.(outcome)
         return outcome
       }
-      const outcome = { status: 'invalid', ref: urlRef, code: null }
+
+      if (data?.valid === true) {
+        const canonicalCode = normalizePromoterRef(data.referral_code || urlRef) || urlRef
+        const acceptedSeq = resolvedKey ? (latestAcceptedSeqByEvent.get(resolvedKey) || 0) : 0
+        const stale = Boolean(resolvedKey && captureSeq < acceptedSeq)
+        if (!stale && resolvedEventId != null) {
+          saveValidatedPromoterRef({
+            eventId: resolvedEventId,
+            slug: resolvedSlug,
+            previousSlugs: [...aliases, ...(Array.isArray(previousSlugs) ? previousSlugs : [])],
+            redirectedFrom,
+            code: canonicalCode,
+            capturedAt,
+            seq: captureSeq,
+          })
+        }
+        const outcome = {
+          status: 'valid',
+          ref: urlRef,
+          code: canonicalCode,
+          eventId: resolvedEventId,
+          eventSlug: resolvedSlug,
+          requestedSlug: eventSlug || null,
+          capturedAt,
+          ...(stale ? { stale: true } : {}),
+        }
+        if (!stale) onValidated?.(outcome)
+        return outcome
+      }
+
+      if (data?.valid === false) {
+        const outcome = {
+          status: 'invalid',
+          ref: urlRef,
+          code: null,
+          eventId: resolvedEventId,
+          eventSlug: resolvedSlug,
+          requestedSlug: eventSlug || null,
+        }
+        onValidated?.(outcome)
+        return outcome
+      }
+
+      // A response without an explicit valid boolean (blank/proxy/older API)
+      // must not reject the URL ref; preserve outgoing URL carry.
+      const outcome = {
+        status: 'unavailable',
+        ref: urlRef,
+        code: null,
+        eventId,
+        eventSlug: eventSlug || null,
+        requestedSlug: eventSlug || null,
+      }
       onValidated?.(outcome)
       return outcome
     })
     .catch(error => {
-      const status = error?.response?.status
-      const outcome = status === 404 || status === 422
-        ? { status: 'invalid', ref: urlRef, code: null }
-        : { status: 'error', ref: urlRef, code: null }
+      const isExplicitInvalid = error?.response?.data?.valid === false
+      const outcome = {
+        status: isExplicitInvalid ? 'invalid' : 'unavailable',
+        ref: urlRef,
+        code: null,
+        eventId,
+        eventSlug: eventSlug || null,
+        requestedSlug: eventSlug || null,
+      }
       onValidated?.(outcome)
       return outcome
     })
 }
 
-export function promoterRefFor(eventSlugOrTarget, eventId = null) {
-  const slug = typeof eventSlugOrTarget === 'object' && eventSlugOrTarget !== null
-    ? eventSlugOrTarget.slug
-    : eventSlugOrTarget
-  const resolvedEventId = typeof eventSlugOrTarget === 'object' && eventSlugOrTarget !== null
-    ? (eventSlugOrTarget.eventId ?? eventSlugOrTarget.id ?? null)
-    : eventId
-
+export function promoterRefEntryFor(eventSlugOrTarget, eventId = null) {
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   const stored = storedPromoterRefs()
-  const key = promoterEventKey(resolvedEventId)
+  const key = promoterEventKey(target.eventId)
+  if (key && target.aliases.length > 0) recordEventSlugs(key, target.aliases)
+
+  const candidates = []
   if (key) {
-    if (stored[key]?.code) return stored[key].code.toUpperCase()
     const mem = memoryPromoterRefs.get(key)
-    if (freshPromoterRef(mem)) return mem.code.toUpperCase()
+    if (freshPromoterRef(mem)) {
+      candidates.push({ entry: mem, capturedMs: Date.parse(mem.captured_at), sourceRank: 2, seq: mem.seq || 0 })
+    }
+    const storedIdEntry = stored[key]
+    if (freshPromoterRef(storedIdEntry)) {
+      candidates.push({ entry: storedIdEntry, capturedMs: Date.parse(storedIdEntry.captured_at), sourceRank: 1, seq: 0 })
+    }
   }
-  if (slug && stored[slug]?.code) {
-    return stored[slug].code.toUpperCase()
+
+  const lookupSlugs = new Set(target.aliases)
+  if (key && knownEventSlugs.has(key)) {
+    for (const knownSlug of knownEventSlugs.get(key)) lookupSlugs.add(knownSlug)
   }
-  return null
+  for (const candidateSlug of lookupSlugs) {
+    const legacyEntry = stored[candidateSlug]
+    if (freshPromoterRef(legacyEntry)) {
+      candidates.push({ entry: legacyEntry, capturedMs: Date.parse(legacyEntry.captured_at), sourceRank: 0, seq: 0 })
+    }
+  }
+
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => (
+    b.capturedMs - a.capturedMs
+    || b.sourceRank - a.sourceRank
+    || b.seq - a.seq
+  ))
+  const best = candidates[0].entry
+  return {
+    code: best.code.toUpperCase(),
+    captured_at: best.captured_at,
+    ...(best.event_id != null ? { event_id: best.event_id } : {}),
+  }
 }
 
-export function resolvePromoterRef(search, eventSlug, eventId = null, validation = null) {
+export function promoterRefFor(eventSlugOrTarget, eventId = null) {
+  return promoterRefEntryFor(eventSlugOrTarget, eventId)?.code || null
+}
+
+export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, validation = null) {
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   const urlRef = parsePromoterRef(search)
+  const priorRef = promoterRefFor(target)
+
   if (urlRef) {
-    if (validation && validation.ref === urlRef) {
+    if (validationMatchesTarget(validation, target, urlRef)) {
       if (validation.status === 'valid') return validation.code || urlRef
-      if (validation.status === 'invalid') return promoterRefFor(eventSlug, eventId)
+      if (validation.status === 'invalid') return priorRef
+      if (validation.status === 'unavailable') return urlRef
+      return priorRef || urlRef
     }
-    return urlRef
+    // While validation for this event + candidate is pending, retain prior good
+    // credit when available instead of substituting an unvalidated URL candidate.
+    return priorRef || urlRef
   }
-  return promoterRefFor(eventSlug, eventId)
+  return priorRef
 }
 
 // New codes are at most 40 characters, but codes made before that limit can

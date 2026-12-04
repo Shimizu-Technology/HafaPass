@@ -7,6 +7,7 @@ import EventDetailPage from './EventDetailPage'
 import CheckoutPage from './CheckoutPage'
 import OrderConfirmationPage from './OrderConfirmationPage'
 import apiClient from '../api/client'
+import { resetMemoryAttribution } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
@@ -101,6 +102,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
     window.sessionStorage.clear()
     window.localStorage.clear()
+    resetMemoryAttribution()
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
 
@@ -232,5 +234,39 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
 
     expect(await screen.findByText('Alumni Scholarship Fundraiser')).toBeInTheDocument()
     expect(screen.queryByText('Scholarship Fund Donation')).not.toBeInTheDocument()
+  })
+
+  it('preserves ?ref= carry through fundraiser checkout on old-API 404 without valid:false and drops only on explicit valid:false', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : fundraiserEvent }))
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.reject({ response: { status: 404, data: { error: 'Not Found' } } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 778, status: 'completed', event: fundraiserEvent, order_items: [], tickets: [] } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    const first = renderApp('/events/alumni-fundraiser?ref=CLASS98')
+    await user.click(await screen.findByRole('button', { name: '$25.00' }))
+    await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98')
+    first.unmount()
+
+    // Explicit valid:false drops the invalid ref while preserving no bogus ref
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.reject({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    renderApp('/events/alumni-fundraiser?ref=BOGUS98')
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ referral_code: 'BOGUS98' })))
+    await user.click(await screen.findByRole('button', { name: '$25.00' }))
+    await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser')
+    expect(screen.getByTestId('route')).not.toHaveTextContent('BOGUS98')
   })
 })

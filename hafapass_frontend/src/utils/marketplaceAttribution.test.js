@@ -4,12 +4,16 @@ import {
   capturePromoterRef,
   captureQueryAttribution,
   checkoutCarrySearch,
+  createPartnerRefCarry,
   currentAttribution,
+  isValidPartnerRefCarry,
+  parsePromoterRef,
   promoterRefFor,
   resetMemoryAttribution,
   resolvePromoterRef,
   saveValidatedPromoterRef,
   trackFunnel,
+  validationMatchesTarget,
   waitingRoomCarrySearch,
 } from './marketplaceAttribution'
 
@@ -111,13 +115,13 @@ describe('partner link referral attribution', () => {
 
     // Invalid ref does not overwrite accepted attribution.
     const invalidOutcome = await capturePromoterRef('?ref=BOGUS', 'copa', { eventId: 9, apiClient })
-    expect(invalidOutcome).toEqual({ status: 'invalid', ref: 'BOGUS', code: null })
+    expect(invalidOutcome).toMatchObject({ status: 'invalid', ref: 'BOGUS', code: null, eventId: 9, eventSlug: 'copa' })
     expect(promoterRefFor('copa', 9)).toBe('JOSE10')
     expect(resolvePromoterRef('?ref=BOGUS', 'copa', 9, invalidOutcome)).toBe('JOSE10')
 
     // Untagged visit preserves accepted attribution.
     const untaggedOutcome = await capturePromoterRef('', 'copa', { eventId: 9, apiClient })
-    expect(untaggedOutcome).toEqual({ status: 'none', ref: null, code: null })
+    expect(untaggedOutcome).toMatchObject({ status: 'none', ref: null, code: null, eventId: 9, eventSlug: 'copa' })
     expect(promoterRefFor('copa', 9)).toBe('JOSE10')
     expect(resolvePromoterRef('', 'copa', 9, untaggedOutcome)).toBe('JOSE10')
 
@@ -179,5 +183,143 @@ describe('partner link referral attribution', () => {
     expect(apiClient.post).not.toHaveBeenCalled()
     expect(promoterRefFor('copa-2027', 9)).toBeNull()
     expect(checkoutCarrySearch({})).toBe('')
+  })
+
+  it('only rejects when the endpoint explicitly returns valid: false, preserving URL carry on old-API 404, blank, or network responses', async () => {
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+
+    // Blank response (no explicit valid boolean) -> unavailable, preserves URL carry and does not overwrite storage
+    const blankOutcome = await capturePromoterRef('?ref=CLASS98', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockResolvedValue({ data: {} }) },
+    })
+    expect(blankOutcome.status).toBe('unavailable')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, blankOutcome)).toBe('CLASS98')
+    expect(promoterRefFor('copa', 9)).toBe('PRIOR')
+
+    // Old API missing-route 404 without valid: false -> unavailable, preserves URL carry
+    const oldApi404 = await capturePromoterRef('?ref=CLASS98', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue({ response: { status: 404, data: { error: 'Not Found' } } }) },
+    })
+    expect(oldApi404.status).toBe('unavailable')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, oldApi404)).toBe('CLASS98')
+
+    // Network error / 503 -> unavailable, preserves URL carry
+    const networkErr = await capturePromoterRef('?ref=CLASS98', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue(new Error('Network Error')) },
+    })
+    expect(networkErr.status).toBe('unavailable')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, networkErr)).toBe('CLASS98')
+
+    // Explicit valid: false (422 or 404) -> invalid, falls back to prior credit
+    const explicit422 = await capturePromoterRef('?ref=BAD', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue({ response: { status: 422, data: { valid: false } } }) },
+    })
+    expect(explicit422.status).toBe('invalid')
+    expect(resolvePromoterRef('?ref=BAD', 'copa', 9, explicit422)).toBe('PRIOR')
+
+    const explicit404 = await capturePromoterRef('?ref=BAD', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue({ response: { status: 404, data: { valid: false } } }) },
+    })
+    expect(explicit404.status).toBe('invalid')
+    expect(resolvePromoterRef('?ref=BAD', 'copa', 9, explicit404)).toBe('PRIOR')
+  })
+
+  it('preserves valid partner codes longer than 40 characters across parse, validation, storage, and carry', async () => {
+    const longCode = `PARTNER_${'A'.repeat(45)}`
+    const query = checkoutCarrySearch({ code: 'VIP', ref: longCode })
+    expect(parsePromoterRef(query)).toBe(longCode)
+
+    const apiClient = {
+      post: vi.fn().mockResolvedValue({
+        data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: longCode, recorded: true },
+      }),
+    }
+    const outcome = await capturePromoterRef(query, 'copa', { eventId: 9, apiClient })
+    expect(outcome).toMatchObject({ status: 'valid', code: longCode })
+    expect(promoterRefFor('copa', 9)).toBe(longCode)
+    expect(resolvePromoterRef(query, 'copa', 9, outcome)).toBe(longCode)
+  })
+
+  it('lets the latest genuinely accepted landing win when an older async response resolves last, and prefers memory over stale storage on write failure', async () => {
+    let finishOld
+    const apiClient = {
+      post: vi.fn((_url, body) => (body.referral_code === 'OLDER'
+        ? new Promise(resolve => { finishOld = resolve })
+        : Promise.resolve({ data: { valid: true, event_id: 19, event_slug: 'summer', referral_code: body.referral_code } }))),
+    }
+
+    const oldPromise = capturePromoterRef('?ref=OLDER', 'summer', { eventId: 19, apiClient })
+    await capturePromoterRef('?ref=NEWER', 'summer', { eventId: 19, apiClient })
+    finishOld({ data: { valid: true, event_id: 19, event_slug: 'summer', referral_code: 'OLDER' } })
+    const oldOutcome = await oldPromise
+
+    expect(oldOutcome.stale).toBe(true)
+    expect(promoterRefFor('summer', 19)).toBe('NEWER')
+
+    // Now block localStorage writes while reads still return OLDER/NEWER
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked', 'QuotaExceededError') })
+    await capturePromoterRef('?ref=NEWEST', 'summer', { eventId: 19, apiClient })
+    expect(promoterRefFor('summer', 19)).toBe('NEWEST')
+  })
+
+  it('retains prior credit while a new URL candidate is pending and scopes validation outcomes to event plus candidate', () => {
+    saveValidatedPromoterRef({ eventId: 19, slug: 'summer', code: 'ORIGINAL' })
+
+    // Pending (no settled validation yet) retains ORIGINAL
+    expect(resolvePromoterRef('?code=VIP&ref=WRONG', 'summer', 19)).toBe('ORIGINAL')
+    expect(resolvePromoterRef('?code=VIP&ref=WRONG', 'summer', 19, { status: 'pending', ref: 'WRONG', eventId: 19 })).toBe('ORIGINAL')
+
+    // Validation from another event with the same ref string is never trusted
+    const otherEventValid = { status: 'valid', ref: 'WRONG', code: 'WRONG', eventId: 20, eventSlug: 'other' }
+    expect(validationMatchesTarget(otherEventValid, { slug: 'summer', eventId: 19 }, 'WRONG')).toBe(false)
+    expect(resolvePromoterRef('?ref=WRONG', 'summer', 19, otherEventValid)).toBe('ORIGINAL')
+  })
+
+  it('distinguishes verified same-event passive carry from explicit landings and refuses wrong-event or stale carry', async () => {
+    const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+    const day31 = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({ summer: { code: 'ORIGINAL', captured_at: day29 } }))
+
+    const carry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'ORIGINAL', capturedAt: day29, validated: true })
+    expect(isValidPartnerRefCarry(carry, { eventId: 19, ref: 'ORIGINAL' })).toBe(true)
+    expect(isValidPartnerRefCarry(carry, { eventId: 20, ref: 'ORIGINAL' })).toBe(false)
+    expect(isValidPartnerRefCarry({ ...carry, capturedAt: day31 }, { eventId: 19, ref: 'ORIGINAL' })).toBe(false)
+    expect(isValidPartnerRefCarry({ ...carry, validated: false }, { eventId: 19, ref: 'ORIGINAL' })).toBe(false)
+
+    const apiClient = { post: vi.fn() }
+    const carriedOutcome = await capturePromoterRef('?code=VIP&ref=ORIGINAL', 'summer', {
+      eventId: 19,
+      carried: carry,
+      apiClient,
+    })
+    expect(carriedOutcome).toMatchObject({ status: 'valid', carried: true, code: 'ORIGINAL' })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    // Original day-29 timestamp was not refreshed in localStorage
+    expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref')).summer.captured_at).toBe(day29)
+  })
+
+  it('preserves unexpired entries in both legacy shapes across retired-slug resolution without refreshing dates or leaking across events', () => {
+    const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+    const legacyEntry = { code: 'LEGACY', captured_at: day29 }
+
+    for (const shape of [{ summer: legacyEntry }, { event_slug: 'summer', ...legacyEntry }]) {
+      resetMemoryAttribution()
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify(shape))
+
+      // Direct read on renamed event with server previous_slugs mapping
+      expect(promoterRefFor({ slug: 'summer-new', eventId: 19, previousSlugs: ['summer'] })).toBe('LEGACY')
+      // Verifiable alias cached for same event ID
+      expect(promoterRefFor('summer-new', 19)).toBe('LEGACY')
+      // Different event ID must never read the legacy entry
+      expect(promoterRefFor('summer-new', 20)).toBeNull()
+      // Original timestamp remains untouched in localStorage
+      const raw = JSON.parse(localStorage.getItem('hafapass_promoter_ref'))
+      expect(raw.captured_at || raw.summer.captured_at).toBe(day29)
+    }
   })
 })

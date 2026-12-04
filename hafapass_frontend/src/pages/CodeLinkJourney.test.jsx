@@ -6,6 +6,7 @@ import Layout from '../components/Layout'
 import EventDetailPage from './EventDetailPage'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
+import { resetMemoryAttribution } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
 
@@ -54,6 +55,7 @@ describe('code links from the event page to checkout', () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
     window.sessionStorage.clear()
     window.localStorage.clear()
+    resetMemoryAttribution()
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
@@ -269,5 +271,67 @@ describe('code links from the event page to checkout', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
       promo_code: 'VIP', referral_code: 'TUMON10',
     })))
+  })
+
+  it('carries passive legacy attribution across retired slug redirect and untagged checkout with zero new landing posts and unchanged capture date', async () => {
+    const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      code: 'LEGACY_FLYER',
+      event_slug: 'copa-old',
+      captured_at: day29,
+    }))
+    const renamedEvent = { ...base, slug: 'copa', redirected_from: 'copa-old', previous_slugs: ['copa-old'] }
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : renamedEvent }))
+    apiClient.post.mockImplementation(url => (url === '/orders'
+      ? Promise.resolve({ data: { id: 888, status: 'completed' } })
+      : Promise.resolve({ data: {} })))
+
+    const user = userEvent.setup()
+    render(view('/events/copa-old'))
+
+    // Redirects to canonical slug and preserves legacy attribution without posting /partner_landings
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/events/copa'))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?ref=LEGACY_FLYER')
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      referral_code: 'LEGACY_FLYER',
+    })))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref')).captured_at).toBe(day29)
+  })
+
+  it('preserves a valid partner code over 40 characters from event page through checkout', async () => {
+    const longPartnerCode = `QR_FLYER_${'X'.repeat(42)}`
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config
+      : url === '/events/copa?code=VIP' ? unlocked : base }))
+    apiClient.post.mockImplementation(url => url === '/partner_landings'
+      ? Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: longPartnerCode, recorded: true } })
+      : url === '/promo_codes/validate'
+        ? Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        : Promise.resolve({ data: { id: 889, status: 'completed' } }))
+
+    const user = userEvent.setup()
+    render(view(`/events/copa?code=VIP&ref=${longPartnerCode}`))
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent(`/checkout/copa?code=VIP&ref=${longPartnerCode}`)
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      promo_code: 'VIP', referral_code: longPartnerCode,
+    })))
+    // Passive carry to checkout avoids a duplicate /partner_landings post
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
   })
 })

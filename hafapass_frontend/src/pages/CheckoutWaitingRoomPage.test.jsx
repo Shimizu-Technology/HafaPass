@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import apiClient from '../api/client'
 import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
 import { clearWaitingRoomBestPosition } from '../utils/checkoutWaitingRoom'
-import { promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
+import { createPartnerRefCarry, promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 
@@ -401,5 +401,104 @@ describe('CheckoutWaitingRoomPage', () => {
     })
     fireEvent(window, new Event('focus'))
     expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP&ref=PRIOR_PARTNER#tickets')
+  })
+
+  it('posts zero new partner landings and preserves original timestamp on passive carry through waiting room', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({ copa: { code: 'ORIGINAL', captured_at: day29 } }))
+    const carry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'ORIGINAL', capturedAt: day29, validated: true })
+
+    let destState = null
+    const LocationProbe = () => {
+      const loc = useLocation()
+      destState = loc.state
+      return <p data-testid="dest">{loc.pathname}{loc.search}</p>
+    }
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'admitted', event_id: 9, slug: 'copa', token: 'wr-token', expires_at: '2099-01-01T00:00:00Z' },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={[{
+          pathname: '/events/copa/waiting-room',
+          search: '?code=VIP&ref=ORIGINAL',
+          state: { event: { id: 9, slug: 'copa', title: 'Copa' }, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: carry },
+        }]}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/checkout/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP&ref=ORIGINAL')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref')).copa.captured_at).toBe(day29)
+    expect(destState?.partnerRefCarry).toMatchObject({ eventId: 9, ref: 'ORIGINAL', capturedAt: day29, validated: true })
+  })
+
+  it('clears waiting room event_id and validation state when navigating to a different event without leaking stale event IDs', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    let navigateFn
+    const NavTrigger = () => {
+      const loc = useLocation()
+      return <p data-testid="loc">{loc.pathname}{loc.search}</p>
+    }
+    apiClient.post.mockImplementation((_url, body) => {
+      if (body.event_slug === 'event-a' || body.event_id === 1) {
+        return Promise.resolve({ data: { valid: true, event_id: 1, event_slug: 'event-a', referral_code: 'SAME_REF' } })
+      }
+      return Promise.reject({ response: { status: 422, data: { valid: false } } })
+    })
+    apiClient.get.mockImplementation(url => {
+      if (url === '/events/event-a/waiting_room') {
+        return Promise.resolve({ data: { status: 'waiting', event_id: 1, slug: 'event-a', title: 'Event A', position: 3, poll_after: 15 } })
+      }
+      return Promise.resolve({ data: { status: 'waiting', event_id: 2, slug: 'event-b', title: 'Event B', position: 4, poll_after: 15 } })
+    })
+
+    const { rerender } = render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/event-a/waiting-room?ref=SAME_REF']}>
+          <NavTrigger />
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+    expect(await screen.findByText('You’re number 3 in line.')).toBeInTheDocument()
+    // Direct waiting room visit posts /partner_landings only once even after event_id arrives from poll
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    // Render navigation to Event B on the same mounted page component via Link-like router switch
+    const { useNavigate } = await import('react-router-dom')
+    const Switcher = () => {
+      navigateFn = useNavigate()
+      return null
+    }
+    rerender(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/event-a/waiting-room?ref=SAME_REF']}>
+          <Switcher />
+          <NavTrigger />
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+    await act(async () => {
+      navigateFn('/events/event-b/waiting-room?ref=SAME_REF')
+    })
+    expect(await screen.findByText('You’re number 4 in line.')).toBeInTheDocument()
+    const eventBLandingCalls = apiClient.post.mock.calls.filter(([url, body]) => url === '/partner_landings' && body.event_slug === 'event-b')
+    expect(eventBLandingCalls).toHaveLength(1)
+    expect(eventBLandingCalls[0][1].event_id).toBeUndefined()
   })
 })
