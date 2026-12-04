@@ -175,6 +175,7 @@ describe('partner link referral attribution', () => {
     expect(checkoutCarrySearch({ code: 'VIP' })).toBe('?code=VIP')
     expect(waitingRoomCarrySearch('?code=VIP&ref=BAD', { ref: 'TUMON10', dropInvalidRef: true })).toBe('?code=VIP&ref=TUMON10')
     expect(waitingRoomCarrySearch('?code=VIP&ref=BAD', { ref: null, dropInvalidRef: true })).toBe('?code=VIP')
+    expect(waitingRoomCarrySearch('?code=VIP&code=OTHER&ref=BAD&keep=1', { ref: 'TUMON10' })).toBe('?code=VIP&ref=TUMON10&keep=1')
   })
 
   it('ignores malformed refs and builds empty search cleanly', async () => {

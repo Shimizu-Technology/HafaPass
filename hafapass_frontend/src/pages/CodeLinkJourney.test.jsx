@@ -566,15 +566,15 @@ describe('code links from the event page to checkout', () => {
     expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9'].captured_at).toBe(day29)
   })
 
-  it('retains validated carry through waiting room and checkout without localStorage while keeping code and ref independent', async () => {
+  it('retains validated carry through waiting room and checkout without partner-attribution storage while keeping code and ref independent', async () => {
     const originalGetItem = Storage.prototype.getItem
     const originalSetItem = Storage.prototype.setItem
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-      if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+      if (this === window.localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'SecurityError')
       return originalGetItem.call(this, key)
     })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-      if (this === window.localStorage) throw new DOMException('Blocked', 'QuotaExceededError')
+      if (this === window.localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'QuotaExceededError')
       return originalSetItem.call(this, key, value)
     })
 

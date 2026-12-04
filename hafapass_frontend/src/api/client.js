@@ -80,16 +80,9 @@ apiClient.interceptors.request.use(async (config) => {
   assertCurrentAuth(config.authContext)
   assertCurrentOrganization(config)
   const organizationBound = Object.hasOwn(config, 'organizationId')
-  let organizationId = null
-  if (organizationBound) {
-    organizationId = config.organizationId
-  } else {
-    try {
-      organizationId = window.localStorage.getItem('hafapass_organization_id')
-    } catch {
-      organizationId = null
-    }
-  }
+  const organizationId = organizationBound
+    ? config.organizationId
+    : window.localStorage.getItem('hafapass_organization_id')
   if (organizationId) config.headers['X-Organization-Id'] = organizationId
   else if (organizationBound) config.headers.delete('X-Organization-Id')
 

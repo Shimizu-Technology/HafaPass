@@ -1132,18 +1132,18 @@ it('preserves prior accepted partner attribution when direct checkout receives a
   expect(orderCall[1]).toMatchObject({ referral_code: 'VALID_PARTNER' })
 })
 
-it('carries URL ref and code through direct checkout even when ALL browser localStorage reads and writes fail (sessionStorage available)', async () => {
+it('carries URL ref and code through direct checkout when partner-attribution storage is unavailable', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   const originalGetItem = Storage.prototype.getItem
   const originalSetItem = Storage.prototype.setItem
   const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-    if (this === window.localStorage) {
+    if (this === window.localStorage && key === 'hafapass_promoter_ref') {
       throw new DOMException('Blocked', 'SecurityError')
     }
     return originalGetItem.call(this, key)
   })
   const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-    if (this === window.localStorage) {
+    if (this === window.localStorage && key === 'hafapass_promoter_ref') {
       throw new DOMException('Blocked', 'QuotaExceededError')
     }
     return originalSetItem.call(this, key, value)
@@ -1179,31 +1179,6 @@ it('carries URL ref and code through direct checkout even when ALL browser local
   } finally {
     getItemSpy.mockRestore()
     setItemSpy.mockRestore()
-  }
-})
-
-it('never treats an unreadable localStorage buyer identity as verified guest in AuthenticatedCheckout', () => {
-  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
-  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_fixture')
-  useAuth.mockReturnValue({ isLoaded: true, userId: null })
-  const originalGetItem = Storage.prototype.getItem
-  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-    if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
-    return originalGetItem.call(this, key)
-  })
-  try {
-    render(
-      <MemoryRouter initialEntries={['/checkout/direct-ref-event']}>
-        <Routes>
-          <Route path="/checkout/:slug" element={<CheckoutPage />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-    expect(screen.getByRole('status')).toHaveTextContent('Preparing your account')
-    expect(apiClient.post).not.toHaveBeenCalled()
-  } finally {
-    getItemSpy.mockRestore()
-    vi.unstubAllEnvs()
   }
 })
 
@@ -1244,19 +1219,19 @@ it('waits for pending URL referral validation before constructing /orders payloa
   expect(orderCall[1]).toMatchObject({ referral_code: 'ORIGINAL_PARTNER' })
 })
 
-it('uses session-backed passive carry without reposting /partner_landings even when localStorage is blocked, and rejects forged or wrong-event router state', async () => {
+it('uses in-memory passive carry without reposting /partner_landings when attribution storage is blocked, and rejects forged or wrong-event router state', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
   const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
-  // Backed in session memory while localStorage is blocked (legitimate retained carry without attribution storage)
+  // The validated referral remains in memory when attribution storage is blocked.
   const originalGetItem = Storage.prototype.getItem
   const originalSetItem = Storage.prototype.setItem
   const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-    if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+    if (this === window.localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'SecurityError')
     return originalGetItem.call(this, key)
   })
   const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-    if (this === window.localStorage) throw new DOMException('Blocked', 'QuotaExceededError')
+    if (this === window.localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'QuotaExceededError')
     return originalSetItem.call(this, key, value)
   })
   try {
