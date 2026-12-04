@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_031300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -66,6 +66,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.datetime "updated_at", null: false
     t.datetime "retention_anonymized_at"
     t.date "occupancy_day"
+    t.string "id_check_outcome", limit: 32
+    t.integer "id_check_min_age"
+    t.integer "id_check_rule_version"
+    t.date "id_check_service_day"
     t.index ["action_uuid"], name: "index_admission_actions_on_action_uuid", unique: true
     t.index ["actor_user_id"], name: "index_admission_actions_on_actor_user_id"
     t.index ["event_id", "manifest_version"], name: "index_admission_actions_on_event_id_and_manifest_version", where: "(manifest_version IS NOT NULL)"
@@ -79,8 +83,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.index ["reverses_action_id"], name: "index_admission_actions_on_reverses_action_id"
     t.index ["scanner_device_id", "sequence"], name: "idx_admission_device_sequence", unique: true, where: "((scanner_device_id IS NOT NULL) AND (sequence IS NOT NULL))"
     t.index ["scanner_device_id"], name: "index_admission_actions_on_scanner_device_id"
+    t.index ["ticket_id", "occupancy_day", "received_at"], name: "index_admission_actions_on_ticket_day_id_evidence", order: { received_at: :desc }, where: "(id_check_outcome IS NOT NULL)"
     t.index ["ticket_id"], name: "index_admission_actions_on_ticket_id"
-    t.check_constraint "kind = ANY (ARRAY[0, 1, 2, 3])", name: "admission_actions_kind_valid_re_entry"
+    t.check_constraint "(kind <> 4 OR id_check_outcome IS NOT NULL AND id_check_outcome::text = 'denied'::text AND result = 0) AND (id_check_outcome::text IS DISTINCT FROM 'denied'::text OR kind = 4) AND ((id_check_outcome IS NULL OR id_check_outcome::text = 'id_check_not_recorded'::text) AND id_check_min_age IS NULL AND id_check_rule_version IS NULL AND id_check_service_day IS NULL OR id_check_outcome IS NOT NULL AND (id_check_outcome::text = ANY (ARRAY['ok'::character varying::text, 'denied'::character varying::text, 'legacy_verify'::character varying::text])) AND id_check_min_age IS NOT NULL AND (id_check_min_age = ANY (ARRAY[18, 21])) AND id_check_rule_version IS NOT NULL AND id_check_rule_version > 0 AND id_check_service_day IS NOT NULL AND (retention_anonymized_at IS NOT NULL OR credential_hash IS NOT NULL AND credential_hash::text ~ '^[0-9a-f]{64}$'::text))", name: "admission_actions_id_evidence_valid"
+    t.check_constraint "kind = ANY (ARRAY[0, 1, 2, 3, 4])", name: "admission_actions_kind_valid_id_evidence"
     t.check_constraint "manifest_version IS NULL OR manifest_version > 0", name: "admission_actions_manifest_version_positive"
     t.check_constraint "result = ANY (ARRAY[0, 1, 2])", name: "admission_actions_result_valid"
     t.check_constraint "sequence IS NULL OR sequence > 0", name: "admission_actions_sequence_positive"
@@ -559,6 +565,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.index ["active", "kind"], name: "index_distribution_partners_on_active_and_kind"
     t.index ["slug"], name: "index_distribution_partners_on_slug", unique: true
     t.check_constraint "kind = ANY (ARRAY[0, 1, 2, 3, 4])", name: "distribution_partners_kind_valid"
+  end
+
+  create_table "door_id_prompts", force: :cascade do |t|
+    t.bigint "event_id", null: false
+    t.bigint "scanner_device_id", null: false
+    t.bigint "ticket_id", null: false
+    t.bigint "admission_action_id"
+    t.string "credential_hash", limit: 64, null: false
+    t.integer "rule_version", null: false
+    t.integer "min_age", null: false
+    t.date "service_day", null: false
+    t.datetime "issued_at", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "consumed_at"
+    t.datetime "retired_at"
+    t.datetime "previous_prompt_ended_at"
+    t.index ["admission_action_id"], name: "index_door_id_prompts_on_admission_action_id", unique: true
+    t.index ["event_id"], name: "index_door_id_prompts_on_event_id"
+    t.index ["expires_at"], name: "index_door_id_prompts_on_expires_at"
+    t.index ["scanner_device_id", "ticket_id", "credential_hash", "rule_version", "service_day"], name: "index_door_id_prompts_on_unconsumed_scope", unique: true, where: "((consumed_at IS NULL) AND (retired_at IS NULL))"
+    t.index ["scanner_device_id"], name: "index_door_id_prompts_on_scanner_device_id"
+    t.index ["ticket_id"], name: "index_door_id_prompts_on_ticket_id"
+    t.check_constraint "(min_age = ANY (ARRAY[18, 21])) AND rule_version > 0 AND credential_hash::text ~ '^[0-9a-f]{64}$'::text", name: "door_id_prompts_scope_valid"
+    t.check_constraint "issued_at < expires_at AND expires_at <= (issued_at + 'PT10M'::interval) AND (retired_at IS NULL OR issued_at <= retired_at AND consumed_at IS NULL) AND (previous_prompt_ended_at IS NULL OR previous_prompt_ended_at <= issued_at) AND (consumed_at IS NULL AND admission_action_id IS NULL OR consumed_at IS NOT NULL AND admission_action_id IS NOT NULL AND issued_at <= consumed_at AND consumed_at < expires_at)", name: "door_id_prompts_lifetime_valid"
   end
 
   create_table "email_consents", force: :cascade do |t|
@@ -3469,6 +3499,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
   add_foreign_key "distribution_links", "distribution_partners", on_delete: :restrict
   add_foreign_key "distribution_links", "events", on_delete: :restrict
   add_foreign_key "distribution_links", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "door_id_prompts", "admission_actions"
+  add_foreign_key "door_id_prompts", "events"
+  add_foreign_key "door_id_prompts", "scanner_devices"
+  add_foreign_key "door_id_prompts", "tickets"
   add_foreign_key "email_consents", "organizations"
   add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs"
   add_foreign_key "event_cancellation_refund_items", "event_cancellation_refund_runs", column: "pass_night_run_id"

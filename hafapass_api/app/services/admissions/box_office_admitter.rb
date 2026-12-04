@@ -21,13 +21,14 @@ module Admissions
         permission: :scan, event: event)
     end
 
-    def initialize(order:, actor:, request: nil, occurred_at: Time.current, offline_pack: nil, event: order.event)
+    def initialize(order:, actor:, request: nil, occurred_at: Time.current, offline_pack: nil, event: order.event, id_checks_by_ticket: {})
       @order = order
       @event = event
       @actor = actor
       @request = request
       @offline_pack = offline_pack
       @occurred_at = occurred_at
+      @id_checks_by_ticket = id_checks_by_ticket
     end
 
     def call
@@ -54,7 +55,19 @@ module Admissions
         raise Ticket::AdmissionError, "Ticket is not in issued status"
       end
 
-      validate_signed_waivers! unless @offline_pack
+      checked_evidence = {}
+      unless @offline_pack
+        validate_signed_waivers!
+        scannable.each do |ticket|
+          evidence = @id_checks_by_ticket.fetch(ticket.id, {})
+          scope = IdEvidence.scope(ticket, event: @event, at: @occurred_at)
+          if scope && !IdEvidence.typed?(evidence)
+            raise Ticket::AdmissionError,
+              "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
+          end
+          checked_evidence[ticket.id] = IdEvidence.require_ok!(evidence, scope).except(:credential_hash)
+        end
+      end
 
       gate_name = @order.sales_location.presence || @event.default_box_office_location
       scan_day = @event.occupancy_day_for(@occurred_at)
@@ -63,6 +76,7 @@ module Admissions
         ticket.check_in!(actor: @actor, occurred_at: @occurred_at, context_locked: true, skip_wallet_sync: true)
 
         action = AdmissionAction.create!(
+          **checked_evidence.fetch(ticket.id, {}),
           organization: @event.organization,
           event: @event,
           ticket: ticket,
@@ -86,10 +100,12 @@ module Admissions
             box_office: true,
             offline_pack_id: @offline_pack&.id,
             gate_name: gate_name,
-            sales_location: @order.sales_location
+            sales_location: @order.sales_location,
+            submitted_id_evidence: IdEvidence.fingerprint(@id_checks_by_ticket.fetch(ticket.id, {}))
           }.compact
         )
 
+        @event.increment!(:admission_manifest_generation) if action.id_check_outcome
         AuditLogger.record!(
           action: "ticket.checked_in",
           auditable: action,

@@ -228,7 +228,7 @@ class Ticket < ApplicationRecord
     Passes::NightRefunds.returned_cents(order, id)
   end
 
-  def check_in!(credential: nil, actor: nil, occurred_at: nil, device: nil, context_locked: false, skip_wallet_sync: false)
+  def check_in!(credential: nil, actor: nil, occurred_at: nil, device: nil, context_locked: false, skip_wallet_sync: false, id_evidence: {})
     if context_locked
       unless self.class.connection.transaction_open?
         raise ArgumentError, "context_locked requires the caller's open transaction"
@@ -251,7 +251,18 @@ class Ticket < ApplicationRecord
         raise AdmissionError, "Ticket credential has been replaced"
       end
 
-      apply_check_in!(occurred_at: occurred_at, device: device, skip_wallet_sync: skip_wallet_sync)
+      now = Time.current
+      entry_at = occurred_at || now
+      checked = Admissions::IdEvidence.require_ok!(id_evidence, Admissions::IdEvidence.scope(self, event: event, at: now))
+      result = apply_check_in!(occurred_at: entry_at, device: device, skip_wallet_sync: skip_wallet_sync)
+      if checked.present?
+        AdmissionAction.create!(**checked, organization: event.organization, event: event, ticket: self, actor_user: actor,
+          action_uuid: SecureRandom.uuid, kind: :admit, source: :manual, result: :accepted, reason_code: "admitted",
+          occurred_at: entry_at, received_at: now, occupancy_day: occupancy_day,
+          metadata: { submitted_id_evidence: Admissions::IdEvidence.fingerprint(id_evidence) })
+        event.increment!(:admission_manifest_generation)
+      end
+      result
     end
   end
 

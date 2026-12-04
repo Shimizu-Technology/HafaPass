@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe Admissions::ManifestBuilder do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:profile) { create(:organizer_profile) }
   let(:event) { create(:event, :published, organizer_profile: profile) }
   let(:ticket_type) { create(:ticket_type, event: event) }
@@ -38,6 +40,35 @@ RSpec.describe Admissions::ManifestBuilder do
     )
     expect(manifest.payload.to_json).not_to include("door@example.com", ticket.scan_credential)
     expect(described_class.call(event: event, actor: profile.user)).to eq(manifest)
+  end
+
+  [nil, ""].each do |timezone|
+    it "preserves the Guam service day in historical evidence with timezone #{timezone.inspect}" do
+      scan_at = Time.utc(2027, 4, 19, 0, 0)
+      event.update_columns(starts_at: scan_at - 1.day, ends_at: scan_at + 1.day, timezone: timezone)
+      travel_to(scan_at) do
+        manifest = described_class.call(event: event, actor: profile.user)
+
+        expect(manifest.payload.dig("event", "service_day")).to eq("2027-04-19")
+        expect(Admissions::IdEvidence.historical_service_day(manifest, scan_at)).to eq(Date.new(2027, 4, 19))
+      end
+    end
+  end
+
+  it "refuses to issue a manifest when the admission window ends during the build" do
+    window_end = (event.ends_at || event.starts_at) + described_class::EVENT_GRACE
+    travel_to(window_end - 1.second)
+    builder = described_class.new(event: event, actor: profile.user)
+    allow(builder).to receive(:manifest_tickets).and_wrap_original do |load_tickets|
+      tickets = load_tickets.call
+      travel_to(window_end + 1.second)
+      tickets
+    end
+
+    expect { builder.call }.to raise_error(described_class::ManifestError, "The event admission window has ended")
+    expect(event.admission_manifests.reload).to be_empty
+  ensure
+    travel_back
   end
 
   it "signs only opted-in answers and minimizes buyer data, even in a mixed cart" do

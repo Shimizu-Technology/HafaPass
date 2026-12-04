@@ -38,6 +38,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       reason: params[:reason],
       action_uuid: params[:action_uuid],
       device: device,
+      id_evidence: params.slice(:id_check_capable, :id_check_outcome, :id_check).to_unsafe_h.symbolize_keys,
       request: request
     )
     render json: {
@@ -45,6 +46,9 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       ticket: ticket_json(result.ticket.reload),
       summary: Admissions::Counts.call(event: @event)
     }
+  rescue Admissions::IdEvidence::VerificationRequired => e
+    render json: { error: "Check photo ID before admitting.", reason_code: "verification_required", id_check_scope: e.scope },
+      status: :unprocessable_entity
   rescue Admissions::LeadOverride::ForbiddenError => e
     render json: { error: e.message }, status: :forbidden
   rescue Admissions::LeadOverride::OverrideError => e
@@ -134,6 +138,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
       seat: ticket.seat_label,
       status: ticket.status,
       checked_in_at: ticket.checked_in_at,
+      id_check_scope: Admissions::IdEvidence.scope(ticket, event: @event, at: Time.current),
       admission_allowed: ticket.admission_allowed?,
       waiver_signed: Waivers::TicketStatus.for(ticket, required_waivers: required_waivers).waiver_signed?,
       occupancy_state: ticket.occupancy_state,
@@ -163,7 +168,7 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
     {
       action_uuid: action.action_uuid,
       ticket_id: action.ticket_id,
-      kind: action.kind,
+      kind: action.submitted_kind,
       result: action.result,
       source: action.source,
       reversed: action.kind_admit? && action.reversal_action.present?,
