@@ -259,7 +259,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("NOT EXISTS (?)", active_jobs.select(1))
       .where("NOT EXISTS (?)", non_old_worker_failures.select(1))
       .where("NOT EXISTS (?)", pending_confirmations.select(1))
-      .where("NOT (#{direct_legal_hold_sql} AND #{protected_partial_audit_sql})")
+      .where("NOT (? AND ?)", Arel.sql(direct_legal_hold_sql), Arel.sql(protected_partial_audit_sql))
 
     start_cursor = self.class.privacy_cleanup_cursor_id
     cursor = start_cursor
