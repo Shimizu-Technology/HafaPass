@@ -360,26 +360,10 @@ class PrivacyRequestProcessor
     return { status: :skipped } unless @request.kind == "deletion" && @request.executed_at.present?
     return { status: :skipped } if DataRetention.dry_run?
 
-    cleanup = begin
-      cleanup_deletion_confirmations!(schedule_retry: schedule_retry, finalize_request: true)
-    rescue StandardError
-      mark_confirmation_cleanup_pending!(schedule_retry: false)
-      raise
-    end
-    if cleanup[:settled_audit]
-      AuditLogger.record!(
-        action: "privacy_request.executed",
-        auditable: @request,
-        metadata: {
-          kind: @request.kind,
-          status: @request.status,
-          phase: "confirmation_cleanup",
-          redacted_delivery_ids: cleanup[:redacted_ids],
-          protected_delivery_ids: cleanup[:protected_ids]
-        }
-      )
-    end
-    cleanup
+    cleanup_deletion_confirmations!(schedule_retry: schedule_retry, finalize_request: true)
+  rescue StandardError
+    mark_confirmation_cleanup_pending!(schedule_retry: false)
+    raise
   end
 
   private
@@ -466,7 +450,6 @@ class PrivacyRequestProcessor
       end
     end
 
-    settled_audit = false
     if in_flight_ids.any? || protected_ids.any?
       @request.with_lock do
         unless RetentionGuard.protected?(@request)
@@ -522,7 +505,17 @@ class PrivacyRequestProcessor
               )
             end
             @request.update!(attrs)
-            settled_audit = true
+            AuditLogger.record!(
+              action: "privacy_request.executed",
+              auditable: @request,
+              metadata: {
+                kind: @request.kind,
+                status: @request.status,
+                phase: "confirmation_cleanup",
+                redacted_delivery_ids: redacted_ids,
+                protected_delivery_ids: protected_ids
+              }
+            )
           end
         end
       end
@@ -540,8 +533,7 @@ class PrivacyRequestProcessor
       status: in_flight_ids.any? ? :deferred : :completed,
       in_flight_ids: in_flight_ids,
       protected_ids: protected_ids,
-      redacted_ids: redacted_ids,
-      settled_audit: settled_audit
+      redacted_ids: redacted_ids
     }
   end
 

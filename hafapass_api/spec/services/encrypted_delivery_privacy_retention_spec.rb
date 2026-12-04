@@ -314,6 +314,22 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
       confirmation_delivery.update!(status: :sent, provider_id: "re_confirm_overlap", sent_at: Time.current,
         provider_outcome_unknown: false, send_lease_token: nil, send_lease_expires_at: nil)
 
+      audit_failure_pending = true
+      allow(AuditLogger).to receive(:record!).and_wrap_original do |original, **attributes|
+        if audit_failure_pending && attributes.dig(:metadata, :phase) == "confirmation_cleanup"
+          audit_failure_pending = false
+          raise AuditLogger::WriteError, "temporary audit write failure"
+        end
+
+        original.call(**attributes)
+      end
+      expect do
+        PrivacyRequestProcessor.finish_confirmation_cleanup!(privacy_request)
+      end.to raise_error(AuditLogger::WriteError, "temporary audit write failure")
+      expect(privacy_request.reload.status).to eq("partially_completed")
+      expect(privacy_request.result["confirmation_cleanup_pending"]).to be(true)
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).count).to eq(1)
+
       PrivacyRequestConfirmationCleanupJob.perform_now(privacy_request.id)
 
       confirmation_delivery.reload
