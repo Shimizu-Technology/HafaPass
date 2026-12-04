@@ -316,17 +316,22 @@ describe('CheckoutWaitingRoomPage', () => {
   it('carries URL code and validated ref independently through waiting room admission even when localStorage fails', async () => {
     localStorage.clear()
     resetMemoryAttribution()
-    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(key => {
-      if (key === 'hafapass_promoter_ref' || key === 'hafapass_anonymous_id') throw new DOMException('Blocked', 'SecurityError')
-      return null
+    const getItem = Storage.prototype.getItem
+    const setItem = Storage.prototype.setItem
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (this === localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'SecurityError')
+      return getItem.call(this, key)
     })
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(key => {
-      if (key === 'hafapass_promoter_ref' || key === 'hafapass_anonymous_id') throw new DOMException('Blocked', 'QuotaExceededError')
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (this === localStorage && key === 'hafapass_promoter_ref') throw new DOMException('Blocked', 'QuotaExceededError')
+      return setItem.call(this, key, value)
     })
 
     try {
+      let destinationState
       const LocationProbe = () => {
         const loc = useLocation()
+        destinationState = loc.state
         return <p data-testid="dest">{loc.pathname}{loc.search}</p>
       }
       apiClient.post.mockImplementation(url => {
@@ -335,9 +340,7 @@ describe('CheckoutWaitingRoomPage', () => {
         }
         return Promise.resolve({ data: {} })
       })
-      apiClient.get.mockResolvedValueOnce({
-        data: { status: 'admitted', event_id: 9, slug: 'copa', token: 'wr-token', expires_at: '2099-01-01T00:00:00Z' },
-      })
+      apiClient.get.mockResolvedValue({ data: { ...waiting(3).data, event_id: 9, slug: 'copa' } })
 
       render(
         <HelmetProvider>
@@ -354,7 +357,17 @@ describe('CheckoutWaitingRoomPage', () => {
         </HelmetProvider>,
       )
 
+      expect(await screen.findByText('You’re number 3 in line.')).toBeInTheDocument()
+      expect(promoterRefFor('copa', 9)).toBe('TUMON10')
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'admitted', event_id: 9, slug: 'copa', token: 'wr-token', expires_at: '2099-01-01T00:00:00Z' },
+      })
+      fireEvent(window, new Event('focus'))
       expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+      expect(destinationState?.partnerRefCarry).toMatchObject({
+        eventId: 9, ref: 'TUMON10', validated: true, capturedAt: expect.any(String),
+      })
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
     } finally {
       getItemSpy.mockRestore()
       setItemSpy.mockRestore()
@@ -565,8 +578,10 @@ describe('CheckoutWaitingRoomPage', () => {
       navigateFn = useNavigate()
       return null
     }
+    let destinationState
     const LocationProbe = () => {
       const loc = useLocation()
+      destinationState = loc.state
       return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
     }
     const { useNavigate } = await import('react-router-dom')
@@ -612,6 +627,7 @@ describe('CheckoutWaitingRoomPage', () => {
     })
     fireEvent(window, new Event('focus'))
     expect(await screen.findByTestId('dest')).toHaveTextContent('/events/event-b?ref=SAME_REF#tickets')
+    expect(destinationState?.partnerRefCarry).toMatchObject({ eventId: 2, ref: 'SAME_REF', validated: true })
   })
 
   it('posts zero new partner landings and preserves original timestamp on passive carry through waiting room', async () => {
@@ -656,9 +672,10 @@ describe('CheckoutWaitingRoomPage', () => {
     localStorage.clear()
     resetMemoryAttribution()
     let navigateFn
-    const NavTrigger = () => {
-      const loc = useLocation()
-      return <p data-testid="loc">{loc.pathname}{loc.search}</p>
+    const { useNavigate } = await import('react-router-dom')
+    const Switcher = () => {
+      navigateFn = useNavigate()
+      return null
     }
     apiClient.post.mockImplementation((_url, body) => {
       if (body.event_slug === 'event-a' || body.event_id === 1) {
@@ -673,10 +690,10 @@ describe('CheckoutWaitingRoomPage', () => {
       return Promise.resolve({ data: { status: 'waiting', event_id: 2, slug: 'event-b', title: 'Event B', position: 4, poll_after: 15 } })
     })
 
-    const { rerender } = render(
+    render(
       <HelmetProvider>
         <MemoryRouter initialEntries={['/events/event-a/waiting-room?ref=SAME_REF']}>
-          <NavTrigger />
+          <Switcher />
           <Routes>
             <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
           </Routes>
@@ -687,23 +704,6 @@ describe('CheckoutWaitingRoomPage', () => {
     // Direct waiting room visit posts /partner_landings only once even after event_id arrives from poll
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
 
-    // Render navigation to Event B on the same mounted page component via Link-like router switch
-    const { useNavigate } = await import('react-router-dom')
-    const Switcher = () => {
-      navigateFn = useNavigate()
-      return null
-    }
-    rerender(
-      <HelmetProvider>
-        <MemoryRouter initialEntries={['/events/event-a/waiting-room?ref=SAME_REF']}>
-          <Switcher />
-          <NavTrigger />
-          <Routes>
-            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
-          </Routes>
-        </MemoryRouter>
-      </HelmetProvider>,
-    )
     await act(async () => {
       navigateFn('/events/event-b/waiting-room?ref=SAME_REF')
     })
