@@ -235,7 +235,9 @@ function CheckoutContent({ buyerId }) {
   checkoutPartnerTargetRef.current = checkoutPartnerTarget
   const {
     validation: activeRefValidation,
+    handoff: activeRefHandoff,
     getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
     ensureValidation: ensureRefValidation,
   } = usePartnerRefValidation({
     search: location.search,
@@ -245,6 +247,7 @@ function CheckoutContent({ buyerId }) {
     previousSlugs: checkoutPartnerTarget.previousSlugs,
     redirectedFrom: checkoutPartnerTarget.redirectedFrom,
     carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
     enabled: Boolean(event) && identitySettledForSlug === slug,
     apiClient,
   })
@@ -257,24 +260,40 @@ function CheckoutContent({ buyerId }) {
       getLatestRefValidation(),
       { eventId: target.eventId, carried: location.state?.partnerRefCarry },
     )
+    const nextHandoff = !carry && !dropInvalidRef && ref
+      ? getActiveRefHandoff(target, ref)
+      : null
     const nextSearch = waitingRoomCarrySearch(location.search, { ref, dropInvalidRef })
     const nextState = { ...location.state, lineItems: selection, catalogSelections }
-    if (carry) nextState.partnerRefCarry = carry
-    else delete nextState.partnerRefCarry
+    if (carry) {
+      nextState.partnerRefCarry = carry
+      delete nextState.partnerRefHandoff
+    } else {
+      delete nextState.partnerRefCarry
+      if (nextHandoff) nextState.partnerRefHandoff = nextHandoff
+      else delete nextState.partnerRefHandoff
+    }
     navigate(`${waitingRoomPath(slug)}${nextSearch}`, {
       replace: true, state: nextState,
     })
-  }, [slug, location.search, location.state, navigate, catalogSelections, getLatestRefValidation])
-  const { ref: eventPathRef, carry: eventPathCarry } = resolvePartnerNavigation(
+  }, [slug, location.search, location.state, navigate, catalogSelections, getLatestRefValidation, getActiveRefHandoff])
+  const { ref: eventPathRef, dropInvalidRef: eventPathDropInvalidRef, carry: eventPathCarry } = resolvePartnerNavigation(
     location.search,
     checkoutPartnerTarget,
     activeRefValidation,
     { eventId: checkoutPartnerTarget.eventId, carried: location.state?.partnerRefCarry },
   )
+  const eventPathHandoff = !eventPathCarry && !eventPathDropInvalidRef && eventPathRef
+    ? activeRefHandoff
+    : null
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: eventPathRef })}`
   const eventPathState = {
     ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
-    ...(eventPathCarry ? { partnerRefCarry: eventPathCarry } : {}),
+    ...(eventPathCarry
+      ? { partnerRefCarry: eventPathCarry }
+      : eventPathHandoff
+        ? { partnerRefHandoff: eventPathHandoff }
+        : {}),
   }
   const eventPathNavOptionsRef = useRef({ replace: true })
   eventPathNavOptionsRef.current = Object.keys(eventPathState).length > 0
@@ -576,6 +595,7 @@ function CheckoutContent({ buyerId }) {
     const needsLookup = Boolean(
       parsePromoterRef(location.search)
       || location.state?.partnerRefCarry
+      || location.state?.partnerRefHandoff
       || hasAnyFreshPromoterRef(),
     )
     if (!needsLookup) {
@@ -606,7 +626,7 @@ function CheckoutContent({ buyerId }) {
       active = false
       if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
     }
-  }, [slug, event, orderData, location.pathname, location.search, location.key, location.state?.partnerRefCarry, liveMoneyProof, carriedCode, captureContext, contextCurrent])
+  }, [slug, event, orderData, location.pathname, location.search, location.key, location.state?.partnerRefCarry, location.state?.partnerRefHandoff, liveMoneyProof, carriedCode, captureContext, contextCurrent])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -907,21 +927,29 @@ function CheckoutContent({ buyerId }) {
         if (!current()) return
       }
       if (activeConfirmed?.eventId != null && event?.id != null && String(activeConfirmed.eventId) !== String(event.id)) {
+        const resyncTarget = {
+          slug: activeConfirmed.slug || slug,
+          eventId: activeConfirmed.eventId,
+          previousSlugs: activeConfirmed.previousSlugs ?? null,
+          redirectedFrom: activeConfirmed.redirectedFrom ?? null,
+        }
         const resyncNav = resolvePartnerNavigation(
           location.search,
-          {
-            slug: activeConfirmed.slug || slug,
-            eventId: activeConfirmed.eventId,
-            previousSlugs: activeConfirmed.previousSlugs ?? null,
-            redirectedFrom: activeConfirmed.redirectedFrom ?? null,
-          },
+          resyncTarget,
           getLatestRefValidation(),
           { eventId: activeConfirmed.eventId, carried: location.state?.partnerRefCarry },
         )
+        const resyncHandoff = !resyncNav.carry && !resyncNav.dropInvalidRef && resyncNav.ref
+          ? getActiveRefHandoff(resyncTarget, resyncNav.ref)
+          : null
         const resyncPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: resyncNav.ref })}`
         const resyncState = {
           ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
-          ...(resyncNav.carry ? { partnerRefCarry: resyncNav.carry } : {}),
+          ...(resyncNav.carry
+            ? { partnerRefCarry: resyncNav.carry }
+            : resyncHandoff
+              ? { partnerRefHandoff: resyncHandoff }
+              : {}),
         }
         navigate(resyncPath, Object.keys(resyncState).length > 0 ? { replace: true, state: resyncState } : { replace: true })
         return

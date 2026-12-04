@@ -6,6 +6,7 @@ import {
   checkoutCarrySearch,
   confirmApiEventIdentity,
   createPartnerRefCarry,
+  createPartnerRefHandoff,
   currentAttribution,
   getConfirmedApiEventIdentity,
   hasAnyFreshPromoterRef,
@@ -13,8 +14,10 @@ import {
   isValidPartnerRefCarry,
   parsePromoterRef,
   promoterRefFor,
+  registerPartnerRefOperation,
   resetMemoryAttribution,
   resolvePartnerNavigation,
+  resolvePartnerRefHandoff,
   resolvePromoterRef,
   saveValidatedPromoterRef,
   trackFunnel,
@@ -708,5 +711,195 @@ describe('partner link referral attribution', () => {
     } finally {
       dateSpy.mockRestore()
     }
+  })
+
+  it('preserves a different equal-millisecond cross-tab winner without blocking genuine fresh same-event references or same-tab sequence ordering', async () => {
+    const fixedMs = Date.parse('2026-12-04T15:00:00.000Z')
+    const fixedIso = new Date(fixedMs).toISOString()
+    const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(fixedMs)
+    try {
+      // 1. Cross-tab same-ms tie: OLD starts when storage is empty, Tab 2 persists NEWER at the exact same ms, OLD settles
+      let finishOld
+      const apiClient = {
+        post: vi.fn((_path, body) => {
+          if (body.referral_code === 'OLD') return new Promise(resolve => { finishOld = resolve })
+          return Promise.resolve({
+            data: { valid: true, event_id: body.event_id, event_slug: 'copa', referral_code: body.referral_code, recorded: true },
+          })
+        }),
+      }
+      const oldPromise = capturePromoterRef('?ref=OLD', 'copa', { eventId: 9, apiClient })
+
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'NEWER', event_id: 9, captured_at: fixedIso },
+      }))
+
+      finishOld({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+      const oldOutcome = await oldPromise
+
+      expect(oldOutcome).toMatchObject({
+        status: 'valid',
+        ref: 'OLD',
+        code: 'NEWER',
+        eventId: 9,
+        capturedAt: fixedIso,
+        stale: true,
+      })
+      expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref'))['event:9']).toEqual({
+        code: 'NEWER',
+        event_id: 9,
+        captured_at: fixedIso,
+      })
+      expect(promoterRefFor('copa', 9)).toBe('NEWER')
+      expect(resolvePromoterRef('?ref=OLD', 'copa', 9, oldOutcome)).toBe('NEWER')
+      expect(resolvePartnerNavigation('?code=VIP&ref=OLD', { slug: 'copa', eventId: 9 }, oldOutcome, { eventId: 9 }))
+        .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+
+      // 2. Cross-tab same-ms tie when Tab 1 already had PRIOR@T in memory + localStorage before OLD started
+      resetMemoryAttribution()
+      localStorage.clear()
+      saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR', capturedAt: fixedIso })
+      let finishOldWithPrior
+      const apiClientPrior = {
+        post: vi.fn(() => new Promise(resolve => { finishOldWithPrior = resolve })),
+      }
+      const oldWithPriorPromise = capturePromoterRef('?ref=OLD', 'copa', { eventId: 9, apiClient: apiClientPrior })
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'NEWER', event_id: 9, captured_at: fixedIso },
+      }))
+      finishOldWithPrior({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+      const oldWithPriorOutcome = await oldWithPriorPromise
+
+      expect(oldWithPriorOutcome).toMatchObject({
+        status: 'valid',
+        ref: 'OLD',
+        code: 'NEWER',
+        capturedAt: fixedIso,
+        stale: true,
+      })
+      expect(promoterRefFor('copa', 9)).toBe('NEWER')
+      expect(resolvePromoterRef('?ref=OLD', 'copa', 9, oldWithPriorOutcome)).toBe('NEWER')
+
+      // 3. Genuine fresh valid same-event reference arriving at the exact same millisecond after PRIOR@T already existed
+      resetMemoryAttribution()
+      localStorage.clear()
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'PRIOR', event_id: 9, captured_at: fixedIso },
+      }))
+      const freshOutcome = await capturePromoterRef('?ref=FRESH_VALID', 'copa', { eventId: 9, apiClient })
+      expect(freshOutcome).toMatchObject({
+        status: 'valid',
+        ref: 'FRESH_VALID',
+        code: 'FRESH_VALID',
+        capturedAt: fixedIso,
+      })
+      expect(freshOutcome.stale).toBeUndefined()
+      expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref'))['event:9']).toEqual({
+        code: 'FRESH_VALID',
+        event_id: 9,
+        captured_at: fixedIso,
+      })
+      expect(promoterRefFor('copa', 9)).toBe('FRESH_VALID')
+      expect(resolvePromoterRef('?ref=FRESH_VALID', 'copa', 9, freshOutcome)).toBe('FRESH_VALID')
+
+      // 4. Same-tab concurrent requests at equal millisecond: FIRST settles first, then later SECOND settles and wins by sequence
+      resetMemoryAttribution()
+      localStorage.clear()
+      let finishFirst
+      let finishSecond
+      const seqApi = {
+        post: vi.fn((_path, body) => {
+          if (body.referral_code === 'FIRST') return new Promise(resolve => { finishFirst = resolve })
+          return new Promise(resolve => { finishSecond = resolve })
+        }),
+      }
+      const firstPromise = capturePromoterRef('?ref=FIRST', 'copa', { eventId: 9, apiClient: seqApi })
+      const secondPromise = capturePromoterRef('?ref=SECOND', 'copa', { eventId: 9, apiClient: seqApi })
+      finishFirst({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'FIRST', recorded: true } })
+      await firstPromise
+      expect(promoterRefFor('copa', 9)).toBe('FIRST')
+
+      finishSecond({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'SECOND', recorded: true } })
+      const secondOutcome = await secondPromise
+      expect(secondOutcome).toMatchObject({ status: 'valid', ref: 'SECOND', code: 'SECOND', capturedAt: fixedIso })
+      expect(secondOutcome.stale).toBeUndefined()
+      expect(promoterRefFor('copa', 9)).toBe('SECOND')
+      expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref'))['event:9'].code).toBe('SECOND')
+
+      // 5. Blocked storage writes while read sees an equal-ms cross-tab winner still honors NEWER
+      resetMemoryAttribution()
+      localStorage.clear()
+      let finishBlockedTie
+      const blockedTieApi = {
+        post: vi.fn(() => new Promise(resolve => { finishBlockedTie = resolve })),
+      }
+      const blockedTiePromise = capturePromoterRef('?ref=BLOCKED_TIE_OLD', 'copa', { eventId: 9, apiClient: blockedTieApi })
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'TAB2_TIE_WINNER', event_id: 9, captured_at: fixedIso },
+      }))
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Blocked', 'QuotaExceededError')
+      })
+      finishBlockedTie({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'BLOCKED_TIE_OLD', recorded: true } })
+      const blockedTieOutcome = await blockedTiePromise
+      expect(blockedTieOutcome).toMatchObject({
+        status: 'valid',
+        ref: 'BLOCKED_TIE_OLD',
+        code: 'TAB2_TIE_WINNER',
+        capturedAt: fixedIso,
+        stale: true,
+      })
+      expect(promoterRefFor('copa', 9)).toBe('TAB2_TIE_WINNER')
+      expect(resolvePromoterRef('?ref=BLOCKED_TIE_OLD', 'copa', 9, blockedTieOutcome)).toBe('TAB2_TIE_WINNER')
+      setItemSpy.mockRestore()
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('bounds registered partner handoff operations and enforces exact event, alias, ref, and runtime reset boundaries', async () => {
+    confirmApiEventIdentity({ event_id: 9, slug: 'copa-2027', previous_slugs: ['Copa-Old'] })
+    const pending = new Promise(() => {})
+    const op = registerPartnerRefOperation({
+      ref: 'OLD',
+      eventId: null,
+      eventSlug: 'Copa-Old',
+      routeSlug: 'Copa-Old',
+      promise: pending,
+    })
+    const token = createPartnerRefHandoff({ id: op.id, ref: 'OLD', eventId: null, slug: 'Copa-Old' })
+
+    // Exact-case alias boundary matches Copa-Old -> event 9 (copa-2027), rejects wrong case, wrong event, and wrong ref
+    expect(resolvePartnerRefHandoff(token, { slug: 'copa-2027', eventId: 9, previousSlugs: ['Copa-Old'] }, 'OLD')).toBe(op)
+    expect(resolvePartnerRefHandoff(token, { slug: 'copa-other', eventId: 11, previousSlugs: ['copa-old'] }, 'OLD')).toBeNull()
+    expect(resolvePartnerRefHandoff(token, { slug: 'copa-old', eventId: null }, 'OLD')).toBeNull()
+    expect(resolvePartnerRefHandoff(token, { slug: 'other', eventId: 10 }, 'OLD')).toBeNull()
+    expect(resolvePartnerRefHandoff(token, { slug: 'copa-2027', eventId: 9 }, 'DIFFERENT')).toBeNull()
+
+    // Event-ID-bound operation strictly rejects another event ID even if slug matches
+    const idBound = registerPartnerRefOperation({
+      ref: 'OLD',
+      eventId: 9,
+      eventSlug: 'copa-2027',
+      promise: pending,
+    })
+    const idToken = createPartnerRefHandoff({ id: idBound.id, ref: 'OLD', eventId: 9, slug: 'copa-2027' })
+    expect(resolvePartnerRefHandoff(idToken, { slug: 'copa-2027', eventId: 9 }, 'OLD')).toBe(idBound)
+    expect(resolvePartnerRefHandoff(idToken, { slug: 'copa-2027', eventId: 999 }, 'OLD')).toBeNull()
+
+    // Bounded registry evicts oldest operations past the 20-entry cap
+    const extras = []
+    for (let i = 0; i < 20; i += 1) {
+      extras.push(registerPartnerRefOperation({ ref: `REF_${i}`, eventId: 100 + i, eventSlug: `evt-${i}`, promise: pending }))
+    }
+    expect(resolvePartnerRefHandoff(token, { slug: 'copa-2027', eventId: 9 }, 'OLD')).toBeNull()
+    expect(resolvePartnerRefHandoff(idToken, { slug: 'copa-2027', eventId: 9 }, 'OLD')).toBeNull()
+    const newest = extras[extras.length - 1]
+    const newestToken = createPartnerRefHandoff({ id: newest.id, ref: newest.ref, eventId: newest.eventId, slug: newest.eventSlug })
+    expect(resolvePartnerRefHandoff(newestToken, { slug: newest.eventSlug, eventId: newest.eventId }, newest.ref)).toBe(newest)
+
+    // Runtime reset / reload invalidates previous handoff tokens
+    resetMemoryAttribution()
+    expect(resolvePartnerRefHandoff(newestToken, { slug: newest.eventSlug, eventId: newest.eventId }, newest.ref)).toBeNull()
   })
 })

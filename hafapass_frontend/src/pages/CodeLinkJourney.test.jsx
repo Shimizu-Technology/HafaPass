@@ -1069,4 +1069,260 @@ describe('code links from the event page to checkout', () => {
       promo_code: 'VIP', referral_code: null,
     })
   })
+
+  it('reuses a single pending event landing across Reserve to direct checkout so a cross-tab NEWER credit is not overwritten by a newly timestamped OLD request', async () => {
+    let nowMs = Date.parse('2026-12-04T10:00:00.000Z')
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      const t5Ms = nowMs + 5_000
+      const t5 = new Date(t5Ms).toISOString()
+      const landing = deferred()
+
+      apiClient.get.mockImplementation(url => {
+        if (url === '/config') return Promise.resolve({ data: config })
+        if (url === '/events/copa?code=VIP') return Promise.resolve({ data: unlocked })
+        return Promise.resolve({ data: base })
+      })
+      apiClient.post.mockImplementation(url => {
+        if (url === '/partner_landings') return landing.promise
+        if (url === '/promo_codes/validate') {
+          return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        }
+        if (url === '/orders') {
+          return Promise.resolve({ data: { id: 904, status: 'completed', guest_access_token: 'tok-904' } })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const user = userEvent.setup()
+      render(view('/events/copa?code=VIP&ref=OLD'))
+
+      expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+      })
+
+      // Second tab validates and persists NEWER at T5 > T1 while OLD landing A is still pending.
+      nowMs = t5Ms
+      window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'NEWER', event_id: 9, captured_at: t5 },
+      }))
+
+      // At T6 > T5, before landing A settles, buyer selects tickets and clicks Reserve on EventDetailPage.
+      nowMs = t5Ms + 2_000
+      await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+      await user.click(screen.getByRole('button', { name: /Reserve/ }))
+
+      expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+      expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=OLD')
+      // Destination must reuse the single pending operation without posting a second freshly timestamped landing.
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+      // Landing A settles at T7 with valid:true; original T1 start time loses to cross-tab NEWER (T5).
+      nowMs = t5Ms + 4_000
+      await act(async () => {
+        landing.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+        await Promise.resolve()
+      })
+
+      expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9']).toEqual({
+        code: 'NEWER',
+        event_id: 9,
+        captured_at: t5,
+      })
+
+      await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+      await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+      await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+      expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+      expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+        event_id: 9,
+        promo_code: 'VIP',
+        referral_code: 'NEWER',
+      })
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('carries a pending event landing through waiting-room transition and preserves cross-tab NEWER, invalid fallback, old-API carry, and genuine fresh external visits', async () => {
+    let nowMs = Date.parse('2026-12-04T11:00:00.000Z')
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      // 1. Event -> Reserve -> Waiting Room -> Admitted -> Checkout while landing A is pending & Tab 2 commits NEWER
+      const t5Ms = nowMs + 5_000
+      const t5 = new Date(t5Ms).toISOString()
+      const wrUnlocked = { ...unlocked, checkout_waiting_room_enabled: true }
+      const landingA = deferred()
+      let roomState = { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa de Marianas', position: 2, poll_after: 60 }
+
+      apiClient.get.mockImplementation(url => {
+        if (url === '/config') return Promise.resolve({ data: config })
+        if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+        if (url === '/events/copa?code=VIP') return Promise.resolve({ data: wrUnlocked })
+        return Promise.resolve({ data: { ...base, checkout_waiting_room_enabled: true } })
+      })
+      apiClient.post.mockImplementation(url => {
+        if (url === '/partner_landings') return landingA.promise
+        if (url === '/promo_codes/validate') {
+          return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        }
+        if (url === '/orders') {
+          return Promise.resolve({ data: { id: 905, status: 'completed', guest_access_token: 'tok-905' } })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const user = userEvent.setup()
+      const first = render(view('/events/copa?code=VIP&ref=OLD'))
+      expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+      await waitFor(() => expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1))
+
+      nowMs = t5Ms
+      window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'NEWER', event_id: 9, captured_at: t5 },
+      }))
+
+      nowMs = t5Ms + 1_000
+      await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+      await user.click(screen.getByRole('button', { name: /Reserve/ }))
+      expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+      // Admitted while landing A is still pending; waiting room awaits A, settles stale, and strips OLD
+      roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-handoff', expires_at: '2099-01-01T00:00:00Z' }
+      fireEvent(window, new Event('focus'))
+      nowMs = t5Ms + 3_000
+      await act(async () => {
+        landingA.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+        await Promise.resolve()
+      })
+
+      expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+      expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+      expect(screen.getByTestId('route').textContent).not.toContain('OLD')
+      await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+      await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+      await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+      expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+      expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+        promo_code: 'VIP',
+        referral_code: 'NEWER',
+      })
+      first.unmount()
+
+      // 2. Event -> Reserve -> Checkout while pending, then explicit invalid settles while checkout submit is waiting
+      vi.clearAllMocks()
+      window.sessionStorage.clear()
+      window.localStorage.clear()
+      clearWaitingRoomAdmission('copa')
+      clearWaitingRoomBestPosition('copa')
+      resetMemoryAttribution()
+      saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR_GOOD', capturedAt: t5 })
+      const landingInvalid = deferred()
+      apiClient.get.mockImplementation(url => {
+        if (url === '/config') return Promise.resolve({ data: config })
+        if (url === '/events/copa?code=VIP') return Promise.resolve({ data: unlocked })
+        return Promise.resolve({ data: base })
+      })
+      apiClient.post.mockImplementation(url => {
+        if (url === '/partner_landings') return landingInvalid.promise
+        if (url === '/promo_codes/validate') {
+          return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        }
+        if (url === '/orders') {
+          return Promise.resolve({ data: { id: 906, status: 'completed', guest_access_token: 'tok-906' } })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const second = render(view('/events/copa?code=VIP&ref=BAD_PENDING'))
+      expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+      await waitFor(() => expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1))
+      await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+      await user.click(screen.getByRole('button', { name: /Reserve/ }))
+      expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+      await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+      await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+      await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+      await act(async () => {
+        landingInvalid.reject({ response: { status: 422, data: { valid: false, error: 'Invalid partner' } } })
+        await Promise.resolve()
+      })
+      expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+      expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+        promo_code: 'VIP',
+        referral_code: 'PRIOR_GOOD',
+      })
+      second.unmount()
+
+      // 3. Event -> Reserve -> Checkout while pending with old-API 404 preserves explicit URL ref with single request
+      vi.clearAllMocks()
+      window.sessionStorage.clear()
+      window.localStorage.clear()
+      resetMemoryAttribution()
+      const landingOldApi = deferred()
+      apiClient.get.mockImplementation(url => {
+        if (url === '/config') return Promise.resolve({ data: config })
+        if (url === '/events/copa?code=VIP') return Promise.resolve({ data: unlocked })
+        return Promise.resolve({ data: base })
+      })
+      apiClient.post.mockImplementation(url => {
+        if (url === '/partner_landings') return landingOldApi.promise
+        if (url === '/promo_codes/validate') {
+          return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        }
+        if (url === '/orders') {
+          return Promise.resolve({ data: { id: 907, status: 'completed', guest_access_token: 'tok-907' } })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const third = render(view('/events/copa?code=VIP&ref=OLD_API_REF'))
+      expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+      await waitFor(() => expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1))
+      await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+      await user.click(screen.getByRole('button', { name: /Reserve/ }))
+      expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+      await act(async () => {
+        landingOldApi.reject({ response: { status: 404, data: { error: 'Not Found' } } })
+        await Promise.resolve()
+      })
+      await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+      await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+      await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+      expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+      expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+        promo_code: 'VIP',
+        referral_code: 'OLD_API_REF',
+      })
+      third.unmount()
+
+      // 4. Separate genuine external visit (no handoff) still runs a fresh landing validation
+      vi.clearAllMocks()
+      window.sessionStorage.clear()
+      apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : base }))
+      apiClient.post.mockImplementation(url => (url === '/partner_landings'
+        ? Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'FRESH_VISIT', recorded: true } })
+        : Promise.resolve({ data: {} })))
+
+      render(view('/events/copa?ref=FRESH_VISIT'))
+      await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({
+        event_id: 9,
+        referral_code: 'FRESH_VISIT',
+      })))
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
 })

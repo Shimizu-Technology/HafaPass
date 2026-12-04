@@ -266,7 +266,10 @@ function EventDetailContent() {
   if (publicEventId != null && event) {
     confirmApiEventIdentity(event)
   }
-  const { getLatestValidation: getLatestRefValidation } = usePartnerRefValidation({
+  const {
+    getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
+  } = usePartnerRefValidation({
     search: location.search,
     routeSlug: slug,
     eventSlug: publicEventSlug,
@@ -274,6 +277,7 @@ function EventDetailContent() {
     previousSlugs: publicEventPreviousSlugs,
     redirectedFrom: publicEventRedirectedFrom,
     carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
     enabled: Boolean(publicEventId),
     apiClient,
   })
@@ -349,17 +353,24 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
-  const partnerNavigationContext = () => resolvePartnerNavigation(
-    location.search,
-    {
+  const partnerNavigationContext = () => {
+    const target = {
       slug: publicEventSlug,
       eventId: publicEventId,
       previousSlugs: publicEventPreviousSlugs,
       redirectedFrom: publicEventRedirectedFrom,
-    },
-    getLatestRefValidation(),
-    { eventId: publicEventId, carried: location.state?.partnerRefCarry },
-  )
+    }
+    const nav = resolvePartnerNavigation(
+      location.search,
+      target,
+      getLatestRefValidation(),
+      { eventId: publicEventId, carried: location.state?.partnerRefCarry },
+    )
+    const handoff = !nav.carry && !nav.dropInvalidRef && nav.ref
+      ? getActiveRefHandoff(target, nav.ref)
+      : null
+    return { ...nav, handoff }
+  }
 
   // Only a code the server accepted travels on; a rejected one stays here with its message.
   const checkoutSearch = (partnerRef = partnerNavigationContext().ref) => checkoutCarrySearch({
@@ -376,10 +387,16 @@ function EventDetailContent() {
   }
 
   const joinCheckoutWaitingRoom = state => {
-    const { ref, carry } = partnerNavigationContext()
+    const { ref, carry, handoff } = partnerNavigationContext()
     const nextState = { ...state }
-    if (carry) nextState.partnerRefCarry = carry
-    else delete nextState.partnerRefCarry
+    if (carry) {
+      nextState.partnerRefCarry = carry
+      delete nextState.partnerRefHandoff
+    } else {
+      delete nextState.partnerRefCarry
+      if (handoff) nextState.partnerRefHandoff = handoff
+      else delete nextState.partnerRefHandoff
+    }
     navigate(`${waitingRoomPath(slug)}${checkoutSearch(ref)}`, { state: nextState })
   }
 
@@ -388,7 +405,7 @@ function EventDetailContent() {
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
-    const { ref, carry } = partnerNavigationContext()
+    const { ref, carry, handoff } = partnerNavigationContext()
     const state = {
       event,
       lineItems,
@@ -397,7 +414,7 @@ function EventDetailContent() {
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
-      ...(carry ? { partnerRefCarry: carry } : {}),
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
     }
     if (event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) joinCheckoutWaitingRoom(state)
     else navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
@@ -412,7 +429,7 @@ function EventDetailContent() {
       const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
       return item?.kind === 'donation' && item.quantity_remaining == null
     })
-    const { ref, carry } = partnerNavigationContext()
+    const { ref, carry, handoff } = partnerNavigationContext()
     const refSearch = checkoutCarrySearch({ ref })
     const state = {
       event,
@@ -420,7 +437,7 @@ function EventDetailContent() {
       catalogSelections,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
-      ...(carry ? { partnerRefCarry: carry } : {}),
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
     }
     if (event.checkout_waiting_room_enabled && !isDonationOnly && !getWaitingRoomAdmission(slug)) {
       navigate(`${waitingRoomPath(slug)}${refSearch}`, { state })
@@ -432,7 +449,7 @@ function EventDetailContent() {
   const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const { ref, carry } = partnerNavigationContext()
+    const { ref, carry, handoff } = partnerNavigationContext()
     const state = {
       event,
       lineItems,
@@ -440,7 +457,7 @@ function EventDetailContent() {
       seatHoldExpiresAt,
       selectedSeats: seats,
       browseFrom,
-      ...(carry ? { partnerRefCarry: carry } : {}),
+      ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
     }
     navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }

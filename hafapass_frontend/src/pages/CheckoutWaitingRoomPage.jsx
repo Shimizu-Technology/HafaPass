@@ -67,7 +67,9 @@ export default function CheckoutWaitingRoomPage() {
     ?? null
   const {
     validation: activeValidation,
+    handoff: activeRefHandoff,
     getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
     awaitPendingValidation: awaitPendingRefValidation,
   } = usePartnerRefValidation({
     search: location.search,
@@ -77,6 +79,7 @@ export default function CheckoutWaitingRoomPage() {
     previousSlugs: resolvedPreviousSlugs,
     redirectedFrom: resolvedRedirectedFrom,
     carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
     apiClient,
   })
 
@@ -179,6 +182,9 @@ export default function CheckoutWaitingRoomPage() {
             latestRefValidation,
             { eventId: destinationEventId, carried: selection?.partnerRefCarry },
           )
+          const nextHandoff = !nextCarry && !dropInvalidRef && carryRef
+            ? getActiveRefHandoff(destinationTarget, carryRef)
+            : null
           const carrySearch = waitingRoomCarrySearch(location.search, {
             ref: carryRef,
             dropInvalidRef,
@@ -190,13 +196,24 @@ export default function CheckoutWaitingRoomPage() {
             const baseState = data.status === 'disabled' && selection.event
               ? { ...selection, event: { ...selection.event, checkout_waiting_room_enabled: false } }
               : { ...selection }
-            if (nextCarry) baseState.partnerRefCarry = nextCarry
-            else delete baseState.partnerRefCarry
+            if (nextCarry) {
+              baseState.partnerRefCarry = nextCarry
+              delete baseState.partnerRefHandoff
+            } else {
+              delete baseState.partnerRefCarry
+              if (nextHandoff) baseState.partnerRefHandoff = nextHandoff
+              else delete baseState.partnerRefHandoff
+            }
             navigate(`/checkout/${slug}${carrySearch}`, { replace: true, state: baseState })
           } else {
+            const destState = nextCarry
+              ? { partnerRefCarry: nextCarry }
+              : nextHandoff
+                ? { partnerRefHandoff: nextHandoff }
+                : undefined
             navigate(`/events/${destination}${carrySearch}#tickets`, {
               replace: true,
-              state: nextCarry ? { partnerRefCarry: nextCarry } : undefined,
+              state: destState,
             })
           }
           return
@@ -260,7 +277,7 @@ export default function CheckoutWaitingRoomPage() {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation, awaitPendingRefValidation])
+  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation, getActiveRefHandoff, awaitPendingRefValidation])
 
   const retryCoolingDown = retrySeconds > 0
   const showAction = placeLost || error === 'pollError'
@@ -338,13 +355,21 @@ export default function CheckoutWaitingRoomPage() {
             activeValidation,
             { eventId: resolvedEventId, carried: selection?.partnerRefCarry },
           )
+          const backHandoff = !backOutcome.carry && !backOutcome.dropInvalidRef && backOutcome.ref
+            ? activeRefHandoff
+            : null
+          const backState = backOutcome.carry
+            ? { partnerRefCarry: backOutcome.carry }
+            : backHandoff
+              ? { partnerRefHandoff: backHandoff }
+              : undefined
           return (
             <Link
               to={`/events/${slug}${waitingRoomCarrySearch(location.search, {
                 ref: backOutcome.ref,
                 dropInvalidRef: backOutcome.dropInvalidRef,
               })}`}
-              state={backOutcome.carry ? { partnerRefCarry: backOutcome.carry } : undefined}
+              state={backState}
               className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline"
             >
               {t('checkout.backToEvent')}

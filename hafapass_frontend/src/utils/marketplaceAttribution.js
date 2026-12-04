@@ -9,6 +9,10 @@ const confirmedEventIdentities = new Map()
 let promoterCaptureSeq = 0
 const latestAcceptedSeqByEvent = new Map()
 const latestCaptureSeqByEvent = new Map()
+const PARTNER_REF_HANDOFF_MAX_ENTRIES = 20
+let partnerRefHandoffNonce = generateVisitorId()
+let partnerRefHandoffSeq = 0
+const partnerRefHandoffOperations = new Map()
 
 function generateVisitorId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -25,6 +29,9 @@ export function resetMemoryAttribution() {
   promoterCaptureSeq = 0
   latestAcceptedSeqByEvent.clear()
   latestCaptureSeqByEvent.clear()
+  partnerRefHandoffNonce = generateVisitorId()
+  partnerRefHandoffSeq = 0
+  partnerRefHandoffOperations.clear()
 }
 
 export function anonymousId() {
@@ -179,6 +186,45 @@ function storedPromoterRefs() {
   }
 }
 
+function persistedPromoterRefEntryFrom(stored, target) {
+  if (!stored || typeof stored !== 'object') return null
+  const key = promoterEventKey(target.eventId)
+  const candidates = []
+  if (key) {
+    const storedIdEntry = stored[key]
+    if (freshPromoterRef(storedIdEntry)) {
+      candidates.push({ entry: storedIdEntry, capturedMs: Date.parse(storedIdEntry.captured_at), sourceRank: 1 })
+    }
+  }
+  const lookupSlugs = new Set(target.aliases)
+  if (key && knownEventSlugs.has(key)) {
+    for (const knownSlug of knownEventSlugs.get(key)) lookupSlugs.add(knownSlug)
+  }
+  for (const candidateSlug of lookupSlugs) {
+    const legacyEntry = stored[candidateSlug]
+    if (freshPromoterRef(legacyEntry)) {
+      candidates.push({ entry: legacyEntry, capturedMs: Date.parse(legacyEntry.captured_at), sourceRank: 0 })
+    }
+  }
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => (
+    b.capturedMs - a.capturedMs
+    || b.sourceRank - a.sourceRank
+  ))
+  const best = candidates[0].entry
+  return {
+    code: best.code.toUpperCase(),
+    captured_at: best.captured_at,
+    ...(best.event_id != null ? { event_id: best.event_id } : {}),
+  }
+}
+
+function samePersistedRefEntry(a, b) {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return a.code === b.code && a.captured_at === b.captured_at
+}
+
 export function rememberEventPartnerSlugs({ eventId = null, slug = null, previousSlugs = null, redirectedFrom = null } = {}) {
   const key = promoterEventKey(eventId)
   const aliases = collectAliasSlugs(slug, redirectedFrom, previousSlugs)
@@ -245,6 +291,101 @@ export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = 
     capturedAt: timestamp,
     validated: true,
   }
+}
+
+export function createPartnerRefHandoff({ id, ref, eventId = null, slug = null } = {}) {
+  const normalizedRef = normalizePromoterRef(ref)
+  if (!id || typeof id !== 'string' || !normalizedRef) return null
+  return {
+    id,
+    ref: normalizedRef,
+    eventId: eventId ?? null,
+    slug: typeof slug === 'string' && slug.trim() ? slug.trim() : null,
+  }
+}
+
+export function registerPartnerRefOperation({
+  ref,
+  eventId = null,
+  eventSlug = null,
+  routeSlug = null,
+  previousSlugs = null,
+  redirectedFrom = null,
+  promise,
+} = {}) {
+  const normalizedRef = normalizePromoterRef(ref)
+  if (!normalizedRef || !promise) return null
+  const id = `${partnerRefHandoffNonce}:${++partnerRefHandoffSeq}`
+  const aliases = collectAliasSlugs(eventSlug || routeSlug, redirectedFrom, [
+    ...(routeSlug ? [routeSlug] : []),
+    ...(Array.isArray(previousSlugs) ? previousSlugs : []),
+  ])
+  const record = {
+    id,
+    ref: normalizedRef,
+    eventId: eventId ?? null,
+    eventSlug: eventSlug || routeSlug || null,
+    routeSlug: routeSlug || null,
+    aliases,
+    promise: null,
+    settled: false,
+    outcome: null,
+  }
+  record.promise = Promise.resolve(promise).then(outcome => {
+    record.settled = true
+    record.outcome = outcome
+    if (outcome?.eventId != null && record.eventId == null) {
+      record.eventId = outcome.eventId
+    }
+    if (outcome?.eventSlug) {
+      record.eventSlug = outcome.eventSlug
+      if (!record.aliases.includes(outcome.eventSlug)) {
+        record.aliases = [...record.aliases, outcome.eventSlug]
+      }
+    }
+    return outcome
+  })
+  partnerRefHandoffOperations.set(id, record)
+  while (partnerRefHandoffOperations.size > PARTNER_REF_HANDOFF_MAX_ENTRIES) {
+    const oldestKey = partnerRefHandoffOperations.keys().next().value
+    if (oldestKey === undefined) break
+    partnerRefHandoffOperations.delete(oldestKey)
+  }
+  return record
+}
+
+export function resolvePartnerRefHandoff(handoff, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!handoff || typeof handoff !== 'object' || typeof handoff.id !== 'string') return null
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(handoff.ref) !== normalizedRef) return null
+  const record = partnerRefHandoffOperations.get(handoff.id)
+  if (!record || record.ref !== normalizedRef) return null
+
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  const recordEventId = record.eventId ?? (record.settled ? record.outcome?.eventId ?? null : null)
+  if (target.eventId != null && recordEventId != null) {
+    return String(target.eventId) === String(recordEventId) ? record : null
+  }
+  if (target.eventId != null && recordEventId == null) {
+    const targetAliases = new Set(target.aliases)
+    const targetKey = promoterEventKey(target.eventId)
+    if (targetKey && knownEventSlugs.has(targetKey)) {
+      for (const knownSlug of knownEventSlugs.get(targetKey)) targetAliases.add(knownSlug)
+    }
+    if (targetAliases.size === 0) return null
+    return record.aliases.some(alias => targetAliases.has(alias)) ? record : null
+  }
+  if (target.eventId == null && recordEventId != null) {
+    const recordAliases = new Set(record.aliases)
+    const recordKey = promoterEventKey(recordEventId)
+    if (recordKey && knownEventSlugs.has(recordKey)) {
+      for (const knownSlug of knownEventSlugs.get(recordKey)) recordAliases.add(knownSlug)
+    }
+    if (target.aliases.length === 0) return null
+    return target.aliases.some(alias => recordAliases.has(alias)) ? record : null
+  }
+  if (target.aliases.length === 0 || record.aliases.length === 0) return null
+  return target.aliases.some(alias => record.aliases.includes(alias)) ? record : null
 }
 
 function carryMatchesTarget(carry, target) {
@@ -364,12 +505,18 @@ export function saveValidatedPromoterRef({
   }
 
   const writeSeq = seq ?? ++promoterCaptureSeq
+  const storedBeforeWrite = persistedPromoterRefEntryFrom(
+    storedPromoterRefs(),
+    normalizePromoterTarget({ slug, eventId, previousSlugs, redirectedFrom }),
+  )
 
   const entry = {
     code: normalizedCode,
     event_id: Number.isFinite(Number(eventId)) ? Number(eventId) : eventId,
     captured_at: capturedAt,
     seq: writeSeq,
+    persisted: false,
+    storedAtSave: storedBeforeWrite,
   }
   memoryPromoterRefs.set(key, entry)
   const prevAccepted = latestAcceptedSeqByEvent.get(key) || 0
@@ -393,6 +540,8 @@ export function saveValidatedPromoterRef({
       .sort(([, a], [, b]) => Date.parse(b.captured_at) - Date.parse(a.captured_at))
       .slice(0, PROMOTER_REF_MAX_EVENTS)
     localStorage.setItem(PROMOTER_REF_KEY, JSON.stringify(Object.fromEntries(newest)))
+    entry.persisted = true
+    entry.storedAtSave = { code: entry.code, captured_at: entry.captured_at }
   } catch {
     // Storage can be unavailable (private mode); the ref still travels in memory and URL.
   }
@@ -507,6 +656,7 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
 
   const captureSeq = ++promoterCaptureSeq
   const capturedAt = new Date(Date.now()).toISOString()
+  const storedAtStart = storedPromoterRefs()
   if (eventKey) latestCaptureSeqByEvent.set(eventKey, captureSeq)
 
   const payload = {
@@ -553,14 +703,31 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
         ])]
         const acceptedSeq = resolvedKey ? (latestAcceptedSeqByEvent.get(resolvedKey) || 0) : 0
         const staleBySeq = Boolean(resolvedKey && captureSeq < acceptedSeq)
+        const resolvedTarget = {
+          slug: resolvedSlug,
+          eventId: resolvedEventId,
+          previousSlugs: resolvedAliases,
+          redirectedFrom,
+        }
+        const normalizedResolvedTarget = normalizePromoterTarget(resolvedTarget)
         const currentAuthoritative = resolvedEventId != null
-          ? promoterRefEntryFor({
-            slug: resolvedSlug,
-            eventId: resolvedEventId,
-            previousSlugs: resolvedAliases,
-            redirectedFrom,
-          })
+          ? promoterRefEntryFor(resolvedTarget)
           : null
+        const currentPersisted = resolvedEventId != null
+          ? persistedPromoterRefEntryFrom(storedPromoterRefs(), normalizedResolvedTarget)
+          : null
+        const priorPersistedAtStart = resolvedEventId != null
+          ? persistedPromoterRefEntryFrom(storedAtStart, normalizedResolvedTarget)
+          : null
+        const memEntry = resolvedKey ? memoryPromoterRefs.get(resolvedKey) : null
+        const sameTabEarlierWrite = Boolean(
+          memEntry
+          && freshPromoterRef(memEntry)
+          && currentPersisted
+          && memEntry.code.toUpperCase() === currentPersisted.code
+          && memEntry.captured_at === currentPersisted.captured_at
+          && (memEntry.seq || 0) < captureSeq,
+        )
         const capturedMs = Date.parse(capturedAt)
         const supersededByNewer = Boolean(
           currentAuthoritative
@@ -568,7 +735,16 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
           && Number.isFinite(capturedMs)
           && Date.parse(currentAuthoritative.captured_at) > capturedMs,
         )
-        const stale = staleBySeq || supersededByNewer
+        const supersededByCrossTabTie = Boolean(
+          currentPersisted
+          && isFreshTimestamp(currentPersisted.captured_at)
+          && Number.isFinite(capturedMs)
+          && Date.parse(currentPersisted.captured_at) === capturedMs
+          && currentPersisted.code !== canonicalCode
+          && !samePersistedRefEntry(currentPersisted, priorPersistedAtStart)
+          && !sameTabEarlierWrite,
+        )
+        const stale = staleBySeq || supersededByNewer || supersededByCrossTabTie
         if (!stale && resolvedEventId != null) {
           saveValidatedPromoterRef({
             eventId: resolvedEventId,
@@ -580,8 +756,9 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
             seq: captureSeq,
           })
         }
-        const winningEntry = stale && currentAuthoritative && isFreshTimestamp(currentAuthoritative.captured_at)
-          ? currentAuthoritative
+        const winnerCandidate = supersededByCrossTabTie ? currentPersisted : currentAuthoritative
+        const winningEntry = stale && winnerCandidate && isFreshTimestamp(winnerCandidate.captured_at)
+          ? winnerCandidate
           : null
         const outcome = {
           status: 'valid',
@@ -670,12 +847,31 @@ export function promoterRefEntryFor(eventSlugOrTarget, eventId = null) {
   const candidates = []
   if (key) {
     const mem = memoryPromoterRefs.get(key)
-    if (freshPromoterRef(mem)) {
+    const storedIdEntry = stored[key]
+    const freshMem = freshPromoterRef(mem)
+    const freshStoredId = freshPromoterRef(storedIdEntry)
+    const storedIdChangedAfterMem = Boolean(
+      freshMem
+      && freshStoredId
+      && (
+        mem.persisted
+          ? (storedIdEntry.code.toUpperCase() !== mem.code.toUpperCase() || storedIdEntry.captured_at !== mem.captured_at)
+          : !samePersistedRefEntry(
+            { code: storedIdEntry.code.toUpperCase(), captured_at: storedIdEntry.captured_at },
+            mem.storedAtSave,
+          )
+      ),
+    )
+    if (freshMem) {
       candidates.push({ entry: mem, capturedMs: Date.parse(mem.captured_at), sourceRank: 2, seq: mem.seq || 0 })
     }
-    const storedIdEntry = stored[key]
-    if (freshPromoterRef(storedIdEntry)) {
-      candidates.push({ entry: storedIdEntry, capturedMs: Date.parse(storedIdEntry.captured_at), sourceRank: 1, seq: 0 })
+    if (freshStoredId) {
+      candidates.push({
+        entry: storedIdEntry,
+        capturedMs: Date.parse(storedIdEntry.captured_at),
+        sourceRank: storedIdChangedAfterMem ? 3 : 1,
+        seq: 0,
+      })
     }
   }
 
@@ -728,7 +924,10 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
           priorEntry
           && isFreshTimestamp(priorEntry.captured_at)
           && validation.capturedAt
-          && Date.parse(priorEntry.captured_at) > Date.parse(validation.capturedAt)
+          && (
+            Date.parse(priorEntry.captured_at) > Date.parse(validation.capturedAt)
+            || (Date.parse(priorEntry.captured_at) === Date.parse(validation.capturedAt) && priorEntry.code !== code)
+          )
         ) {
           return priorEntry.code
         }
@@ -809,7 +1008,7 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
         trusted
         && isFreshTimestamp(trusted.captured_at)
         && validation.capturedAt
-        && Date.parse(trusted.captured_at) > Date.parse(validation.capturedAt)
+        && Date.parse(trusted.captured_at) >= Date.parse(validation.capturedAt)
         && trusted.code !== code
       ) {
         return { ref: null, dropInvalidRef: true, carry: null }
