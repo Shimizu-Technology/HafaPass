@@ -764,12 +764,12 @@ RSpec.describe "Finding 1 (two-connection): privacy cleanup vs MessageProviderEv
     outcomes = Queue.new
 
     t1 = Thread.new do
+      cleanup_thread = Thread.current
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '3000ms'")
         # Pause cleanup right after acquiring delivery lock so t2 enters process_receipt! concurrently.
-        original_where = MessageProviderEvent.method(:where)
         allow(MessageProviderEvent).to receive(:where).and_wrap_original do |orig, *args|
-          if args.first.is_a?(Hash) && args.first.key?(:message_delivery_id) && Thread.current == t1
+          if args.first.is_a?(Hash) && args.first.key?(:message_delivery_id) && Thread.current == cleanup_thread
             delivery_locked << true
             Timeout.timeout(5) { receipt_ready.pop }
           end

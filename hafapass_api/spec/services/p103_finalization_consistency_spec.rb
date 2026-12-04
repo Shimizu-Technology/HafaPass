@@ -71,13 +71,13 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       allow(EmailService).to receive(:configured?).and_return(true)
       allow(Resend).to receive(:api_key).and_return("re_overlap_owner_key")
       allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
-      sent_by_key = {}
+      sent_requests = []
       provider_seq = 0
       baseline_open_transactions = ActiveRecord::Base.connection.open_transactions
       allow(http).to receive(:request) do |req|
         expect(ActiveRecord::Base.connection.open_transactions).to eq(baseline_open_transactions)
         provider_seq += 1
-        sent_by_key[req["Idempotency-Key"]] = JSON.parse(req.body)
+        sent_requests << [req["Idempotency-Key"], JSON.parse(req.body)]
         provider_response(200, %({"id":"re_overlap_owner_#{provider_seq}"}))
       end
 
@@ -106,7 +106,8 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       )
 
       # Both requests sent truthful confirmations to the real email, redacted them, audited once, and scrubbed themselves.
-      expect(sent_by_key.keys).to contain_exactly("privacy-confirmation/#{req_a.id}", "privacy-confirmation/#{req_b.id}")
+      expect(sent_requests.map(&:first)).to contain_exactly("privacy-confirmation/#{req_a.id}", "privacy-confirmation/#{req_b.id}")
+      sent_by_key = sent_requests.to_h
       expect(sent_by_key["privacy-confirmation/#{req_a.id}"]["to"]).to eq(shared_email)
       expect(sent_by_key["privacy-confirmation/#{req_b.id}"]["to"]).to eq(shared_email)
       expect(sent_by_key["privacy-confirmation/#{req_a.id}"]["subject"]).to eq("Your HåfaPass privacy request is complete")
@@ -139,11 +140,11 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       allow(EmailService).to receive(:configured?).and_return(true)
       allow(Resend).to receive(:api_key).and_return("re_overlap_takeover_key")
       allow(HTTParty::ConnectionAdapter).to receive(:call).and_return(http)
-      sent_by_key = {}
+      sent_requests = []
       provider_seq = 0
       allow(http).to receive(:request) do |req|
         provider_seq += 1
-        sent_by_key[req["Idempotency-Key"]] = JSON.parse(req.body)
+        sent_requests << [req["Idempotency-Key"], JSON.parse(req.body)]
         provider_response(200, %({"id":"re_overlap_takeover_#{provider_seq}"}))
       end
 
@@ -178,7 +179,8 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
         sq_job.update!(finished_at: Time.current)
       end
 
-      expect(sent_by_key.keys).to contain_exactly("privacy-confirmation/#{req_a.id}", "privacy-confirmation/#{req_b.id}")
+      expect(sent_requests.map(&:first)).to contain_exactly("privacy-confirmation/#{req_a.id}", "privacy-confirmation/#{req_b.id}")
+      sent_by_key = sent_requests.to_h
       expect(sent_by_key["privacy-confirmation/#{req_a.id}"]["to"]).to eq(shared_email)
       expect(sent_by_key["privacy-confirmation/#{req_a.id}"]["subject"]).to eq("Your HåfaPass privacy request is complete")
       expect(req_a.reload).to have_attributes(
@@ -598,7 +600,7 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       expect(delivery.delivered_at).to be_within(1.second).of(t2)
     end
 
-    it "keeps a definitive bounce terminal across interruption after insert on an already-redacted delivery with empty payload" do
+    it "keeps a definitive bounce terminal after a redacted receipt retains only the invalid-address marker" do
       t1 = Time.utc(2026, 12, 4, 14, 10, 0)
       t2 = Time.utc(2026, 12, 4, 14, 15, 0)
       secret_diag = "550 5.1.1 User unknown secret-hard@example.test"
@@ -621,7 +623,7 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       receipt = MessageProviderEvent.find_by!(provider: "resend", provider_event_id: "evt_redacted_interrupted_hard")
       expect(receipt.processed_at).to be_nil
       expect(receipt.processing_error).to be_nil
-      expect(receipt.payload).to eq({})
+      expect(receipt.payload).to eq("bounce" => { "type" => "Permanent", "subType" => "NoEmail" })
 
       allow_any_instance_of(MessageProviderEventProcessor).to receive(:process_receipt!).and_call_original
       MessageProviderEventProcessor.reconcile_for!(delivery.reload)
@@ -629,7 +631,7 @@ RSpec.describe "Phase 1 p1.03 finalization consistency regressions", :webmock do
       expect(receipt.reload.processed_at).to be_present
       expect(receipt.payload).to eq({})
       expect(delivery.reload).to be_bounced
-      expect(delivery.metadata["bounce_classification"]).to eq("definitive")
+      expect(delivery.metadata).to include("bounce_classification" => "definitive", "provider_address_invalid" => true)
 
       # Subsequent delivered event must NOT override definitive bounce.
       MessageProviderEventProcessor.call(

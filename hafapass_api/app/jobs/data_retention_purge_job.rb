@@ -30,7 +30,7 @@ class DataRetentionPurgeJob < ApplicationJob
           next if RetentionGuard.protected?(record)
           next if record.is_a?(Order) && record.tickets.exists? && event_active_at?(record.event, at)
           next if record.is_a?(Ticket) && ticket_active_at?(record, at)
-          next if record.is_a?(PrivacyRequest) && record.executed_at.nil?
+          next if unfinished_privacy_request?(record)
           next if record.is_a?(MessageDelivery) && (record.queued? || record.delayed?)
           related_order = record.order if record.respond_to?(:order)
           related_order ||= record.payment&.order if record.respond_to?(:payment)
@@ -57,6 +57,8 @@ class DataRetentionPurgeJob < ApplicationJob
               next
             end
             with_ranked_record_lock(record) do
+              next if unfinished_privacy_request?(record)
+
               if RetentionGuard.protected?(record)
                 Rails.logger.info("[DataRetention] skipped protected #{table} record")
                 next
@@ -107,6 +109,17 @@ class DataRetentionPurgeJob < ApplicationJob
   end
 
   private
+
+  def unfinished_privacy_request?(record)
+    return false unless record.is_a?(PrivacyRequest)
+    return true if record.executed_at.nil?
+
+    result = record.result
+    return false unless result.is_a?(Hash)
+
+    %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
+      .any? { |marker| result[marker] == true }
+  end
 
   def event_active_at?(event, at)
     return false unless event

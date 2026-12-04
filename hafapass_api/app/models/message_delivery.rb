@@ -379,7 +379,7 @@ class MessageDelivery < ApplicationRecord
           WHERE hard_bounce.message_delivery_id = message_deliveries.id
             AND hard_bounce.event_type = 'email.bounced'
             AND hard_bounce.occurred_at = message_deliveries.last_event_at
-            AND hard_bounce.payload ? 'bounce'
+            AND (hard_bounce.processed_at IS NULL OR hard_bounce.payload ? 'bounce')
             AND COALESCE(hard_bounce.payload #>> '{bounce,type}', '') != 'Transient'
         )
       SQL

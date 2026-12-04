@@ -1293,10 +1293,15 @@ RSpec.describe "Phase 1 p1.03 concurrency proofs (two-connection)", :non_transac
             if peer_pid
               Timeout.timeout(5) do
                 loop do
-                  wait_type = ActiveRecord::Base.connection.select_value(
-                    "SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(peer_pid)}"
-                  )
-                  if wait_type == "Lock"
+                  waiting_for_request = ActiveRecord::Base.connection.select_value(<<~SQL.squish)
+                    SELECT EXISTS (
+                      SELECT 1 FROM pg_locks
+                      WHERE pid = #{Integer(peer_pid)} AND locktype = 'advisory' AND NOT granted
+                        AND classid = #{RuntimeRecoveryJob::PRIVACY_CLEANUP_RECOVERY_LOCK_NAMESPACE}
+                        AND objid = #{Integer(req_id)} AND objsubid = 2
+                    )
+                  SQL
+                  if waiting_for_request
                     holder_mutex.synchronize { observed_lock_waits << req_id }
                     break
                   end

@@ -71,6 +71,72 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
       metadata: metadata)
   end
 
+  describe "provider receipts during privacy redaction" do
+    def create_bounce_receipt(delivery, event_id:, payload:, processed_at: nil)
+      MessageProviderEvent.create!(provider: "resend", provider_event_id: event_id,
+        provider_message_id: delivery.provider_id, message_delivery: delivery, event_type: "email.bounced",
+        occurred_at: delivery.last_event_at || Time.current, received_at: Time.current,
+        processed_at: processed_at, payload: payload)
+    end
+
+    it "redacts the linked receipt after changing the selected recipient without touching a different recipient" do
+      target = create_encrypted_delivery(order: order)
+      other = create_encrypted_delivery(order: order, recipient: "other@example.test", provider_id: "re_other")
+      receipt = create_bounce_receipt(target, event_id: "target", processed_at: Time.current,
+        payload: { "bounce" => { "message" => "Synthetic target diagnostic" } })
+      other_receipt = create_bounce_receipt(other, event_id: "other", processed_at: Time.current,
+        payload: { "bounce" => { "message" => "Synthetic other diagnostic" } })
+
+      expect(DataRetention.anonymize_order!(order, privacy_emails: [buyer.email])).to be(true)
+
+      expect(target.reload).to be_privacy_redacted
+      expect(receipt.reload.payload).to eq({})
+      expect(receipt.retention_anonymized_at).to be_present
+      expect(other.reload.recipient).to eq("other@example.test")
+      expect(other_receipt.reload.payload.dig("bounce", "message")).to eq("Synthetic other diagnostic")
+    end
+
+    it "keeps the invalid-address classification of a pending bounce without its diagnostic text" do
+      delivery = create_encrypted_delivery(order: order)
+      receipt = create_bounce_receipt(delivery, event_id: "invalid-pending", payload: {
+        "bounce" => { "type" => "Permanent", "subType" => "NoEmail", "message" => "Synthetic private diagnostic" }
+      })
+
+      expect(DataRetention.anonymize_order!(order, privacy_emails: [buyer.email])).to be(true)
+      expect(receipt.reload.payload).to eq("bounce" => { "type" => "Permanent", "subType" => "NoEmail" })
+      MessageProviderEventProcessor.reconcile_for!(delivery.reload)
+
+      expect(delivery.reload).to be_bounced
+      expect(delivery.metadata).to include("provider_address_invalid" => true, "bounce_classification" => "definitive")
+      expect(receipt.reload.payload).to eq({})
+    end
+
+    it "preserves a settled definitive bounce at the same time as a legacy recorded transient bounce" do
+      delivery = create_encrypted_delivery(order: order, status: :bounced,
+        metadata: { "bounce_classification" => "transient" })
+      delivery.update!(last_event_at: 1.minute.ago)
+      receipt = create_bounce_receipt(delivery, event_id: "same-time-hard", processed_at: Time.current,
+        payload: { "bounce" => { "type" => "Permanent" } })
+
+      expect(DataRetention.anonymize_order!(order, privacy_emails: [buyer.email])).to be(true)
+
+      expect(receipt.reload.payload).to eq({})
+      expect(delivery.reload.metadata["bounce_classification"]).to eq("definitive")
+      expect(WaitlistDelivery.transient_bounce?(delivery)).to be(false)
+    end
+  end
+
+  it "excludes a replay-blocked failed row that otherwise qualifies for runtime recovery" do
+    delivery = create(:message_delivery, status: :failed, attempts: 1, provider: "resend",
+      provider_id: nil, provider_attempted_at: 1.minute.ago)
+    scope = MessageDelivery.where(id: delivery.id)
+    expect(RuntimeRecoveryJob.recoverable_deliveries(scope)).to exist
+
+    delivery.update!(content_replay_blocked_at: Time.current, content_replay_block_reason: "privacy_redacted")
+
+    expect(RuntimeRecoveryJob.recoverable_deliveries(scope)).not_to exist
+  end
+
   describe "model-level immutability and narrow redaction bypass" do
     it "keeps prepared encrypted content immutable on normal writes and requires terminal no-replay under bypass" do
       delivery = create_encrypted_delivery(order: order)
@@ -164,6 +230,7 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
       expect(raw["outbound_wire_body"]).to be_nil
       expect(raw["encrypted_outbound_payload"]).to be_present
       expect(raw["encrypted_outbound_wire_body"]).to be_present
+      expect(raw["encrypted_outbound_payload"]).not_to include("Bob Santos", bob.email, "Alice", original_buyer_email)
       expect(raw["encrypted_outbound_wire_body"]).not_to include("Bob Santos", bob.email, "Alice", original_buyer_email)
 
       # Decrypted content redacts Alice while keeping Bob and matching wire/digest atomically
@@ -466,8 +533,14 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
 
     it "fails closed in RetentionGuard when an encrypted delivery payload cannot be decrypted" do
       delivery = create_encrypted_delivery(order: nil, recipient: admin.email)
-      delivery.update_columns(encrypted_outbound_payload: "corrupted-not-valid-ciphertext")
-      expect(RetentionGuard.protected?(delivery.reload)).to be(true)
+      connection = MessageDelivery.connection
+      connection.exec_update("UPDATE message_deliveries SET encrypted_outbound_payload = $1 WHERE id = $2",
+        "Corrupt synthetic ciphertext", [
+          ActiveRecord::Relation::QueryAttribute.new("stored_payload", "corrupted-not-valid-ciphertext", ActiveRecord::Type::String.new),
+          ActiveRecord::Relation::QueryAttribute.new("delivery_id", delivery.id, ActiveRecord::Type::Integer.new)
+        ])
+      expect { delivery.reload.effective_outbound_payload }.to raise_error(MessageWirePayload::Unavailable, /could not be decrypted/)
+      expect(RetentionGuard.protected?(delivery)).to be(true)
     end
   end
 end
@@ -520,6 +593,14 @@ RSpec.describe "Encrypted delivery redaction lock order (two-connection)", :non_
           sleep 0.01
         end
       end
+
+      expect(ActiveRecord::Base.connection.select_value(<<~SQL.squish)).to be(true)
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks
+          WHERE pid = #{Integer(pid)} AND locktype = 'advisory'
+            AND classid = 728314 AND objid = 0 AND objsubid = 2 AND granted
+        )
+      SQL
 
       # Connection 1 commits an active send lease before releasing the delivery lock.
       locked.update!(send_lease_token: "live-lease-committed", send_lease_expires_at: 2.minutes.from_now)

@@ -251,8 +251,10 @@ class MessageProviderEventProcessor
 
     invalid_address = %i[failed bounced].include?(status) && MessageAddressFailure.payload?(classification_payload)
     status = :suppressed if status == :failed && invalid_address
+    # Only settled receipts describe the prior state. The incoming receipt is
+    # still pending here and can strengthen an earlier transient bounce.
     terminal_failure = delivery.complained? || delivery.suppressed? ||
-      (delivery.bounced? && !WaitlistDelivery.transient_bounce?(delivery)) ||
+      (delivery.bounced? && !WaitlistDelivery.transient_bounce?(delivery, settled_only: true)) ||
       delivery.metadata["provider_address_invalid"] == true
     return if terminal_failure || !ALLOWED_TRANSITIONS.fetch(delivery.status).include?(status)
     return if delivery.delivered? && status == :failed && !invalid_address

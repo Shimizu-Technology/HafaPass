@@ -174,6 +174,20 @@ RSpec.describe MessageDeliveryJob do
     expect(delivery.reload).to be_sent
   end
 
+  it "suppresses a recipient with an unclassified pending bounce at the transient bounce timestamp" do
+    previous = create(:message_delivery, recipient: delivery.recipient, provider: "resend",
+      provider_id: "mixed_bounce", status: :bounced, last_event_at: 1.minute.ago,
+      metadata: { "bounce_classification" => "transient" })
+    MessageProviderEvent.create!(provider: "resend", provider_event_id: "pending_unknown_bounce",
+      provider_message_id: previous.provider_id, message_delivery: previous, event_type: "email.bounced",
+      occurred_at: previous.last_event_at, received_at: Time.current, payload: {})
+
+    described_class.new.perform(delivery.id)
+
+    expect(delivery.reload).to be_suppressed
+    expect(Resend::Emails).not_to have_received(:send)
+  end
+
   it "keeps a hard bounce suppressing when a transient bounce has the same provider timestamp" do
     prior = create(:message_delivery, order: order, recipient: delivery.recipient,
       provider: "resend", provider_id: "mixed_bounce", status: :sent)

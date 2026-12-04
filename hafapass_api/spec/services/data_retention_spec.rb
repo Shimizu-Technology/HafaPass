@@ -144,6 +144,8 @@ RSpec.describe DataRetention do
             outbound_payload: {}, outbound_wire_body: nil,
             encrypted_outbound_payload: enc_wire, encrypted_outbound_wire_body: enc_wire,
             wire_body_digest: Digest::SHA256.hexdigest(enc_wire))
+          expect(enc_row.reload.encrypted_outbound_payload).to be_present
+          expect(enc_row.encrypted_outbound_wire_body).to be_present
           described_class.anonymize!(enc_row)
           enc_row.reload
           expect(enc_row.encrypted_outbound_payload).to be_nil

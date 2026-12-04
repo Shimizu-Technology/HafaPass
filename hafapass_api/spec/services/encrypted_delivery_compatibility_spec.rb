@@ -212,15 +212,34 @@ RSpec.describe "Encrypted delivery compatibility (p1.03)", :webmock do
       allow(ENV).to receive(:[]).with("ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY").and_return("staging-primary-key-fixture")
       allow(ENV).to receive(:[]).with("ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY").and_return("staging-deterministic-key-fixture")
       allow(ENV).to receive(:[]).with("ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT").and_return("staging-salt-fixture")
+      allowed = true
       allow(ProviderRehearsal).to receive(:email_payload_allowed?) do |params|
-        params["to"] == "rehearsal-ok@example.test"
+        allowed && params["to"] == "rehearsal-ok@example.test"
       end
       order = create(:order, buyer_email: "rehearsal-ok@example.test")
       delivery = create(:message_delivery, order: order, event: order.event, template: "order_confirmation",
         recipient: "rehearsal-ok@example.test", provider: "resend")
-      allow(http).to receive(:request).and_return(provider_response(200, '{"id":"staging_enc_ok"}'))
+      requests = []
+      allow(http).to receive(:request) do |request|
+        requests << [request.body.dup, request["Idempotency-Key"]]
+        raise IOError, "Synthetic response lost" if requests.one?
 
+        provider_response(200, '{"id":"staging_enc_ok"}')
+      end
+
+      expect { MessageDeliveryJob.new.perform(delivery.id) }.to raise_error(IOError, "Synthetic response lost")
+      expect(delivery.reload.content_format).to eq(:encrypted)
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "false"
+      allowed = false
+
+      expect { MessageDeliveryJob.new.perform(delivery.id) }.to raise_error(EmailService::ProviderDisabled)
+      expect(requests.length).to eq(1)
+      expect(delivery.reload.provider_outcome_unknown).to be(true)
+
+      allowed = true
       MessageDeliveryJob.new.perform(delivery.id)
+
+      expect(requests).to eq([requests.first, requests.first])
       expect(delivery.reload).to have_attributes(status: "sent", provider_id: "staging_enc_ok")
       expect(delivery.content_format).to eq(:encrypted)
     end
@@ -235,13 +254,13 @@ RSpec.describe "Encrypted delivery compatibility (p1.03)", :webmock do
         provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true)
 
       tampered = JSON.generate(payload.merge("html" => "<p>tampered</p>"))
-      encrypted_tampered = ActiveRecord::Encryption.encryptor.encrypt(tampered)
-      delivery.update_columns(encrypted_outbound_wire_body: encrypted_tampered,
+      delivery.update_columns(encrypted_outbound_wire_body: tampered,
         wire_body_digest: Digest::SHA256.hexdigest(tampered))
-
-      expect { MessageDeliveryJob.new.perform(delivery.reload.id) }
-        .to raise_error(MessageWirePayload::Unavailable)
+      expect(delivery.reload.effective_outbound_wire_body).to eq(tampered)
       expect(http).not_to receive(:request)
+
+      expect { MessageDeliveryJob.new.perform(delivery.id) }
+        .to raise_error(MessageWirePayload::Unavailable)
       expect(delivery.reload.provider_outcome_unknown).to be(true)
     end
   end

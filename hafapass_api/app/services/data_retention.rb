@@ -178,9 +178,10 @@ class DataRetention
     deliveries = MessageDelivery.where(order_id: order.id, ticket_id: [nil, *ticket_ids])
       .or(MessageDelivery.where(ticket_id: ticket_ids))
     deliveries = deliveries.where("lower(recipient) IN (?)", privacy_emails) if privacy_emails
-    anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?)
-    MessageProviderEvent.where(message_delivery_id: deliveries.select(:id)).order(:id).find_each do |event|
-      anonymize_message_provider_event!(event, stamp_retention: true)
+    anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?) do |delivery|
+      MessageProviderEvent.where(message_delivery_id: delivery.id).find_each do |event|
+        anonymize_message_provider_event!(event, stamp_retention: true)
+      end
     end
     update_unheld(Payment.where(order_id: order.id), provider_payload: {}, failure_message: nil, stripe_checkout_url: nil, updated_at: Time.current)
     refunds = Refund.where(order_id: order.id)
@@ -362,7 +363,8 @@ class DataRetention
   def self.anonymize_message_deliveries!(scope, **options)
     ensure_destructive_enabled!
     scope.order(:id).find_each(batch_size: BATCH_SIZE) do |delivery|
-      anonymize_message_delivery!(delivery, **options)
+      written = anonymize_message_delivery!(delivery, **options)
+      yield delivery if written && block_given?
     end
   end
 
@@ -430,14 +432,15 @@ class DataRetention
 
   # Keep only minimal non-diagnostic semantic tokens while a receipt has not
   # been applied yet so normal reconciliation produces the same classification
-  # as uninterrupted processing (transient bounce vs definitive bounce, and
-  # invalid-address email.failed suppression); once processed, clear payload.
+  # as uninterrupted processing: bounce severity and invalid-address evidence.
+  # Once processed, the delivery carries that evidence and the payload can clear.
   def self.redacted_receipt_payload(event_type:, payload:, processed:)
     return {} if processed
     return {} unless payload.is_a?(Hash)
 
     if event_type == "email.bounced"
       return { "bounce" => { "type" => "Transient" } } if payload.dig("bounce", "type") == "Transient"
+      return { "bounce" => { "type" => "Permanent", "subType" => "NoEmail" } } if MessageAddressFailure.payload?(payload)
     elsif event_type == "email.failed"
       return { "error" => { "code" => "invalid_recipient" } } if MessageAddressFailure.payload?(payload)
     end
@@ -481,11 +484,12 @@ class DataRetention
 
     delivery = event.message_delivery
     return unless delivery&.bounced?
-    return if delivery.metadata.is_a?(Hash) && delivery.metadata["bounce_classification"].present?
+    metadata = delivery.metadata.is_a?(Hash) ? delivery.metadata : {}
+    classification = WaitlistDelivery.transient_bounce?(delivery, settled_only: true) ? "transient" : "definitive"
+    return if metadata["bounce_classification"] == classification
 
-    classification = WaitlistDelivery.transient_bounce?(delivery) ? "transient" : "definitive"
     delivery.update_columns(
-      metadata: (delivery.metadata.is_a?(Hash) ? delivery.metadata : {}).merge("bounce_classification" => classification),
+      metadata: metadata.merge("bounce_classification" => classification),
       updated_at: Time.current
     )
   end
