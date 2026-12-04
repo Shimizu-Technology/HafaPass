@@ -705,7 +705,8 @@ export function checkoutCarrySearch({ code, ref }) {
 export function waitingRoomCarrySearch(search, { ref = null, dropInvalidRef = false } = {}) {
   const params = new URLSearchParams(search || '')
   if (params.has('code')) params.set('code', params.get('code'))
-  if (ref) params.set('ref', ref)
-  else if (dropInvalidRef) params.delete('ref')
+  const carriedRef = ref || (dropInvalidRef ? null : normalizePromoterRef(params.get('ref')))
+  if (carriedRef) params.set('ref', carriedRef)
+  else params.delete('ref')
   return params.size ? `?${params}` : ''
 }

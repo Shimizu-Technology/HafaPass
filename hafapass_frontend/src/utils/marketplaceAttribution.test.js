@@ -183,6 +183,11 @@ describe('partner link referral attribution', () => {
     expect(waitingRoomCarrySearch('?code=VIP&code=OTHER&ref=BAD&keep=1', { ref: 'TUMON10' })).toBe('?code=VIP&ref=TUMON10&keep=1')
   })
 
+  it('keeps one valid first referral and drops a malformed first referral without using later values', () => {
+    expect(waitingRoomCarrySearch('?code=VIP&code=SECOND&ref=FIRST&ref=SECOND')).toBe('?code=VIP&ref=FIRST')
+    expect(waitingRoomCarrySearch('?code=VIP&code=SECOND&ref=%21BAD&ref=SECOND')).toBe('?code=VIP')
+  })
+
   it('ignores malformed refs and builds empty search cleanly', async () => {
     const apiClient = { post: vi.fn() }
     await capturePromoterRef('?ref=%3Cscript%3E', 'copa-2027', { eventId: 9, apiClient })
