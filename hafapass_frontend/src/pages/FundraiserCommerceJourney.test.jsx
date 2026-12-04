@@ -8,7 +8,10 @@ import CheckoutPage from './CheckoutPage'
 import OrderConfirmationPage from './OrderConfirmationPage'
 import apiClient from '../api/client'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', async importOriginal => ({
+  ...(await importOriginal()),
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+}))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 window.matchMedia = query => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} })
 vi.mock('../components/Navbar', () => ({ default: () => null }))

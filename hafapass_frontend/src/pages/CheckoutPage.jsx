@@ -25,6 +25,7 @@ import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
 import PaidCheckoutGate from '../components/PaidCheckoutGate'
+import { useAccountRole } from '../utils/workspace'
 import { useSupportContact } from '../utils/supportContact'
 import RegistrationQuestionField from '../components/checkout/RegistrationQuestionField'
 import { answersPayload, questionAnswerError } from '../utils/registrationAnswers'
@@ -286,6 +287,7 @@ function AuthenticatedCheckout() {
 }
 
 function CheckoutContent({ buyerId }) {
+  const accountRole = useAccountRole()
   const { slug } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -424,6 +426,14 @@ function CheckoutContent({ buyerId }) {
     sync.needsFreshSeq = Math.max(sync.needsFreshSeq, requestToken.seq)
     sync.verified = false
   }, [contextCurrent])
+  const cancelEventRequest = useCallback(requestToken => {
+    const sync = eventSyncRef.current
+    if (requestToken.seq !== sync.latestIssuedSeq || !sync.inFlight) return
+    // Wake submit even if a cancelled effect's network request never settles.
+    sync.inFlight.supersede()
+    sync.inFlight = null
+    recordEventRequestFailure(requestToken)
+  }, [recordEventRequestFailure])
   const isEventSyncCurrent = useCallback(() => {
     const sync = eventSyncRef.current
     return sync.verified
@@ -557,9 +567,8 @@ function CheckoutContent({ buyerId }) {
       ? hasCatalogSelection(freshEvent, activeCatalogSelections)
       : selectionMatchesEvent(freshEvent, lineItems, slug, activeCatalogSelections)
     if (freshEvent.slug !== slug || idConflict || !selectionValid) {
-      if (allowConflictRedirect) {
-        navigate(reselectPath, { replace: true })
-      }
+      if (!allowConflictRedirect) return { status: 'needs_reselection' }
+      navigate(reselectPath, { replace: true })
       return { status: 'conflict' }
     }
 
@@ -592,6 +601,7 @@ function CheckoutContent({ buyerId }) {
   }, [slug, lineItems, hasInitialCatalogSelection, navigate, reselectPath, contextCurrent, applyEventAndPricing, recordEventRequestFailure])
 
   const startPricingRefresh = useCallback(() => {
+    if (eventSyncRef.current.inFlight || stepRef.current !== 'info' || getCheckoutAttempt(slug) || getActiveCheckout(slug)) return false
     const token = beginEventRequest(captureContext())
     let settle
     const promise = new Promise((resolve) => { settle = resolve })
@@ -603,7 +613,7 @@ function CheckoutContent({ buyerId }) {
     }
     trackInFlightRequest(promise)
     return token
-  }, [beginEventRequest, captureContext, trackInFlightRequest])
+  }, [slug, beginEventRequest, captureContext, trackInFlightRequest])
   const handleScheduleRefresh = useCallback((nextEvent, requestToken) => {
     const token = requestToken || beginEventRequest(captureContext())
     const result = applyValidatedEventResponse(nextEvent, token, { allowConflictRedirect: false })
@@ -612,7 +622,7 @@ function CheckoutContent({ buyerId }) {
   }, [applyValidatedEventResponse, beginEventRequest, captureContext])
   const endPricingRefresh = useCallback((requestToken, outcome) => {
     if (!requestToken || requestToken.settled) return
-    if (outcome === 'error' || outcome === 'mismatched') {
+    if (outcome === 'error' || outcome === 'mismatched' || outcome === 'aborted') {
       recordEventRequestFailure(requestToken)
     }
     requestToken.settle?.({ status: outcome })
@@ -640,7 +650,6 @@ function CheckoutContent({ buyerId }) {
     let active = true
     const context = captureContext()
     const requestToken = beginEventRequest(context, contentLanguage)
-    const sync = eventSyncRef.current
     pendingLanguageRequestRef.current = { language: contentLanguage, visitKey: visitContextKey, seq: requestToken.seq }
     const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
       .then(response => {
@@ -666,17 +675,12 @@ function CheckoutContent({ buyerId }) {
     trackInFlightRequest(request)
     return () => {
       active = false
-      if (requestToken.seq === sync.latestIssuedSeq && sync.inFlight) {
-        // A switch back can leave no new language request to release this wait.
-        sync.inFlight.supersede()
-        sync.inFlight = null
-        recordEventRequestFailure(requestToken)
-      }
+      cancelEventRequest(requestToken)
       if (pendingLanguageRequestRef.current?.seq === requestToken.seq) {
         pendingLanguageRequestRef.current = null
       }
     }
-  }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
+  }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   useEffect(() => {
     capturePromoterRef(location.search, slug)
@@ -863,10 +867,13 @@ function CheckoutContent({ buyerId }) {
           return { status: 'error' }
         })
       trackInFlightRequest(request)
-      return () => { active = false }
+      return () => {
+        active = false
+        cancelEventRequest(requestToken)
+      }
     }
   }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, location.key, recoveryVersion,
-    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   // Seeded carts recheck on arrival and after the server rejects stale age evidence.
   useEffect(() => {
@@ -890,9 +897,12 @@ function CheckoutContent({ buyerId }) {
         return { status: 'error' }
       })
     trackInFlightRequest(request)
-    return () => { active = false }
+    return () => {
+      active = false
+      cancelEventRequest(requestToken)
+    }
   }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, location.key, recoveryVersion, ageRefreshVersion,
-    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -1234,6 +1244,13 @@ function CheckoutContent({ buyerId }) {
     let attempt
     let submittedPricing
     const submitCurrent = () => contextCurrent(context) && activeSubmitRef.current === submitId
+    const stopAfterRefreshConflict = result => {
+      if (result?.status === 'needs_reselection') {
+        navigate(reselectPath, { replace: true })
+        return true
+      }
+      return result?.status === 'conflict'
+    }
     const current = () => submitCurrent() && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
@@ -1251,7 +1268,7 @@ function CheckoutContent({ buyerId }) {
         for (let waits = 0; waits < 6 && eventSyncRef.current.inFlight; waits += 1) {
           latestResult = await eventSyncRef.current.inFlight.promise
           if (!submitCurrent()) return
-          if (latestResult?.status === 'conflict') return
+          if (stopAfterRefreshConflict(latestResult)) return
         }
 
         const stillNeedsFresh = lineItems.length > 0
@@ -1276,13 +1293,13 @@ function CheckoutContent({ buyerId }) {
             return
           }
           if (!submitCurrent()) return
-          if (latestResult?.status === 'conflict' || latestResult?.status === 'ignored') return
+          if (stopAfterRefreshConflict(latestResult) || latestResult?.status === 'ignored') return
         }
 
         for (let waits = 0; waits < 3 && eventSyncRef.current.inFlight; waits += 1) {
           latestResult = await eventSyncRef.current.inFlight.promise
           if (!submitCurrent()) return
-          if (latestResult?.status === 'conflict') return
+          if (stopAfterRefreshConflict(latestResult)) return
         }
 
         const syncNowValid = lineItems.length > 0
@@ -1332,6 +1349,7 @@ function CheckoutContent({ buyerId }) {
         selectedSeats,
       })
       if (effectiveTotals.feeDataMissing) return
+      if (!existingAttempt && config?.paid_checkout_admin_only === true && effectiveTotals.displayedTotal > 0 && accountRole !== 'admin') return
 
       const effectiveAgeEntries = selectedAgeEntries(effectiveEvent, lineItems)
       const effectiveScopeKey = ageScopeKey(effectiveAgeEntries)
@@ -2368,6 +2386,8 @@ function CheckoutContent({ buyerId }) {
                     navigate(eventPath, { replace: true, state: { browseFrom: location.state?.browseFrom } })
                     return
                   }
+                  invalidateEventSync()
+                  setAgeRefreshVersion(version => version + 1)
                   setStep('info')
                   setClientSecret(null)
                   setStripePublishableKey(null)

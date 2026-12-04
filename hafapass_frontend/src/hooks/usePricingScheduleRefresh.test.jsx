@@ -94,3 +94,24 @@ it('marks automatic cutoff consumed only after a token-aware callback accepts th
   })
   expect(apiClient.get).toHaveBeenCalledTimes(2)
 })
+
+it('skips a refresh when checkout already owns the request and retries on a later focus', async () => {
+  const event = {
+    slug: 'reunion',
+    server_now: '2027-05-01T13:58:59.000Z',
+    ticket_types: [{ pricing_schedule: {} }],
+  }
+  apiClient.get.mockResolvedValue({ data: event })
+  const onRequestStart = vi.fn().mockReturnValueOnce(false).mockReturnValue({ seq: 1 })
+  const onRequestEnd = vi.fn()
+  const onRefresh = vi.fn()
+  renderHook(() => usePricingScheduleRefresh(event, '/events/reunion', onRefresh, { onRequestStart, onRequestEnd }))
+
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(apiClient.get).not.toHaveBeenCalled()
+  expect(onRequestEnd).not.toHaveBeenCalled()
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(apiClient.get).toHaveBeenCalledTimes(1)
+  expect(onRefresh).toHaveBeenCalledWith(event, { seq: 1 })
+  expect(onRequestEnd).toHaveBeenCalledWith({ seq: 1 }, 'applied')
+})

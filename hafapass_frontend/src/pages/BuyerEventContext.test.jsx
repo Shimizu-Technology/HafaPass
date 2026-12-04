@@ -8,7 +8,10 @@ import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
 import { getActiveCheckout, getCheckoutAttempt } from '../utils/orderAccess'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', async importOriginal => ({
+  ...(await importOriginal()),
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+}))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 // Layout reads the setting directly; keep the real layout in reduced motion too.
 window.matchMedia = query => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} })

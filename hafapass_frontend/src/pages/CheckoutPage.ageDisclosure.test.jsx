@@ -12,7 +12,8 @@ import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
 import apiClient from '../api/client'
 import { getCheckoutAttempt } from '../utils/orderAccess'
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async importOriginal => ({
+  ...(await importOriginal()),
   default: { get: vi.fn(), post: vi.fn() },
 }))
 
@@ -1605,6 +1606,38 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
 
     expect(await screen.findByText('Confirmed')).toBeInTheDocument()
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+  })
+
+  it('returns to ticket selection when a pricing refresh invalidates the cart during submit', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const event = {
+      ...base,
+      server_now: new Date().toISOString(),
+      ticket_types: base.ticket_types.map(ticket => ({
+        ...ticket, pricing_schedule: { next_tier: { starts_at: new Date(Date.now() + 60_000).toISOString() } },
+      })),
+    }
+    const eventResponses = []
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { eventResponses.push(resolve) }))
+    renderCheckout({ event, lineItems: [{ ticket_type_id: 77, quantity: 1 }], search: '?ref=PARTNER' })
+    await waitFor(() => expect(eventResponses).toHaveLength(1))
+    await act(async () => { eventResponses[0]({ data: event }) })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Selection Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(eventResponses).toHaveLength(2))
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    await act(async () => { eventResponses[1]({
+      data: { ...event, ticket_types: event.ticket_types.filter(ticket => ticket.id !== 77) },
+    }) })
+    expect(await screen.findByText('Event Page')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(getCheckoutAttempt(event.slug)).toBeNull()
   })
 
   it('uses the live total when a pending refresh replaces a conflict quote', async () => {

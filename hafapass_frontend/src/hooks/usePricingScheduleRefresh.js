@@ -44,8 +44,9 @@ export default function usePricingScheduleRefresh(event, url, onRefresh, { onReq
 
     async function refresh(automaticKey = null) {
       if (refreshing || controller.signal.aborted) return
-      refreshing = true
       const requestToken = onRequestStart?.()
+      if (requestToken === false) return
+      refreshing = true
       activeToken = requestToken || null
       settledActiveToken = false
       let outcome = 'error'

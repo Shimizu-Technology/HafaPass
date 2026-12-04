@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuth } from '@clerk/clerk-react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -110,6 +110,31 @@ describe('checkout navigation', () => {
     expect(await screen.findByText("Paid ticket sales open soon")).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Continue to payment/ })).not.toBeInTheDocument()
     expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('does not submit a paid test-mode cart through the form for a non-admin buyer', async () => {
+    const event = {
+      id: 40, slug: 'paid-event', title: 'Paid Event', timezone: 'Pacific/Guam',
+      ticket_types: [{ id: 8, name: 'Admission', price_cents: 2500, service_fee_cents: 0, all_in_price_cents: 2500 }],
+    }
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/config' ? {
+        payment_mode: 'test', paid_checkout_admin_only: true, buyer_terms_version: 'buyer-v1',
+        service_fee_percent: '0', service_fee_flat_cents: 0, processing_fee_bearer: 'platform',
+      } : event,
+    }))
+    apiClient.post.mockResolvedValue({ data: { id: 942, status: 'completed' } })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 8, quantity: 1 }] } }]}>
+      <Routes><Route path="/checkout/:slug" element={<CheckoutPage />} /></Routes>
+    </MemoryRouter>)
+    const name = await screen.findByLabelText('Full name')
+    await user.type(name, 'Public Buyer')
+    await user.type(screen.getByLabelText('Email address'), 'buyer@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await act(async () => { fireEvent.submit(name.form) })
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(screen.getByText('Paid ticket sales open soon')).toBeInTheDocument()
   })
 
   it('allows a platform admin to submit a paid test-mode checkout', async () => {
