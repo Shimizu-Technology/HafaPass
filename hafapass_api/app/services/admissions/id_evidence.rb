@@ -39,7 +39,11 @@ module Admissions
     end
 
     def typed?(input)
-      input.key?(:id_check_capable) || input.key?(:id_check_outcome) || input.key?(:id_check)
+      input[:id_check_capable] == true || submitted_check?(input)
+    end
+
+    def submitted_check?(input)
+      input.key?(:id_check_outcome) || input.key?(:id_check)
     end
 
     def matches?(input, scope, outcome:)
@@ -88,10 +92,19 @@ module Admissions
         .where.not(id: event.admission_actions.kind_reverse.result_accepted.select(:reverses_action_id))
     end
 
-    def covered?(ticket, event, scope, at:)
-      reusable(event).where(ticket_id: ticket.id,
+    def covered?(ticket, event, scope, at:, live:)
+      chronological_coverage(event, at: at, live: live).where(ticket_id: ticket.id,
         id_check_service_day: scope.fetch("service_day"), credential_hash: scope.fetch("credential_hash"))
-        .where(id_check_min_age: scope.fetch("min_age")..).where(occurred_at: ..at).exists?
+        .where(id_check_min_age: scope.fetch("min_age")..).exists?
+    end
+
+    def chronological_coverage(event, at:, live:)
+      live_admission = "metadata @> '{\"live_id_admission\": true}'"
+      if live
+        reusable(event).where("CASE WHEN #{live_admission} THEN received_at ELSE occurred_at END <= ?", at)
+      else
+        reusable(event).where(occurred_at: ..at).where("NOT (#{live_admission}) OR received_at <= ?", at)
+      end
     end
 
     def coverage_json(action)

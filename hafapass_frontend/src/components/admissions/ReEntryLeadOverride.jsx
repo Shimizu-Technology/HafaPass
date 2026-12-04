@@ -9,8 +9,9 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
   const [localError, setLocalError] = useState('')
   const fieldId = useId()
   const [checkedScope, setCheckedScope] = useState(null)
+  const [refreshedScope, setRefreshedScope] = useState(null)
   const submitted = useRef(null)
-  const idCheck = overrideAction === 'admit' ? ticket?.id_check_scope : null
+  const idCheck = overrideAction === 'admit' ? (refreshedScope || ticket?.id_check_scope) : null
   const cutoff = birthDateCutoff(idCheck)
   const scopeKey = idCheck ? JSON.stringify(idCheck) : null
   const idConfirmed = checkedScope === scopeKey
@@ -32,8 +33,12 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
     setLocalError('')
     const submission = JSON.stringify([ticketId, overrideAction, trimmed, idCheck])
     if (submitted.current?.submission !== submission) submitted.current = { submission, actionUuid: crypto.randomUUID() }
-    const ok = await onSubmit({ ticketId, overrideAction, reason: trimmed, idCheck, actionUuid: submitted.current.actionUuid })
-    if (ok) {
+    const result = await onSubmit({ ticketId, overrideAction, reason: trimmed, idCheck, actionUuid: submitted.current.actionUuid })
+    if (result?.idCheckScope) {
+      setRefreshedScope(result.idCheckScope)
+      setCheckedScope(null)
+      setLocalError(result.error || 'Check photo ID against the updated rule before admitting.')
+    } else if (result === true) {
       setReason('')
       setCheckedScope(null)
       submitted.current = null
@@ -58,7 +63,7 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
     <form onSubmit={handleSubmit} className="mt-3 space-y-3 rounded-xl border border-amber-400 bg-white p-3 text-left text-neutral-950">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-bold text-neutral-950">Scanner lead override (audited)</p>
-        <button type="button" onClick={() => setOpen(false)} className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs font-semibold text-neutral-700 underline">
+        <button type="button" onClick={() => { setCheckedScope(null); setOpen(false) }} className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs font-semibold text-neutral-700 underline">
           Cancel
         </button>
       </div>

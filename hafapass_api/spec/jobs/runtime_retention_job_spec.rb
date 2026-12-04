@@ -42,4 +42,39 @@ RSpec.describe RuntimeRetentionJob do
     expect(DoorIdPrompt.exists?(stale.id)).to be(false)
     expect(DoorIdPrompt.ids).to contain_exactly(active.id, held.id)
   end
+
+  it "preserves consumed proof and expired prompts held for the transferred holder or scanning staff" do
+    holder = create(:user)
+    ticket = create(:ticket, holder_user: holder, holder_email: holder.email)
+    event = ticket.event
+    protected_staff = create(:user)
+    held_device = create(:scanner_device, event: event, organization: event.organization, user: protected_staff)
+    device = create(:scanner_device, event: event, organization: event.organization)
+    staff_ticket = create(:ticket, event: event, order: ticket.order, ticket_type: ticket.ticket_type)
+    attributes = { event: event, min_age: 18, rule_version: 1, service_day: Time.zone.today,
+      issued_at: 15.minutes.ago, expires_at: 7.minutes.ago }
+    holder_prompt = DoorIdPrompt.create!(**attributes, scanner_device: device, ticket: ticket, credential_hash: "a" * 64)
+    staff_prompt = DoorIdPrompt.create!(**attributes, scanner_device: held_device, ticket: staff_ticket, credential_hash: "b" * 64)
+    consumed_actor = create(:user)
+    action = AdmissionAction.create!(event: event, organization: event.organization, ticket: staff_ticket,
+      scanner_device: device, actor_user: consumed_actor, action_uuid: SecureRandom.uuid, kind: :admit, source: :online,
+      result: :accepted, reason_code: "admitted", manifest_version: 1, sequence: 1,
+      occurred_at: 12.minutes.ago, received_at: 12.minutes.ago, occupancy_day: Time.zone.today,
+      credential_hash: "c" * 64, id_check_outcome: "legacy_verify", id_check_min_age: 18,
+      id_check_rule_version: 1, id_check_service_day: Time.zone.today)
+    consumed = DoorIdPrompt.create!(**attributes, scanner_device: device, ticket: staff_ticket, credential_hash: "c" * 64,
+      admission_action: action, consumed_at: action.received_at)
+    admin = create(:user, :admin)
+    holds = [holder, protected_staff, consumed_actor].map do |user|
+      LegalHold.place!(scope_type: "user", scope_value: user.id, reason: "Retain synthetic door evidence", actor: admin)
+    end
+
+    described_class.perform_now
+    expect(DoorIdPrompt.ids).to contain_exactly(holder_prompt.id, staff_prompt.id, consumed.id)
+    expect(DataRetention.held?(action)).to be(true)
+
+    holds.each { |hold| hold.release!(actor: admin) }
+    described_class.perform_now
+    expect(DoorIdPrompt.sole.admission_action).to eq(action)
+  end
 end

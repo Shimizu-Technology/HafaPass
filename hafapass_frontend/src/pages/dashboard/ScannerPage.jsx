@@ -15,10 +15,9 @@ import { useTranslation } from 'react-i18next'
 import { WORKSPACE_WIDTHS } from '../../utils/workspace'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../../api/client'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime } from '../../utils/eventTime'
-import { getServerNow } from '../../utils/serverClock'
 import { AGE_RULE_FORMAT, SCANNER_CLOCK_SKEW_LIMIT, coversIdScope, hasCurrentAgeRules, offlineIdScope } from '../../utils/scannerAgeRules'
 import {
-  acknowledgeScanRejections, unacknowledgedScanRejections, applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, currentScannerOwner, clearEventAdmissionData, loadAuthorizedScanner, loadPendingDeviceIdentity, localScanState, queueAdmission, queueExit,
+  acknowledgeScanRejections, unacknowledgedScanRejections, applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, currentScannerOwner, clearEventAdmissionData, loadAuthorizedScanner, loadPendingDeviceIdentity, localDenialReceipt, localScanState, queueAdmission, queueExit,
   queuedActions, queueReversal, loadDevice, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex, purgeExpiredAdmissionAccess, verifyLegacyJournalOwner,
   manifestDownloadedAt, purgeRefusedAdmissionAccess, verifyManifestCandidate,
 } from '../../utils/admissionStore'
@@ -202,9 +201,15 @@ async function scannerDefaultCandidates(config, q) {
   }
 }
 
-function savedAgeStatus(eventId) {
-  try { return JSON.parse(window.sessionStorage.getItem(`hafapass:scanner-age:${eventId}`)) || {} }
+const ageStatusKey = (owner, eventId) => `hafapass:scanner-age:v2:${encodeURIComponent(owner)}:${eventId}`
+
+function savedAgeStatus(key) {
+  try { return JSON.parse(window.sessionStorage.getItem(key)) || {} }
   catch { return {} }
+}
+
+function observedScanTime({ clock, skewMs }) {
+  return clock ? clock.serverTime + performance.now() - clock.sampledAt : Date.now() + (Number(skewMs) || 0)
 }
 
 const HEADCOUNT_FORMAT = new Intl.NumberFormat('en-US')
@@ -449,6 +454,7 @@ function ResultPanel({ result, className = '', panelRef, canOverride = false, on
           {result.type === 'success' && result.ticket?.door_instructions && <p className="mt-2">{result.ticket.door_instructions}</p>}
           {canOverride && online && result.overridable && result.ticket && onOverride && (
             <ReEntryLeadOverride
+              key={result.ticket.ticket_id || result.ticket.id}
               ticket={result.ticket}
               busy={overrideBusy}
               onSubmit={onOverride}
@@ -501,17 +507,26 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   const [dashboard, setDashboard] = useState(null)
   const ageObservationsRef = useRef(new Map())
   const [, setAgeObservation] = useState(0)
-  const readAgeStatus = useCallback(id => ageObservationsRef.current.get(String(id)) || savedAgeStatus(id), [])
+  const readAgeStatus = useCallback(id => {
+    const owner = currentScannerOwner()
+    if (!owner || !id) return {}
+    const key = ageStatusKey(owner, id)
+    return ageObservationsRef.current.get(key) || savedAgeStatus(key)
+  }, [])
   const observeAgeServer = useCallback((id, markers, serverNow) => {
+    const owner = currentScannerOwner()
+    if (!owner || !id) return
+    const key = ageStatusKey(owner, id)
     const previous = readAgeStatus(id)
     const revision = markers?.age_rule_format === AGE_RULE_FORMAT && Number.isSafeInteger(markers.age_rule_revision)
       ? Math.max(previous.revision || 0, markers.age_rule_revision) : previous.revision
     const serverTime = Date.parse(serverNow)
-    const skewMs = Number.isFinite(serverTime) ? serverTime - Date.now() : previous.skewMs
-    if (revision === previous.revision && skewMs === previous.skewMs) return
-    const observation = { revision, skewMs }
-    ageObservationsRef.current.set(String(id), observation)
-    try { window.sessionStorage.setItem(`hafapass:scanner-age:${id}`, JSON.stringify(observation)) } catch { /* Keep the current tab's reading. */ }
+    const freshClock = Number.isFinite(serverTime) && (!previous.clock || serverTime >= previous.clock.serverTime)
+    if (!freshClock && revision === previous.revision) return
+    const skewMs = freshClock ? serverTime - Date.now() : previous.skewMs
+    const clock = freshClock ? { serverTime, sampledAt: performance.now() } : previous.clock
+    ageObservationsRef.current.set(key, { revision, skewMs, clock })
+    try { window.sessionStorage.setItem(key, JSON.stringify({ revision, skewMs })) } catch { /* Keep the current tab's reading. */ }
     setAgeObservation(value => value + 1)
   }, [readAgeStatus])
   const [pendingCount, setPendingCount] = useState(0)
@@ -970,11 +985,13 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         ? { ...existing, message: 'Undo is no longer queued', detail: 'Refresh admissions to check its result.' } : existing)
       return
     }
-    if (!['admit', 'exit'].includes(context.kind) || !context.ticketId) return
-    // Queue deletion and the terminal admit/exit receipt commit atomically. Re-read
+    if (!['admit', 'exit', 'id_denied'].includes(context.kind) || !context.ticketId) return
+    // Queue deletion and the terminal receipt commit atomically. Re-read
     // after observing empty, including an ACK from a different browser tab.
-    const receipt = await localScanState(selectedEventId, context.ticketId)
-    if (!current() || receipt?.action_uuid !== context.uuid || !['accepted', 'exited', 'conflict', 'rejected'].includes(receipt.status)) return
+    const receipt = context.kind === 'id_denied'
+      ? await localDenialReceipt(selectedEventId, context.deviceId, context.ticketId, context.uuid, context.owner)
+      : await localScanState(selectedEventId, context.ticketId)
+    if (!current() || receipt?.action_uuid !== context.uuid || !['accepted', 'exited', 'conflict', 'rejected'].includes(receipt.result || receipt.status)) return
     const normalized = receipt.status === 'exited' ? { ...receipt, status: 'accepted', kind: 'exit' } : { ...receipt, kind: context.kind }
     const tz = currentManifestRef.current?.payload?.event?.timezone || DEFAULT_EVENT_TIME_ZONE
     setScanResult(existing => current() && existing?.actionUuid === context.uuid && existing.actionKind === context.kind
@@ -1030,6 +1047,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         await applySyncResults(selectedEventId, response.data.device, response.data.results, owner, { context: failureContext })
         if (!current()) return
         const pendingAfterSync = await queuedActions(selectedEventId, currentDevice.id)
+        if (!current()) return
         if (batch.some(action => pendingAfterSync.some(pending => pending.action_uuid === action.action_uuid))) {
           throw new Error('Saved scans could not be acknowledged on this device. They remain saved; reconnect and retry synchronization.')
         }
@@ -1511,8 +1529,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       return
     }
 
-    const ageStatus = readAgeStatus(eventId)
-    const scanTime = held?.scanTime ?? getServerNow(Number(ageStatus.skewMs) || 0)
+    const scanTime = held?.scanTime ?? observedScanTime(readAgeStatus(eventId))
     let doorTicket = ticket
     let source = online && !forceOffline ? 'online' : 'offline'
     let needsManifestState = !confirmed || source === 'offline'
@@ -1659,7 +1676,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         clientStatus: source === 'online' ? 'online_exit' : 'locally_exited',
         eventTimezone: tz,
         eventMeta: scanManifest.payload.event,
-        scannedAt: source === 'offline' ? scanTime : null,
+        scannedAt: source === 'offline' ? scanTime : observedScanTime(readAgeStatus(eventId)),
         reEntryCount: Number(ticket.re_entry_count || 0),
       })
       if (!current()) return
@@ -1706,7 +1723,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       idDenied,
       idEvidence: { id_check_capable: true, manifest_digest: scanManifest.digest,
         ...(confirmed && idRequired ? { id_check_outcome: idDenied ? 'denied' : 'ok', id_check: presented } : {}) },
-      scannedAt: source === 'offline' ? scanTime : null,
+      scannedAt: source === 'offline' ? scanTime : observedScanTime(readAgeStatus(eventId)),
     })
     if (!current()) return
     if (idDenied) {
@@ -1714,6 +1731,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         detail: source === 'offline' ? 'Denial saved on this device. Sync when connected.' : 'Sending the denial to the server.',
         actionUuid: action.action_uuid, actionKind: 'id_denied', deviceId: device.id })
       await refreshPending(eventId, device)
+      if (current()) await reconcileStoredResult(eventId)
       if (online && current()) syncQueue({ quiet: true })
       return
     }
@@ -1744,7 +1762,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         ? admissionAcknowledgement(existing, receipt, tz) : existing)
     }
     if (online && current()) syncQueue({ quiet: true })
-  }, [device, eventId, refreshPending, showResult, syncQueue, online, beginPrivateRead, handlePrivateReadError, observeAgeServer, readAgeStatus, scanDirection, t])
+  }, [device, eventId, refreshPending, showResult, syncQueue, online, beginPrivateRead, handlePrivateReadError, observeAgeServer, readAgeStatus, reconcileStoredResult, scanDirection, t])
 
   const processCredential = useCallback(async (raw, lookupTicket) => {
     // A background list is being saved: check this guest against it once it lands.
@@ -2214,6 +2232,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
   const submitLeadOverride = async ({ ticketId, overrideAction, reason, idCheck, actionUuid }) => {
     if (!eventId || !online || overrideBusy) return false
+    const owner = currentScannerOwner()
     setOverrideBusy(true)
     setError(null)
     try {
@@ -2243,7 +2262,12 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       })
       return true
     } catch (overrideError) {
-      setError(overrideError.response?.data?.error || 'Could not record lead override. Check your permissions and try again.')
+      if (owner !== currentScannerOwner() || eventIdRef.current !== eventId) return false
+      const data = overrideError.response?.data
+      if (overrideError.response?.status === 422 && data?.reason_code === 'verification_required' && data.id_check_scope) {
+        return { idCheckScope: data.id_check_scope, error: data.error }
+      }
+      setError(data?.error || 'Could not record lead override. Check your permissions and try again.')
       return false
     } finally {
       setOverrideBusy(false)

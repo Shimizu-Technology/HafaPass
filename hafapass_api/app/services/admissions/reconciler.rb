@@ -18,6 +18,7 @@ module Admissions
     MAX_BATCH_SIZE = 500
     CLIENT_KINDS = %w[admit reverse exit id_denied].freeze
     CLIENT_SOURCES = %w[online offline].freeze
+    OVERRIDABLE_PREVIEW_REASONS = %w[already_inside not_inside cooldown_active re_entry_limit_reached re_entry_cutoff_passed].freeze
 
     def self.call(**)
       AuditContext.set(fail_open: true) { new(**).call }
@@ -104,11 +105,15 @@ module Admissions
     def preview_re_entry(ticket, entry, input)
       decision = lock_and_evaluate_re_entry(ticket, input)
       unless decision[:result] == :accepted
+        payload = preview_ticket_payload(ticket, entry, verification_required: false)
+        if OVERRIDABLE_PREVIEW_REASONS.include?(decision[:reason_code]) && current_authority.allowed_now?(:override_re_entry)
+          payload[:id_check_scope] = IdEvidence.scope(ticket, event: device.event, at: Time.current)
+        end
         return {
           status: "rejected",
           reason_code: decision[:reason_code],
           details: decision[:details],
-          ticket: preview_ticket_payload(ticket, entry, verification_required: false)
+          ticket: payload
         }
       end
 
@@ -128,7 +133,7 @@ module Admissions
     def preview_admission(ticket, entry, input, re_entry: false, re_entry_number: 0)
       now = Time.current
       scope = IdEvidence.scope(ticket, event: device.event, at: now)
-      id_required = scope.present? && !(re_entry && IdEvidence.covered?(ticket, device.event, scope, at: now))
+      id_required = scope.present? && !(re_entry && IdEvidence.covered?(ticket, device.event, scope, at: input.fetch(:occurred_at), live: true))
       prompt = LegacyIdPrompt.for_scan(device, ticket, scope, now: now)
       if input[:id_check_capable] != true || !id_required
         LegacyIdPrompt.issue(device, ticket, scope, current: prompt, required: id_required, now: now)
@@ -196,6 +201,9 @@ module Admissions
 
         kind = action[:kind].to_s
         source = action[:source].to_s
+        if action.key?(:id_check_capable) && ![true, false].include?(action[:id_check_capable])
+          raise SyncError, "id_check_capable must be a boolean"
+        end
         raise SyncError, "Each action requires a valid kind" unless CLIENT_KINDS.include?(kind)
         raise SyncError, "Each action requires a valid source" unless CLIENT_SOURCES.include?(source)
         if action[:client_status].present? &&
@@ -362,29 +370,46 @@ module Admissions
       IdEvidence.presented_scope(entry["id_check"], entry.fetch("credential_hash"), day)
     end
 
+    def offline_coverage_scope(ticket, entry, input)
+      current_rule = IdEvidence.rule(device.event, ticket.ticket_type) || entry["id_check"]
+      return unless current_rule
+
+      manifest = manifest_for(input.fetch(:manifest_version))
+      at = input.fetch(:occurred_at)
+      day = IdEvidence.historical_service_day(manifest, at)
+      IdEvidence.presented_scope(current_rule, entry.fetch("credential_hash"), day)
+    end
+
+    def live_scan?(input, receipt_time:)
+      input[:source] == "online" && (input.fetch(:occurred_at) - receipt_time).abs <= LIVE_SCAN_TOLERANCE
+    end
+
     def finalize_admission(ticket, entry, input, reason_code:, details: {})
       now = Time.current
       scope = id_scope_for(ticket, entry, input)
       current_scope = IdEvidence.scope(ticket, event: device.event, at: now)
       online = input[:source] == "online"
+      live = live_scan?(input, receipt_time: @sync_received_at)
       re_entry = details[:re_entry] == true
-      relevant_scope = online ? current_scope : scope
+      relevant_scope = online ? current_scope : (offline_coverage_scope(ticket, entry, input) if re_entry)
       covered = re_entry && relevant_scope && IdEvidence.covered?(ticket, device.event, relevant_scope,
-        at: online ? now : input.fetch(:occurred_at))
+        at: live ? @sync_received_at : input.fetch(:occurred_at), live: live)
       prompt = LegacyIdPrompt.for_scan(device, ticket, current_scope, now: now) if online
       door_verify = !re_entry && door_check_verification_required?(ticket, entry, input[:source])
       missing_waiver = !re_entry && waiver_missing?(ticket, entry, input[:source])
-      checked = (!online || !covered) && IdEvidence.matches?(input, scope, outcome: "ok")
+      matches_check = IdEvidence.matches?(input, scope, outcome: "ok")
+      checked = (!online || !covered) && matches_check
       needs_id = online && current_scope && !covered
+      invalid_online_check = online && IdEvidence.submitted_check?(input) && !matches_check
 
       if (!input[:confirmed] && (door_verify || (online && missing_waiver))) ||
-          (needs_id && !checked && (IdEvidence.typed?(input) || !input[:confirmed]))
+          invalid_online_check || (needs_id && !checked && (IdEvidence.typed?(input) || !input[:confirmed]))
         return record_action(input, ticket: ticket, result: :rejected, reason_code: "verification_required",
           entry: entry, extra_metadata: fresh_id_requirements(ticket))
       end
 
       legacy = needs_id && !IdEvidence.typed?(input) && input[:confirmed] && prompt &&
-        prompt.min_age == current_scope.fetch("min_age") && input.fetch(:occurred_at) >= prompt.issued_at
+        matching_prompt_time?(prompt, occurred_at: input.fetch(:occurred_at), live: live)
       id_evidence = if checked
         IdEvidence.attributes("ok", scope)
       elsif legacy
@@ -398,9 +423,20 @@ module Admissions
       yield
       waiver_meta = waiver_admission_metadata(missing_waiver: missing_waiver, confirmed: input[:confirmed])
       result = record_action(input, ticket: ticket, result: :accepted, reason_code: reason_code,
-        entry: entry, extra_metadata: details.merge(waiver_meta), id_evidence: id_evidence)
+        entry: entry, extra_metadata: details.merge(waiver_meta).merge(
+          live_id_admission: (true if live && (checked || legacy))
+        ), id_evidence: id_evidence)
       prompt.update!(admission_action: result.action, consumed_at: now) if legacy
       result
+    end
+
+    def matching_prompt_time?(prompt, occurred_at:, live:)
+      return false unless live && prompt.issued_at <= @sync_received_at && @sync_received_at < prompt.expires_at
+
+      # A replacement cannot prove which preview an outgoing client answered.
+      # If its timestamp could belong to the earlier prompt, leave it uncredited.
+      previous_end = prompt.previous_prompt_ended_at
+      previous_end.nil? || occurred_at - FUTURE_TOLERANCE > previous_end
     end
 
     def fresh_id_requirements(ticket)
@@ -816,7 +852,7 @@ module Admissions
       receipt_time = @sync_received_at || observed_at
       # A nearby online action uses server receipt for the manifest and access
       # windows. Queued scans must prove authority at their recorded time.
-      live = input[:source] == "online" && (occurred_at - receipt_time).abs <= LIVE_SCAN_TOLERANCE
+      live = live_scan?(input, receipt_time: receipt_time)
       scan_time = live ? receipt_time : occurred_at
       return [nil, nil, "manifest_not_active"] if scan_time < manifest.generated_at || scan_time >= manifest.expires_at
       return [nil, nil, "scan_time_invalid"] if occurred_at > observed_at + FUTURE_TOLERANCE
@@ -882,7 +918,7 @@ module Admissions
         sequence: input.fetch(:sequence),
         occurred_at: occurred_at,
         received_at: Time.current,
-        occupancy_day: id_evidence[:id_check_service_day] || device.event.occupancy_day_for(occurred_at),
+        occupancy_day: device.event.occupancy_day_for(occurred_at),
         **id_evidence,
         attendee_snapshot: (ticket || entry) ? attendee_snapshot(ticket, entry) : rejection_snapshot(input, result) || {},
         metadata: {

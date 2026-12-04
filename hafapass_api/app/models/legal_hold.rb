@@ -34,9 +34,13 @@ class LegalHold < ApplicationRecord
 
   # The global key serializes broad email/user holds with S3 deletion. The
   # organization key also fences export objects whose path identifies an org.
-  def self.with_retention_lock(organization_id: nil)
+  def self.with_retention_lock(organization_id: nil, wait: true)
     transaction do
-      connection.execute("SELECT pg_advisory_xact_lock(728314, 0)")
+      if wait
+        connection.execute("SELECT pg_advisory_xact_lock(728314, 0)")
+      else
+        next unless connection.select_value("SELECT pg_try_advisory_xact_lock(728314, 0)")
+      end
       if organization_id
         bind = ActiveRecord::Relation::QueryAttribute.new("organization_id", Integer(organization_id),
           ActiveRecord::Type::Integer.new)

@@ -106,6 +106,9 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     return unless require_device_owner!
     return unless authorize_organization!(:scan, event: @event)
     return render_device_expired unless @device.effective?
+    if params.key?(:id_check_capable) && ![true, false].include?(params[:id_check_capable])
+      return render json: { error: "id_check_capable must be a boolean" }, status: :unprocessable_content
+    end
 
     result = Admissions::Reconciler.new(device: @device, actor: current_user, actions: []).preview(
       ticket_id: params[:ticket_id], credential_hash: params[:credential_hash],

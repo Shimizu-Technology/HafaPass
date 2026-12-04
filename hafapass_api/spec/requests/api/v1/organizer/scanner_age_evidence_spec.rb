@@ -91,11 +91,14 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
     prompt = DoorIdPrompt.sole
     expect(prompt.expires_at).to eq(prompt.issued_at + 10.minutes)
 
-    travel 1.second
-    first = command(wire, 1, confirmed: true)
+    # Pinned outgoing scanner sends Date.now() at confirmation without an
+    # evidence tuple, manifest digest, or second preview. Its phone is 5s slow.
+    travel 2.seconds
+    first = command(wire, 1, confirmed: true, client_status: "locally_accepted", occurred_at: (at - 3.seconds).iso8601(6))
     expect(sync(device, first).sole).to include("result" => "accepted", "id_check_outcome" => "legacy_verify")
     expect(sync(device, first).sole).to include("id_check_outcome" => "legacy_verify")
     expect(prompt.reload.admission_action.action_uuid).to eq(first[:action_uuid])
+    expect(DoorIdPrompt.where(admission_action: prompt.admission_action).count).to eq(1)
 
     travel 1.minute
     expect(sync(device, command(wire, 2, kind: "exit")).sole).to include("reason_code" => "exited")
@@ -108,6 +111,24 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
     expect(sync(device, command(wire, 3, confirmed: true)).sole).to include(
       "reason_code" => "re_entered", "id_check_outcome" => "legacy_verify")
     expect(ticket.reload.re_entry_count).to eq(1)
+  end
+
+  it "leaves a new prompt unconsumed when an older queued online confirmation and an offline confirmation arrive" do
+    device = enroll("Queued confirmations")
+    other = create(:ticket, event: event, order: create(:order, event: event), ticket_type: type)
+    ticket
+    envelope = download(device)
+    online_wire = wire_for(envelope)
+    offline_wire = wire_for(envelope, scanned_ticket: other)
+    travel 5.seconds
+    queued = command(online_wire, 1, confirmed: true)
+    travel 2.minutes
+    preview(device, online_wire)
+    preview(device, offline_wire)
+    offline = command(offline_wire, 2, confirmed: true, source: "offline")
+
+    expect(sync(device, queued, offline)).to all(include("result" => "accepted", "id_check_outcome" => "id_check_not_recorded"))
+    expect(DoorIdPrompt.outstanding.count).to eq(2)
   end
 
   it "accepts an expired confirmation as missing even if a fresh prompt was issued before sync" do
@@ -123,12 +144,72 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
 
     travel 10.minutes
     preview(device, wire)
-    expect(DoorIdPrompt.sole.id).not_to eq(original.id)
+    expect(DoorIdPrompt.outstanding.sole.id).not_to eq(original.id)
     result = sync(device, queued).sole
     expect(result).to include("result" => "accepted", "id_check_outcome" => "id_check_not_recorded")
     expect(sync(device, queued)).to eq([result])
-    expect(DoorIdPrompt.sole.consumed_at).to be_nil
+    expect(DoorIdPrompt.outstanding.sole.consumed_at).to be_nil
     expect(ticket.admission_actions.result_accepted.count).to eq(1)
+  end
+
+  [-5, 0, 5, 30, 300, 305].each do |clock_offset|
+    it "attributes a same-list replacement conservatively at an outgoing clock offset of #{clock_offset} seconds" do
+      ticket
+      device = enroll("Replacement")
+      envelope = download(device)
+      expect(envelope.dig("payload", "schema_version")).to eq(2)
+      wire = wire_for(envelope)
+      preview(device, wire)
+      original = DoorIdPrompt.sole
+      travel_to(original.expires_at + 1.second)
+      preview(device, wire)
+      replacement = DoorIdPrompt.outstanding.sole
+      expect(replacement.previous_prompt_ended_at).to eq(original.expires_at)
+      fresh_confirmation = clock_offset > 300
+      travel_to(original.expires_at + (fresh_confirmation ? 310 : [2, clock_offset - 30].max).seconds)
+      # The final case is a new confirmation after the predecessor window.
+      occurred = original.expires_at + clock_offset.seconds
+      result = sync(device, command(wire, 1, occurred_at: occurred.iso8601(6), confirmed: true)).sole
+      expect(result).to include("result" => "accepted",
+        "id_check_outcome" => (fresh_confirmation ? "legacy_verify" : "id_check_not_recorded"))
+      expect(replacement.reload.consumed_at.present?).to eq(fresh_confirmation)
+      expect(original.reload.consumed_at).to be_nil
+    end
+  end
+
+  it "refuses to credit the replacement when the old fast-clock command matches both the live window and the new issue time" do
+    ticket
+    device = enroll("Expired fast clock")
+    wire = wire_for(download(device))
+    preview(device, wire)
+    original = DoorIdPrompt.sole
+    travel_to(original.expires_at - 1.second)
+    queued = command(wire, 1, confirmed: true, occurred_at: (Time.current + 50.seconds).iso8601(6))
+    travel 3.seconds
+    preview(device, wire)
+    replacement = DoorIdPrompt.outstanding.sole
+    expect(Time.iso8601(queued.fetch(:occurred_at))).to be > replacement.issued_at
+    result = sync(device, queued).sole
+    expect(result).to include("result" => "accepted", "id_check_outcome" => "id_check_not_recorded")
+    expect(sync(device, queued)).to eq([result])
+    expect(replacement.reload.consumed_at).to be_nil
+  end
+
+  it "leaves the new rule's prompt untouched when a prior untyped confirmation can belong to the open old rule" do
+    ticket
+    device = enroll("Changed rule")
+    wire = wire_for(download(device))
+    preview(device, wire)
+    original = DoorIdPrompt.sole
+    queued = command(wire, 1, confirmed: true, occurred_at: (at + 30.seconds).iso8601(6))
+    travel 3.seconds
+    event.update!(age_restriction: :twenty_one_plus)
+    preview(device, wire)
+    replacement = DoorIdPrompt.find_by!(rule_version: 2)
+
+    expect(sync(device, queued).sole).to include("result" => "accepted", "id_check_outcome" => "id_check_not_recorded")
+    expect(original.reload.consumed_at).to be_nil
+    expect(replacement.reload.consumed_at).to be_nil
   end
 
   it "can issue and consume a replacement after expiry, within the exact inclusive single-session interval" do
@@ -145,6 +226,29 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
     travel_to(final_instant)
     expect(sync(device, command(wire, 1, confirmed: true)).sole["id_check_outcome"]).to eq("legacy_verify")
     expect(replacement.reload.consumed_at).to eq(final_instant)
+  end
+
+  %i[holder staff].each do |protected_party|
+    it "reissues an expired prompt on access while preserving the held #{protected_party}'s record" do
+      holder = create(:user)
+      ticket.update!(holder_user: holder, holder_email: holder.email)
+      device = enroll("Held prompt")
+      wire = wire_for(download(device))
+      preview(device, wire)
+      original = DoorIdPrompt.sole
+      protected_user = protected_party == :holder ? holder : device.user
+      LegalHold.place!(scope_type: "user", scope_value: protected_user.id, reason: "Retain synthetic prompt",
+        actor: create(:user, :admin))
+      travel 10.minutes
+      preview(device, wire)
+
+      replacement = DoorIdPrompt.outstanding.sole
+      expect(replacement.id).not_to eq(original.id)
+      expect(original.reload).to have_attributes(consumed_at: nil, retired_at: Time.current)
+      travel 301.seconds
+      expect(sync(device, command(wire, 1, confirmed: true)).sole).to include("id_check_outcome" => "legacy_verify")
+      expect(original.reload.admission_action_id).to be_nil
+    end
   end
 
   it "caps a standard day at an earlier transition into a differently dated single session" do
@@ -242,6 +346,35 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
     expect(AdmissionAction.find_by!(action_uuid: admit.fetch(:action_uuid)).id_check_outcome).to eq("ok")
   end
 
+  it "treats explicit false without proof as outgoing and still validates submitted evidence" do
+    ticket
+    device = enroll("Explicit capability")
+    wire = wire_for(download(device))
+    hold = preview(device, wire, id_check_capable: false)
+    scope = hold.dig("ticket", "id_check_scope")
+    prompt = DoorIdPrompt.sole
+    bad = command(wire, 1, **typed(scope.merge("min_age" => 21)), id_check_capable: false, confirmed: true)
+    expect(sync(device, bad).sole).to include("result" => "rejected", "reason_code" => "verification_required")
+    expect(prompt.reload.consumed_at).to be_nil
+
+    outgoing = command(wire, 2, id_check_capable: false, confirmed: true)
+    receipt = sync(device, outgoing).sole
+    expect(receipt).to include("result" => "accepted", "id_check_outcome" => "legacy_verify")
+    expect(sync(device, outgoing)).to eq([receipt])
+    post "#{path(device)}/sync", headers: headers, params: { actions: [outgoing.except(:id_check_capable)] }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+  end
+
+  it "recognizes a valid evidence tuple even when the separate capability is false" do
+    ticket
+    device = enroll("Evidence without capability")
+    wire = wire_for(download(device))
+    scope = preview(device, wire, id_check_capable: false).dig("ticket", "id_check_scope")
+    command_with_evidence = command(wire, 1, **typed(scope), id_check_capable: false)
+    expect(sync(device, command_with_evidence).sole).to include("result" => "accepted", "id_check_outcome" => "ok")
+    expect(DoorIdPrompt.sole.consumed_at).to be_nil
+  end
+
   it "keeps old denial history private to its scanned credential after rotation" do
     ticket
     device = enroll("Rotated after denial")
@@ -301,12 +434,153 @@ RSpec.describe "Scanner ID evidence", type: :request, post_rollout_scan_access: 
     expect(ticket.admission_actions.kind_id_denied).to be_empty
   end
 
+  [18, 21].each do |prior_age|
+    it "reconciles a digest-free outgoing wristband re-entry after #{prior_age}+ proof at the current 21+ rule" do
+      event.update!(age_restriction: :twenty_one_plus) if prior_age == 21
+      ticket
+      device = enroll("Offline wristband")
+      wire = wire_for(download(device))
+      scope = preview(device, wire, id_check_capable: true).dig("ticket", "id_check_scope")
+      expect(sync(device, command(wire, 1, **typed(scope))).sole).to include("id_check_outcome" => "ok")
+      travel 2.seconds
+      expect(sync(device, command(wire, 2, kind: "exit")).sole).to include("reason_code" => "exited")
+      cached = download(device)
+      expect(cached.dig("payload", "tickets").sole.dig("id_check_coverage", "min_age")).to eq(prior_age)
+      event.update!(age_restriction: :twenty_one_plus) if prior_age == 18
+
+      travel 2.seconds
+      re_entry = command(wire_for(cached), 3, source: "offline", client_status: "locally_accepted")
+      receipt = sync(device, re_entry).sole
+      expect(receipt).to include("result" => "accepted", "reason_code" => "re_entered")
+      if prior_age == 18
+        expect(receipt).to include("id_check_outcome" => "id_check_not_recorded")
+      else
+        expect(receipt).not_to have_key("id_check_outcome")
+      end
+      expect(sync(device, re_entry)).to eq([receipt])
+      expect(ticket.reload).to have_attributes(occupancy_state: "inside", re_entry_count: 1)
+      expect(ticket.admission_actions.result_accepted.where(id_check_outcome: "ok").sole.id_check_min_age).to eq(prior_age)
+    end
+  end
+
+  it "uses the commit chronology for fast-clock live proof across doors and keeps the offline chronology" do
+    ticket
+    entry = enroll("Fast clock")
+    other = enroll("Other door")
+    first_list = download(entry)
+    other_list = download(other)
+    first_wire = wire_for(first_list)
+    other_wire = wire_for(other_list)
+    scope = preview(entry, first_wire, id_check_capable: true).dig("ticket", "id_check_scope")
+    fast = command(first_wire, 1, **typed(scope), occurred_at: (at + 30.seconds).iso8601(6))
+    expect(sync(entry, fast).sole).to include("id_check_outcome" => "ok")
+    travel 10.seconds
+    expect(sync(other, command(other_wire, 1, kind: "exit")).sole).to include("reason_code" => "exited")
+    expect(preview(other, other_wire, id_check_capable: true)).to include("status" => "ready", "re_entry" => true)
+    expect(download(other).dig("payload", "tickets").sole.dig("id_check_coverage", "outcome")).to eq("ok")
+    live = sync(other, command(other_wire, 2, id_check_capable: true)).sole
+    expect(live).to include("reason_code" => "re_entered")
+    expect(live).not_to have_key("id_check_outcome")
+
+    travel 1.second
+    expect(sync(other, command(other_wire, 3, kind: "exit")).sole).to include("reason_code" => "exited")
+    earlier = command(other_wire, 4, source: "offline", occurred_at: (at + 5.seconds).iso8601(6))
+    expect(sync(other, earlier).sole).to include("reason_code" => "re_entered", "id_check_outcome" => "id_check_not_recorded")
+  end
+
+  it "does not cover an earlier offline re-entry from a later physical check on a slow phone" do
+    travel_to(at - 1.minute)
+    ticket
+    live_device = enroll("Slow clock")
+    offline_device = enroll("Earlier offline")
+    live_wire = wire_for(download(live_device))
+    offline_wire = wire_for(download(offline_device))
+    travel_to(at)
+    scope = preview(live_device, live_wire, id_check_capable: true).dig("ticket", "id_check_scope")
+    expect(sync(live_device, command(live_wire, 1, **typed(scope), occurred_at: (at - 30.seconds).iso8601(6))).sole)
+      .to include("id_check_outcome" => "ok")
+    travel 2.seconds
+    expect(sync(live_device, command(live_wire, 2, kind: "exit")).sole).to include("reason_code" => "exited")
+    earlier = command(offline_wire, 1, source: "offline", occurred_at: (at - 5.seconds).iso8601(6))
+    expect(sync(offline_device, earlier).sole).to include("reason_code" => "re_entered", "id_check_outcome" => "id_check_not_recorded")
+  end
+
+  it "supplies blocked preview scope to a scanner lead and refreshes it when override evidence is stale" do
+    ticket
+    device = enroll("Override scope")
+    wire = wire_for(download(device))
+    scope = preview(device, wire, id_check_capable: true).dig("ticket", "id_check_scope")
+    expect(sync(device, command(wire, 1, **typed(scope))).sole).to include("result" => "accepted")
+    blocked = preview(device, wire, id_check_capable: true)
+    expect(blocked).to include("status" => "rejected", "reason_code" => "already_inside")
+    expect(blocked.dig("ticket", "id_check_scope")).to eq(scope)
+    expect(DoorIdPrompt.count).to eq(0)
+
+    staff = create(:user)
+    create(:organization_membership, organization: event.organization, user: staff, role: :scanner)
+    create(:event_staff_assignment, event: event, user: staff, role: :scanner)
+    ordinary = Admissions::DeviceRegistrar.call(event: event, user: staff, identifier: "ordinary-volunteer", name: "Ordinary gate")
+    post "#{path(ordinary)}/scan", headers: auth_headers(staff).merge("X-Organization-Id" => event.organization_id.to_s),
+      params: wire.merge(id_check_capable: true), as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("ticket")).not_to have_key("id_check_scope")
+
+    event.update!(age_restriction: :twenty_one_plus)
+    endpoint = "/api/v1/organizer/events/#{event.id}/admissions/override"
+    request = { ticket_id: ticket.id, scanner_device_id: device.id, reason: "Door lead checked the guest",
+      override_action: "admit", action_uuid: SecureRandom.uuid }
+    post endpoint, headers: headers, params: request.merge(typed(scope)), as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("reason_code" => "verification_required")
+    fresh = response.parsed_body.fetch("id_check_scope")
+    expect(fresh).to include("min_age" => 21, "rule_version" => 2)
+    expect(ticket.reload.re_entry_count).to eq(0)
+    post endpoint, headers: headers, params: request.merge(typed(fresh)), as: :json
+    expect(response).to have_http_status(:ok)
+    expect(ticket.reload.re_entry_count).to eq(1)
+  end
+
   it "requires current locked evidence on direct admission" do
     expect { ticket.check_in!(actor: owner) }.to raise_error(Admissions::IdEvidence::VerificationRequired)
     expect(ticket.reload).to be_issued
     scope = Admissions::IdEvidence.scope(ticket, event: event, at: Time.current)
     ticket.check_in!(actor: owner, id_evidence: typed(scope))
     expect(ticket.admission_actions.sole).to have_attributes(id_check_outcome: "ok", credential_hash: scope.fetch("credential_hash"))
+  end
+
+  it "records a direct checked admission on the ticket write's day while retaining the checked scope day" do
+    event.update!(ends_at: at + 36.hours)
+    boundary = Time.iso8601("2027-04-20T05:00:00+10:00")
+    travel_to(boundary + 2.seconds)
+    scope = Admissions::IdEvidence.scope(ticket, event: event, at: Time.current)
+    entry_at = boundary - 3.seconds
+
+    ticket.check_in!(actor: owner, occurred_at: entry_at, id_evidence: typed(scope))
+
+    expect(ticket.admission_actions.sole).to have_attributes(occurred_at: entry_at,
+      occupancy_day: ticket.reload.occupancy_day, id_check_service_day: Date.iso8601("2027-04-20"))
+    expect(ticket.occupancy_day).to eq(Date.iso8601("2027-04-19"))
+  end
+
+  it "places the scanner admission receipt on the ticket write's side of rollover while retaining the checked scope day" do
+    event.update!(ends_at: at + 36.hours)
+    boundary = Time.iso8601("2027-04-20T05:00:00+10:00")
+    travel_to(boundary - 10.seconds)
+    ticket
+    device = enroll("Rollover admission")
+    wire = wire_for(download(device))
+    travel_to(boundary + 2.seconds)
+    scope = preview(device, wire, id_check_capable: true).dig("ticket", "id_check_scope")
+    entry_at = boundary - 3.seconds
+    action = command(wire, 1, **typed(scope), occurred_at: entry_at.iso8601(6))
+
+    receipt = sync(device, action).sole
+
+    expect(receipt).to include("result" => "accepted", "ticket" => include("occupancy_day" => "2027-04-19"))
+    expect(ticket.admission_actions.sole).to have_attributes(occupancy_day: ticket.reload.occupancy_day,
+      id_check_service_day: Date.iso8601("2027-04-20"))
+    expect(ticket.occupancy_day).to eq(Date.iso8601("2027-04-19"))
+    expect(sync(device, action)).to eq([receipt])
   end
 
   it "records a manual override against the locked credential and compares submitted evidence on retry" do

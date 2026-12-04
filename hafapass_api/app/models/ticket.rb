@@ -252,12 +252,13 @@ class Ticket < ApplicationRecord
       end
 
       now = Time.current
+      entry_at = occurred_at || now
       checked = Admissions::IdEvidence.require_ok!(id_evidence, Admissions::IdEvidence.scope(self, event: event, at: now))
-      result = apply_check_in!(occurred_at: occurred_at, device: device, skip_wallet_sync: skip_wallet_sync)
+      result = apply_check_in!(occurred_at: entry_at, device: device, skip_wallet_sync: skip_wallet_sync)
       if checked.present?
         AdmissionAction.create!(**checked, organization: event.organization, event: event, ticket: self, actor_user: actor,
           action_uuid: SecureRandom.uuid, kind: :admit, source: :manual, result: :accepted, reason_code: "admitted",
-          occurred_at: now, received_at: now, occupancy_day: event.occupancy_day_for(now),
+          occurred_at: entry_at, received_at: now, occupancy_day: occupancy_day,
           metadata: { submitted_id_evidence: Admissions::IdEvidence.fingerprint(id_evidence) })
         event.increment!(:admission_manifest_generation)
       end

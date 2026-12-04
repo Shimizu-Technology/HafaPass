@@ -717,6 +717,24 @@ export async function localScanState(eventId, ticketId) {
   return (await database()).get('scan_states', [Number(eventId), Number(ticketId)])
 }
 
+// Receipt keys are separate from numeric occupancy keys. The existing access
+// cleanup clears both without an IndexedDB version upgrade across open tabs.
+const denialReceiptKey = uuid => ['id_denied', uuid]
+
+export async function localDenialReceipt(eventId, deviceId, ticketId, uuid, owner) {
+  if (!owner || owner !== currentScannerOwner()) return null
+  const db = await database()
+  const transaction = db.transaction(['devices', 'scan_states'])
+  const [device, receipt] = await Promise.all([
+    transaction.objectStore('devices').get(Number(eventId)),
+    transaction.objectStore('scan_states').get([Number(eventId), denialReceiptKey(uuid)]),
+  ])
+  await transaction.done
+  if (owner !== currentScannerOwner() || device?.owner_user_id !== owner || device.id !== deviceId
+    || receipt?.owner_user_id !== owner || receipt.device_id !== deviceId || receipt.denied_ticket_id !== Number(ticketId)) return null
+  return receipt
+}
+
 export async function unacknowledgedScanRejections(eventId, owner = currentScannerOwner()) {
   if (!owner || owner !== currentScannerOwner()) return []
   const records = await (await database()).getAll('rejected_scans',
@@ -766,6 +784,7 @@ export async function applySyncResults(eventId, device, results, owner = current
     if (!['accepted', 'conflict', 'rejected'].includes(result.result)) continue
     const queued = await transaction.objectStore('queue').get(result.action_uuid)
     if (!queued || queued.kind !== result.kind || queued.owner_user_id !== owner || queued.event_id !== Number(eventId) || queued.device_id !== device.id) continue
+    if (result.kind === 'id_denied' && result.ticket_id != null && Number(result.ticket_id) !== Number(queued.ticket_id)) continue
     if (owner !== currentScannerOwner()) {
       transaction.abort()
       await transaction.done.catch(() => {})
@@ -784,7 +803,8 @@ export async function applySyncResults(eventId, device, results, owner = current
     await transaction.objectStore('queue').delete(result.action_uuid)
     acknowledged += 1
     if (!hasAccess) continue
-    let ticketId = result.kind === 'reverse' ? queued.ticket_id || result.ticket_id : result.ticket_id || (result.result === 'rejected' ? queued.ticket_id : null)
+    let ticketId = ['reverse', 'id_denied'].includes(result.kind)
+      ? queued.ticket_id || result.ticket_id : result.ticket_id || (result.result === 'rejected' ? queued.ticket_id : null)
     if (!ticketId && result.kind === 'reverse') {
       // Older journals did not store the reverse target. A null-ticket rejection
       // can restore only the uniquely matching local command, never another receipt.
@@ -796,6 +816,11 @@ export async function applySyncResults(eventId, device, results, owner = current
     const key = [Number(eventId), Number(ticketId)]
     const state = await transaction.objectStore('scan_states').get(key)
     if (result.kind === 'id_denied') {
+      await transaction.objectStore('scan_states').put({
+        event_id: key[0], ticket_id: denialReceiptKey(result.action_uuid), denied_ticket_id: key[1],
+        owner_user_id: owner, device_id: device.id, kind: result.kind,
+        action_uuid: result.action_uuid, result: result.result, reason_code: result.reason_code,
+      })
       const pending = state?.pending_id_denial
       const existingDenial = state?.last_id_denial
       const denied = result.result === 'accepted' && (result.last_id_denial || (pending?.action_uuid === result.action_uuid && pending))

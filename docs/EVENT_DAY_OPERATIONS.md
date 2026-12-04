@@ -98,6 +98,8 @@ Automated coverage exercises signed manifests, duplicate reconciliation, revoked
 
 ## Re-entry & offline exit scans
 
+Use the scanner release checklist when changing the door client or API. [Scanner ID evidence rollout](SCANNER_ID_EVIDENCE_ROLLOUT.md)
+
 Re-entry is **Off** by default so single-entry events see no extra door controls. When an organizer enables **Exit scan (in & out)** or **Cool-down (no exit staff)** on an event:
 
 - **Service-day rollover**: Late-night events that cross midnight (for example 8:00 PM–2:00 AM) stay on one service day across midnight instead of resetting at 12:00 AM. Multi-day events roll over at 5:00 AM in the event's time zone so being inside on Day 1 never blocks Day 2 entry.

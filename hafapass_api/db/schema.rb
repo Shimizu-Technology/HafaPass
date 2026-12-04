@@ -579,14 +579,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_031300) do
     t.datetime "issued_at", null: false
     t.datetime "expires_at", null: false
     t.datetime "consumed_at"
+    t.datetime "retired_at"
+    t.datetime "previous_prompt_ended_at"
     t.index ["admission_action_id"], name: "index_door_id_prompts_on_admission_action_id", unique: true
     t.index ["event_id"], name: "index_door_id_prompts_on_event_id"
     t.index ["expires_at"], name: "index_door_id_prompts_on_expires_at"
-    t.index ["scanner_device_id", "ticket_id", "credential_hash", "rule_version", "service_day"], name: "index_door_id_prompts_on_unconsumed_scope", unique: true, where: "(consumed_at IS NULL)"
+    t.index ["scanner_device_id", "ticket_id", "credential_hash", "rule_version", "service_day"], name: "index_door_id_prompts_on_unconsumed_scope", unique: true, where: "((consumed_at IS NULL) AND (retired_at IS NULL))"
     t.index ["scanner_device_id"], name: "index_door_id_prompts_on_scanner_device_id"
     t.index ["ticket_id"], name: "index_door_id_prompts_on_ticket_id"
     t.check_constraint "(min_age = ANY (ARRAY[18, 21])) AND rule_version > 0 AND credential_hash::text ~ '^[0-9a-f]{64}$'::text", name: "door_id_prompts_scope_valid"
-    t.check_constraint "issued_at < expires_at AND expires_at <= (issued_at + 'PT10M'::interval) AND (consumed_at IS NULL AND admission_action_id IS NULL OR consumed_at IS NOT NULL AND admission_action_id IS NOT NULL AND issued_at <= consumed_at AND consumed_at < expires_at)", name: "door_id_prompts_lifetime_valid"
+    t.check_constraint "issued_at < expires_at AND expires_at <= (issued_at + 'PT10M'::interval) AND (retired_at IS NULL OR issued_at <= retired_at AND consumed_at IS NULL) AND (previous_prompt_ended_at IS NULL OR previous_prompt_ended_at <= issued_at) AND (consumed_at IS NULL AND admission_action_id IS NULL OR consumed_at IS NOT NULL AND admission_action_id IS NOT NULL AND issued_at <= consumed_at AND consumed_at < expires_at)", name: "door_id_prompts_lifetime_valid"
   end
 
   create_table "email_consents", force: :cascade do |t|

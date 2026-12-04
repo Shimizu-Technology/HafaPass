@@ -19,11 +19,13 @@ class RuntimeRetentionJob < ApplicationJob
 
   def prune_expired_door_prompts
     rule = DataRetention.schedule.fetch("door_id_prompts")
-    expired = DoorIdPrompt.where(rule.fetch("trigger") => ..Time.current)
+    expired = DoorIdPrompt.unconsumed.where(rule.fetch("trigger") => ...Admissions::LegacyIdPrompt.prune_before(Time.current))
     expired.in_batches(of: DataRetention::BATCH_SIZE) do |batch|
       LegalHold.with_retention_lock do
-        prompts = batch.order(:id).lock("FOR UPDATE SKIP LOCKED").preload(:event, ticket: :order)
-        ids = prompts.reject { |prompt| RetentionGuard.protected?(prompt) }.map(&:id)
+        ticket_ids = Ticket.where(id: batch.select(:ticket_id)).order(:id).lock("FOR SHARE SKIP LOCKED").pluck(:id)
+        prompts = batch.where(ticket_id: ticket_ids).order(:id).lock("FOR UPDATE SKIP LOCKED")
+          .preload(:event, { ticket: :order }, scanner_device: :user)
+        ids = prompts.reject(&:protected_from_pruning?).map(&:id)
         expired.where(id: ids).delete_all
       end
     end

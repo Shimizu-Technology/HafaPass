@@ -146,7 +146,7 @@ module Admissions
     def age_coverage_by_ticket
       @age_coverage_by_ticket ||= begin
         day = event.occupancy_day_for(@generated_at)
-        IdEvidence.reusable(event).where(id_check_service_day: day, occurred_at: ..@generated_at)
+        IdEvidence.chronological_coverage(event, at: @generated_at, live: true).where(id_check_service_day: day)
           .order(id_check_min_age: :desc, occurred_at: :desc, id: :desc).group_by(&:ticket_id)
       end
     end

@@ -358,8 +358,12 @@ describe('ScannerPage re-entry UX', () => {
     )
   })
 
-  it('labels cooldown mode as Entered instead of Tickets inside and defaults already-inside lead override to Admit (re-entry)', async () => {
+  it('refreshes the blocked-scan lead override and requires a new photo ID check after a 422', async () => {
     const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
+    const credentialHash = await sha256Hex('qr-301')
+    const initial = { min_age: 18, rule_version: 1, credential_hash: credentialHash, service_day: today }
+    const refreshed = { ...initial, min_age: 21, rule_version: 2 }
+    const overrideAttempts = []
     const manifest = await signedManifest(eventId, [{
       ticket_id: 301, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
       last_entry_at: new Date(Date.now() - 2 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
@@ -381,16 +385,25 @@ describe('ScannerPage re-entry UX', () => {
         },
       })
     })
-    apiClient.post.mockImplementation(url => {
+    apiClient.post.mockImplementation((url, payload) => {
       if (url.endsWith('/scan')) {
         return Promise.resolve({
           data: {
             status: 'rejected',
             reason_code: 'already_inside',
             details: { prior_entry_at: new Date(Date.now() - 2 * 60_000).toISOString(), prior_gate_name: 'Gate 1' },
-            ticket: { ticket_id: 301, code: 'HP-T301', attendee_name: 'Nadia Benavente', ticket_type: 'Spectator' },
+            ticket: { ticket_id: 301, code: 'HP-T301', attendee_name: 'Nadia Benavente', ticket_type: 'Spectator', id_check_scope: initial },
           },
         })
+      }
+      if (url.endsWith('/admissions/override')) {
+        overrideAttempts.push(payload)
+        if (overrideAttempts.length === 1) {
+          return Promise.reject({ response: { status: 422, data: {
+            reason_code: 'verification_required', error: 'Check photo ID before admitting.', id_check_scope: refreshed,
+          } } })
+        }
+        return Promise.resolve({ data: { ticket: { id: 301 }, summary: { live_headcount: 42 } } })
       }
       return Promise.resolve({ data: device })
     })
@@ -405,8 +418,29 @@ describe('ScannerPage re-entry UX', () => {
     await enterCode(user, 'qr-301', 'Check in ticket')
     const overlay = await screen.findByTestId('scan-result-overlay')
     await waitFor(() => expect(overlay).toHaveAttribute('data-armed', 'true'))
+    await user.click(within(overlay).getByRole('button', { name: /Dismiss scan result/ }))
     await user.click(screen.getByRole('button', { name: /Lead override/i }))
     expect(screen.getByRole('radio', { name: /Admit \(re-entry\)/ })).toBeChecked()
+    await user.type(screen.getByLabelText(/Reason for override/), 'Guest ID checked at the gate')
+    const submit = screen.getByRole('button', { name: 'Confirm override & Admit' })
+    await user.click(submit)
+    expect(overrideAttempts).toHaveLength(0)
+    const originalCheck = screen.getByRole('checkbox', { name: /Photo ID checked · 18\+/ })
+    await user.click(originalCheck)
+    expect(originalCheck).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Confirm override & Admit' }))
+    expect(overrideAttempts).toHaveLength(1)
+    const newCheck = await screen.findByRole('checkbox', { name: /Photo ID checked · 21\+/ })
+    expect(newCheck).not.toBeChecked()
+    expect(screen.getByLabelText(/Reason for override/)).toHaveValue('Guest ID checked at the gate')
+    await user.click(submit)
+    expect(overrideAttempts).toHaveLength(1)
+    expect(overrideAttempts[0]).toMatchObject({ id_check_capable: true, id_check_outcome: 'ok', id_check: initial })
+    await user.click(newCheck)
+    await user.click(submit)
+    expect(await screen.findByText('Lead override: admitted')).toBeInTheDocument()
+    expect(overrideAttempts[1]).toMatchObject({ id_check_capable: true, id_check_outcome: 'ok', id_check: refreshed })
+    expect(overrideAttempts[1].action_uuid).not.toEqual(overrideAttempts[0].action_uuid)
   })
 })
 
