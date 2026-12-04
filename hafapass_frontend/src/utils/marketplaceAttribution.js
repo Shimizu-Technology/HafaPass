@@ -717,11 +717,8 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
   if (urlRef) {
     if (validationMatchesTarget(validation, target, urlRef)) {
       if (validation.status === 'valid') {
+        if (validation.stale) return priorRef
         const code = validation.code || urlRef
-        if (validation.stale) {
-          if (priorEntry && isFreshTimestamp(priorEntry.captured_at)) return priorEntry.code
-          return code || priorRef
-        }
         if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) return priorRef
         if (validation.carried) {
           if (!priorEntry || !isFreshTimestamp(priorEntry.captured_at)) return null

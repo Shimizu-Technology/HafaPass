@@ -197,6 +197,12 @@ describe('partner link referral attribution', () => {
     expect(promoterRefFor('copa', 9)).toBeNull()
   })
 
+  it('drops a stale cached referral when there is no current valid credit', () => {
+    const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()
+    const stale = { status: 'valid', stale: true, ref: 'OLD', code: 'NEWER', eventId: 9, capturedAt: expiredAt }
+    expect(resolvePromoterRef('?ref=OLD', 'copa', 9, stale)).toBeNull()
+  })
+
   it('ignores malformed refs and builds empty search cleanly', async () => {
     const apiClient = { post: vi.fn() }
     await capturePromoterRef('?ref=%3Cscript%3E', 'copa-2027', { eventId: 9, apiClient })
