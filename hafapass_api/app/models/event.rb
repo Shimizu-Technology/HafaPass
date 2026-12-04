@@ -9,6 +9,7 @@ class Event < ApplicationRecord
   # Source identity is transient, supplied by the clone operation before save.
   attr_accessor :audit_clone_source, :audit_sales_note
   before_save :stamp_suspension_lifted_at
+  before_update :advance_age_rule_version, if: -> { will_save_change_to_age_restriction? && !will_save_change_to_age_rule_version? }
   after_update :audit_sales_suspension_change
 
   audits_operations :event,
@@ -138,6 +139,7 @@ class Event < ApplicationRecord
   validates :slug, uniqueness: { message: "is already used by another event" }, unless: :slug_chosen?
   validate :chosen_slug_is_available, if: :slug_chosen?
   validates :max_capacity, numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: 2_147_483_647 }, allow_nil: true
+  validates :age_rule_version, numericality: { only_integer: true, greater_than: 0 }
   validates :buyer_fee_percent, numericality: { only_integer: true, in: 0..100 }
   validates :re_entry_mode, inclusion: { in: RE_ENTRY_MODES }
   validates :re_entry_max_count, numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: 1000 }, allow_nil: true
@@ -1171,6 +1173,10 @@ class Event < ApplicationRecord
       %w[archived cancelled].include?(status_in_database) && !archived? && !cancelled?
 
     self.suspension_lifted_at = Time.current
+  end
+
+  def advance_age_rule_version
+    self.age_rule_version = (age_rule_version_in_database || age_rule_version || 0) + 1
   end
 
   def operational_audit_action(operation)

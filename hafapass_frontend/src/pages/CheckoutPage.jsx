@@ -286,8 +286,8 @@ function CheckoutContent({ buyerId }) {
   const [secondsRemaining, setSecondsRemaining] = useState(null)
 
   useEffect(() => {
-    capturePromoterRef(slug, location.search)
-  }, [slug, location.search])
+    capturePromoterRef(location.search, slug)
+  }, [location.search, slug])
 
   useEffect(() => {
     if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return

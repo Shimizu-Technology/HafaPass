@@ -33,6 +33,8 @@ module Commerce
       attr_accessor :terminal_failure
     end
     class AttendeeGroupingChanged < CheckoutError; end
+    class AgeConfirmationRefreshRequired < CheckoutError; end
+    EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp].freeze
 
     class PricingConflict < CheckoutError
       attr_reader :details
@@ -73,7 +75,7 @@ module Commerce
       payment_required: nil, service_fee: true, complimentary: false, source: nil, payment_method: nil,
       payment_provider: nil, buyer_terms_version: nil, buyer_terms_digest: nil, buyer_terms_accepted_at: nil,
       catalog_items: nil, registration_answers: nil, attendee_assignments: nil, require_registration_answers: false,
-      waiver_acceptances: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
+      waiver_acceptances: nil, age_acknowledgement: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil,
@@ -110,6 +112,8 @@ module Commerce
       # them; any answer staff do supply is still validated.
       @require_registration_answers = require_registration_answers
       @waiver_acceptances = waiver_acceptances || []
+      @age_acknowledgement = age_acknowledgement
+      @normalized_age_acknowledgement = nil
       @request_ip = request_ip
       @request_user_agent = request_user_agent
       @referral_code = referral_code
@@ -158,6 +162,7 @@ module Commerce
       # the event lock that every successful checkout needs.
       reject_exhausted_ticket_types!
       prepare_registration_input unless @checkout_attempt&.order_id
+      prepare_age_acknowledgement_input unless @checkout_attempt&.order_id
       @code_unlock_ids = prefetch_code_unlocks
 
       Passes::Locking.with_lock_retry do
@@ -165,6 +170,7 @@ module Commerce
         payment = nil
         @inventory_exhausted = false
         @sales_snapshot = nil
+        @locked_events_by_id = nil
         Order.transaction do
         lock_checkout_context!
         if (previous = @checkout_attempt&.order)
@@ -197,6 +203,7 @@ module Commerce
         # Kept for the code check: a staff-issued offer may name a hidden type.
         @claimed_offer = offer
         selections, at = locked_selections!(offer: offer)
+        age_evidence = resolve_age_acknowledgement!(selections, at: at)
         if selections.any?
           LivePilot.enforce_inventory_cap!(
             event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
@@ -280,6 +287,9 @@ module Commerce
           buyer_fee_percent_snapshot: event.buyer_fee_percent,
           processing_fee_bearer_snapshot: totals[:processing_fee_bearer],
           organizer_fee_cents: totals[:organizer_fee_cents],
+          age_acknowledgement_status: age_evidence[:status],
+          age_acknowledged_at: age_evidence[:acknowledged_at],
+          age_acknowledgement_scope: age_evidence[:scope],
           expires_at: expires_at
         )
 
@@ -442,7 +452,56 @@ module Commerce
     def lock_checkout_events!
       # Serialize capacity decisions across this event and any pass-included
       # night events in ascending event.id order (FOR NO KEY UPDATE).
-      Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
+      locked = Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
+      @locked_events_by_id = locked.index_by(&:id)
+      locked
+    end
+
+    def prepare_age_acknowledgement_input
+      @normalized_age_acknowledgement = AgeRestrictions::Acknowledgement.normalize(@age_acknowledgement)
+    rescue AgeRestrictions::Acknowledgement::InvalidError => e
+      raise CheckoutError, e.message
+    end
+
+    def age_acknowledgement_exempt?
+      return false if source == "sponsor_claim"
+      return true if EXEMPT_AGE_SOURCES.include?(source)
+      return true if complimentary
+
+      false
+    end
+
+    def resolve_age_acknowledgement!(selections, at:)
+      return { status: nil, acknowledged_at: nil, scope: [] } if selections.empty?
+
+      snapshot_types_by_id = @sales_snapshot&.ticket_types&.index_by(&:id) || {}
+      resolved_types = selections.map do |selection|
+        ticket_type = selection[:ticket_type]
+        ticket_type.pass? ? (snapshot_types_by_id[ticket_type.id] || ticket_type) : ticket_type
+      end
+      current_scope = AgeRestrictions::Resolver.resolve_scope(
+        event: event,
+        ticket_types: resolved_types,
+        events_by_id: @locked_events_by_id || { event.id => event }
+      )
+      return { status: nil, acknowledged_at: nil, scope: [] } if current_scope.empty?
+      return { status: "exempt", acknowledged_at: nil, scope: current_scope } if age_acknowledgement_exempt?
+
+      if @normalized_age_acknowledgement.present?
+        expected = AgeRestrictions::Resolver.comparable_scope(current_scope)
+        submitted = @normalized_age_acknowledgement.fetch("scope")
+        unless submitted == expected
+          raise AgeConfirmationRefreshRequired, AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
+        end
+
+        return { status: "acknowledged", acknowledged_at: at, scope: current_scope }
+      end
+
+      if AgeRestrictions::Resolver.enforcement_enabled?
+        raise AgeConfirmationRefreshRequired, AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
+      end
+
+      { status: "not_collected", acknowledged_at: nil, scope: current_scope }
     end
 
     def validate_launch_scope!

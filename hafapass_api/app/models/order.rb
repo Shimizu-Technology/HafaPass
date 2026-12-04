@@ -1,5 +1,6 @@
 class Order < ApplicationRecord
   ONLINE_DOOR_CARD_METHODS = %w[door_card_link door_card_keyed].freeze
+  AGE_ACKNOWLEDGEMENT_STATUSES = %w[acknowledged not_collected exempt].freeze
 
   def online_door_card?
     ONLINE_DOOR_CARD_METHODS.include?(payment_method)
@@ -84,6 +85,8 @@ class Order < ApplicationRecord
   # the legacy rule that actual processing is deducted from organizer proceeds.
   validates :processing_fee_bearer_snapshot, inclusion: { in: SiteSetting::PROCESSING_FEE_BEARERS }, allow_nil: true
   validates :sales_location, length: { maximum: Event::MAX_BOX_OFFICE_LOCATION_LENGTH }, allow_nil: true
+  validates :age_acknowledgement_status, inclusion: { in: AGE_ACKNOWLEDGEMENT_STATUSES }, allow_nil: true
+  validate :age_acknowledgement_consistency
   validate :financial_components_balance
 
   before_validation :assign_reference, on: :create
@@ -244,6 +247,16 @@ class Order < ApplicationRecord
       candidate = "HP-#{SecureRandom.alphanumeric(10).upcase}"
       break candidate unless Order.exists?(reference: candidate)
     end
+  end
+
+  def age_acknowledgement_consistency
+    if age_acknowledgement_status == "acknowledged"
+      errors.add(:age_acknowledged_at, "must be present when age acknowledgement is acknowledged") if age_acknowledged_at.nil?
+    elsif age_acknowledged_at.present?
+      errors.add(:age_acknowledged_at, "must be blank unless age acknowledgement is acknowledged")
+    end
+
+    errors.add(:age_acknowledgement_scope, "must be an array") unless age_acknowledgement_scope.is_a?(Array)
   end
 
   def financial_components_balance

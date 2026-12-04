@@ -24,12 +24,18 @@ class Api::V1::OrdersController < ApplicationController
     if checkout_key && (!checkout_key.is_a?(String) || !checkout_key.match?(/\A[0-9a-f]{64}\z/))
       return render json: { error: "Checkout recovery key is invalid", checkout_recovery_required: true }, status: :unprocessable_entity
     end
+    # Normalize and bound optional age acknowledgement before claiming or locking.
+    # Absent or inactive fields are omitted from the canonical digest so outgoing
+    # direct, waiting-room, and already-reserved requests keep exact prior fingerprints.
+    normalized_age_acknowledgement = AgeRestrictions::Acknowledgement.normalize(params.to_unsafe_h["age_acknowledgement"])
+
     # Claim before any validation. A final rejected key can never be revived by
     # an earlier request which has not yet reached inventory reservation.
     checkout_digest = if checkout_key
       # Parameter wrapping follows the Order schema; it must not change a
       # previously issued recovery identity when unrelated columns are added.
       canonical = params.to_unsafe_h.slice(*CHECKOUT_DIGEST_FIELDS)
+      canonical["age_acknowledgement"] = normalized_age_acknowledgement if normalized_age_acknowledgement
       canonical["authenticated_buyer_id"] = @current_user&.id
       Digest::SHA256.hexdigest(JSON.generate(canonical_checkout_request(canonical)))
     end
@@ -93,6 +99,7 @@ class Api::V1::OrdersController < ApplicationController
       attendee_assignments: params[:attendee_assignments],
       require_registration_answers: true,
       waiver_acceptances: params[:waiver_acceptances],
+      age_acknowledgement: normalized_age_acknowledgement,
       request_ip: request.remote_ip,
       request_user_agent: request.user_agent.to_s.first(500),
       referral_code: params[:referral_code],
@@ -144,6 +151,10 @@ class Api::V1::OrdersController < ApplicationController
     render_checkout_rejection(e.message, status: :conflict, code: "sales_closed", **e.details)
   rescue Commerce::OrderCreator::AttendeeGroupingChanged => e
     render_checkout_rejection(e.message, status: :unprocessable_entity, code: "attendee_grouping_changed")
+  rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired => e
+    render_checkout_rejection(e.message, status: :unprocessable_entity, code: AgeRestrictions::Resolver::REFRESH_REQUIRED_CODE)
+  rescue AgeRestrictions::Acknowledgement::InvalidError => e
+    render_checkout_rejection(e.message, status: :unprocessable_entity)
   rescue Commerce::OrderCreator::CheckoutError, Commerce::PaymentRecovery::RecoveryError => e
     render_checkout_rejection(e.message, status: :unprocessable_entity)
   rescue CheckoutAttempt::Conflict => e
