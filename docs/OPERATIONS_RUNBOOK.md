@@ -225,6 +225,18 @@ To deploy the API: fast-forward `hafapass-staging` to the release commit (`git p
 
 Make API changes expand-then-contract so either order is survivable: add new fields, endpoints and columns in one release and keep the old ones working; switch the frontend; remove the old ones in a later release. A migration must work with the code that is already running, because the old release keeps serving while the pre-deploy migration runs. `strong_migrations` checks every migration added after `20261024310000` and sets `lock_timeout` 10 s and `statement_timeout` 1 h for migrations.
 
+### Private participant CSV preview release (`a1.01`, `#320` / `#323`)
+
+The Participant import workspace calls new organizer API routes under `/api/v1/organizer/events/:event_id/roster_import_previews`. Ship API-first (option A split PRs, or option B with Netlify auto-publishing locked through API readiness):
+
+1. Keep both `ROSTER_IMPORT_INTAKE_ENABLED` and `ROSTER_IMPORT_PURGE_ENABLED` **off** in production/staging (each requires a separate explicit approval before activation). `ROSTER_ALIAS_HMAC_SECRET` is not required at boot while intake is off.
+2. Before merging a combined PR, record the live `/release.json` revision and lock Netlify auto-publishing. Deploy the merged commit to Render first; pre-deploy runs `20261204120000` (`CreateRosterImportPreviews`), which acquires parent FK locks in `docs/LOCKING.md` Rank 0 → 1 → 2 order (`users, organizations, events`) using `NOWAIT` so conflicting live checkout/admission traffic finishes cleanly before retrying pre-deploy. Confirm `/api/v1/health` reports the merged revision and `/api/v1/readiness` returns 200.
+3. Publish the matching Netlify deploy, verify `/release.json` and the organizer workspace against the ready API (confirming intake remains visibly disabled while `ROSTER_IMPORT_INTAKE_ENABLED` is off), then unlock Netlify auto-publishing.
+
+**Pre-intake rollback vs. rollback floor after first intake:**
+- Before any live roster intake, application rollback keeps the expanded schema; if the lead separately authorizes a schema reversal with zero roster records present, drain API and scheduled worker traffic first and run `20261204120000` `down` (which also takes `users, organizations, events` in Rank 0 → 1 → 2 `ACCESS EXCLUSIVE MODE NOWAIT`).
+- **Rollback floor after first intake:** once first live roster intake has occurred, **never** roll back `20261204120000` (dropping the staging tables would destroy held/retained records outside retention controls). Roll back only to an application build that keeps the expanded schema, starts with `ROSTER_IMPORT_INTAKE_ENABLED=false` (closing private mapped-data reads and organizer writes), and retains compatible `PurgeRosterImportsJob` (`RosterImports::Purger`), `RosterImports::IndividualEraser`, and `ReapRosterImportTempFilesJob` cleanup code.
+
 ## Rolling back a release
 
 Roll back when an error spike, failed readiness or broken buyer or door flow lines up with a release. Write down the bad and last-good revisions first: `GET /api/v1/health` (`revision`) and `/release.json`.

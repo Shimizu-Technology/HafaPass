@@ -87,10 +87,10 @@ RSpec.describe "Deletion path inventory" do
       [/RosterImportPreview\.where.*\.delete_all/, 1, "guarded by ROSTER_IMPORT_PURGE_ENABLED, LegalHold.with_retention_lock, org/event locks, and event deadline check"]
     ],
     "services/roster_imports/individual_eraser.rb" => [
-      [/RosterImportRow\.where.*\.delete_all/, 1, "guarded by exact verified row_ids, LegalHold.with_retention_lock, org/event locks, and legal hold check"]
+      [/RosterImportRow\.where.*\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact official reference digest, LegalHold.with_retention_lock, org/event locks, and legal hold check"]
     ],
     "services/roster_imports/preview_discarder.rb" => [
-      [/locked_preview\.rows\.delete_all/, 1, "exempt: organizer-initiated discard of own unissued staging preview under org/event/preview locks"]
+      [/locked_preview\.rows\.delete_all/, 1, "guarded by LegalHold.with_retention_lock, rechecked manage_attendees permission, legal hold check, and active-preview check under org/event/preview locks"]
     ]
   }.freeze
 

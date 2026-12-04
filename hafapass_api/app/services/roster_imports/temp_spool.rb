@@ -2,11 +2,14 @@
 
 require "fileutils"
 require "securerandom"
+require "tempfile"
 
 module RosterImports
-  # Manages bounded, private, request-scoped temp spooling for uploaded CSV files.
-  # Guarantees cleanup of both the spool directory and any Rack/ActionDispatch upload
-  # tempfile on success, validation failure, disconnect, or exception.
+  # Manages bounded, private, request-scoped temp spooling for both Rack
+  # multipart parser tempfiles and app CSV validation streams. Uses 0700
+  # per-request directories with a kernel-released flock sentinel so active
+  # uploads are never reaped while process-crash orphans (including Rack
+  # multipart tempfiles) are recovered within the 1-hour ceiling.
   class TempSpool
     class InvalidFileError < StandardError
       attr_reader :code
@@ -19,18 +22,55 @@ module RosterImports
 
     UTF8_BOM = "\xEF\xBB\xBF".b.freeze
     CHUNK_BYTES = 65_536
+    LOCK_FILENAME = ".active.lock"
 
     def self.root_dir
       Rails.root.join("tmp", "roster_imports")
     end
 
-    def self.with_request_file(uploaded_file, max_bytes: Config::MAX_FILE_BYTES, root_dir: self.root_dir)
-      raise InvalidFileError.new("Please select a UTF-8 CSV file to preview.", code: "file_missing") if uploaded_file.nil?
-
+    def self.create_request_dir(root_dir: self.root_dir)
       FileUtils.mkdir_p(root_dir, mode: 0o700)
       File.chmod(0o700, root_dir)
       request_dir = File.join(root_dir, "req-#{Time.current.to_i}-#{Process.pid}-#{SecureRandom.hex(8)}")
       FileUtils.mkdir_p(request_dir, mode: 0o700)
+      File.chmod(0o700, request_dir)
+
+      lock_path = File.join(request_dir, LOCK_FILENAME)
+      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
+      lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+      [request_dir, lock_file]
+    end
+
+    def self.release_request_dir(request_dir, lock_file = nil)
+      if lock_file
+        begin
+          lock_file.flock(File::LOCK_UN) unless lock_file.closed?
+        rescue StandardError
+          nil
+        end
+        begin
+          lock_file.close unless lock_file.closed?
+        rescue StandardError
+          nil
+        end
+      end
+      FileUtils.rm_rf(request_dir) if request_dir && File.exist?(request_dir)
+    rescue StandardError
+      nil
+    end
+
+    # Official Rack multipart tempfile factory target. Deliberately ignores
+    # user-supplied filename and content_type so raw filenames never touch disk.
+    def self.make_rack_tempfile(request_dir)
+      tf = Tempfile.new(["part-", ".bin"], request_dir, binmode: true)
+      File.chmod(0o600, tf.path) if tf.path && File.exist?(tf.path)
+      tf
+    end
+
+    def self.with_request_file(uploaded_file, max_bytes: Config::MAX_FILE_BYTES, root_dir: self.root_dir)
+      raise InvalidFileError.new("Please select a UTF-8 CSV file to preview.", code: "file_missing") if uploaded_file.nil?
+
+      request_dir, lock_file = create_request_dir(root_dir: root_dir)
       spool_path = File.join(request_dir, "upload.csv")
 
       source_io = extract_io(uploaded_file)
@@ -41,13 +81,15 @@ module RosterImports
       end
     ensure
       cleanup_uploaded_tempfile(uploaded_file)
-      FileUtils.rm_rf(request_dir) if request_dir && File.exist?(request_dir)
+      release_request_dir(request_dir, lock_file)
     end
 
     def self.cleanup_uploaded_tempfile(uploaded_file)
-      return unless uploaded_file.respond_to?(:tempfile)
-
-      tf = uploaded_file.tempfile
+      tf = if uploaded_file.respond_to?(:tempfile)
+        uploaded_file.tempfile
+      elsif uploaded_file.is_a?(Tempfile)
+        uploaded_file
+      end
       return unless tf
 
       tf.close unless tf.closed?

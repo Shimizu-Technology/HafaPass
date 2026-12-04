@@ -2,6 +2,7 @@
 
 module RosterImports
   # Explicitly marks missing/invalid email rows as issue_without_email (or reverts to needs_resolution).
+  # Requires the exact literal choice string and never defaults to promotion.
   # Deliberately does NOT support inline email editing; typos must be fixed via a fresh corrected CSV.
   class EmailChoiceUpdater
     class Error < StandardError
@@ -20,20 +21,27 @@ module RosterImports
       new(**).call
     end
 
-    def initialize(organization:, event:, preview:, actor:, row_ids:, choice:, request: nil, at: Time.current)
+    def initialize(organization:, event:, preview:, actor:, row_ids:, choice:, request: nil, at: nil)
       @organization = organization
       @event = event
       @preview = preview
       @actor = actor
       @row_ids = Array(row_ids).filter_map { |id| Integer(id.to_s, 10, exception: false) }.uniq
-      @choice = choice.to_s
+      @choice = choice
       @request = request
       @at = at
     end
 
     def call
-      unless ALLOWED_CHOICES.include?(choice)
-        raise Error.new("Unsupported email choice. Upload a fresh CSV to supply an email address, or choose issue_without_email.", code: "invalid_choice")
+      unless Config.intake_enabled?
+        raise Config::FeatureDisabledError, "Roster import intake is currently disabled for this environment."
+      end
+
+      unless choice.is_a?(String) && ALLOWED_CHOICES.include?(choice)
+        raise Error.new(
+          "Provide an explicit choice of 'issue_without_email' or 'needs_resolution'. Upload a fresh CSV to supply an email address.",
+          code: "invalid_choice"
+        )
       end
 
       if row_ids.empty?
@@ -43,9 +51,11 @@ module RosterImports
       ActiveRecord::Base.transaction do
         locked_org = Organization.lock("FOR NO KEY UPDATE").find(organization.id)
         locked_event = Event.lock("FOR NO KEY UPDATE").find(event.id)
-        locked_preview = RosterImportPreview.lock("FOR UPDATE").find(preview.id)
+        locked_preview = RosterImportPreview.lock("FOR UPDATE").find_by(id: preview.id)
 
-        unless locked_event.organization_id == locked_org.id && locked_preview.event_id == locked_event.id
+        unless locked_event.organization_id == locked_org.id &&
+            locked_preview&.event_id == locked_event.id &&
+            locked_preview.organization_id == locked_org.id
           raise Error.new("Preview not found for this event.", code: "not_found", status: :not_found)
         end
 
@@ -53,7 +63,9 @@ module RosterImports
           raise Error.new("You do not have permission to update this preview.", code: "forbidden", status: :forbidden)
         end
 
-        unless locked_preview.active?(at: at)
+        now = at || Time.current
+        event_end = Config.event_end_anchor(locked_event)
+        if !locked_preview.active?(at: now) || (event_end.present? && event_end <= now)
           raise Error.new("This preview has expired or been invalidated. Upload a fresh CSV.", code: "preview_not_active", status: :conflict)
         end
 

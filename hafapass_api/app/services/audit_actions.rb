@@ -70,7 +70,7 @@ class AuditActions
       value.freeze
     end
 
-    def define(registry, area:, audience:, tenant:, event_required:, snapshots: [], metadata: [], manager_snapshots: nil, variants: {}, actions:)
+    def define(registry, area:, audience:, tenant:, event_required:, snapshots: [], metadata: [], manager_snapshots: nil, variants: {}, include_event_title: true, actions:)
       audiences = Array(audience).map(&:to_s)
       raise ArgumentError, "Invalid audit area" unless AREAS.include?(area)
       raise ArgumentError, "Invalid audit audience" unless (audiences - AUDIENCES).empty? && audiences.any?
@@ -82,7 +82,7 @@ class AuditActions
       actions.each do |action, template|
         # Display context is captured once by AuditLogger; projection still
         # allows only the context appropriate to this action's audience.
-        display_fields = audiences == ["admin_only"] ? [] : ["event_title"]
+        display_fields = (audiences == ["admin_only"] || !include_event_title) ? [] : ["event_title"]
         display_fields += %w[subject_label] if %w[ticket_type pricing_tier promo_code catalog_item campaign].include?(action.split(".").first)
         display_fields += %w[ticket_type_label quantity] if action.start_with?("guest_list.")
         display_fields += %w[team_member_label team_role] if %w[team event_staff].include?(area)
@@ -1043,7 +1043,7 @@ class AuditActions
       }
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
-      tenant: true, event_required: true,
+      tenant: true, event_required: true, include_event_title: false,
       metadata: %w[source_scope total_rows ready_count repeated_count excluded_count review_count invalid_count
         choice updated_count revision without_contact_count cleared_row_count], actions: {
         "roster_import.preview_created" => "Previewed a private participant CSV.",

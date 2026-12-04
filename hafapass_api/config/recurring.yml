@@ -43,7 +43,7 @@ default: &default
     schedule: every day at 17:30 UTC
   roster_import_temp_reaper:
     class: ReapRosterImportTempFilesJob
-    schedule: every hour
+    schedule: every 10 minutes
   roster_import_purge:
     class: PurgeRosterImportsJob
     schedule: every day at 02:30 UTC

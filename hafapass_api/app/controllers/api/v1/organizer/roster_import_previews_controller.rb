@@ -4,19 +4,37 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   DEFAULT_PER_PAGE = 50
   MAX_PER_PAGE = 200
 
-  before_action :set_no_store_headers
+  rescue_from ActionController::BadRequest, ActionDispatch::Http::Parameters::ParseError, Rack::BadRequest, EOFError, IOError do
+    set_no_store_headers
+    render json: {
+      error: "Upload was malformed or interrupted before parsing completed. Re-export as UTF-8 CSV and try again.",
+      code: "malformed_upload"
+    }, status: :bad_request
+  end
+
+  prepend_before_action :set_no_store_headers
   before_action :set_event
   before_action :authorize_roster_access!
+  before_action :require_intake_enabled!, only: %i[show create resolve_no_email destroy]
   before_action :set_preview, only: %i[show resolve_no_email destroy]
 
   def index
-    previews = @event.roster_import_previews
-      .where(organization_id: current_organization.id)
-      .order(created_at: :desc)
-      .limit(10)
+    now = Time.current
+    intake_enabled = RosterImports::Config.intake_enabled?
+
+    # Close private mapped-data reads when intake is disabled (e.g., before
+    # activation or during restore-before-resume preflight).
+    previews = if intake_enabled
+      @event.roster_import_previews
+        .where(organization_id: current_organization.id)
+        .order(created_at: :desc)
+        .limit(10)
+    else
+      []
+    end
 
     render json: {
-      intake_enabled: RosterImports::Config.intake_enabled?,
+      intake_enabled: intake_enabled,
       event: {
         id: @event.id,
         title: @event.title,
@@ -30,16 +48,31 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
         max_name_length: RosterImports::Config::MAX_NAME_LENGTH,
         draft_ttl_hours: RosterImports::Config::DRAFT_TTL.in_hours.to_i
       },
-      previews: previews.map { |preview| serialize_preview(preview) }
+      previews: previews.map { |preview| serialize_preview(preview, at: now) }
     }
   end
 
   def show
+    now = Time.current
     outcome_filter = params[:outcome].to_s.presence
     page = [params[:page].to_i, 1].max
     per_page = params[:per_page].to_i
     per_page = DEFAULT_PER_PAGE if per_page <= 0
     per_page = [per_page, MAX_PER_PAGE].min
+
+    # Never expose names or emails from expired, invalidated, or purged previews.
+    unless @preview.active?(at: now)
+      return render json: {
+        preview: serialize_preview(@preview, at: now),
+        rows: [],
+        pagination: {
+          page: page,
+          per_page: per_page,
+          total_count: 0,
+          total_pages: 0
+        }
+      }
+    end
 
     rows_scope = @preview.rows.order(:row_number)
     if outcome_filter && RosterImportRow::OUTCOMES.include?(outcome_filter)
@@ -50,7 +83,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     rows = rows_scope.offset((page - 1) * per_page).limit(per_page)
 
     render json: {
-      preview: serialize_preview(@preview),
+      preview: serialize_preview(@preview, at: now),
       rows: rows.map { |row| serialize_row(row) },
       pagination: {
         page: page,
@@ -62,13 +95,6 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   end
 
   def create
-    unless RosterImports::Config.intake_enabled?
-      return render json: {
-        error: "Roster import intake is currently disabled for this environment.",
-        code: "roster_import_disabled"
-      }, status: :unprocessable_entity
-    end
-
     parsed_mapping = parse_json_param(params[:mapping])
     parsed_statuses = parse_statuses_param(params[:accepted_statuses])
 
@@ -84,9 +110,10 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       request: request
     )
 
+    now = Time.current
     first_rows = preview.rows.order(:row_number).limit(DEFAULT_PER_PAGE)
     render json: {
-      preview: serialize_preview(preview),
+      preview: serialize_preview(preview, at: now),
       rows: first_rows.map { |row| serialize_row(row) },
       pagination: {
         page: 1,
@@ -110,13 +137,6 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   end
 
   def resolve_no_email
-    unless RosterImports::Config.intake_enabled?
-      return render json: {
-        error: "Roster import intake is currently disabled for this environment.",
-        code: "roster_import_disabled"
-      }, status: :unprocessable_entity
-    end
-
     # Reject any attempt to supply an inline email address.
     if params.key?(:email) || params.key?(:emails)
       return render json: {
@@ -131,13 +151,15 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       preview: @preview,
       actor: current_user,
       row_ids: params[:row_ids],
-      choice: params[:choice].presence || "issue_without_email",
+      choice: params[:choice],
       request: request
     )
 
     render json: {
-      preview: serialize_preview(updated_preview)
+      preview: serialize_preview(updated_preview, at: Time.current)
     }
+  rescue RosterImports::Config::FeatureDisabledError => e
+    render json: { error: e.message, code: "roster_import_disabled" }, status: :unprocessable_entity
   rescue RosterImports::EmailChoiceUpdater::Error => e
     render json: { error: e.message, code: e.code }, status: e.status
   end
@@ -150,7 +172,11 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       actor: current_user,
       request: request
     )
-    render json: { preview: serialize_preview(discarded) }
+    render json: { preview: serialize_preview(discarded, at: Time.current) }
+  rescue RosterImports::Config::FeatureDisabledError => e
+    render json: { error: e.message, code: "roster_import_disabled" }, status: :unprocessable_entity
+  rescue RosterImports::PreviewDiscarder::Error => e
+    render json: { error: e.message, code: e.code }, status: e.status
   end
 
   private
@@ -158,6 +184,15 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   def set_no_store_headers
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["Pragma"] = "no-cache"
+  end
+
+  def require_intake_enabled!
+    return if RosterImports::Config.intake_enabled?
+
+    render json: {
+      error: "Roster import intake is currently disabled for this environment.",
+      code: "roster_import_disabled"
+    }, status: :unprocessable_entity
   end
 
   def set_event
@@ -198,13 +233,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     []
   end
 
-  def serialize_preview(preview)
+  def serialize_preview(preview, at: Time.current)
     {
       id: preview.id,
       event_id: preview.event_id,
       source_scope: preview.source_scope,
-      status: preview.status,
-      active: preview.active?,
+      status: preview.effective_status(at: at),
+      active: preview.active?(at: at),
       revision: preview.revision,
       eligible_only_confirmed: preview.eligible_only_confirmed,
       has_status_column: preview.has_status_column,

@@ -7,7 +7,7 @@ class ReapRosterImportTempFilesJob < ApplicationJob
   def perform(at: Time.current, max_age_seconds: RosterImports::Config::ORPHAN_TEMP_MAX_AGE.to_i)
     result = RosterImports::OrphanTempReaper.call(at: at, max_age: max_age_seconds.seconds)
     Rails.logger.info(
-      "[RosterImportTempReaper] scanned=#{result.scanned} reaped=#{result.reaped}"
+      "[RosterImportTempReaper] scanned=#{result.scanned} reaped=#{result.reaped} skipped_active=#{result.skipped_active}"
     )
     result
   end

@@ -14,10 +14,14 @@ module RosterImports
 
     # Proposed default clocks (pending Leon approval before live private-data intake):
     # - 72 hours for draft/preview staging, capped at event end when sooner
-    # - 1 hour for orphaned request temp spool directories
-    # - 14 days after event end for final roster-owned row purge
+    # - 1 hour ceiling for orphaned request temp spool directories (reaped every
+    #   10 minutes after a conservative 45-minute inactivity window so worst-case
+    #   reap latency stays <= 55 minutes without touching active uploads)
+    # - 14 days after event end for final preview cleanup (canonical roster purge
+    #   for #321/#322 is on hold pending separate archive/policy approval)
     DRAFT_TTL = 72.hours
-    ORPHAN_TEMP_MAX_AGE = 1.hour
+    ORPHAN_TEMP_CEILING = 1.hour
+    ORPHAN_TEMP_MAX_AGE = 45.minutes
     ROSTER_DEADLINE_AFTER_EVENT = 14.days
 
     MAX_FILE_BYTES = 5 * 1024 * 1024 # 5 MiB

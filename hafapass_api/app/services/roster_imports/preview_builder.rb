@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 require "csv"
+require "set"
 
 module RosterImports
   # Validates a bounded UTF-8 CSV upload and column mapping server-side,
   # classifies rows (ready, repeated, excluded, review, invalid), computes
-  # purpose-scoped keyed HMAC alias digests, and stages only allowlisted fields
-  # under the event lock with zero commerce writes.
+  # purpose-scoped keyed HMAC alias digests, holds all material alias conflicts
+  # without attaching unseen conflicting IDs to earlier rows, and stages only
+  # allowlisted fields under the event lock with zero commerce writes.
   class PreviewBuilder
     class ValidationError < StandardError
       attr_reader :code
@@ -26,15 +28,16 @@ module RosterImports
     end
 
     def initialize(organization:, event:, actor:, uploaded_file:, source_scope:, mapping:,
-      accepted_statuses: [], eligible_only_confirmed: false, request: nil, at: Time.current)
+      accepted_statuses: [], eligible_only_confirmed: false, request: nil, at: nil)
       @organization = organization
       @event = event
       @actor = actor
       @uploaded_file = uploaded_file
-      @source_scope = source_scope.to_s
+      @source_scope = source_scope.is_a?(String) ? source_scope : source_scope.to_s
       @mapping = (mapping || {}).transform_keys(&:to_s)
       @accepted_statuses = Array(accepted_statuses).map { |s| s.to_s.strip }.reject(&:empty?).uniq
-      @eligible_only_confirmed = ActiveModel::Type::Boolean.new.cast(eligible_only_confirmed) == true
+      # Accept ONLY explicit true / "true" for no-status eligible-only confirmation.
+      @eligible_only_confirmed = (eligible_only_confirmed == true || eligible_only_confirmed == "true")
       @request = request
       @at = at
     end
@@ -166,9 +169,13 @@ module RosterImports
       validate_mapped_indices_within_headers!(parsed_mapping, column_count)
 
       accepted_set = accepted_statuses.to_set
-      seen_member_digests = {}
-      seen_reg_digests = {}
-      seen_name_email_keys = {}
+      state = {
+        member_rows: Hash.new { |h, k| h[k] = [] },
+        reg_rows: Hash.new { |h, k| h[k] = [] },
+        conflicted_member_digests: Set.new,
+        conflicted_reg_digests: Set.new,
+        seen_name_email_keys: {}
+      }
       rows = []
       data_row_number = 0
 
@@ -195,9 +202,7 @@ module RosterImports
           row_number: data_row_number,
           parsed_mapping: parsed_mapping,
           accepted_set: accepted_set,
-          seen_member_digests: seen_member_digests,
-          seen_reg_digests: seen_reg_digests,
-          seen_name_email_keys: seen_name_email_keys
+          state: state
         )
       end
 
@@ -219,8 +224,7 @@ module RosterImports
       end
     end
 
-    def classify_row(raw_row:, row_number:, parsed_mapping:, accepted_set:,
-      seen_member_digests:, seen_reg_digests:, seen_name_email_keys:)
+    def classify_row(raw_row:, row_number:, parsed_mapping:, accepted_set:, state:)
       display_name, name_error = extract_display_name(raw_row, parsed_mapping)
       raw_email = cell_at(raw_row, parsed_mapping[:email_col])
       raw_member_id = cell_at(raw_row, parsed_mapping[:member_id_col])
@@ -281,12 +285,23 @@ module RosterImports
       # 4. Validate email (never persist invalid raw email strings!)
       valid_email, email_error = validate_email(raw_email)
 
-      # 5. Within-file identity / repeat resolution
-      member_match = member_digest ? seen_member_digests[member_digest] : nil
-      reg_match = reg_digest ? seen_reg_digests[reg_digest] : nil
+      # 5. Within-file identity / repeat / conflict resolution
+      existing_member_rows = member_digest ? state[:member_rows][member_digest] : []
+      existing_reg_rows = reg_digest ? state[:reg_rows][reg_digest] : []
+      first_member_row = existing_member_rows.first
+      first_reg_row = existing_reg_rows.first
 
-      if member_match && reg_match && member_match != reg_match
-        return build_row_attrs(
+      conflict_ref = detect_alias_conflict(
+        row_number: row_number,
+        member_digest: member_digest,
+        reg_digest: reg_digest,
+        existing_member_rows: existing_member_rows,
+        existing_reg_rows: existing_reg_rows,
+        state: state
+      )
+
+      if conflict_ref
+        row = build_row_attrs(
           row_number: row_number,
           outcome: "review",
           reason_code: "conflicting_aliases",
@@ -295,13 +310,18 @@ module RosterImports
           email_choice: valid_email ? "use_email" : "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
-          duplicate_of_row_number: member_match
+          duplicate_of_row_number: conflict_ref
         )
+        # Never attach an unseen conflicting identifier to an earlier row;
+        # record the row only under its own digests so later collisions are caught too.
+        state[:member_rows][member_digest] << row if member_digest
+        state[:reg_rows][reg_digest] << row if reg_digest
+        return row
       end
 
-      if member_match
-        seen_reg_digests[reg_digest] ||= member_match if reg_digest
-        return build_row_attrs(
+      if first_member_row
+        owner_row_number = canonical_owner_row_number(first_member_row)
+        row = build_row_attrs(
           row_number: row_number,
           outcome: "repeated",
           reason_code: "duplicate_member_id",
@@ -310,13 +330,16 @@ module RosterImports
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
-          duplicate_of_row_number: member_match
+          duplicate_of_row_number: owner_row_number
         )
+        state[:member_rows][member_digest] << row
+        state[:reg_rows][reg_digest] << row if reg_digest
+        return row
       end
 
-      if reg_match
-        seen_member_digests[member_digest] ||= reg_match if member_digest
-        return build_row_attrs(
+      if first_reg_row
+        owner_row_number = canonical_owner_row_number(first_reg_row)
+        row = build_row_attrs(
           row_number: row_number,
           outcome: "repeated",
           reason_code: "duplicate_registration_number",
@@ -325,19 +348,18 @@ module RosterImports
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
-          duplicate_of_row_number: reg_match
+          duplicate_of_row_number: owner_row_number
         )
+        state[:reg_rows][reg_digest] << row
+        state[:member_rows][member_digest] << row if member_digest
+        return row
       end
-
-      # Record newly seen trusted IDs for subsequent rows
-      seen_member_digests[member_digest] = row_number if member_digest
-      seen_reg_digests[reg_digest] = row_number if reg_digest
 
       # Check name + email review clue (never auto-merged; two people can share name/contact)
       if valid_email
         name_email_key = "#{display_name.unicode_normalize(:nfc).downcase}\u0000#{valid_email}"
-        if (clue_row = seen_name_email_keys[name_email_key])
-          return build_row_attrs(
+        if (clue_row = state[:seen_name_email_keys][name_email_key])
+          row = build_row_attrs(
             row_number: row_number,
             outcome: "review",
             reason_code: "possible_duplicate_name_email",
@@ -348,13 +370,16 @@ module RosterImports
             registration_number_digest: reg_digest,
             duplicate_of_row_number: clue_row
           )
+          state[:member_rows][member_digest] << row if member_digest
+          state[:reg_rows][reg_digest] << row if reg_digest
+          return row
         end
-        seen_name_email_keys[name_email_key] = row_number
+        state[:seen_name_email_keys][name_email_key] = row_number
       end
 
       # 6. Missing or invalid email stays in review until fresh CSV or explicit issue_without_email
-      if email_error
-        return build_row_attrs(
+      row = if email_error
+        build_row_attrs(
           row_number: row_number,
           outcome: "review",
           reason_code: email_error,
@@ -364,19 +389,90 @@ module RosterImports
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
         )
+      else
+        # 7. Ready row
+        build_row_attrs(
+          row_number: row_number,
+          outcome: "ready",
+          reason_code: nil,
+          display_name: display_name,
+          email: valid_email,
+          email_choice: "use_email",
+          member_id_digest: member_digest,
+          registration_number_digest: reg_digest
+        )
       end
 
-      # 7. Ready row
-      build_row_attrs(
-        row_number: row_number,
-        outcome: "ready",
-        reason_code: nil,
-        display_name: display_name,
-        email: valid_email,
-        email_choice: "use_email",
-        member_id_digest: member_digest,
-        registration_number_digest: reg_digest
-      )
+      state[:member_rows][member_digest] << row if member_digest
+      state[:reg_rows][reg_digest] << row if reg_digest
+      row
+    end
+
+    def detect_alias_conflict(row_number:, member_digest:, reg_digest:, existing_member_rows:, existing_reg_rows:, state:)
+      first_member_row = existing_member_rows.first
+      first_reg_row = existing_reg_rows.first
+
+      # 1. Digest already marked conflicted by an earlier material conflict
+      member_conflicted = member_digest && state[:conflicted_member_digests].include?(member_digest)
+      reg_conflicted = reg_digest && state[:conflicted_reg_digests].include?(reg_digest)
+      if member_conflicted || reg_conflicted
+        hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
+        hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
+        return first_member_row&.fetch(:row_number) || first_reg_row&.fetch(:row_number) || row_number
+      end
+
+      # 2. Split owner collision: Member ID and Registration Number belong to different owners
+      if first_member_row && first_reg_row &&
+          canonical_owner_row_number(first_member_row) != canonical_owner_row_number(first_reg_row)
+        hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
+        hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
+        state[:conflicted_member_digests] << member_digest
+        state[:conflicted_reg_digests] << reg_digest
+        return first_member_row[:row_number]
+      end
+
+      # 3. Matching Member ID paired with a DIFFERENT same-source Registration Number
+      if first_member_row && reg_digest.present?
+        conflicting_reg_on_member = existing_member_rows.any? do |r|
+          r[:registration_number_digest].present? && r[:registration_number_digest] != reg_digest
+        end
+        if conflicting_reg_on_member
+          hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
+          state[:conflicted_member_digests] << member_digest
+          return first_member_row[:row_number]
+        end
+      end
+
+      # 4. Matching Registration Number paired with a DIFFERENT Member ID
+      if first_reg_row && member_digest.present?
+        conflicting_member_on_reg = existing_reg_rows.any? do |r|
+          r[:member_id_digest].present? && r[:member_id_digest] != member_digest
+        end
+        if conflicting_member_on_reg
+          hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
+          state[:conflicted_reg_digests] << reg_digest
+          return first_reg_row[:row_number]
+        end
+      end
+
+      nil
+    end
+
+    def canonical_owner_row_number(row)
+      if row[:outcome] == "repeated" && row[:duplicate_of_row_number].present?
+        row[:duplicate_of_row_number]
+      else
+        row[:row_number]
+      end
+    end
+
+    def hold_rows_for_conflict!(rows_list, conflict_row_number:)
+      rows_list.each do |target|
+        target[:outcome] = "review"
+        target[:reason_code] = "conflicting_aliases"
+        target[:duplicate_of_row_number] ||= conflict_row_number
+        target[:email_choice] = target[:email].present? ? "use_email" : "needs_resolution"
+      end
     end
 
     def extract_display_name(raw_row, parsed_mapping)
@@ -469,8 +565,25 @@ module RosterImports
           raise ValidationError.new("You do not have permission to preview roster imports for this event.", code: "forbidden")
         end
 
-        expires_at = Config.draft_expires_at(event: locked_event, at: at)
-        roster_deadline_at = Config.roster_deadline_at(event: locked_event, at: at)
+        # Evaluate effective clock and deadlines AFTER acquiring the event lock so
+        # an event that ended during lock wait can never create an already-expired preview.
+        now = at || Time.current
+        expires_at = Config.draft_expires_at(event: locked_event, at: now)
+        roster_deadline_at = Config.roster_deadline_at(event: locked_event, at: now)
+
+        if expires_at <= now
+          raise ValidationError.new(
+            "This event has already ended; new participant CSV previews cannot be created after event end.",
+            code: "event_ended"
+          )
+        end
+
+        if roster_deadline_at < expires_at
+          raise ValidationError.new(
+            "Event roster retention deadline is invalid for this preview.",
+            code: "invalid_deadline"
+          )
+        end
 
         preview = RosterImportPreview.create!(
           organization: locked_org,
@@ -492,13 +605,13 @@ module RosterImports
           invalid_count: counts["invalid"],
           no_email_count: 0,
           expires_at: expires_at,
-          roster_deadline_at: roster_deadline_at
+          roster_deadline_at: roster_deadline_at,
+          created_at: now,
+          updated_at: now
         )
 
         # ActiveRecord::InsertAll applies ActiveRecord::Encryption via each attribute's
         # EncryptedAttributeType automatically, so pass plaintext values once.
-        now = at
-
         records = staged_rows.map do |attrs|
           {
             roster_import_preview_id: preview.id,

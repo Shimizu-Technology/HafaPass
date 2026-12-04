@@ -54,8 +54,7 @@ module RosterImports
         outcome = process_event(event: event, remaining: max_previews - processed_previews)
 
         if outcome[:deferred]
-          deferred_scopes << outcome[:deferred]
-          next
+          deferred_scopes.concat(Array(outcome[:deferred]))
         end
 
         eligible_expired += outcome[:eligible_expired]
@@ -105,31 +104,57 @@ module RosterImports
         locked_org = Organization.lock("FOR NO KEY UPDATE").find(event.organization_id)
         locked_event = Event.lock("FOR NO KEY UPDATE").find(event.id)
 
-        if event_legally_held?(locked_org, locked_event)
+        if LegalHoldGuard.event_scope_held?(organization: locked_org, event: locked_event)
           return {
-            deferred: {
+            deferred: [{
               organization_id: locked_org.id,
               event_id: locked_event.id,
               reason_code: "legal_hold",
               next_check_at: (at + DEFER_RECHECK_INTERVAL).iso8601
-            }
+            }],
+            eligible_expired: 0,
+            eligible_deadline: 0,
+            eligible_rows: 0,
+            purged_expired: 0,
+            purged_deadline: 0,
+            purged_rows: 0,
+            processed_previews: 0
           }
         end
 
-        deadline_previews = RosterImportPreview.where(event_id: locked_event.id)
+        held_emails = LegalHoldGuard.active_buyer_email_holds
+        deferred = []
+
+        deadline_candidates = RosterImportPreview.where(event_id: locked_event.id)
           .where("roster_deadline_at <= ?", at)
           .order(:id)
           .limit(remaining)
           .lock("FOR UPDATE")
           .to_a
 
-        deadline_ids = deadline_previews.map(&:id)
-        remaining_after_deadline = [remaining - deadline_previews.size, 0].max
+        deadline_previews = []
+        deadline_candidates.each do |preview|
+          if LegalHoldGuard.preview_email_held?(preview, held_emails)
+            deferred << {
+              organization_id: locked_org.id,
+              event_id: locked_event.id,
+              preview_id: preview.id,
+              reason_code: "legal_hold",
+              next_check_at: (at + DEFER_RECHECK_INTERVAL).iso8601
+            }
+          else
+            deadline_previews << preview
+          end
+        end
 
-        expired_previews = if remaining_after_deadline.positive?
+        deadline_ids = deadline_previews.map(&:id)
+        deferred_ids = deferred.filter_map { |d| d[:preview_id] }
+        remaining_after_deadline = [remaining - deadline_candidates.size, 0].max
+
+        expired_candidates = if remaining_after_deadline.positive?
           RosterImportPreview.where(event_id: locked_event.id, staging_purged_at: nil)
             .where("expires_at <= ?", at)
-            .where.not(id: deadline_ids)
+            .where.not(id: deadline_ids + deferred_ids)
             .order(:id)
             .limit(remaining_after_deadline)
             .lock("FOR UPDATE")
@@ -138,11 +163,27 @@ module RosterImports
           []
         end
 
+        expired_previews = []
+        expired_candidates.each do |preview|
+          if LegalHoldGuard.preview_email_held?(preview, held_emails)
+            deferred << {
+              organization_id: locked_org.id,
+              event_id: locked_event.id,
+              preview_id: preview.id,
+              reason_code: "legal_hold",
+              next_check_at: (at + DEFER_RECHECK_INTERVAL).iso8601
+            }
+          else
+            expired_previews << preview
+          end
+        end
+
         deadline_row_count = deadline_ids.empty? ? 0 : RosterImportRow.where(roster_import_preview_id: deadline_ids).count
         expired_ids = expired_previews.map(&:id)
         expired_row_count = expired_ids.empty? ? 0 : RosterImportRow.where(roster_import_preview_id: expired_ids).count
 
         result = {
+          deferred: deferred.empty? ? nil : deferred,
           eligible_expired: expired_previews.size,
           eligible_deadline: deadline_previews.size,
           eligible_rows: deadline_row_count + expired_row_count,
@@ -194,12 +235,6 @@ module RosterImports
 
         result
       end
-    end
-
-    def event_legally_held?(organization, event)
-      LegalHold.active.where(scope_type: "organization", scope_value: organization.id.to_s)
-        .or(LegalHold.active.where(scope_type: "event", scope_value: event.id.to_s))
-        .exists?
     end
   end
 end

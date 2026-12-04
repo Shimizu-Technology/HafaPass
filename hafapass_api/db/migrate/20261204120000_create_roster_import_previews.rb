@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
-class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
-  def change
+class CreateRosterImportPreviews < ActiveRecord::Migration[8.1]
+  def up
+    lock_referenced_tables!("SHARE ROW EXCLUSIVE")
+
     create_table :roster_import_previews do |t|
-      t.references :organization, null: false, foreign_key: true
-      t.references :event, null: false, foreign_key: true
-      t.references :created_by, null: false, foreign_key: { to_table: :users }
+      t.references :created_by, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
+      t.references :organization, null: false, foreign_key: { on_delete: :restrict }
+      t.references :event, null: false, foreign_key: { on_delete: :restrict }
 
       t.string :source_scope, null: false
       t.string :status, null: false, default: "previewed"
@@ -33,10 +35,10 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
 
       t.timestamps
 
-      t.check_constraint "source_scope IN ('gi', 'no_gi')", name: "roster_import_previews_source_scope_valid"
-      t.check_constraint "status IN ('previewed', 'expired', 'purged', 'invalidated')", name: "roster_import_previews_status_valid"
-      t.check_constraint "name_mode IN ('full', 'split')", name: "roster_import_previews_name_mode_valid"
-      t.check_constraint "name_order IN ('given_first', 'family_first')", name: "roster_import_previews_name_order_valid"
+      t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_previews_source_scope_valid"
+      t.check_constraint "status::text = ANY (ARRAY['previewed'::character varying::text, 'expired'::character varying::text, 'purged'::character varying::text, 'invalidated'::character varying::text])", name: "roster_import_previews_status_valid"
+      t.check_constraint "name_mode::text = ANY (ARRAY['full'::character varying::text, 'split'::character varying::text])", name: "roster_import_previews_name_mode_valid"
+      t.check_constraint "name_order::text = ANY (ARRAY['given_first'::character varying::text, 'family_first'::character varying::text])", name: "roster_import_previews_name_order_valid"
       t.check_constraint "revision >= 1", name: "roster_import_previews_revision_positive"
       t.check_constraint "accepted_status_count >= 0", name: "roster_import_previews_accepted_status_count_nonnegative"
       t.check_constraint "total_rows >= 0", name: "roster_import_previews_total_rows_nonnegative"
@@ -46,6 +48,8 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
       t.check_constraint "review_count >= 0", name: "roster_import_previews_review_count_nonnegative"
       t.check_constraint "invalid_count >= 0", name: "roster_import_previews_invalid_count_nonnegative"
       t.check_constraint "no_email_count >= 0", name: "roster_import_previews_no_email_count_nonnegative"
+      t.check_constraint "expires_at > created_at", name: "roster_import_previews_expires_after_creation"
+      t.check_constraint "roster_deadline_at >= expires_at", name: "roster_import_previews_deadline_not_before_expiry"
     end
 
     add_index :roster_import_previews, [:event_id, :created_at],
@@ -58,7 +62,7 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
 
     create_table :roster_import_rows do |t|
       t.references :roster_import_preview, null: false, foreign_key: { on_delete: :cascade }, index: false
-      t.references :event, null: false, foreign_key: true, index: false
+      t.references :event, null: false, foreign_key: { on_delete: :restrict }, index: false
 
       t.integer :row_number, null: false
       t.string :outcome, null: false
@@ -74,9 +78,9 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
       t.timestamps
 
       t.check_constraint "row_number >= 1", name: "roster_import_rows_row_number_positive"
-      t.check_constraint "outcome IN ('ready', 'repeated', 'excluded', 'review', 'invalid')", name: "roster_import_rows_outcome_valid"
-      t.check_constraint "email_choice IN ('use_email', 'issue_without_email', 'needs_resolution', 'none')", name: "roster_import_rows_email_choice_valid"
-      t.check_constraint "source_scope IN ('gi', 'no_gi')", name: "roster_import_rows_source_scope_valid"
+      t.check_constraint "outcome::text = ANY (ARRAY['ready'::character varying::text, 'repeated'::character varying::text, 'excluded'::character varying::text, 'review'::character varying::text, 'invalid'::character varying::text])", name: "roster_import_rows_outcome_valid"
+      t.check_constraint "email_choice::text = ANY (ARRAY['use_email'::character varying::text, 'issue_without_email'::character varying::text, 'needs_resolution'::character varying::text, 'none'::character varying::text])", name: "roster_import_rows_email_choice_valid"
+      t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_rows_source_scope_valid"
       t.check_constraint "member_id_digest IS NULL OR char_length(member_id_digest) = 64", name: "roster_import_rows_member_digest_length"
       t.check_constraint "registration_number_digest IS NULL OR char_length(registration_number_digest) = 64", name: "roster_import_rows_reg_digest_length"
       t.check_constraint "duplicate_of_row_number IS NULL OR duplicate_of_row_number >= 1", name: "roster_import_rows_duplicate_row_positive"
@@ -93,5 +97,24 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.0]
     add_index :roster_import_rows, [:event_id, :source_scope, :registration_number_digest],
       where: "registration_number_digest IS NOT NULL",
       name: "index_roster_import_rows_on_event_source_and_reg_digest"
+  end
+
+  def down
+    lock_referenced_tables!("ACCESS EXCLUSIVE")
+
+    drop_table :roster_import_rows
+    drop_table :roster_import_previews
+  end
+
+  private
+
+  def lock_referenced_tables!(mode)
+    # Acquire parent FK locks in docs/LOCKING.md Rank 0 -> 1 -> 2 order
+    # (users -> organizations -> events) with NOWAIT so conflicting live traffic
+    # (checkout, admissions, staff) completes cleanly before pre-deploy retries,
+    # and child trigger addition/removal never inverts parent lock order.
+    safety_assured do
+      execute "LOCK TABLE users, organizations, events IN #{mode} MODE NOWAIT"
+    end
   end
 end

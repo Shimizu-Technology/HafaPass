@@ -2555,9 +2555,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
   end
 
   create_table "roster_import_previews", force: :cascade do |t|
+    t.bigint "created_by_id", null: false
     t.bigint "organization_id", null: false
     t.bigint "event_id", null: false
-    t.bigint "created_by_id", null: false
     t.string "source_scope", null: false
     t.string "status", default: "previewed", null: false
     t.integer "revision", default: 1, null: false
@@ -2588,6 +2588,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.index ["roster_deadline_at"], name: "index_roster_import_previews_on_roster_deadline_at"
     t.check_constraint "accepted_status_count >= 0", name: "roster_import_previews_accepted_status_count_nonnegative"
     t.check_constraint "excluded_count >= 0", name: "roster_import_previews_excluded_count_nonnegative"
+    t.check_constraint "expires_at > created_at", name: "roster_import_previews_expires_after_creation"
     t.check_constraint "invalid_count >= 0", name: "roster_import_previews_invalid_count_nonnegative"
     t.check_constraint "name_mode::text = ANY (ARRAY['full'::character varying::text, 'split'::character varying::text])", name: "roster_import_previews_name_mode_valid"
     t.check_constraint "name_order::text = ANY (ARRAY['given_first'::character varying::text, 'family_first'::character varying::text])", name: "roster_import_previews_name_order_valid"
@@ -2596,6 +2597,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.check_constraint "repeated_count >= 0", name: "roster_import_previews_repeated_count_nonnegative"
     t.check_constraint "review_count >= 0", name: "roster_import_previews_review_count_nonnegative"
     t.check_constraint "revision >= 1", name: "roster_import_previews_revision_positive"
+    t.check_constraint "roster_deadline_at >= expires_at", name: "roster_import_previews_deadline_not_before_expiry"
     t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_previews_source_scope_valid"
     t.check_constraint "status::text = ANY (ARRAY['previewed'::character varying::text, 'expired'::character varying::text, 'purged'::character varying::text, 'invalidated'::character varying::text])", name: "roster_import_previews_status_valid"
     t.check_constraint "total_rows >= 0", name: "roster_import_previews_total_rows_nonnegative"
@@ -3773,10 +3775,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
   add_foreign_key "repayment_operations", "never_fulfilled_captures"
   add_foreign_key "repayment_operations", "payments"
   add_foreign_key "repayment_operations", "refunds"
-  add_foreign_key "roster_import_previews", "events"
-  add_foreign_key "roster_import_previews", "organizations"
-  add_foreign_key "roster_import_previews", "users", column: "created_by_id"
-  add_foreign_key "roster_import_rows", "events"
+  add_foreign_key "roster_import_previews", "events", on_delete: :restrict
+  add_foreign_key "roster_import_previews", "organizations", on_delete: :restrict
+  add_foreign_key "roster_import_previews", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "roster_import_rows", "events", on_delete: :restrict
   add_foreign_key "roster_import_rows", "roster_import_previews", on_delete: :cascade
   add_foreign_key "scanner_devices", "events", on_delete: :restrict
   add_foreign_key "scanner_devices", "organizations", on_delete: :restrict

@@ -20,6 +20,7 @@ class RosterImportPreview < ApplicationRecord
     :excluded_count, :review_count, :invalid_count, :no_email_count,
     numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :expires_at, :roster_deadline_at, presence: true
+  validate :valid_deadlines
 
   scope :unpurged, -> { where(staging_purged_at: nil) }
   scope :expired_staging, ->(at = Time.current) { unpurged.where("expires_at <= ?", at) }
@@ -34,6 +35,12 @@ class RosterImportPreview < ApplicationRecord
     status == "expired" || expires_at <= at
   end
 
+  def effective_status(at: Time.current)
+    return "expired" if status == "previewed" && expires_at <= at
+
+    status
+  end
+
   def recompute_counts!
     grouped = rows.group(:outcome).count
     no_email = rows.where(email_choice: "issue_without_email").count
@@ -46,5 +53,15 @@ class RosterImportPreview < ApplicationRecord
       invalid_count: grouped.fetch("invalid", 0),
       no_email_count: no_email
     )
+  end
+
+  private
+
+  def valid_deadlines
+    return if expires_at.blank? || roster_deadline_at.blank?
+
+    anchor = created_at || Time.current
+    errors.add(:expires_at, "must be after preview creation") if expires_at <= anchor
+    errors.add(:roster_deadline_at, "must not be earlier than expires_at") if roster_deadline_at < expires_at
   end
 end

@@ -47,6 +47,9 @@ function RosterImportSession({ eventId, identity }) {
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${eventId}/roster-import`)
   const fileInputRef = useRef(null)
   const pendingLoad = useRef(null)
+  const pendingRowsRef = useRef(null)
+  const rowsRequestSeqRef = useRef(0)
+  const fileParseSeqRef = useRef(0)
 
   const [event, setEvent] = useState(null)
   const [intakeEnabled, setIntakeEnabled] = useState(true)
@@ -55,9 +58,9 @@ function RosterImportSession({ eventId, identity }) {
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
 
-  // Local-only file & mapping state (cleared on close/discard/unmount)
+  // Local-only file & mapping state (cleared on file change/close/discard/unmount)
   const [selectedFile, setSelectedFile] = useState(null)
-  const [sourceScope, setSourceScope] = useState('gi')
+  const [sourceScope, setSourceScope] = useState('')
   const [headers, setHeaders] = useState([])
   const [localDataRows, setLocalDataRows] = useState([])
   const [mapping, setMapping] = useState(EMPTY_MAPPING)
@@ -74,8 +77,16 @@ function RosterImportSession({ eventId, identity }) {
   const [selectedRowIds, setSelectedRowIds] = useState([])
   const [updatingRows, setUpdatingRows] = useState(false)
 
+  const abortPendingRowRequests = useCallback(() => {
+    rowsRequestSeqRef.current += 1
+    pendingRowsRef.current?.controller.abort()
+    pendingRowsRef.current = null
+  }, [])
+
   const clearLocalFileState = useCallback(() => {
+    fileParseSeqRef.current += 1
     setSelectedFile(null)
+    setSourceScope('')
     setHeaders([])
     setLocalDataRows([])
     setMapping(EMPTY_MAPPING)
@@ -85,18 +96,25 @@ function RosterImportSession({ eventId, identity }) {
   }, [])
 
   const clearPrivateState = useCallback(() => {
+    abortPendingRowRequests()
     clearLocalFileState()
     setPreview(null)
     setRows([])
+    setOutcomeFilter('all')
+    setPage(1)
+    setPagination({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
     setSelectedRowIds([])
-  }, [clearLocalFileState])
+  }, [abortPendingRowRequests, clearLocalFileState])
 
-  // Clear local file and mapping state when closing/leaving the page
+  // Clear local file, mapping, and in-flight row state when closing/leaving the page
   useEffect(() => () => { clearPrivateState() }, [clearPrivateState])
 
   const loadPreviewRows = useCallback(async (previewId, filter = 'all', nextPage = 1) => {
+    abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return
+    const seq = rowsRequestSeqRef.current
+    pendingRowsRef.current = request
     try {
       const params = { page: nextPage, per_page: 50 }
       if (filter !== 'all') params.outcome = filter
@@ -104,20 +122,23 @@ function RosterImportSession({ eventId, identity }) {
         `/organizer/events/${eventId}/roster_import_previews/${previewId}`,
         { ...request.config, params }
       )
-      if (!request.current()) return
-      setPreview(response.data.preview)
-      setRows(response.data.rows || [])
+      if (!request.current() || seq !== rowsRequestSeqRef.current) return
+      const nextPreview = response.data.preview
+      setPreview(nextPreview)
+      setRows(nextPreview?.active === false ? [] : (response.data.rows || []))
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
       setSelectedRowIds([])
     } catch (error) {
-      if (!request.current()) return
+      if (!request.current() || seq !== rowsRequestSeqRef.current) return
       setActionError(errorMessage(error, 'Could not load preview rows.'))
     } finally {
+      if (pendingRowsRef.current === request) pendingRowsRef.current = null
       request.release()
     }
-  }, [beginRequest, eventId])
+  }, [abortPendingRowRequests, beginRequest, eventId])
 
   const fetchInitial = useCallback(async () => {
+    abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return
     pendingLoad.current?.controller.abort()
@@ -135,7 +156,13 @@ function RosterImportSession({ eventId, identity }) {
       const activePreview = (previewsRes.data.previews || []).find(p => p.active)
       if (activePreview) {
         setPreview(activePreview)
+        setOutcomeFilter('all')
+        setPage(1)
         await loadPreviewRows(activePreview.id, 'all', 1)
+      } else {
+        setPreview(null)
+        setRows([])
+        setSelectedRowIds([])
       }
     } catch (error) {
       if (!request.current()) return
@@ -143,9 +170,10 @@ function RosterImportSession({ eventId, identity }) {
       setLoadError(errorMessage(error, 'Could not load participant import workspace.'))
     } finally {
       if (request.current()) setLoading(false)
+      if (pendingLoad.current === request) pendingLoad.current = null
       request.release()
     }
-  }, [beginRequest, clearPrivateState, eventId, loadPreviewRows])
+  }, [abortPendingRowRequests, beginRequest, clearPrivateState, eventId, loadPreviewRows])
 
   useEffect(() => { fetchInitial() }, [fetchInitial])
 
@@ -158,17 +186,32 @@ function RosterImportSession({ eventId, identity }) {
       return
     }
 
+    const parseSeq = ++fileParseSeqRef.current
+
+    // Clear prior file choices immediately so stale source/status selections
+    // can never carry over onto a different file while parsing runs.
+    setSelectedFile(null)
+    setSourceScope('')
+    setHeaders([])
+    setLocalDataRows([])
+    setMapping(EMPTY_MAPPING)
+    setAcceptedStatuses([])
+    setEligibleOnlyConfirmed(false)
+
     if (file.size > ROSTER_LIMITS.maxFileBytes) {
-      clearLocalFileState()
+      if (fileInputRef.current) fileInputRef.current.value = ''
       setActionError('CSV file exceeds the 5 MiB limit. Split the export or remove unused columns and try again.')
       return
     }
 
     try {
       const buffer = await file.arrayBuffer()
+      if (parseSeq !== fileParseSeqRef.current || !current()) return
+
       const decoder = new TextDecoder('utf-8', { fatal: true })
       const text = decoder.decode(buffer)
       const parsed = parseCsvText(text)
+      if (parseSeq !== fileParseSeqRef.current || !current()) return
 
       if (parsed.headers.length === 0) {
         clearLocalFileState()
@@ -188,13 +231,15 @@ function RosterImportSession({ eventId, identity }) {
 
       const suggested = suggestColumnMapping(parsed.headers)
       setSelectedFile(file)
+      setSourceScope('')
       setHeaders(parsed.headers)
       setLocalDataRows(parsed.dataRows)
       setMapping(suggested)
+      // Start accepted statuses and eligible-only confirmation unselected; never auto-accept.
+      setAcceptedStatuses([])
       setEligibleOnlyConfirmed(false)
-      const detectedStatuses = extractDistinctStatusValues(parsed.dataRows, suggested.status_column)
-      setAcceptedStatuses(detectedStatuses.map(item => item.value))
     } catch {
+      if (parseSeq !== fileParseSeqRef.current || !current()) return
       clearLocalFileState()
       setActionError('File is not valid UTF-8. Open it locally in Excel, Numbers, or LibreOffice and export as UTF-8 CSV.')
     }
@@ -204,8 +249,7 @@ function RosterImportSession({ eventId, identity }) {
     setMapping(prev => {
       const next = { ...prev, [field]: value }
       if (field === 'status_column') {
-        const detected = extractDistinctStatusValues(localDataRows, value)
-        setAcceptedStatuses(detected.map(item => item.value))
+        setAcceptedStatuses([])
         setEligibleOnlyConfirmed(false)
       }
       return next
@@ -218,15 +262,17 @@ function RosterImportSession({ eventId, identity }) {
 
   const detectedStatusValues = extractDistinctStatusValues(localDataRows, mapping.status_column)
   const hasStatusColumn = mapping.status_column !== ''
+  const sourceScopeValid = sourceScope === 'gi' || sourceScope === 'no_gi'
   const nameMappingValid = mapping.name_mode === 'full'
     ? mapping.full_name_column !== ''
     : (mapping.given_name_column !== '' && mapping.family_name_column !== '')
   const statusMappingValid = hasStatusColumn ? acceptedStatuses.length > 0 : eligibleOnlyConfirmed
-  const canSubmitPreview = Boolean(selectedFile) && intakeEnabled && nameMappingValid && statusMappingValid && !submitting
+  const canSubmitPreview = Boolean(selectedFile) && intakeEnabled && sourceScopeValid && nameMappingValid && statusMappingValid && !submitting
 
   const handleSubmitPreview = async e => {
     e.preventDefault()
     if (!canSubmitPreview || !current()) return
+    abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return
     setSubmitting(true)
@@ -250,6 +296,7 @@ function RosterImportSession({ eventId, identity }) {
         }
       )
       if (!request.current()) return
+      abortPendingRowRequests()
       setPreview(response.data.preview)
       setRows(response.data.rows || [])
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
@@ -269,6 +316,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleResolveNoEmail = async (rowIds, choice = 'issue_without_email') => {
     if (!preview || !rowIds.length || updatingRows || !current()) return
+    abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return
     setUpdatingRows(true)
@@ -282,6 +330,7 @@ function RosterImportSession({ eventId, identity }) {
       )
       if (!request.current()) return
       await loadPreviewRows(preview.id, outcomeFilter, page)
+      if (!request.current()) return
       setNotice(
         choice === 'issue_without_email'
           ? `Marked ${rowIds.length} row(s) as Issue without email.`
@@ -298,6 +347,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleDiscardPreview = async () => {
     if (!preview || updatingRows || !current()) return
+    abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return
     setUpdatingRows(true)
@@ -407,21 +457,6 @@ function RosterImportSession({ eventId, identity }) {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="roster-source-scope" className="block text-sm font-medium text-neutral-800">
-                Authoritative file source
-              </label>
-              <select
-                id="roster-source-scope"
-                value={sourceScope}
-                onChange={e => setSourceScope(e.target.value)}
-                className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
-              >
-                <option value="gi">Gi</option>
-                <option value="no_gi">No-Gi</option>
-              </select>
-            </div>
-
-            <div>
               <label htmlFor="roster-csv-file" className="block text-sm font-medium text-neutral-800">
                 UTF-8 CSV file
               </label>
@@ -433,6 +468,22 @@ function RosterImportSession({ eventId, identity }) {
                 onChange={handleFileChange}
                 className="mt-1 block w-full text-sm text-neutral-700 file:mr-3 file:rounded-lg file:border file:border-neutral-300 file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-neutral-800 hover:file:bg-neutral-50"
               />
+            </div>
+
+            <div>
+              <label htmlFor="roster-source-scope" className="block text-sm font-medium text-neutral-800">
+                Authoritative file source (required)
+              </label>
+              <select
+                id="roster-source-scope"
+                value={sourceScope}
+                onChange={e => setSourceScope(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
+              >
+                <option value="">-- Choose Gi or No-Gi --</option>
+                <option value="gi">Gi</option>
+                <option value="no_gi">No-Gi</option>
+              </select>
             </div>
           </div>
 
@@ -585,24 +636,30 @@ function RosterImportSession({ eventId, identity }) {
               {hasStatusColumn ? (
                 <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3.5">
                   <p className="text-xs font-medium text-neutral-800">
-                    Choose exact accepted status values to include (unchecked or unknown statuses will be excluded):
+                    Choose exact accepted status values to include (none are selected automatically; unchecked or unknown statuses will be excluded):
                   </p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {detectedStatusValues.map(item => (
-                      <label
-                        key={item.value}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs text-neutral-800"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={acceptedStatuses.includes(item.value)}
-                          onChange={() => toggleStatusValue(item.value)}
-                        />
-                        <span>{item.value}</span>
-                        <span className="text-neutral-500">({item.count})</span>
-                      </label>
-                    ))}
-                  </div>
+                  {detectedStatusValues.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {detectedStatusValues.map(item => (
+                        <label
+                          key={item.value}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs text-neutral-800"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={acceptedStatuses.includes(item.value)}
+                            onChange={() => toggleStatusValue(item.value)}
+                          />
+                          <span>{item.value}</span>
+                          <span className="text-neutral-500">({item.count})</span>
+                        </label>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-amber-800">
+                      No non-blank status values were detected in this column. Choose a different status column or set Eligibility Status to Not mapped and confirm eligible-only.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -691,11 +748,12 @@ function RosterImportSession({ eventId, identity }) {
               ))}
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div role="group" aria-label="Filter preview rows by outcome" className="flex flex-wrap gap-1.5">
               {['all', 'ready', 'repeated', 'excluded', 'review', 'invalid'].map(tab => (
                 <button
                   key={tab}
                   type="button"
+                  aria-pressed={outcomeFilter === tab}
                   onClick={() => {
                     setOutcomeFilter(tab)
                     setPage(1)

@@ -6,5 +6,5 @@
 Rails.application.config.filter_parameters += [
   :credential, :checkout_url, :qr_code, :passw, :email, :buyer_email, :reference, :phone, :secret, :token, :authorization, :_key, :crypt, :salt,
   :certificate, :code, :verification_code, :otp, :ssn, :tin, :tax_information,
-  :card_number, :account_number, :bank_account_number, :note, :cvv, :cvc, :file, :csv_file, :upload, :mapping, :accepted_statuses, :display_name, :member_id, :registration_number, :attendee_assignments, :registration_answers, :answer_value, /\Abody\z/, :"X-Preview-Token", :"HTTP_X_PREVIEW_TOKEN", :"X-Waiting-Room-Id", :"HTTP_X_WAITING_ROOM_ID"
+  :card_number, :account_number, :bank_account_number, :note, :cvv, :cvc, :file, :csv_file, :upload, :mapping, :accepted_statuses, :display_name, :member_id, :registration_number, :reference_value, :attendee_assignments, :registration_answers, :answer_value, /\Abody\z/, :"X-Preview-Token", :"HTTP_X_PREVIEW_TOKEN", :"X-Waiting-Room-Id", :"HTTP_X_WAITING_ROOM_ID"
 ]
