@@ -1966,6 +1966,7 @@
       "preview_token_digest": "pii",
       "preview_token_version": "system",
       "age_restriction": "non-personal",
+      "age_rule_version": "system",
       "buyer_fee_percent": "financial",
       "category": "system",
       "cover_image_url": "pii",
@@ -2491,6 +2492,9 @@
     },
     "orders": {
       "id": "non-personal",
+      "age_acknowledged_at": "non-personal",
+      "age_acknowledgement_scope": "non-personal",
+      "age_acknowledgement_status": "non-personal",
       "buyer_email": "pii",
       "buyer_fee_percent_snapshot": "money",
       "buyer_name": "pii",

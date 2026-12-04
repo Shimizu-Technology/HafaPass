@@ -190,12 +190,20 @@ module Commerce
       end
 
       def record_sale!(types, lines, coverage, details, total)
+        age_scope = AgeRestrictions::Resolver.resolve_scope(
+          event: @event,
+          ticket_types: types.values,
+          events_by_id: { @event.id => @event }
+        )
         order = Order.create!(event: @event, sold_by: @seller, status: :pending, source: "box_office",
           payment_method: "door_cash", sales_location: @pack.sales_location, cash_sale_key: @key,
           cash_sale_request_digest: digest, offline_cash_details: details, subtotal_cents: total, total_cents: total,
           buyer_name: "Walk-in", buyer_email: "walkin-#{SecureRandom.hex(8)}@boxoffice.local",
           fee_policy_snapshot: @event.fee_policy, buyer_fee_percent_snapshot: @event.buyer_fee_percent,
-          processing_fee_bearer_snapshot: "organizer")
+          processing_fee_bearer_snapshot: "organizer",
+          age_acknowledgement_status: age_scope.any? ? "exempt" : nil,
+          age_acknowledged_at: nil,
+          age_acknowledgement_scope: age_scope)
         expires = 1.minute.from_now
         holds = types.map do |id, type|
           line = lines.fetch(id).first

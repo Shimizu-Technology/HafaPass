@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-route
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
+import { promoterRefFor } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -1069,4 +1070,26 @@ it('offers free tickets in live mode and creates the free order without a paymen
   await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
   expect(await screen.findByRole('heading', { name: 'Free order confirmed' })).toBeInTheDocument()
   expect(apiClient.post.mock.calls[0][1]).toMatchObject({ expected_total_cents: 0 })
+})
+
+it('captures direct checkout ?ref= promoter attribution for the event slug and submits referral_code', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
+  const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.post.mockResolvedValue({ data: { id: 923, status: 'completed', guest_access_token: 'guest-token' } })
+  render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=PARTNER10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Ref order confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>
+  )
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Ref Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'ref@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+  expect(await screen.findByRole('heading', { name: 'Ref order confirmed' })).toBeInTheDocument()
+  expect(promoterRefFor('direct-ref-event')).toBe('PARTNER10')
+  expect(apiClient.post.mock.calls[0][1]).toMatchObject({ referral_code: 'PARTNER10' })
 })

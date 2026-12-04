@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1000,6 +1000,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
     t.jsonb "box_office_locations", default: [{"name"=>"Door", "admits_at_door"=>true}], null: false
     t.datetime "suspension_lifted_at"
     t.bigint "admission_manifest_generation", default: 0, null: false
+    t.integer "age_rule_version", default: 1, null: false
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -1011,6 +1012,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
     t.index ["status", "starts_at", "category"], name: "index_events_discovery"
     t.index ["status"], name: "index_events_on_status"
     t.index ["venue_id"], name: "index_events_on_venue_id"
+    t.check_constraint "age_rule_version > 0", name: "events_age_rule_version_positive"
     t.check_constraint "buyer_fee_percent >= 0 AND buyer_fee_percent <= 100", name: "events_buyer_fee_percent_valid"
     t.check_constraint "fee_policy = ANY (ARRAY[0, 1, 2])", name: "events_fee_policy_valid"
     t.check_constraint "max_capacity IS NULL OR max_capacity > 0", name: "events_capacity_positive"
@@ -1692,6 +1694,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
     t.bigint "fulfilled_by_payment_id"
     t.string "sales_location"
     t.jsonb "offline_cash_details"
+    t.string "age_acknowledgement_status", limit: 32
+    t.datetime "age_acknowledged_at"
+    t.jsonb "age_acknowledgement_scope", default: [], null: false
     t.index "lower((buyer_email)::text), event_id, created_at DESC, id DESC", name: "index_orders_on_event_and_consent_email"
     t.index "lower(btrim((buyer_email)::text))", name: "index_orders_on_normalized_guest_buyer_email", where: "(user_id IS NULL)"
     t.index ["cash_sale_key"], name: "index_orders_on_cash_sale_key", unique: true
@@ -1708,12 +1713,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_220500) do
     t.index ["source"], name: "index_orders_on_source"
     t.index ["stripe_payment_intent_id"], name: "index_orders_on_unique_payment_intent", unique: true, where: "(stripe_payment_intent_id IS NOT NULL)"
     t.index ["user_id"], name: "index_orders_on_user_id"
+    t.check_constraint "NOT age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NOT NULL OR age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NULL", name: "orders_age_acknowledged_at_consistency"
+    t.check_constraint "age_acknowledgement_status IS NULL OR (age_acknowledgement_status::text = ANY (ARRAY['acknowledged'::character varying::text, 'not_collected'::character varying::text, 'exempt'::character varying::text]))", name: "orders_age_acknowledgement_status_valid"
     t.check_constraint "buyer_fee_percent_snapshot >= 0 AND buyer_fee_percent_snapshot <= 100", name: "orders_buyer_fee_percent_snapshot_valid"
     t.check_constraint "char_length(currency::text) = 3", name: "orders_currency_length"
     t.check_constraint "discount_cents <= (subtotal_cents + service_fee_cents)", name: "orders_discount_within_charge"
     t.check_constraint "discount_cents >= 0", name: "orders_discount_nonnegative"
     t.check_constraint "fee_policy_snapshot = ANY (ARRAY[0, 1, 2])", name: "orders_fee_policy_snapshot_valid"
     t.check_constraint "guest_access_version > 0", name: "orders_guest_access_version_positive"
+    t.check_constraint "jsonb_typeof(age_acknowledgement_scope) = 'array'::text", name: "orders_age_acknowledgement_scope_is_array"
     t.check_constraint "never_fulfilled_at IS NULL OR completed_at IS NULL AND (status <> ALL (ARRAY[0, 1]))", name: "orders_never_fulfilled_not_completed"
     t.check_constraint "never_fulfilled_at IS NULL OR fulfilled_by_payment_id IS NULL", name: "orders_fulfilled_xor_never_fulfilled"
     t.check_constraint "organizer_fee_cents >= 0", name: "orders_organizer_fee_nonnegative"
