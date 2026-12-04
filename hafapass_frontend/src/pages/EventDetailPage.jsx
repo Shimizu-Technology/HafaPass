@@ -729,11 +729,11 @@ function EventDetailContent() {
               {actionNotice && <p role="status" className="mt-3 text-sm text-neutral-600">{actionNotice}</p>}
               {shareFallback && <label className="mt-3 block text-sm text-neutral-600">{t('eventActions.copyLink')}<input readOnly className="input mt-2" value={shareFallback} onFocus={e => e.target.select()} /><button type="button" className="btn-secondary mt-2" onClick={async () => { try { await navigator.clipboard.writeText(shareFallback); setCopied(true); setShareFallback('') } catch { /* The selected URL can be copied manually. */ } }}>{t('eventActions.copy')}</button></label>}
               {/* Badges */}
-              {event.age_restriction && event.age_restriction !== 'all_ages' && (
+              {(event.age_disclosure?.event_rule?.badge || (event.age_restriction && event.age_restriction !== 'all_ages')) && (
                 <ChipRow bleed="mobile" className="mb-6">
                   <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-neutral-100 px-3 text-xs font-medium text-neutral-700 whitespace-nowrap">
                     <Users aria-hidden="true" className="h-3.5 w-3.5" />
-                    {ageLabels[event.age_restriction] || event.age_restriction}
+                    {event.age_disclosure?.event_rule?.badge || ageLabels[event.age_restriction] || event.age_restriction}
                   </span>
                 </ChipRow>
               )}

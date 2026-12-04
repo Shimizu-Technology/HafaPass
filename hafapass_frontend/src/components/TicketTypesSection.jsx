@@ -9,6 +9,7 @@ import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable } from '../utils/ticketPricing'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
+import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 
 // Rows and the buy button lead with all-in prices (ticket + the buyer's
 // service fee), with the breakdown as a smaller secondary line.
@@ -119,6 +120,11 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                     )}
                   </div>
                   {content.description && <p className="text-sm text-neutral-600 mt-0.5 break-words">{content.description}</p>}
+                  {tt.age_disclosure && (
+                    <div className="mt-1.5">
+                      {tt.is_pass ? <PassAgeNotice disclosure={tt.age_disclosure} /> : <AgeBadge disclosure={tt.age_disclosure} />}
+                    </div>
+                  )}
 
                   {tt.admissions_per_night > 1 && (
                     <p className="text-sm text-neutral-700">{t('familyPass.admissionsPerNight', { count: tt.admissions_per_night })}</p>
@@ -145,8 +151,11 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                       {expandedPasses[tt.id] && (
                         <ul id={`pass-nights-${tt.id}`} className="mt-2 space-y-1.5 border-t border-neutral-200/80 pt-2 text-xs text-neutral-700">
                           {tt.included_events.map(night => (
-                            <li key={night.id} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                              <span className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{night.title}</span>
+                            <li key={night.id} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                              <span className="flex flex-wrap items-center gap-1.5 font-medium text-neutral-900 [overflow-wrap:anywhere]">
+                                <span>{night.title}</span>
+                                {night.age_disclosure && <AgeBadge disclosure={night.age_disclosure} />}
+                              </span>
                               {night.starts_at && (
                                 <span className="shrink-0 text-neutral-600">
                                   {formatEventDate(night.starts_at, night.timezone || DEFAULT_EVENT_TIME_ZONE, { weekday: 'short', year: undefined })}

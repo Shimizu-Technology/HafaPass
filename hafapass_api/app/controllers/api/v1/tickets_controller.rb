@@ -81,6 +81,7 @@ class Api::V1::TicketsController < ApplicationController
   end
 
   def ticket_json(ticket)
+    policy_approval = PolicyRegistry::ProductionApproval.new
     json = {
       id: ticket.id,
       scan_credential: downloadable?(ticket) && admission_access?(ticket) ? ticket.scan_credential : nil,
@@ -134,6 +135,11 @@ class Api::V1::TicketsController < ApplicationController
         pass_child: false,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: sorted_children.map(&:event_id).uniq.size,
+        age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
+          ticket,
+          children: sorted_children,
+          policy_approval: policy_approval
+        ),
         child_tickets: sorted_children.map { |child|
           transferred_away = child.transferred? || (child.transferred_away_from?(ticket.order) && !admission_access?(child))
           Passes::TicketPayload.child_json(
@@ -142,7 +148,8 @@ class Api::V1::TicketsController < ApplicationController
               admission_access?(child) ||
               (expose_via_parent && !child.cancelled? && !child.refund_pending? && !child.inventory_retained?)
             ),
-            transferred_away: transferred_away
+            transferred_away: transferred_away,
+            policy_approval: policy_approval
           )
         }
       )
@@ -152,9 +159,12 @@ class Api::V1::TicketsController < ApplicationController
         pass_parent: false,
         pass_child: true,
         **Passes::TicketPayload.child_admission_json(ticket),
+        age_disclosure: AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: policy_approval),
         parent_ticket_id: ticket.parent_ticket_id,
         parent_pass: Passes::TicketPayload.parent_pass_summary(ticket)
       )
+    else
+      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: policy_approval)
     end
 
     json

@@ -10,6 +10,7 @@ class OrderPresenter
     @include_tickets = include_tickets
     @guest_access_token = guest_access_token
     @include_event_update = include_event_update
+    @policy_approval = PolicyRegistry::ProductionApproval.new
   end
 
   def call
@@ -52,6 +53,11 @@ class OrderPresenter
       promo_code: order.promo_code ? { id: order.promo_code.id, code: order.promo_code.code } : nil,
       event: event_json,
       seller: SellerIdentity.for_event(order.event).as_json,
+      age_disclosure: AgeRestrictions::Presenter.for_order(
+        order,
+        tickets: presented_tickets.presence,
+        policy_approval: @policy_approval
+      ),
       latest_event_change: latest_event_change_json,
       latest_event_update: latest_event_update_json,
       cancellation_refund: cancellation_refund_json,
@@ -204,11 +210,23 @@ class OrderPresenter
         pass_child: false,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: children.map(&:event_id).uniq.size,
+        age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
+          ticket,
+          children: children,
+          policy_approval: @policy_approval
+        ),
         child_tickets: children.map { |child|
           child_transferred = transferred_away || child.transferred_away_from?(order)
-          Passes::TicketPayload.child_json(child, expose_credential: !child_transferred, transferred_away: child_transferred)
+          Passes::TicketPayload.child_json(
+            child,
+            expose_credential: !child_transferred,
+            transferred_away: child_transferred,
+            policy_approval: @policy_approval
+          )
         }
       )
+    else
+      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: @policy_approval)
     end
 
     json

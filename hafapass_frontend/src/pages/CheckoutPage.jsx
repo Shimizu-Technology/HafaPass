@@ -30,6 +30,8 @@ import RegistrationQuestionField from '../components/checkout/RegistrationQuesti
 import { answersPayload, questionAnswerError } from '../utils/registrationAnswers'
 import { isClerkEnabled } from '../utils/demoMode'
 import DemoCheckoutNotice from '../demo/DemoCheckoutNotice'
+import AgeDisclosureSection from '../components/checkout/AgeDisclosureSection'
+import { ageScopeKey, buildAgeAcknowledgementPayload, selectedAgeEntries } from '../utils/ageDisclosure'
 
 export default function CheckoutPage() {
   const { slug } = useParams()
@@ -532,6 +534,26 @@ function CheckoutContent({ buyerId }) {
     clearPromo()
   }
 
+  const [ageAcknowledged, setAgeAcknowledged] = useState(false)
+  const [ageRefreshNotice, setAgeRefreshNotice] = useState(null)
+  const activeAgeEntries = selectedAgeEntries(event, lineItems)
+  const activeAgeScopeKey = ageScopeKey(activeAgeEntries)
+  const previousAgeScopeKey = useRef(activeAgeScopeKey)
+  useEffect(() => {
+    const previous = previousAgeScopeKey.current
+    if (previous !== activeAgeScopeKey) {
+      if (previous && activeAgeScopeKey) {
+        setAgeAcknowledged(false)
+        setAgeRefreshNotice('Age requirements were updated. Please review and confirm again.')
+      } else if (!activeAgeScopeKey && event) {
+        setAgeAcknowledged(false)
+        setAgeRefreshNotice(null)
+      }
+      setFormErrors(prev => (prev.age ? { ...prev, age: null } : prev))
+      previousAgeScopeKey.current = activeAgeScopeKey
+    }
+  }, [activeAgeScopeKey, event])
+
   const orderQuestions = orderQuestionsFor(event, lineItems)
   const attendeeSlots = attendeeSlotsFor(event, lineItems)
   const attendeeGrouping = attendeeSlots.map(slot => slot.valueKey).join(',')
@@ -583,7 +605,7 @@ function CheckoutContent({ buyerId }) {
       return next
     })
   }
-  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
+  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', age: 'ageAcknowledged', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
     || (field.startsWith('attendee_') ? field.replaceAll('_', '-')
       : field.startsWith('waiver_') ? field.replaceAll('_', '-')
         : field.replace('question_', 'question-').replace('catalog_', 'catalog-'))
@@ -608,7 +630,7 @@ function CheckoutContent({ buyerId }) {
     if (field.startsWith('waiver_')) return event.waivers?.find(waiver => String(waiver.id) === field.slice(7))?.title
     if (field.startsWith('catalog_')) return event.catalog_items?.find(item => String(item.id) === field.slice(8))?.name
     if (field === 'catalog') return t('buyer.Checkout.extrasAndSupport')
-    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), terms: t('buyer.Checkout.termsLabel') }[field]
+    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), age: event?.age_disclosure?.copy?.heading || 'Age requirement & photo ID', terms: t('buyer.Checkout.termsLabel') }[field]
   }
   const updateAttendee = (slot, changes, part) => {
     setAttendees(previous => {
@@ -633,6 +655,7 @@ function CheckoutContent({ buyerId }) {
     if (!buyerName.trim()) errors.name = t('buyer.Checkout.nameIsRequired')
     if (!buyerEmail.trim()) errors.email = t('buyer.Checkout.emailIsRequired')
     else if (!BUYER_EMAIL_PATTERN.test(buyerEmail.trim())) errors.email = t('buyer.Checkout.pleaseEnterAValidEmail')
+    if (activeAgeEntries.length > 0 && !ageAcknowledged) errors.age = 'Confirm the age and photo ID requirement to continue'
     if (!termsAccepted) errors.terms = t('buyer.Checkout.youMustAcceptTheBuyerTermsToContinue')
     attendeeSlots.forEach(slot => {
       const details = attendees[slot.valueKey] || {}
@@ -835,6 +858,9 @@ function CheckoutContent({ buyerId }) {
         seat_hold_token: seatHoldToken,
         terms_accepted: termsAccepted,
         terms_version: config.buyer_terms_version,
+        ...(activeAgeEntries.length > 0 && ageAcknowledged
+          ? { age_acknowledgement: buildAgeAcknowledgementPayload(activeAgeEntries) }
+          : {}),
         live_money_proof: liveMoneyProof,
       }
       attempt = prepareCheckoutAttempt(slug, payload)
@@ -871,6 +897,14 @@ function CheckoutContent({ buyerId }) {
           setAttendees({})
           setEvent(null)
           setSubmitError(err.response.data.error)
+          return
+        }
+        if (err.response?.data?.code === 'age_confirmation_refresh_required') {
+          const message = err.response.data.error || 'Please refresh to confirm age'
+          setAgeAcknowledged(false)
+          setAgeRefreshNotice(message)
+          setEvent(null)
+          setSubmitError(message)
           return
         }
         const conflict = checkoutPricingConflict(err)
@@ -1628,6 +1662,21 @@ function CheckoutContent({ buyerId }) {
                   <input id="marketingOptIn" type="checkbox" checked={marketingOptIn} onChange={event => setMarketingOptIn(event.target.checked)} disabled={submitting} className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-600" />
                   <span>{t('buyer.Checkout.marketingOptIn', { organizer: event.organizer?.business_name?.trim() || event.seller?.seller_name?.trim() || 'the organizer' })}</span>
                 </label>
+                {activeAgeEntries.length > 0 && (
+                  <AgeDisclosureSection
+                    disclosure={event.age_disclosure}
+                    entries={activeAgeEntries}
+                    checked={ageAcknowledged}
+                    onChange={(checked) => {
+                      setAgeAcknowledged(checked)
+                      if (checked) setAgeRefreshNotice(null)
+                      setFormErrors(previous => ({ ...previous, age: null }))
+                    }}
+                    error={formErrors.age}
+                    disabled={submitting}
+                    refreshNotice={ageRefreshNotice}
+                  />
+                )}
                 <div>
                   <label className="flex min-h-11 items-start gap-3 rounded-xl border border-neutral-200 p-3 text-sm text-neutral-600" htmlFor="termsAccepted">
                     <input

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { childTicketHref, getChildNightStatus, selectSpotlightNight } from '../utils/passTicket'
+import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 
 export default function PassTicketCard({
   ticket,
@@ -84,6 +85,11 @@ export default function PassTicketCard({
           {ticket.attendee_name && (
             <p className="mt-0.5 text-xs text-neutral-600 [overflow-wrap:anywhere]">{ticket.attendee_name}</p>
           )}
+          {ticket.age_disclosure && (
+            <div className="mt-2">
+              <PassAgeNotice disclosure={ticket.age_disclosure} />
+            </div>
+          )}
         </div>
 
         {ticket.admission_block_reason && (
@@ -111,6 +117,11 @@ export default function PassTicketCard({
             <p className="mt-1.5 text-base font-bold text-neutral-950 [overflow-wrap:anywhere]">
               {spotlight.event?.title}
             </p>
+            {spotlight.age_disclosure && (
+              <div className="mt-1.5">
+                <AgeBadge disclosure={spotlight.age_disclosure} />
+              </div>
+            )}
 
             <div className="mt-2 space-y-1 text-sm text-neutral-600">
               {spotlight.event?.starts_at && (
@@ -230,6 +241,11 @@ export default function PassTicketCard({
                         <p className="mt-0.5 text-xs text-neutral-600">
                           {formatEventDate(child.event.starts_at, tz, { weekday: 'short' })} · {formatEventTime(child.event.starts_at, tz)}
                         </p>
+                      )}
+                      {child.age_disclosure && (
+                        <div className="mt-1">
+                          <AgeBadge disclosure={child.age_disclosure} />
+                        </div>
                       )}
                       {child.admission_block_reason && (
                         <p className="mt-0.5 text-xs text-amber-800">{child.admission_block_reason}</p>

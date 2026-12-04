@@ -64,6 +64,8 @@ class ReceiptPdfGenerator
     lines << I18n.t("emails.receipt.complimentary") if @order.total_cents.zero?
     lines << I18n.t("emails.receipt.refunded_amount", amount: money(@order.refunded_cents)) if @order.refunded_cents.positive?
     lines << payment_method_line
+    age_lines = AgeRestrictions::Presenter.plain_lines_for_order(AgeRestrictions::Presenter.for_order(@order))
+    lines.concat(age_lines) if age_lines.any?
     refunds = @order.refunds.order(created_at: :asc, id: :asc)
     if refunds.empty?
       lines << I18n.t("emails.receipt.no_refunds")

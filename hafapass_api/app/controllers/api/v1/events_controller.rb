@@ -246,6 +246,7 @@ module Api
           "public_events/v4/index",
           request_locale.to_s,
           I18n.locale.to_s,
+          age_disclosure_cache_state[:key],
           normalized_index_cache_params
         ]
       end
@@ -256,8 +257,17 @@ module Api
           params[:slug].to_s,
           request_locale.to_s,
           I18n.locale.to_s,
+          age_disclosure_cache_state[:key],
           normalized_show_cache_params
         ]
+      end
+
+      def age_disclosure_cache_state
+        @age_disclosure_cache_state ||= AgeRestrictions::Resolver.public_cache_state
+      end
+
+      def age_policy_approval
+        @age_policy_approval ||= PolicyRegistry::ProductionApproval.new
       end
 
       # Store the cache version inside the value instead of the key so version
@@ -358,7 +368,7 @@ module Api
             "SELECT MIN(cutoff) FROM (#{boundaries}) schedule_boundaries WHERE cutoff > #{connection.quote(at)}"
           )
         end
-        cutoffs = [coerce_cutoff_time(sql_deadline), limit, *exhausted_hold_expiries_for(@indexed_events || [])]
+        cutoffs = [coerce_cutoff_time(sql_deadline), age_disclosure_cache_state[:expires_at], limit, *exhausted_hold_expiries_for(@indexed_events || [])]
         cutoffs.compact.select { |cutoff| cutoff > at }.min
       end
 
@@ -368,6 +378,7 @@ module Api
             ticket_type.pricing_tiers.select(&:time_based?).flat_map { |tier| [tier.starts_at, tier.ends_at] }
         end
         cutoffs.concat(exhausted_hold_expiries_for([event]))
+        cutoffs << age_disclosure_cache_state[:expires_at]
         cutoffs << (at + PUBLIC_CACHE_TTL)
         cutoffs.compact.select { |cutoff| cutoff > at }.min
       end
@@ -792,7 +803,9 @@ module Api
 
             Passes::TicketPayload.included_event_json(
               included,
-              title: included.content_for(request_locale)[:title]
+              title: included.content_for(request_locale)[:title],
+              ticket_type: ticket_type,
+              policy_approval: age_policy_approval
             )
           end
       end
@@ -894,6 +907,12 @@ module Api
           category: event.category,
           category_label: event.category_label,
           age_restriction: event.age_restriction,
+          age_disclosure: AgeRestrictions::Presenter.for_event(
+            event,
+            ticket_types: sorted_ticket_types,
+            locale: request_locale,
+            policy_approval: age_policy_approval
+          ),
           max_capacity: event.max_capacity,
           is_featured: event.is_featured,
           live_money_proof_candidate: event.live_money_proof_candidate,
@@ -979,7 +998,13 @@ module Api
               sales_start_at: tt.sales_start_at,
               sales_end_at: tt.sales_end_at,
               is_pass: tt.is_pass?,
-              included_events: serialized_included_events(tt)
+              included_events: serialized_included_events(tt),
+              age_disclosure: AgeRestrictions::Presenter.for_ticket_type(
+                event: event,
+                ticket_type: tt,
+                locale: request_locale,
+                policy_approval: age_policy_approval
+              )
             }
             if active_tier
               tt_json[:active_tier] = {

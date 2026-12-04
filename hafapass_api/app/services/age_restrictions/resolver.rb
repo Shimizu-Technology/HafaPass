@@ -1,8 +1,12 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module AgeRestrictions
   class Resolver
     INITIAL_DISCLOSURE_VERSION = "age-photo-id-v1"
+    NO_REFUND_ALLOWLIST_DISCLOSURE_VERSION = "age-no-refund-v1"
+    NO_REFUND_DISCLOSURE_PREFIX = "age-no-refund-"
     ENFORCEMENT_ENV_VAR = "HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT"
     REFRESH_REQUIRED_CODE = "age_confirmation_refresh_required"
     REFRESH_REQUIRED_MESSAGE = "Please refresh to confirm age"
@@ -34,12 +38,38 @@ module AgeRestrictions
         [event_age, override_age].compact.max
       end
 
-      def disclosure_for(event:)
-        _ = event
+      def disclosure_for(event:, organization_id: nil, policy_approval: PolicyRegistry::ProductionApproval.new)
+        effective_org_id = organization_id || event&.organization_id
+        no_refund = effective_org_id.present? && LaunchCapabilities.enabled?(
+          :age_no_refund_disclosure,
+          organization_id: effective_org_id,
+          policy_approval: policy_approval
+        )
+        unless no_refund
+          return {
+            disclosure_version: INITIAL_DISCLOSURE_VERSION,
+            no_refund_disclosed: false
+          }
+        end
+
         {
-          disclosure_version: INITIAL_DISCLOSURE_VERSION,
-          no_refund_disclosed: false
+          disclosure_version: no_refund_disclosure_version,
+          no_refund_disclosed: true
         }
+      end
+
+      def public_cache_state(at: Time.current)
+        revision = ENV["HAFAPASS_POLICY_REVISION_AGE_NO_REFUND_DISCLOSURE"].to_s
+        allowlist = ENV["HAFAPASS_ALLOWLIST_AGE_NO_REFUND_DISCLOSURE"].to_s
+        if revision.empty?
+          { key: ["off", allowlist], expires_at: nil }
+        else
+          approval = PlatformCapabilities.active_approval("policy_register", at: at)
+          {
+            key: [revision, allowlist, approval&.id, PolicyRegistry.version, PolicyRegistry.status],
+            expires_at: approval&.expires_at
+          }
+        end
       end
 
       def admission_events_for(event:, ticket_type:, events_by_id: {})
@@ -56,7 +86,7 @@ module AgeRestrictions
         end
       end
 
-      def resolve_scope(event:, ticket_types:, events_by_id: {})
+      def resolve_scope(event:, ticket_types:, events_by_id: {}, policy_approval: PolicyRegistry::ProductionApproval.new)
         pairs = {}
         Array(ticket_types).compact.uniq(&:id).each do |ticket_type|
           admission_events_for(event: event, ticket_type: ticket_type, events_by_id: events_by_id).each do |admission_event|
@@ -66,7 +96,7 @@ module AgeRestrictions
             pair_key = [ticket_type.id, admission_event.id]
             next if pairs.key?(pair_key)
 
-            disclosure = disclosure_for(event: admission_event)
+            disclosure = disclosure_for(event: admission_event, policy_approval: policy_approval)
             pairs[pair_key] = {
               "selling_ticket_type_id" => ticket_type.id,
               "admission_event_id" => admission_event.id,
@@ -91,6 +121,19 @@ module AgeRestrictions
             "selling_ticket_type_id" => entry.fetch("selling_ticket_type_id")
           }
         end.sort_by { |entry| [entry.fetch("selling_ticket_type_id"), entry.fetch("admission_event_id")] }
+      end
+
+      private
+
+      def no_refund_disclosure_version
+        configured_revision = ENV["HAFAPASS_POLICY_REVISION_AGE_NO_REFUND_DISCLOSURE"].to_s.strip.presence ||
+          PolicyRegistry.policy_switch_revisions["age_no_refund_disclosure"].to_s.strip.presence
+        return NO_REFUND_ALLOWLIST_DISCLOSURE_VERSION unless configured_revision
+
+        candidate = "#{NO_REFUND_DISCLOSURE_PREFIX}#{configured_revision}"
+        return candidate if candidate.length <= Acknowledgement::MAX_DISCLOSURE_VERSION_LENGTH
+
+        "#{NO_REFUND_DISCLOSURE_PREFIX}#{Digest::SHA256.hexdigest(configured_revision).first(16)}"
       end
     end
   end

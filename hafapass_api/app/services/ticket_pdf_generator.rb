@@ -22,6 +22,7 @@ class TicketPdfGenerator
     @labels = I18n.t("ticket_documents.pdf", locale: :en).merge(I18n.t("ticket_documents.pdf", locale: @locale))
     @seller_line = I18n.t("ticket_documents.pdf.seller_line", locale: @locale,
       seller: @seller.seller_name, service: @seller.ticketing_service)
+    @age_lines = AgeRestrictions::Presenter.plain_lines_for_ticket(AgeRestrictions::Presenter.for_ticket(ticket))
   end
 
   def generate
@@ -29,7 +30,7 @@ class TicketPdfGenerator
       # Picks fonts for every character before the QR is made; text no bundled
       # font can draw raises instead of printing missing-glyph boxes.
       @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, @ticket_type.name,
-        @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
+        @ticket.seat_label, @seller_line, *@age_lines, *@labels.values], locale: @ticket.order&.locale, strict: false)
       # Reserve the header in the page margin so flowing text cannot overlap
       # repeated branding or rehearsal labels on continuation pages.
       pdf.repeat(:all, dynamic: true) do
@@ -108,6 +109,12 @@ class TicketPdfGenerator
     pdf.font "TicketSans", style: :bold, size: 11
     pdf.text safe_text(@ticket_type.name)
     pdf.text safe_text(@ticket.seat_label) if @ticket.seat_label.present?
+    if @age_lines.any?
+      pdf.move_down 4
+      pdf.fill_color BRAND_CORAL
+      pdf.font "TicketSans", style: :bold, size: 10
+      @age_lines.each { |line| pdf.text safe_text(line) }
+    end
 
     pdf.move_down 4
     pdf.fill_color MUTED_TEXT
