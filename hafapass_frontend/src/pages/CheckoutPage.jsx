@@ -538,6 +538,7 @@ function CheckoutContent({ buyerId }) {
       ? hasCatalogSelection(freshEvent, activeCatalogSelections)
       : selectionMatchesEvent(freshEvent, lineItems, slug, activeCatalogSelections)
     if (freshEvent.slug !== slug || idConflict || !selectionValid) {
+      if (requestToken.seq < sync.latestIssuedSeq) return { status: 'stale' }
       if (allowConflictRedirect) {
         navigate(reselectPath, { replace: true })
       }
@@ -1341,6 +1342,11 @@ function CheckoutContent({ buyerId }) {
           const target = errorTarget(Object.keys(refreshedErrors)[0])
           requestAnimationFrame(() => document.getElementById(target)?.focus())
         }
+        return
+      }
+
+      if (!existingAttempt && effectiveTotals.displayedTotal !== displayedTotal) {
+        setSubmitError(t('buyer.Checkout.reviewUpdatedTotal', { total: formatPrice(effectiveTotals.displayedTotal) }))
         return
       }
 

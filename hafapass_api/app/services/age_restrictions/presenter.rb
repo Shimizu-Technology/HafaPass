@@ -708,7 +708,8 @@ module AgeRestrictions
             events_by_id[included.id] ||= included
           end
         end
-        preload_organizer_profiles(events_by_id.values) if public_only || redact_non_public_pass_nights
+        check_public_visibility = public_only || redact_non_public_pass_nights
+        preload_organizer_profiles(events_by_id.values) if check_public_visibility
 
         Resolver.resolve_scope(
           event: event,
@@ -719,7 +720,7 @@ module AgeRestrictions
           ticket_type = types_by_id[entry.fetch("selling_ticket_type_id")]
           admission_event = events_by_id[entry.fetch("admission_event_id")]
           is_pass_night = ticket_type&.pass? || entry.fetch("admission_event_id") != event.id
-          non_public_pass_night = is_pass_night &&
+          non_public_pass_night = check_public_visibility && is_pass_night &&
             !publicly_visible_pass_night?(admission_event, allow_live_money_proof: allow_live_money_proof)
           next if public_only && non_public_pass_night
 

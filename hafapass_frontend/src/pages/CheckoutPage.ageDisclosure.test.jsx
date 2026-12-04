@@ -760,6 +760,53 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     })
   })
 
+  it('keeps checkout open when an older response loses the selection while the latest request is pending', async () => {
+    configureEnabledLanguages('en,ko')
+    const testI18n = i18next.createInstance()
+    await testI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      supportedLngs: ['en', 'ko'],
+      resources: { en: { translation: en }, ko: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+    const event = buildMixedPassEvent()
+    const eventResponses = []
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { eventResponses.push(resolve) }))
+
+    render(
+      <I18nextProvider i18n={testI18n}>
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: `/checkout/${event.slug}`,
+            state: { event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+          }]}>
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+              <Route path="/events/:slug" element={<div>Event Page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>
+      </I18nextProvider>
+    )
+    await waitFor(() => expect(eventResponses).toHaveLength(1))
+    await act(async () => { await testI18n.changeLanguage('ko') })
+    await waitFor(() => expect(eventResponses).toHaveLength(2))
+
+    await act(async () => {
+      eventResponses[0]({ data: { ...event, ticket_types: event.ticket_types.filter(ticket => ticket.id !== 77) } })
+    })
+    expect(screen.getByTestId('checkout-age-disclosure')).toBeInTheDocument()
+    expect(screen.queryByText('Event Page')).not.toBeInTheDocument()
+
+    await act(async () => {
+      eventResponses[1]({ data: { ...event, title: 'Refreshed Music Weekend' } })
+    })
+    expect(screen.getByText('Refreshed Music Weekend')).toBeInTheDocument()
+  })
+
   it.each([
     ['explicit modern null age_disclosure', (base) => ({ ...base, age_disclosure: null })],
     ['non-event object payload', () => ({ payment_mode: 'simulate' })],
@@ -1416,6 +1463,39 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     expect(await screen.findByText(/Unable to load event details/i)).toBeInTheDocument()
     expect(document.getElementById('ageAcknowledged')).toBeNull()
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+  })
+
+  it('requires the buyer to confirm the total shown after a pending refresh changes the price', async () => {
+    const user = userEvent.setup()
+    const baseEvent = buildMixedPassEvent()
+    const eventAtPrice = (price) => ({
+      ...baseEvent,
+      ticket_types: baseEvent.ticket_types.map(ticket => ticket.id === 77
+        ? { ...ticket, price_cents: price, current_price_cents: price, all_in_price_cents: price }
+        : ticket),
+    })
+    let resolveArrival
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { resolveArrival = resolve }))
+    apiClient.post.mockResolvedValue({ data: { id: 996, status: 'completed' } })
+    renderCheckout({ event: eventAtPrice(1000), lineItems: [{ ticket_type_id: 77, quantity: 1 }] })
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Price Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$10\.00/i }))
+
+    await act(async () => { resolveArrival({ data: eventAtPrice(1500) }) })
+
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(getCheckoutAttempt(baseEvent.slug)).toBeNull()
+    expect(screen.getByText('Your total is now $15.00. Review and continue.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Price Buyer')
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$15\.00/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].expected_total_cents).toBe(1500)
   })
 
   it('stops before creating an attempt when submit-time refresh adds a new required registration question, while allowing unchanged submissions', async () => {

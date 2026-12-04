@@ -629,6 +629,24 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(partial_lines).not_to include(described_class::NO_REFUND_NOTICE)
     end
 
+    it "renders restricted nights for a pending pass order without fetching public visibility profiles" do
+      order = create(:order, event: pass_event, status: :pending)
+      create(:order_item, order: order, ticket_type: pass_type, item_kind: :ticket, quantity: 1, unit_price_cents: 1000, subtotal_cents: 1000)
+      allow(OrganizerProfile).to receive(:verification_gate_enabled?).and_return(true)
+
+      queries = []
+      capture_profiles = lambda do |*args|
+        payload = args.last
+        queries << payload[:sql] if payload[:name] != "SCHEMA" && payload[:sql].include?("organizer_profiles")
+      end
+      result = ActiveSupport::Notifications.subscribed(capture_profiles, "sql.active_record") do
+        described_class.for_order(Order.find(order.id))
+      end
+
+      expect(result.fetch(:entries).pluck(:admission_event_id)).to contain_exactly(night_two.id, night_three.id)
+      expect(queries).to be_empty
+    end
+
     it "bounds organizer_profile queries for historical included pass nights when the verification gate is enabled" do
       verified_profile = pass_event.organizer_profile
       verified_profile.update_columns(verification_status: OrganizerProfile.verification_statuses.fetch("verified"))
