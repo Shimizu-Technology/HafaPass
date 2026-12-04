@@ -287,7 +287,9 @@ module Api
 
         @age_policy_approval = nil
         @age_disclosure_cache_state = nil
-        @public_cache_version = nil
+        # Capture the inventory generation before building the payload so a
+        # later sale cannot stamp stale availability with its newer generation.
+        @public_cache_version = [current_settings_at, PublicEventCache.key_version.last]
       end
 
       # Store the cache version inside the value instead of the key so version

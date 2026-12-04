@@ -167,7 +167,7 @@ module Commerce
       # Activate any due scheduled fee change before acquiring checkout locks so
       # age disclosure approval, fee calculation, and checkout totals read the
       # same SiteSetting state without running fee activation under locks.
-      SiteSetting.instance unless @cash_sale_context_locked
+      SiteSetting.instance unless @cash_sale_context_locked || @checkout_attempt&.order_id
 
       Passes::Locking.with_lock_retry do
         order = nil
