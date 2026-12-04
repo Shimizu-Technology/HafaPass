@@ -1465,6 +1465,94 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
   })
 
+  it.each(['v1', 'v2'])('requires a fresh signature when refresh changes the waiver text at version %s', async (version) => {
+    const user = userEvent.setup()
+    const waiver = {
+      id: 19, title: 'Participation waiver', body: 'Original terms', required: true,
+      version: 'v1', content_digest: 'a'.repeat(64),
+    }
+    const event = { ...buildMixedPassEvent(), waivers: [waiver] }
+    const updatedEvent = {
+      ...event,
+      waivers: [{ ...waiver, body: 'Updated terms', version, content_digest: 'b'.repeat(64) }],
+    }
+    let resolveArrival
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { resolveArrival = resolve }))
+    apiClient.post.mockResolvedValue({ data: { id: 997, status: 'completed' } })
+    renderCheckout({ event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Waiver Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    const signature = () => document.getElementById('waiver-19-77-0-signed-name')
+    const submit = () => screen.getByRole('button', { name: /Place Order/i })
+    await user.type(signature(), 'Waiver Buyer')
+    await user.click(submit())
+    await act(async () => { resolveArrival({ data: updatedEvent }) })
+
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(getCheckoutAttempt(event.slug)).toBeNull()
+    expect(screen.getByText('Updated terms')).toBeInTheDocument()
+    expect(signature()).toHaveValue('')
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Waiver Buyer')
+    await user.click(submit())
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    await user.type(signature(), 'Waiver Buyer')
+    await user.click(submit())
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].waiver_acceptances)
+      .toEqual([expect.objectContaining({ version, signed_name: 'Waiver Buyer' })])
+  })
+
+  it('continues a submit when a newer response supersedes a stalled arrival request', async () => {
+    configureEnabledLanguages('en,ko')
+    const testI18n = i18next.createInstance()
+    await testI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      supportedLngs: ['en', 'ko'],
+      resources: { en: { translation: en }, ko: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+    const user = userEvent.setup()
+    const event = buildMixedPassEvent()
+    const eventResponses = []
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { eventResponses.push(resolve) }))
+    apiClient.post.mockResolvedValue({ data: { id: 998, status: 'completed' } })
+    render(
+      <I18nextProvider i18n={testI18n}>
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: `/checkout/${event.slug}`,
+            state: { event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+          }]}>
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+              <Route path="/orders/:id/confirmation" element={<div>Confirmed</div>} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>
+      </I18nextProvider>
+    )
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Arrival Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await waitFor(() => expect(eventResponses).toHaveLength(1))
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    await act(async () => { await testI18n.changeLanguage('ko') })
+    await waitFor(() => expect(eventResponses).toHaveLength(2))
+    await act(async () => { eventResponses[1]({ data: event }) })
+
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+  })
+
   it('requires the buyer to confirm the total shown after a pending refresh changes the price', async () => {
     const user = userEvent.setup()
     const baseEvent = buildMixedPassEvent()

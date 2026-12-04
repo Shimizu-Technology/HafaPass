@@ -9,13 +9,14 @@ import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
 import { promoterRefFor } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
+import { useAccountRole } from '../utils/workspace'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: vi.fn() }))
 vi.mock('../components/SEO', () => ({ default: () => null }))
 vi.mock('../components/StripeProvider', () => ({ default: ({ children }) => children }))
 vi.mock('../components/PaymentForm', () => ({ default: () => <p>Payment form</p> }))
-vi.mock('../utils/workspace', async importOriginal => ({ ...(await importOriginal()), useAccountRole: () => null }))
+vi.mock('../utils/workspace', async importOriginal => ({ ...(await importOriginal()), useAccountRole: vi.fn(() => null) }))
 vi.mock('../utils/marketplaceAttribution', async importOriginal => ({ ...(await importOriginal()), anonymousId: () => 'test-anonymous', currentAttribution: () => ({}), trackFunnel: vi.fn() }))
 
 function RetainedRoute() {
@@ -109,6 +110,34 @@ describe('checkout navigation', () => {
     expect(await screen.findByText("Paid ticket sales open soon")).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Continue to payment/ })).not.toBeInTheDocument()
     expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('allows a platform admin to submit a paid test-mode checkout', async () => {
+    useAccountRole.mockReturnValue('admin')
+    try {
+      const event = {
+        id: 40, slug: 'paid-event', title: 'Paid Event', timezone: 'Pacific/Guam',
+        ticket_types: [{ id: 8, name: 'Admission', price_cents: 2500, service_fee_cents: 0, all_in_price_cents: 2500 }],
+      }
+      apiClient.get.mockImplementation(url => Promise.resolve({
+        data: url === '/config' ? {
+          payment_mode: 'test', paid_checkout_admin_only: true, buyer_terms_version: 'buyer-v1',
+          service_fee_percent: '0', service_fee_flat_cents: 0, processing_fee_bearer: 'platform',
+        } : event,
+      }))
+      apiClient.post.mockResolvedValue({ data: { id: 941, client_secret: 'synthetic-payment-secret' } })
+      const user = userEvent.setup()
+      render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 8, quantity: 1 }] } }]}>
+        <Routes><Route path="/checkout/:slug" element={<CheckoutPage />} /></Routes>
+      </MemoryRouter>)
+      await user.type(await screen.findByLabelText('Full name'), 'Admin Buyer')
+      await user.type(screen.getByLabelText('Email address'), 'admin@example.invalid')
+      await user.click(document.getElementById('termsAccepted'))
+      await user.click(screen.getByRole('button', { name: /Continue to payment/i }))
+      await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({ expected_total_cents: 2500 })))
+    } finally {
+      useAccountRole.mockReturnValue(null)
+    }
   })
 
   it('shows the server refusal plainly when paid checkout is not open yet', async () => {

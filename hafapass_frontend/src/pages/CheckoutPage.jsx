@@ -165,12 +165,19 @@ function attendeeSlotsRequirementSignature(slots) {
   ].join(':')).join('|')
 }
 
+function waiverRevision(waiver) {
+  return JSON.stringify([
+    waiver.version,
+    waiver.content_digest || [waiver.title, waiver.body],
+    waiver.collect_minor_age_mode,
+  ])
+}
+
 function waiverGroupsRequirementSignature(groups) {
   return (groups || []).map(({ waiver, slots }) => [
-    String(waiver?.id ?? ''),
-    String(waiver?.version ?? ''),
-    waiver?.required ? '1' : '0',
-    waiver?.collect_minor_age_mode || '',
+    String(waiver.id),
+    waiverRevision(waiver),
+    waiver.required ? '1' : '0',
     (slots || []).map(slot => `${slot.key}:${slot.slotKey}:${slot.admissions}:${slot.defaultMode}`).join(','),
   ].join(':')).join('|')
 }
@@ -367,13 +374,11 @@ function CheckoutContent({ buyerId }) {
     : eventPath
   const seededEventId = useRef(initialEvent?.id ?? null)
   const eventSyncRef = useRef({
-    nextSeq: 0,
     appliedSeq: 0,
-    minAcceptedSeq: 0,
     latestIssuedSeq: 0,
     needsFreshSeq: 0,
     verified: false,
-    inFlight: new Map(),
+    inFlight: null,
   })
   const trustedRestrictedRef = useRef(extractTrustedRestrictedSnapshot(initialEvent))
   const [ageRefreshVersion, setAgeRefreshVersion] = useState(0)
@@ -381,36 +386,40 @@ function CheckoutContent({ buyerId }) {
   eventRef.current = event
   const orderDataRef = useRef(null)
   const stepRef = useRef('info')
-  const beginEventRequest = useCallback((context, { kind = 'event', language = contentLanguageRef.current } = {}) => {
+  const beginEventRequest = useCallback((context, language = contentLanguageRef.current) => {
     const sync = eventSyncRef.current
-    sync.nextSeq += 1
-    sync.latestIssuedSeq = sync.nextSeq
-    return { seq: sync.nextSeq, context, kind, language }
+    sync.inFlight?.supersede()
+    sync.inFlight = null
+    sync.latestIssuedSeq += 1
+    return { seq: sync.latestIssuedSeq, context, language }
   }, [])
   const invalidateEventSync = useCallback(({ clearVerified = true } = {}) => {
     const sync = eventSyncRef.current
-    sync.nextSeq += 1
-    sync.minAcceptedSeq = sync.nextSeq
-    sync.latestIssuedSeq = sync.nextSeq
+    sync.inFlight?.supersede()
+    sync.inFlight = null
+    sync.latestIssuedSeq += 1
     sync.needsFreshSeq = 0
-    sync.inFlight.clear()
     if (clearVerified) sync.verified = false
   }, [])
-  const trackInFlightRequest = useCallback((requestToken, promise) => {
+  const trackInFlightRequest = useCallback((promise) => {
     const sync = eventSyncRef.current
-    const entry = { seq: requestToken.seq, kind: requestToken.kind, language: requestToken.language, promise }
-    sync.inFlight.set(requestToken.seq, entry)
-    return promise.finally(() => {
-      if (sync.inFlight.get(requestToken.seq) === entry) {
-        sync.inFlight.delete(requestToken.seq)
-      }
-    })
+    let supersede
+    // A submit that was awaiting this request can move on as soon as a newer
+    // request takes ownership, even if the older network request has stalled.
+    const superseded = new Promise(resolve => { supersede = () => resolve({ status: 'stale' }) })
+    const pending = {
+      supersede,
+      promise: Promise.race([promise, superseded]).finally(() => {
+        if (sync.inFlight === pending) sync.inFlight = null
+      }),
+    }
+    sync.inFlight = pending
+    return pending.promise
   }, [])
   const recordEventRequestFailure = useCallback((requestToken) => {
     if (!requestToken || !contextCurrent(requestToken.context)) return
     const sync = eventSyncRef.current
-    if (requestToken.seq < sync.minAcceptedSeq || requestToken.seq <= sync.appliedSeq) return
-    sync.minAcceptedSeq = Math.max(sync.minAcceptedSeq, requestToken.seq)
+    if (requestToken.seq !== sync.latestIssuedSeq || requestToken.seq <= sync.appliedSeq) return
     sync.needsFreshSeq = Math.max(sync.needsFreshSeq, requestToken.seq)
     sync.verified = false
   }, [contextCurrent])
@@ -419,7 +428,7 @@ function CheckoutContent({ buyerId }) {
     return sync.verified
       && sync.appliedSeq >= sync.latestIssuedSeq
       && sync.appliedSeq >= sync.needsFreshSeq
-      && sync.inFlight.size === 0
+      && !sync.inFlight
       && appliedLanguageRef.current === contentLanguageRef.current
   }, [])
   const visitContextKey = [slug, location.pathname, location.search, location.key, buyerId ?? '', liveMoneyProof ? '1' : '0', carriedCode, lineItemsKey].join('|')
@@ -521,7 +530,7 @@ function CheckoutContent({ buyerId }) {
       return { status: 'ignored' }
     }
     const sync = eventSyncRef.current
-    if (requestToken.seq < sync.minAcceptedSeq || requestToken.seq < sync.appliedSeq) {
+    if (requestToken.seq !== sync.latestIssuedSeq) {
       return { status: 'stale' }
     }
     const classified = classifyEventResponse(rawData)
@@ -538,7 +547,6 @@ function CheckoutContent({ buyerId }) {
       ? hasCatalogSelection(freshEvent, activeCatalogSelections)
       : selectionMatchesEvent(freshEvent, lineItems, slug, activeCatalogSelections)
     if (freshEvent.slug !== slug || idConflict || !selectionValid) {
-      if (requestToken.seq < sync.latestIssuedSeq) return { status: 'stale' }
       if (allowConflictRedirect) {
         navigate(reselectPath, { replace: true })
       }
@@ -574,7 +582,7 @@ function CheckoutContent({ buyerId }) {
   }, [slug, lineItems, hasInitialCatalogSelection, navigate, reselectPath, contextCurrent, applyEventAndPricing, recordEventRequestFailure])
 
   const startPricingRefresh = useCallback(() => {
-    const token = beginEventRequest(captureContext(), { kind: 'pricing' })
+    const token = beginEventRequest(captureContext())
     let settle
     const promise = new Promise((resolve) => { settle = resolve })
     token.settled = false
@@ -583,11 +591,11 @@ function CheckoutContent({ buyerId }) {
       token.settled = true
       settle(result)
     }
-    trackInFlightRequest(token, promise)
+    trackInFlightRequest(promise)
     return token
   }, [beginEventRequest, captureContext, trackInFlightRequest])
   const handleScheduleRefresh = useCallback((nextEvent, requestToken) => {
-    const token = requestToken || beginEventRequest(captureContext(), { kind: 'pricing' })
+    const token = requestToken || beginEventRequest(captureContext())
     const result = applyValidatedEventResponse(nextEvent, token, { allowConflictRedirect: false })
     token.settle?.(result)
     return result.status === 'ok'
@@ -621,7 +629,7 @@ function CheckoutContent({ buyerId }) {
     }
     let active = true
     const context = captureContext()
-    const requestToken = beginEventRequest(context, { kind: 'language', language: contentLanguage })
+    const requestToken = beginEventRequest(context, contentLanguage)
     pendingLanguageRequestRef.current = { language: contentLanguage, visitKey: visitContextKey, seq: requestToken.seq }
     const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
       .then(response => {
@@ -644,7 +652,7 @@ function CheckoutContent({ buyerId }) {
           pendingLanguageRequestRef.current = null
         }
       })
-    trackInFlightRequest(requestToken, request)
+    trackInFlightRequest(request)
     return () => {
       active = false
       if (pendingLanguageRequestRef.current?.seq === requestToken.seq) {
@@ -814,7 +822,7 @@ function CheckoutContent({ buyerId }) {
     if (!event) {
       let active = true
       const context = captureContext()
-      const requestToken = beginEventRequest(context, { kind: 'initial' })
+      const requestToken = beginEventRequest(context)
       const current = () => active && contextCurrent(context)
       setLoading(true)
       const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
@@ -837,7 +845,7 @@ function CheckoutContent({ buyerId }) {
           }
           return { status: 'error' }
         })
-      trackInFlightRequest(requestToken, request)
+      trackInFlightRequest(request)
       return () => { active = false }
     }
   }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, location.key, recoveryVersion,
@@ -850,11 +858,11 @@ function CheckoutContent({ buyerId }) {
       || canStartNewCheckout || checkoutNeedsRecovery || orderDataRef.current || stepRef.current !== 'info') return undefined
     const seeded = eventRef.current
     const sync = eventSyncRef.current
-    if (!seeded || !lineItems?.length || sync.verified || sync.inFlight.size > 0) return undefined
+    if (!seeded || !lineItems?.length || sync.verified || sync.inFlight) return undefined
     if (snapshotMissingFeeData(seeded, lineItems, { waitlistOffer, seats: selectedSeats })) return undefined
     let active = true
     const context = captureContext()
-    const requestToken = beginEventRequest(context, { kind: 'arrival' })
+    const requestToken = beginEventRequest(context)
     const request = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode))
       .then(res => {
         if (!active) return { status: 'ignored' }
@@ -864,7 +872,7 @@ function CheckoutContent({ buyerId }) {
         if (active) recordEventRequestFailure(requestToken)
         return { status: 'error' }
       })
-    trackInFlightRequest(requestToken, request)
+    trackInFlightRequest(request)
     return () => { active = false }
   }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, location.key, recoveryVersion, ageRefreshVersion,
     canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
@@ -977,6 +985,7 @@ function CheckoutContent({ buyerId }) {
     : t('buyer.Checkout.ticketNumber', { name: slot.ticketType.name, number: slot.index + 1 })
   const resolveWaiverEntry = (waiver, slot) => {
     const stored = waiverEntries[slot.key] || {}
+    const revision = waiverRevision(waiver)
     const attendee = attendees[slot.slotKey] || {}
     const mode = stored.mode || slot.defaultMode
     const participantName = stored.participant_name !== undefined
@@ -989,13 +998,13 @@ function CheckoutContent({ buyerId }) {
       mode,
       participant_name: participantName,
       participant_email: participantEmail,
-      signed_name: stored.signed_name || '',
+      signed_name: stored.signed_name?.revision === revision ? stored.signed_name.value : '',
       is_minor: Boolean(stored.is_minor),
       minor_age: stored.minor_age ?? '',
       minor_date_of_birth: stored.minor_date_of_birth || '',
       guardian_name: stored.guardian_name || '',
       guardian_relationship: stored.guardian_relationship || '',
-      guardian_signed_name: stored.guardian_signed_name || '',
+      guardian_signed_name: stored.guardian_signed_name?.revision === revision ? stored.guardian_signed_name.value : '',
       waiver,
     }
   }
@@ -1014,6 +1023,9 @@ function CheckoutContent({ buyerId }) {
       }
       return next
     })
+  }
+  const updateWaiverSignature = (slot, waiver, field, value) => {
+    updateWaiverEntry(slot.key, { [field]: { value, revision: waiverRevision(waiver) } })
   }
   const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', age: 'ageAcknowledged', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
     || (field.startsWith('attendee_') ? field.replaceAll('_', '-')
@@ -1211,17 +1223,15 @@ function CheckoutContent({ buyerId }) {
       const needsSyncGate = !existingAttempt && (
         lineItems.length > 0
           ? !isEventSyncCurrent()
-          : (eventSyncRef.current.inFlight.size > 0
+          : (eventSyncRef.current.inFlight
             || eventSyncRef.current.appliedSeq < eventSyncRef.current.needsFreshSeq
             || appliedLanguageRef.current !== contentLanguageRef.current)
       )
 
       if (needsSyncGate) {
         let latestResult = null
-        for (let waits = 0; waits < 6 && eventSyncRef.current.inFlight.size > 0; waits += 1) {
-          const pending = [...eventSyncRef.current.inFlight.values()].sort((a, b) => b.seq - a.seq)[0]
-          if (!pending) break
-          latestResult = await pending.promise
+        for (let waits = 0; waits < 6 && eventSyncRef.current.inFlight; waits += 1) {
+          latestResult = await eventSyncRef.current.inFlight.promise
           if (!submitCurrent()) return
           if (latestResult?.status === 'conflict') return
         }
@@ -1232,11 +1242,14 @@ function CheckoutContent({ buyerId }) {
             || appliedLanguageRef.current !== contentLanguageRef.current)
 
         if (stillNeedsFresh && latestResult?.status !== 'conflict') {
-          const requestToken = beginEventRequest(context, { kind: 'submit' })
-          let freshResponse
+          const requestToken = beginEventRequest(context)
           try {
-            const freshPromise = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode))
-            freshResponse = await trackInFlightRequest(requestToken, freshPromise)
+            const request = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode)).then(response => (
+              submitCurrent()
+                ? applyValidatedEventResponse(response.data, requestToken, { allowConflictRedirect: true })
+                : { status: 'ignored' }
+            ))
+            latestResult = await trackInFlightRequest(request)
           } catch (refreshErr) {
             recordEventRequestFailure(requestToken)
             if (submitCurrent()) {
@@ -1245,14 +1258,11 @@ function CheckoutContent({ buyerId }) {
             return
           }
           if (!submitCurrent()) return
-          latestResult = applyValidatedEventResponse(freshResponse.data, requestToken, { allowConflictRedirect: true })
           if (latestResult?.status === 'conflict' || latestResult?.status === 'ignored') return
         }
 
-        for (let waits = 0; waits < 3 && eventSyncRef.current.inFlight.size > 0; waits += 1) {
-          const pending = [...eventSyncRef.current.inFlight.values()].sort((a, b) => b.seq - a.seq)[0]
-          if (!pending) break
-          latestResult = await pending.promise
+        for (let waits = 0; waits < 3 && eventSyncRef.current.inFlight; waits += 1) {
+          latestResult = await eventSyncRef.current.inFlight.promise
           if (!submitCurrent()) return
           if (latestResult?.status === 'conflict') return
         }
@@ -1260,7 +1270,7 @@ function CheckoutContent({ buyerId }) {
         const syncNowValid = lineItems.length > 0
           ? isEventSyncCurrent()
           : (eventSyncRef.current.appliedSeq >= eventSyncRef.current.needsFreshSeq
-            && eventSyncRef.current.inFlight.size === 0
+            && !eventSyncRef.current.inFlight
             && appliedLanguageRef.current === contentLanguageRef.current)
         if (!syncNowValid) {
           if (submitCurrent()) setSubmitError(t('ageDisclosure.refreshCheckFailed'))
@@ -1301,7 +1311,6 @@ function CheckoutContent({ buyerId }) {
         selectedSeats,
       })
       if (effectiveTotals.feeDataMissing) return
-      if (config?.paid_checkout_admin_only === true && effectiveTotals.displayedTotal > 0) return
 
       const effectiveAgeEntries = selectedAgeEntries(effectiveEvent, lineItems)
       const effectiveScopeKey = ageScopeKey(effectiveAgeEntries)
@@ -2189,7 +2198,7 @@ function CheckoutContent({ buyerId }) {
                                               disabled={submitting}
                                               aria-invalid={Boolean(err('guardian_signed_name'))}
                                               aria-describedby={err('guardian_signed_name') ? `${base}-guardian-signed-name-error` : undefined}
-                                              onChange={e => updateWaiverEntry(slot.key, { guardian_signed_name: e.target.value })}
+                                              onChange={e => updateWaiverSignature(slot, waiver, 'guardian_signed_name', e.target.value)}
                                               placeholder={t('waivers.guardianSignaturePlaceholder')}
                                               className={`input text-base italic ${err('guardian_signed_name') ? 'input-error' : ''}`}
                                             />
@@ -2212,7 +2221,7 @@ function CheckoutContent({ buyerId }) {
                                             disabled={submitting}
                                             aria-invalid={Boolean(err('signed_name'))}
                                             aria-describedby={err('signed_name') ? `${base}-signed-name-error` : undefined}
-                                            onChange={e => updateWaiverEntry(slot.key, { signed_name: e.target.value })}
+                                            onChange={e => updateWaiverSignature(slot, waiver, 'signed_name', e.target.value)}
                                             placeholder={t('waivers.typedSignaturePlaceholder')}
                                             className={`input text-base italic ${err('signed_name') ? 'input-error' : ''}`}
                                           />
