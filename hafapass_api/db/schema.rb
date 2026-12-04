@@ -1714,7 +1714,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.index ["stripe_payment_intent_id"], name: "index_orders_on_unique_payment_intent", unique: true, where: "(stripe_payment_intent_id IS NOT NULL)"
     t.index ["user_id"], name: "index_orders_on_user_id"
     t.check_constraint "NOT age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NOT NULL OR age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NULL", name: "orders_age_acknowledged_at_consistency"
-    t.check_constraint "age_acknowledgement_status IS NULL OR (age_acknowledgement_status::text = ANY (ARRAY['acknowledged'::character varying, 'not_collected'::character varying, 'exempt'::character varying]::text[]))", name: "orders_age_acknowledgement_status_valid"
+    t.check_constraint "age_acknowledgement_status IS NULL OR (age_acknowledgement_status::text = ANY (ARRAY['acknowledged'::character varying::text, 'not_collected'::character varying::text, 'exempt'::character varying::text]))", name: "orders_age_acknowledgement_status_valid"
     t.check_constraint "buyer_fee_percent_snapshot >= 0 AND buyer_fee_percent_snapshot <= 100", name: "orders_buyer_fee_percent_snapshot_valid"
     t.check_constraint "char_length(currency::text) = 3", name: "orders_currency_length"
     t.check_constraint "discount_cents <= (subtotal_cents + service_fee_cents)", name: "orders_discount_within_charge"

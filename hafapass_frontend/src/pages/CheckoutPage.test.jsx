@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-route
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
+import { promoterRefFor } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -1089,5 +1090,6 @@ it('captures direct checkout ?ref= promoter attribution for the event slug and s
   await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
   await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
   expect(await screen.findByRole('heading', { name: 'Ref order confirmed' })).toBeInTheDocument()
+  expect(promoterRefFor('direct-ref-event')).toBe('PARTNER10')
   expect(apiClient.post.mock.calls[0][1]).toMatchObject({ referral_code: 'PARTNER10' })
 })

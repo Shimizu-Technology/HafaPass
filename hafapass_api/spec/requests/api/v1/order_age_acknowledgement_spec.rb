@@ -3,13 +3,22 @@
 require "rails_helper"
 
 RSpec.describe "Order age acknowledgement compatibility (p1.01)", type: :request do
+  # The outgoing bundle's requests were fingerprinted with these fields on 25fb3b6b.
+  let(:legacy_checkout_digest_fields) do
+    %w[
+      event_id buyer_email buyer_name buyer_phone line_items promo_code_id promo_code catalog_items
+      registration_answers waiver_acceptances referral_code attribution waitlist_offer_token seat_hold_token
+      terms_accepted terms_version live_money_proof marketing_opt_in expected_total_cents attendee_assignments waiting_room_token
+    ]
+  end
+
   let(:event) { create(:event, :published, age_restriction: :eighteen_plus, timezone: "Pacific/Guam") }
   let!(:ticket_type) { create(:ticket_type, event: event, price_cents: 2_500) }
   let(:buyer_terms_version) { PolicyRegistry.buyer_terms[:version] }
   let(:checkout_key) { "f" * 64 }
 
   def pre_release_digest(payload, user_id: nil)
-    canonical = payload.deep_stringify_keys.slice(*Api::V1::OrdersController::CHECKOUT_DIGEST_FIELDS)
+    canonical = payload.deep_stringify_keys.slice(*legacy_checkout_digest_fields)
     canonical["authenticated_buyer_id"] = user_id
     CheckoutAttempt.fingerprint(canonical)
   end
@@ -189,6 +198,36 @@ RSpec.describe "Order age acknowledgement compatibility (p1.01)", type: :request
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["code"]).to eq("age_confirmation_refresh_required")
     expect(response.parsed_body["error"]).to eq("Please refresh to confirm age")
+  end
+
+  it "requires a refresh for a previously checked rule after the event becomes all ages" do
+    previous_acknowledgement = {
+      confirmed: true,
+      scope: [
+        {
+          selling_ticket_type_id: ticket_type.id,
+          admission_event_id: event.id,
+          min_age: 18,
+          rule_version: 1,
+          disclosure_version: "age-photo-id-v1"
+        }
+      ]
+    }
+    event.update!(age_restriction: :all_ages)
+
+    expect {
+      post "/api/v1/orders",
+        params: base_checkout_payload(age_acknowledgement: previous_acknowledgement),
+        as: :json
+    }.not_to change { [Order.count, InventoryHold.count, Payment.count] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("age_confirmation_refresh_required")
+
+    with_env("HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT" => "true") do
+      post "/api/v1/orders", params: base_checkout_payload(checkout_key: "e" * 64), as: :json
+      expect(response).to have_http_status(:created)
+      expect(Order.find(response.parsed_body.fetch("id")).age_acknowledgement_status).to be_nil
+    end
   end
 
   it "rejects missing evidence with 422 refresh error when enforcement is enabled" do

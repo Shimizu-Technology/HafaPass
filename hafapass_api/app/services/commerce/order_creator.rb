@@ -484,18 +484,15 @@ module Commerce
         ticket_types: resolved_types,
         events_by_id: @locked_events_by_id || { event.id => event }
       )
-      return { status: nil, acknowledged_at: nil, scope: [] } if current_scope.empty?
-      return { status: "exempt", acknowledged_at: nil, scope: current_scope } if age_acknowledgement_exempt?
-
-      if @normalized_age_acknowledgement.present?
-        expected = AgeRestrictions::Resolver.comparable_scope(current_scope)
-        submitted = @normalized_age_acknowledgement.fetch("scope")
-        unless submitted == expected
-          raise AgeConfirmationRefreshRequired, AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
-        end
-
-        return { status: "acknowledged", acknowledged_at: at, scope: current_scope }
+      exempt = age_acknowledgement_exempt?
+      submitted_scope = @normalized_age_acknowledgement&.fetch("scope")
+      if !exempt && submitted_scope && submitted_scope != AgeRestrictions::Resolver.comparable_scope(current_scope)
+        raise AgeConfirmationRefreshRequired, AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
       end
+
+      return { status: nil, acknowledged_at: nil, scope: [] } if current_scope.empty?
+      return { status: "exempt", acknowledged_at: nil, scope: current_scope } if exempt
+      return { status: "acknowledged", acknowledged_at: at, scope: current_scope } if submitted_scope
 
       if AgeRestrictions::Resolver.enforcement_enabled?
         raise AgeConfirmationRefreshRequired, AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
