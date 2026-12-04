@@ -145,7 +145,7 @@ function questionRequirementSignature(question) {
   return JSON.stringify([
     String(question?.id ?? ''),
     Boolean(question?.required),
-    question?.field_type || '',
+    question?.kind || question?.field_type || '',
     Array.isArray(question?.options) ? question.options : [],
   ])
 }
@@ -183,11 +183,14 @@ function waiverGroupsRequirementSignature(groups) {
 }
 
 function computeCheckoutTotals(targetEvent, targetLineItems, targetCatalogSelections, { orderData, refreshedQuote, promoData, waitlistOffer, selectedSeats }) {
+  const quote = refreshedQuote?.catalogSelections === targetCatalogSelections && refreshedQuote?.promoData === promoData
+    ? refreshedQuote
+    : null
   const orderLines = orderData ? (orderData.order_items || []).map(item => ({
     ...item, price_cents: item.unit_price_cents, lineTotal: item.subtotal_cents, feeCents: item.fee_cents || 0,
   })) : (targetLineItems || []).map(item => {
     const line = estimateCheckoutLine(targetEvent, item, { waitlistOffer, seats: selectedSeats })
-    const fresh = refreshedQuote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
+    const fresh = quote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
     return line && fresh ? {
       ...line, lineTotal: fresh.unit_price_cents * item.quantity,
       feeCents: (fresh.all_in_price_cents - fresh.unit_price_cents) * item.quantity,
@@ -201,20 +204,18 @@ function computeCheckoutTotals(targetEvent, targetLineItems, targetCatalogSelect
     return sum + (item.kind === 'donation' ? (selection.amount_cents || 0) : item.price_cents) * selection.quantity
   }, 0)
   const serviceFeeCents = orderData ? 0 : orderLines.reduce((sum, line) => sum + line.feeCents, 0)
-  const sameQuote = refreshedQuote && refreshedQuote.catalogSelections === targetCatalogSelections && refreshedQuote.promoData === promoData
-  const discountCents = (refreshedQuote && refreshedQuote.promoData === promoData ? refreshedQuote.discount_cents : promoData?.discount_cents) || 0
+  const discountCents = (quote?.discount_cents ?? promoData?.discount_cents) || 0
   const totalCents = Math.max(subtotalCents + catalogSubtotalCents + serviceFeeCents - discountCents, 0)
-  const displayedSubtotal = orderData?.subtotal_cents ?? (sameQuote ? refreshedQuote.subtotal_cents : null) ?? (subtotalCents + catalogSubtotalCents)
+  const displayedSubtotal = orderData?.subtotal_cents ?? quote?.subtotal_cents ?? (subtotalCents + catalogSubtotalCents)
   const displayedFee = orderData?.service_fee_cents ?? serviceFeeCents
   const displayedDiscount = orderData?.discount_cents ?? discountCents
-  const displayedTotal = orderData?.total_cents ?? (sameQuote ? refreshedQuote.current_total_cents : totalCents)
+  const displayedTotal = orderData?.total_cents ?? quote?.current_total_cents ?? totalCents
   return {
     orderLines,
     feeDataMissing,
     subtotalCents,
     catalogSubtotalCents,
     serviceFeeCents,
-    sameQuote,
     discountCents,
     totalCents,
     displayedSubtotal,
@@ -469,6 +470,11 @@ function CheckoutContent({ buyerId }) {
   </p>
   const [submitError, setSubmitError] = useState(null)
   const [pricingConflict, setPricingConflict] = useState(null)
+  const pricingConflictLatestRef = useRef(null)
+  const updatePricingConflict = useCallback(conflict => {
+    pricingConflictLatestRef.current = conflict
+    setPricingConflict(conflict)
+  }, [])
   const pricingConflictRef = useRef(null)
   useEffect(() => {
     if (pricingConflict) pricingConflictRef.current?.focus()
@@ -482,6 +488,11 @@ function CheckoutContent({ buyerId }) {
   const [promoInput, setPromoInput] = useState('')
   const [promoLoading, setPromoLoading] = useState(false)
   const [promoData, setPromoData] = useState(null)
+  const promoDataLatestRef = useRef(null)
+  const updatePromoData = useCallback(promo => {
+    promoDataLatestRef.current = promo
+    setPromoData(promo)
+  }, [])
   const [promoError, setPromoError] = useState(null)
   // A code carried from the event page is checked before the order can be
   // placed: 'pending' while that check runs, 'failed' when it could not run.
@@ -503,8 +514,6 @@ function CheckoutContent({ buyerId }) {
   const [orderData, setOrderData] = useState(null)
   orderDataRef.current = orderData
   const refreshEventUrl = eventRequestUrl(slug, liveMoneyProof, carriedCode)
-  const pricingConflictLatestRef = useRef(null)
-  pricingConflictLatestRef.current = pricingConflict
   const applyEventAndPricing = useCallback((nextEvent) => {
     setEvent(nextEvent)
     const current = pricingConflictLatestRef.current
@@ -512,12 +521,13 @@ function CheckoutContent({ buyerId }) {
     const nextPricingTime = Date.parse(nextEvent?.pricing_as_of || '')
     if (!Number.isFinite(conflictTime) || !Number.isFinite(nextPricingTime)) return
     if (nextPricingTime > conflictTime) {
-      if (current.promoData && Number.isSafeInteger(current.discount_cents)) {
-        setPromoData((prev) => (prev === current.promoData ? { ...prev, discount_cents: current.discount_cents } : prev))
+      const currentPromo = promoDataLatestRef.current
+      if (currentPromo && currentPromo === current.promoData && Number.isSafeInteger(current.discount_cents)) {
+        updatePromoData({ ...currentPromo, discount_cents: current.discount_cents })
       }
-      setPricingConflict(null)
+      updatePricingConflict(null)
     }
-  }, [])
+  }, [updatePricingConflict, updatePromoData])
 
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
   const [step, setStep] = useState('info')
@@ -630,6 +640,7 @@ function CheckoutContent({ buyerId }) {
     let active = true
     const context = captureContext()
     const requestToken = beginEventRequest(context, contentLanguage)
+    const sync = eventSyncRef.current
     pendingLanguageRequestRef.current = { language: contentLanguage, visitKey: visitContextKey, seq: requestToken.seq }
     const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
       .then(response => {
@@ -641,7 +652,7 @@ function CheckoutContent({ buyerId }) {
         return result
       })
       .catch(() => {
-        if (active) {
+        if (active && contextCurrent(requestToken.context) && requestToken.seq === eventSyncRef.current.latestIssuedSeq) {
           failedLanguageRef.current = { language: contentLanguage, visitKey: visitContextKey }
           recordEventRequestFailure(requestToken)
         }
@@ -655,11 +666,17 @@ function CheckoutContent({ buyerId }) {
     trackInFlightRequest(request)
     return () => {
       active = false
+      if (requestToken.seq === sync.latestIssuedSeq && sync.inFlight) {
+        // A switch back can leave no new language request to release this wait.
+        sync.inFlight.supersede()
+        sync.inFlight = null
+        recordEventRequestFailure(requestToken)
+      }
       if (pendingLanguageRequestRef.current?.seq === requestToken.seq) {
         pendingLanguageRequestRef.current = null
       }
     }
-  }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
+  }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest])
 
   useEffect(() => {
     capturePromoterRef(location.search, slug)
@@ -920,10 +937,10 @@ function CheckoutContent({ buyerId }) {
         total_cents: subtotalCents + catalogSubtotalCents + serviceFeeCents,
       })
       if (res.data.valid) {
-        setPromoData(res.data)
+        updatePromoData(res.data)
         setPromoError(null)
       } else {
-        setPromoData(null)
+        updatePromoData(null)
         setPromoError(res.data.error || t('buyer.Checkout.invalidCode'))
       }
       // Any answer settles a carried code; a refused one leaves the order undiscounted.
@@ -937,7 +954,7 @@ function CheckoutContent({ buyerId }) {
   }
 
   const clearPromo = () => {
-    setPromoData(null)
+    updatePromoData(null)
     setPromoInput('')
     setPromoError(null)
   }
@@ -1215,6 +1232,7 @@ function CheckoutContent({ buyerId }) {
     const renderedAttendeeSlotsSig = attendeeSlotsRequirementSignature(attendeeSlots)
     const renderedWaiverGroupsSig = waiverGroupsRequirementSignature(waiverGroups)
     let attempt
+    let submittedPricing
     const submitCurrent = () => contextCurrent(context) && activeSubmitRef.current === submitId
     const current = () => submitCurrent() && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
@@ -1303,10 +1321,13 @@ function CheckoutContent({ buyerId }) {
         return
       }
 
+      const effectivePromo = promoDataLatestRef.current
+      const currentConflict = pricingConflictLatestRef.current
+      if (currentConflict?.code === 'sales_closed') return
       const effectiveTotals = computeCheckoutTotals(effectiveEvent, lineItems, effectiveCatalogSelections, {
         orderData: null,
-        refreshedQuote,
-        promoData,
+        refreshedQuote: currentConflict?.code === 'price_changed' ? currentConflict : null,
+        promoData: effectivePromo,
         waitlistOffer,
         selectedSeats,
       })
@@ -1354,7 +1375,8 @@ function CheckoutContent({ buyerId }) {
         return
       }
 
-      if (!existingAttempt && effectiveTotals.displayedTotal !== displayedTotal) {
+      const promoChanged = promoData?.code !== effectivePromo?.code || promoData?.promo_code_id !== effectivePromo?.promo_code_id
+      if (!existingAttempt && (effectiveTotals.displayedTotal !== displayedTotal || promoChanged)) {
         setSubmitError(t('buyer.Checkout.reviewUpdatedTotal', { total: formatPrice(effectiveTotals.displayedTotal) }))
         return
       }
@@ -1372,8 +1394,8 @@ function CheckoutContent({ buyerId }) {
         expected_total_cents: effectiveTotals.displayedTotal,
         // Send both during the API rollout: the server selects by the typed
         // code and cross-checks the ID; an older API still reads the ID.
-        promo_code: promoData?.code || null,
-        promo_code_id: promoData?.promo_code_id || null,
+        promo_code: effectivePromo?.code || null,
+        promo_code_id: effectivePromo?.promo_code_id || null,
         catalog_items: effectiveSelectedCatalogEntries.map(([id, value]) => ({
           catalog_item_id: Number(id), quantity: value.quantity,
           amount_cents: effectiveEvent.catalog_items?.find(item => item.id === Number(id))?.kind === 'donation' ? (value.amount_cents || null) : null,
@@ -1447,6 +1469,7 @@ function CheckoutContent({ buyerId }) {
         live_money_proof: liveMoneyProof,
       }
       setPostingOrder(true)
+      submittedPricing = { catalogSelections: effectiveCatalogSelections, promoData: effectivePromo }
       attempt = prepareCheckoutAttempt(slug, payload)
       if (!current()) return
       const response = await retryCheckoutBusy(() => apiClient.post('/orders', attempt.payload), { current, onRetry: setRetryingBusy })
@@ -1499,7 +1522,9 @@ function CheckoutContent({ buyerId }) {
             const tier = selectedTicketType(eventRef.current || event, item.ticket_type_id)?.pricing_schedule?.active_tier
             return tier?.name !== item.active_tier_name && Date.parse(tier?.ends_at) <= Date.parse(conflict.server_now) ? tier : null
           }).find(Boolean)
-          setPricingConflict({ ...conflict, recorded_at: new Date().toISOString(), endedTier, catalogSelections: catalogSelectionsRef.current, promoData })
+          if (conflict.code === 'price_changed' && (submittedPricing.catalogSelections !== catalogSelectionsRef.current
+            || submittedPricing.promoData !== promoDataLatestRef.current)) return
+          updatePricingConflict({ ...conflict, recorded_at: new Date().toISOString(), endedTier, ...submittedPricing })
           return
         }
         rejectionContext.current = context

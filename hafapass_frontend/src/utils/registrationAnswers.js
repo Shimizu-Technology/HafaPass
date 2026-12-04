@@ -12,9 +12,11 @@ export function blankAnswer(value) {
 // Mirrors RegistrationQuestion#valid_answer? so buyers see the problem before
 // the server rejects the order. Returns an error message or null.
 export function questionAnswerError(question, value, t) {
+  if (question.kind === 'checkbox' && value !== true) {
+    return question.required ? t('buyer.Checkout.checkThisBoxToContinue') : null
+  }
   if (blankAnswer(value)) {
     if (!question.required) return null
-    if (question.kind === 'checkbox') return t('buyer.Checkout.checkThisBoxToContinue')
     if (question.kind === 'multi_select') return t('buyer.Checkout.chooseAtLeastOne')
     return t('buyer.Checkout.answerRequired')
   }

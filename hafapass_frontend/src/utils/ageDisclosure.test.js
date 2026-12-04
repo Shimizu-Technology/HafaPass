@@ -96,6 +96,20 @@ describe('ageDisclosure helpers', () => {
     })
   })
 
+  it('rejects IDs that coerce to a different ticket key while preserving canonical IDs', () => {
+    const entry = event.age_disclosure.entries[0]
+    for (const sellingId of ['020', '2e1', [20], true, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(isValidModernAgeDisclosure({
+        ...event.age_disclosure, entries: [{ ...entry, selling_ticket_type_id: sellingId }],
+      })).toBe(false)
+    }
+    for (const sellingId of [20, '20']) {
+      const disclosure = { ...event.age_disclosure, entries: [{ ...entry, selling_ticket_type_id: sellingId }] }
+      expect(isValidModernAgeDisclosure(disclosure)).toBe(true)
+      expect(selectedAgeEntries({ age_disclosure: disclosure }, [{ ticket_type_id: 20, quantity: 1 }])).toHaveLength(1)
+    }
+  })
+
   it('returns empty list for catalog-only or unselected tickets and changes scope key on revision drift', () => {
     expect(selectedAgeEntries(event, [])).toEqual([])
     expect(selectedAgeEntries(event, [{ ticket_type_id: 999, quantity: 1 }])).toEqual([])

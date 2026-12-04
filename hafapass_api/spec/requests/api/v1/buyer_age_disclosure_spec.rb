@@ -949,13 +949,18 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
 
     parent_email_delivery = create(:message_delivery, order: order, ticket: parent_ticket, event: pass_event, template: "ticket_delivery", recipient: buyer.email)
     parent_email_html = EmailService.prepare_delivery_payload(parent_email_delivery).fetch("html")
-    expect(parent_email_html).to include("Night 2: Late Lounge (21+ · photo ID required)")
-    expect(parent_email_html).to include("Night 3: Covered Club (21+ · photo ID required)")
+    email_paragraphs = Nokogiri::HTML(parent_email_html).css("p")
+    night_two_label = email_paragraphs.find { |paragraph| paragraph.text.include?("Night 2: Late Lounge (21+ · photo ID required)") }
+    night_three_label = email_paragraphs.find { |paragraph| paragraph.text.include?("Night 3: Covered Club (21+ · photo ID required)") }
+    expect(night_two_label&.next_element&.text).to eq(AgeRestrictions::Presenter::NO_REFUND_NOTICE)
+    expect(night_three_label).to be_present
+    expect(night_three_label.next_element&.text).not_to eq(AgeRestrictions::Presenter::NO_REFUND_NOTICE)
     expect(parent_email_html.scan(AgeRestrictions::Presenter::NO_REFUND_NOTICE).size).to eq(1)
 
     parent_pdf = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(parent_ticket.reload).generate)).pages.map(&:text).join("\n")
     expect(parent_pdf).to include("Night 2: Late Lounge (21+ · photo ID required)")
     expect(parent_pdf).to include("Night 3: Covered Club (21+ · photo ID required)")
+    expect(parent_pdf[/Night 2: Late Lounge.*?(?=Night 3: Covered Club)/m]).to include("non-refundable")
     expect(parent_pdf.scan("non-refundable").size).to eq(1)
   end
 

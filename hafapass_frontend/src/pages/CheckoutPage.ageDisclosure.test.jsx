@@ -1506,6 +1506,60 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
       .toEqual([expect.objectContaining({ version, signed_name: 'Waiver Buyer' })])
   })
 
+  it.each(['before', 'after'])('refreshes checkout when submit starts %s switching back from a stalled language request', async (submitTiming) => {
+    configureEnabledLanguages('en,ko')
+    const testI18n = i18next.createInstance()
+    await testI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      supportedLngs: ['en', 'ko'],
+      resources: { en: { translation: en }, ko: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+    const user = userEvent.setup()
+    const event = buildMixedPassEvent()
+    const eventResponses = []
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { eventResponses.push(resolve) }))
+    apiClient.post.mockResolvedValue({ data: { id: 999, status: 'completed' } })
+    render(
+      <I18nextProvider i18n={testI18n}>
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: `/checkout/${event.slug}`,
+            state: { event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+          }]}>
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+              <Route path="/orders/:id/confirmation" element={<div>Confirmed</div>} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() => expect(eventResponses).toHaveLength(1))
+    await act(async () => { eventResponses[0]({ data: event }) })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Language Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await act(async () => { await testI18n.changeLanguage('ko') })
+    await waitFor(() => expect(eventResponses).toHaveLength(2))
+
+    const submit = () => user.click(screen.getByRole('button', { name: /Place Order/i }))
+    if (submitTiming === 'before') await submit()
+    await act(async () => { await testI18n.changeLanguage('en') })
+    if (submitTiming === 'after') await submit()
+
+    await waitFor(() => expect(eventResponses).toHaveLength(3))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    await act(async () => { eventResponses[2]({ data: event }) })
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+  })
+
   it('continues a submit when a newer response supersedes a stalled arrival request', async () => {
     configureEnabledLanguages('en,ko')
     const testI18n = i18next.createInstance()
@@ -1551,6 +1605,170 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
 
     expect(await screen.findByText('Confirmed')).toBeInTheDocument()
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+  })
+
+  it('uses the live total when a pending refresh replaces a conflict quote', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const now = Date.now()
+    const endsAt = new Date(now + 60_000).toISOString()
+    const atPrice = (price, offset) => ({
+      ...base,
+      server_now: new Date(now + offset).toISOString(),
+      pricing_as_of: new Date(now + offset).toISOString(),
+      ticket_types: base.ticket_types.map(ticket => ticket.id === 77
+        ? {
+            ...ticket, price_cents: price, current_price_cents: price, all_in_price_cents: price,
+            pricing_schedule: { active_tier: { name: 'Presale', ends_at: endsAt } },
+          }
+        : ticket),
+    })
+    const initial = atPrice(1000, 0)
+    let focusResponse
+    let eventReads = 0
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (eventReads++ === 0) return Promise.resolve({ data: initial })
+      return new Promise(resolve => { focusResponse = resolve })
+    })
+    let orderPosts = 0
+    apiClient.post.mockImplementation(url => {
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      if (orderPosts++ > 0) return Promise.resolve({ data: { id: 1000, status: 'completed' } })
+      return Promise.reject({ response: { status: 409, data: {
+        code: 'price_changed', server_now: new Date(now + 1000).toISOString(), checkout_recovery_required: false,
+        current_total_cents: 1200, subtotal_cents: 1200, service_fee_cents: 0, discount_cents: 0,
+        items: [{ ticket_type_id: 77, unit_price_cents: 1200, all_in_price_cents: 1200 }],
+      } } })
+    })
+    renderCheckout({ event: initial, lineItems: [{ ticket_type_id: 77, quantity: 1 }] })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Quote Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$10\.00/i }))
+    await screen.findByRole('button', { name: /Place Order.*\$12\.00/i })
+
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(focusResponse).toBeTypeOf('function'))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$12\.00/i }))
+    await act(async () => { focusResponse({ data: atPrice(1500, 2000) }) })
+
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+    expect(screen.getByText('Your total is now $15.00. Review and continue.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$15\.00/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')[1][1].expected_total_cents).toBe(1500)
+  })
+
+  it('does not post a promo removed while checkout waits for a refresh', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const event = {
+      ...base,
+      ticket_types: base.ticket_types.map(ticket => ticket.id === 77
+        ? { ...ticket, price_cents: 1000, current_price_cents: 1000, all_in_price_cents: 1000 }
+        : ticket),
+    }
+    let resolveArrival
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { resolveArrival = resolve }))
+    apiClient.post.mockImplementation(url => Promise.resolve({ data: url === '/promo_codes/validate'
+      ? { valid: true, promo_code_id: 71, code: 'SAVE', kind: 'discount', discount_cents: 100 }
+      : { id: 1001, status: 'completed' } }))
+    renderCheckout({ event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Promo Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Have a promo code/i }))
+    await user.type(screen.getByRole('textbox', { name: /Promo code/i }), 'SAVE')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await user.click(await screen.findByRole('button', { name: /Place Order.*\$9\.00/i }))
+    await user.click(screen.getByRole('button', { name: 'Remove promo code' }))
+    await act(async () => { resolveArrival({ data: event }) })
+
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$10\.00/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1])
+      .toEqual(expect.objectContaining({ promo_code: null, promo_code_id: null, expected_total_cents: 1000 }))
+  })
+
+  it('discards a conflict quote for a donation changed while the order POST is pending', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const event = {
+      ...base,
+      catalog_items: [...base.catalog_items, { id: 91, name: 'Event Donation', kind: 'donation', minimum_price_cents: 100 }],
+    }
+    let rejectFirstOrder
+    let orderPosts = 0
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? configResponse : event }))
+    apiClient.post.mockImplementation(url => {
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      if (orderPosts++ > 0) return Promise.resolve({ data: { id: 1003, status: 'completed' } })
+      return new Promise((_resolve, reject) => { rejectFirstOrder = reject })
+    })
+    renderCheckout({
+      event, lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+      catalogSelections: { 91: { quantity: 1, amount_cents: 500 } },
+    })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Donation Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$5\.00/i }))
+    await waitFor(() => expect(rejectFirstOrder).toBeTypeOf('function'))
+    const donation = screen.getByRole('spinbutton', { name: 'Event Donation amount' })
+    await user.clear(donation)
+    await user.type(donation, '15')
+    await act(async () => { rejectFirstOrder({ response: { status: 409, data: {
+      code: 'price_changed', checkout_recovery_required: false, current_total_cents: 600,
+      subtotal_cents: 600, service_fee_cents: 0, discount_cents: 0,
+      items: [{ ticket_type_id: 77, unit_price_cents: 0, all_in_price_cents: 0 }],
+    } } }) })
+
+    expect(screen.queryByText('Your total is now $6.00. Review and continue.')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$15\.00/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')[1][1])
+      .toEqual(expect.objectContaining({
+        expected_total_cents: 1500,
+        catalog_items: [{ catalog_item_id: 91, quantity: 1, amount_cents: 1500 }],
+      }))
+  })
+
+  it('requires the new checkbox answer after a refreshed question changes type', async () => {
+    const user = userEvent.setup()
+    const question = { id: 88, scope: 'order', kind: 'short_text', required: true, prompt: 'Participation', ticket_type_ids: [] }
+    const event = { ...buildMixedPassEvent(), registration_questions: [question] }
+    let resolveArrival
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { resolveArrival = resolve }))
+    apiClient.post.mockResolvedValue({ data: { id: 1002, status: 'completed' } })
+    renderCheckout({ event, lineItems: [{ ticket_type_id: 77, quantity: 1 }] })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Question Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await user.type(screen.getByRole('textbox', { name: /Participation/i }), 'Yes')
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    await act(async () => { resolveArrival({
+      data: { ...event, registration_questions: [{ ...question, kind: 'checkbox' }] },
+    }) })
+
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    const questionBox = screen.getByRole('checkbox', { name: /Participation/i })
+    expect(questionBox).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    await user.click(questionBox)
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].registration_answers).toEqual({ 88: true })
   })
 
   it('requires the buyer to confirm the total shown after a pending refresh changes the price', async () => {

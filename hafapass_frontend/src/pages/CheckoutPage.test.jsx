@@ -223,6 +223,7 @@ describe('checkout navigation', () => {
     }
     const staleCachedRefresh = {
       ...event,
+      title: 'Cached catalog refreshed',
       server_now: newerServerNowIso,
       pricing_as_of: staleCachedPricingIso,
     }
@@ -278,7 +279,7 @@ describe('checkout navigation', () => {
       expect(apiClient.get.mock.calls.filter(([url]) => url === '/events/paid-event').length).toBeGreaterThan(eventGetsAfterConflict)
     })
     resolveFocusRefresh({ data: staleCachedRefresh })
-    await waitFor(() => expect(screen.getByText('Paid Event')).toBeInTheDocument())
+    expect(await screen.findByText('Cached catalog refreshed')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('Your total is now $520.16. Review and continue.')
     expect(screen.getByRole('button', { name: /Place order.*520.16/i })).toBeInTheDocument()
   })
