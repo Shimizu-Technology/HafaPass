@@ -1,17 +1,25 @@
 # frozen_string_literal: true
 
 require "digest"
+require "timeout"
 
 class EmailService
   # Local development and test never send real mail, so a reserved domain is safe.
   LOCAL_FROM_EMAIL = "tickets@example.test"
   class ProviderDisabled < StandardError; end
   class TransportContextChanged < StandardError; end
-  # The guest privacy code is sent inside the request that creates it. HTTP
-  # timeouts bound each read, not the whole exchange, so a response that
-  # trickles in could otherwise hold the request (and its open transaction)
-  # far longer. This caps the provider call's total wall-clock time; the
-  # resulting Timeout::Error rolls the transaction back.
+  class DispatchBlocked < MessageWirePayload::Unavailable; end
+  class GuestChallengeIneligible < StandardError; end
+
+  GUEST_CHALLENGE_SEND_FAILURES = [ProviderDisabled, MessageWirePayload::Unavailable,
+    MessageDeliveryJob::UnknownProviderResult, Resend::Error, HTTParty::Error, SocketError, EOFError, IOError, SystemCallError,
+    OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError, JSON::ParserError].freeze
+  # The guest privacy code is sent synchronously outside the ranked DB
+  # transaction. HTTP timeouts bound each read, not the whole exchange, so a
+  # slowly trickling response could otherwise stall the web worker far longer.
+  # This caps the provider call's total wall-clock time; Timeout::Error leaves
+  # the challenge inactive, marks the request blocked and the delivery failed
+  # (non-replayable), and answers with the retryable 503.
   GUEST_CHALLENGE_SEND_DEADLINE = 15.seconds
 
   class << self
@@ -140,6 +148,8 @@ class EmailService
     end
 
     def send_delivery_payload(delivery)
+      raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
+
       if delivery.provider == "simulated"
         raise ProviderDisabled, "Production email cannot simulate a delivery" if Rails.env.production?
 
@@ -148,9 +158,8 @@ class EmailService
       unless delivery.provider == "resend" && configured?
         raise ProviderDisabled, "The prepared email provider is unavailable"
       end
-      verify_transport_context!(delivery)
 
-      deliver_payload(delivery.outbound_payload, delivery: delivery)
+      dispatch_prepared_delivery(delivery)
     end
 
     # ── Async Methods (use these from controllers) ──────────────────
@@ -173,43 +182,171 @@ class EmailService
       delivery
     end
 
-    def send_guest_privacy_challenge_now(privacy_request, code)
-      delivery = create_delivery(privacy_request: privacy_request, template: "guest_privacy_challenge",
-        recipient: privacy_request.requester_email,
-        idempotency_key: "guest-privacy-challenge/#{privacy_request.id}")
-      return delivery if delivery.suppressed?
+    def guest_challenge_recipient_suppressed?(destination, delivery)
+      # An earlier check may already be in this request's SQL query cache.
+      MessageDelivery.uncached do
+        PrivacyEmailSuppression.for?(destination) || delivery&.suppressed_recipient?
+      end
+    end
 
+    def send_guest_privacy_challenge_now(privacy_request, code, credential:)
+      destination = PrivacyRequest.normalize_guest_email(privacy_request.requester_email)
+      delivery = privacy_request.with_guest_challenge_locks do |order|
+        next unless privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+
+        create_delivery(privacy_request: privacy_request, template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
+          recipient: destination, idempotency_key: privacy_request.guest_challenge_delivery_key)
+      end
+      raise GuestChallengeIneligible if delivery.nil? || delivery.suppressed?
+
+      lease_token = nil
+      lease_claimed = false
+      expected_attempts = nil
+      provider_io_started = false
       delivery.preparing_outbound_payload = true
       payload = send_guest_privacy_challenge(privacy_request, code: code, delivery: delivery)
       delivery.preparing_outbound_payload = false
-      if configured?
-        if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(payload)
-          raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
+      if delivery.provider == "resend"
+        lease_token = SecureRandom.uuid
+        delivery.with_lock do
+          ensure_guest_challenge_sendable!(delivery)
+
+          delivery.update!(
+            provider: "resend",
+            attempts: 1,
+            provider_attempted_at: Time.current,
+            provider_outcome_unknown: true,
+            transport_context_digest: transport_context_digest,
+            send_lease_token: lease_token,
+            send_lease_expires_at: Time.current + GUEST_CHALLENGE_SEND_DEADLINE + 5.seconds
+          )
+          lease_claimed = true
+          expected_attempts = delivery.attempts
         end
-        delivery.update!(provider: "resend", attempts: 1, provider_attempted_at: Time.current,
-          provider_outcome_unknown: true, transport_context_digest: transport_context_digest)
-        response = Timeout.timeout(GUEST_CHALLENGE_SEND_DEADLINE) do
+
+        provider_deadline = guest_challenge_dispatch_deadline!(privacy_request, delivery, payload,
+          credential: credential, expected_lease_token: lease_token, expected_attempts: expected_attempts)
+
+        provider_io_started = true
+        response = Timeout.timeout(provider_deadline) do
           Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
         end
-        provider_id = response[:id] || response["id"] if response.respond_to?(:[])
-        raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID" if provider_id.blank?
+        response_data = Hash.try_convert(response) || {}
+        provider_id = response_data[:id] || response_data["id"]
+        unless provider_id.is_a?(String) && provider_id.present?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID"
+        end
 
-        delivery.update!(status: :sent, provider_id: provider_id, sent_at: Time.current, provider_outcome_unknown: false)
+        delivery.with_lock do
+          if delivery.content_replay_blocked? || delivery.privacy_redacted? ||
+              MessageDeliveryJob.terminal?(delivery)
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Guest privacy challenge delivery state changed before acceptance settlement"
+          end
+          unless delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Provider request lease changed; reconcile acceptance before replay"
+          end
+
+          delivery.update!(
+            status: :sent,
+            provider_id: provider_id,
+            sent_at: Time.current,
+            provider_outcome_unknown: false,
+            send_lease_token: nil,
+            send_lease_expires_at: nil
+          )
+        end
       else
-        raise ProviderDisabled, "Production email is disabled" if Rails.env.production?
+        raise ProviderDisabled unless delivery.provider == "simulated" && Rails.env.local? && !Rails.env.production?
 
-        delivery.update!(provider: "simulated", attempts: 1, status: :sent, sent_at: Time.current)
+        settled = privacy_request.with_guest_challenge_locks do |order|
+          delivery.with_lock do
+            ensure_guest_challenge_sendable!(delivery)
+            verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+            delivery.update!(attempts: 1, status: :sent, sent_at: Time.current)
+          end
+        end
+        raise GuestChallengeIneligible unless settled
       end
       delivery
-    rescue StandardError => error
-      delivery&.update_columns(status: MessageDelivery.statuses.fetch("failed"), last_error: error.class.name,
-        failed_at: Time.current) unless delivery&.suppressed?
+    rescue GuestChallengeIneligible, Timeout::Error, *GUEST_CHALLENGE_SEND_FAILURES => error
+      if delivery&.persisted? && !delivery.suppressed?
+        delivery.with_lock do
+          next if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+            delivery.content_replay_blocked?
+
+          owns_attempt = if lease_claimed
+            delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+          else
+            delivery.send_lease_token.nil? &&
+              !delivery.active_send_lease? &&
+              delivery.attempts.zero? &&
+              !delivery.provider_outcome_unknown? &&
+              delivery.provider_attempted_at.nil?
+          end
+          next unless owns_attempt
+
+          delivery.update_columns(
+            status: MessageDelivery.statuses.fetch("failed"),
+            last_error: error.class.name,
+            failed_at: Time.current,
+            provider_outcome_unknown: lease_claimed && provider_io_started ? delivery.provider_outcome_unknown : false,
+            send_lease_token: nil,
+            send_lease_expires_at: nil,
+            updated_at: Time.current
+          )
+        end
+      end
       raise
+    ensure
+      delivery.preparing_outbound_payload = false if delivery
     end
+
+    def ensure_guest_challenge_sendable!(delivery)
+      if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+          delivery.content_replay_blocked? || delivery.undeliverable_recipient? ||
+          delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
+          delivery.provider_attempted_at.present? || delivery.send_lease_token.present? || delivery.active_send_lease?
+        raise MessageDeliveryJob::UnknownProviderResult,
+          "Guest privacy challenge delivery was already attempted or closed"
+      end
+    end
+    private :ensure_guest_challenge_sendable!
+
+    def guest_challenge_dispatch_deadline!(privacy_request, delivery, payload, credential:, expected_lease_token:, expected_attempts:)
+      deadline = privacy_request.with_guest_challenge_locks do |order|
+        verify_transport_lease_fence!(delivery, expected_lease_token: expected_lease_token,
+          expected_attempts: expected_attempts, max_deadline: GUEST_CHALLENGE_SEND_DEADLINE,
+          check_privacy_redacted: true) do
+          unless configured? && (!Rails.env.staging? || ProviderRehearsal.email_payload_allowed?(payload))
+            raise ProviderDisabled
+          end
+
+          verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+        end
+      end
+      deadline || raise(GuestChallengeIneligible)
+    end
+    private :guest_challenge_dispatch_deadline!
+
+    def verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+      destination = PrivacyRequest.normalize_guest_email(payload.fetch("to"))
+      unless privacy_request.matches_guest_challenge_delivery?(delivery, destination: destination) &&
+          !guest_challenge_recipient_suppressed?(destination, delivery) &&
+          privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+        raise GuestChallengeIneligible
+      end
+    end
+    private :verify_guest_challenge_recipient!
 
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)
       html = email_wrapper("Verify your HåfaPass privacy request") do
-        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It expires in 15 minutes.</p>"
+        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It is valid for up to 15 minutes.</p>"
       end
       deliver(to: privacy_request.requester_email, subject: "Verify your HåfaPass privacy request",
         html: html, tag: "privacy_request", delivery: delivery)
@@ -223,11 +360,13 @@ class EmailService
     end
 
     def send_privacy_request_confirmation(privacy_request, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       subject = "Your HåfaPass privacy request is complete"
       text = privacy_request.kind == "access" ?
         "Your data export is ready. Use the secure link below within seven days." :
         "We have processed your deletion request. Some financial records remain as explained in your request result."
-      if privacy_request.status == "partially_completed"
+      if privacy_confirmation_partial?(privacy_request)
         subject = "Update on your HåfaPass privacy request"
         text += " Some information still needs to be removed from connected services. HåfaPass support will follow up."
       end
@@ -236,6 +375,23 @@ class EmailService
       html = email_wrapper(subject) { "<p>#{ERB::Util.html_escape(text)}</p>#{link}" }
       deliver(to: privacy_request.requester_email, subject: subject, html: html,
         tag: "privacy_request", delivery: delivery)
+    end
+
+    def privacy_confirmation_partial?(privacy_request)
+      return privacy_request.status == "partially_completed" unless privacy_request.kind == "deletion"
+
+      result = privacy_request.result.is_a?(Hash) ? privacy_request.result : {}
+      manual_steps = Array(result["manual_steps"]).map(&:to_s).reject(&:blank?) -
+        [PrivacyRequestProcessor::CONFIRMATION_CLEANUP_MANUAL_STEP]
+      pending_external = Array(result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?)
+      return true if manual_steps.any? || pending_external.any?
+
+      interim_pending = result["confirmation_handoff_pending"] == true ||
+        result["confirmation_cleanup_pending"] == true ||
+        result["execution_audit_pending"] == true
+      return false if interim_pending
+
+      privacy_request.status == "partially_completed"
     end
 
     def send_ticket_email_async(ticket, requested_by: nil)
@@ -430,7 +586,8 @@ class EmailService
     def send_ticket_transfer_async(transfer)
       delivery = create_delivery(ticket: transfer.ticket, order: transfer.ticket.order, event: transfer.ticket.event,
         template: "ticket_transfer", recipient: transfer.recipient_email,
-        metadata: { ticket_transfer_id: transfer.id }, idempotency_key: "ticket-transfer/#{transfer.id}")
+        metadata: { ticket_transfer_id: transfer.id, token_version: transfer.token_version },
+        idempotency_key: "ticket-transfer/#{transfer.id}")
       MessageDeliveryJob.perform_later(delivery.id)
       delivery
     end
@@ -872,6 +1029,8 @@ class EmailService
     end
 
     def send_ticket_transfer(transfer, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = "#{frontend_url}/ticket-transfers/accept?token=#{ERB::Util.url_encode(TicketTransferCredential.issue(transfer))}"
       event = transfer.ticket.event
       # The recipient may speak a different language from the sender.
@@ -899,6 +1058,8 @@ class EmailService
     end
 
     def send_waiver_sign_link(link, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = link.signing_url
       event = link.event
       ticket = link.ticket
@@ -928,6 +1089,8 @@ class EmailService
     end
 
     def send_waiver_reminder(link, milestone: "reminder_72h", delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = link.signing_url
       event = link.event
       ticket = link.ticket
@@ -952,6 +1115,8 @@ class EmailService
     end
 
     def send_waitlist_offer(offer, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = "#{frontend_url}/events/#{offer.event.slug}?waitlist_offer=#{ERB::Util.url_encode(WaitlistCredential.offer(offer))}"
       event = offer.event
       details = commercial_details(delivery)
@@ -994,6 +1159,8 @@ class EmailService
     end
 
     def send_communication_campaign(delivery)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       organization = delivery.event.organization
       token = MarketingUnsubscribe.token(organization: organization, email: delivery.recipient)
       unsubscribe_url = "#{frontend_url}/unsubscribe/#{ERB::Util.url_encode(token)}"
@@ -1034,6 +1201,8 @@ class EmailService
     end
 
     def send_organization_invitation(membership, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       organization = membership.organization
       events = organization.events.where(id: membership.pending_event_ids).order(:starts_at)
       role = OrganizationRoles.label(membership.role)
@@ -1056,6 +1225,8 @@ class EmailService
     end
 
     def send_platform_invitation(invitation, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       role = OrganizationRoles.platform_label(invitation.role)
       url = "#{frontend_url}/platform-invitations/accept?token=#{ERB::Util.url_encode(PlatformInvitations.token_for(invitation))}"
       html = email_wrapper("HåfaPass staff invitation") do
@@ -1177,11 +1348,8 @@ class EmailService
     end
 
     def deliver_payload(params, delivery: nil)
-      if Rails.env.staging? && configured? && !ProviderRehearsal.email_payload_allowed?(params)
-        raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
-      end
       unless configured?
-        if Rails.env.production? || (delivery&.provider == "resend" && delivery.outbound_payload.present?)
+        if Rails.env.production? || (delivery&.provider == "resend" && delivery.prepared_request?)
           raise ProviderDisabled, "Production email is disabled until current Resend evidence is approved"
         end
         Rails.logger.info("[EmailService SIMULATE] delivery=#{delivery&.id} template=#{delivery&.template}")
@@ -1190,11 +1358,154 @@ class EmailService
 
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
 
-      options = { idempotency_key: delivery.idempotency_key }
-      verify_transport_context!(delivery)
-      params = MessageWirePayload.for_delivery(delivery)
-      Resend::Emails.send(params, options: options)
+      dispatch_prepared_delivery(delivery)
     end
+
+    # Unified pre-transport verification for both MessageDeliveryJob and direct
+    # EmailService dispatch. Runs the shared short campaign authorization
+    # boundary when applicable, verifies live gates and exact active lease
+    # ownership under canonical locks, validates frozen wire bytes and staging
+    # recipients outside locks, then rechecks persisted lease/owner/terminal
+    # state at the final boundary and caps the provider deadline by remaining lease.
+    def dispatch_prepared_delivery(delivery)
+      unless delivery.persisted? && !delivery.has_changes_to_save?
+        raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+      end
+
+      delivery.dispatch_provider_io_started = false
+      expected_lease_token = delivery.send_lease_token
+      caller_previously_unknown = delivery.dispatch_previously_unknown
+      caller_expected_attempts = delivery.dispatch_expected_attempts
+
+      if delivery.template == "communication_campaign" && delivery.provider == "resend" && configured?
+        if expected_lease_token.blank?
+          raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+        end
+
+        auth = MessageDeliveryJob.authorize_campaign_dispatch!(
+          delivery,
+          lease_token: expected_lease_token,
+          previously_unknown: caller_previously_unknown,
+          expected_attempts: caller_expected_attempts
+        )
+        if auth == :authorization_cancelled
+          WaitlistDelivery.reconcile_failure!(delivery)
+          MessageProviderEventProcessor.reconcile_for!(delivery)
+          raise DispatchBlocked, CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR
+        end
+      end
+
+      prepared = WaitlistLocks.for_delivery(delivery) do
+        if delivery.provider == "simulated"
+          raise ProviderDisabled, "Production email cannot simulate a delivery" if Rails.env.production?
+
+          next :simulated
+        end
+        unless delivery.provider == "resend" && configured?
+          raise ProviderDisabled, "The prepared email provider is unavailable"
+        end
+        if delivery.content_replay_blocked?
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+        end
+        if MessageDeliveryJob.terminal?(delivery)
+          raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
+        end
+        verify_transport_context!(delivery)
+        unless delivery.attempts.positive? && delivery.provider_attempted_at.present? &&
+            delivery.provider_outcome_unknown? &&
+            expected_lease_token.present? &&
+            delivery.send_lease_token == expected_lease_token &&
+            delivery.active_send_lease? &&
+            (caller_expected_attempts.nil? || delivery.attempts == caller_expected_attempts)
+          raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+        end
+        if delivery.provider_replay_expired?
+          raise MessageDeliveryJob::ReplayExpired, "Provider result requires reconciliation before replay"
+        end
+
+        effective_previously_unknown = caller_previously_unknown.nil? ?
+          delivery.unconfirmed_provider_result? : (caller_previously_unknown == true)
+
+        if delivery.undeliverable_recipient?
+          MessageDeliveryJob.apply_blocked_dispatch!(
+            delivery,
+            { status: :cancelled, reason: "Recipient address is a reserved placeholder" },
+            previously_unknown: effective_previously_unknown,
+            clear_lease: true
+          )
+          next { blocked_reason: "Recipient address is a reserved placeholder" }
+        end
+
+        if (blocked = MessageDeliveryJob.evaluate_live_dispatch_gate(delivery))
+          MessageDeliveryJob.apply_blocked_dispatch!(
+            delivery,
+            blocked,
+            previously_unknown: effective_previously_unknown,
+            clear_lease: true
+          )
+          next { blocked_reason: blocked[:reason] }
+        end
+
+        { idempotency_key: delivery.idempotency_key }
+      end
+      return { simulated: true } if prepared == :simulated
+      if prepared[:blocked_reason].present?
+        WaitlistDelivery.reconcile_failure!(delivery)
+        MessageProviderEventProcessor.reconcile_for!(delivery)
+        raise DispatchBlocked, prepared[:blocked_reason]
+      end
+
+      sdk_payload = MessageWirePayload.for_delivery(delivery)
+      if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(sdk_payload)
+        raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
+      end
+
+      provider_deadline = verify_transport_lease_fence!(
+        delivery,
+        expected_lease_token: expected_lease_token,
+        expected_attempts: caller_expected_attempts,
+        max_deadline: MessageDeliveryJob::PROVIDER_TIMEOUT
+      )
+
+      delivery.dispatch_provider_io_started = true
+      Timeout.timeout(provider_deadline) do
+        Resend::Emails.send(sdk_payload, options: { idempotency_key: prepared.fetch(:idempotency_key) })
+      end
+    end
+
+    def verify_transport_lease_fence!(delivery, expected_lease_token:, expected_attempts:, max_deadline:,
+      check_privacy_redacted: false)
+      delivery.with_lock do
+        if delivery.content_replay_blocked?
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+        end
+        if check_privacy_redacted && (delivery.privacy_redacted? || delivery.undeliverable_recipient?)
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after privacy_redacted"
+        end
+        if MessageDeliveryJob.terminal?(delivery)
+          raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
+        end
+        unless expected_lease_token.present? &&
+            delivery.send_lease_token == expected_lease_token &&
+            (expected_attempts.nil? || delivery.attempts == expected_attempts)
+          raise MessageDeliveryJob::UnknownProviderResult,
+            "Provider request lease changed; reconcile acceptance before replay"
+        end
+
+        yield if block_given?
+
+        remaining_lease = delivery.send_lease_expires_at ? (delivery.send_lease_expires_at - Time.current) : 0.0
+        unless remaining_lease.positive?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease expired before transport"
+        end
+
+        [max_deadline.to_f, remaining_lease.to_f].min
+      end
+    end
+    private :verify_transport_lease_fence!
 
     def send_prepared_direct(delivery)
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery

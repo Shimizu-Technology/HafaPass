@@ -30,8 +30,8 @@ class DataRetentionPurgeJob < ApplicationJob
           next if RetentionGuard.protected?(record)
           next if record.is_a?(Order) && record.tickets.exists? && event_active_at?(record.event, at)
           next if record.is_a?(Ticket) && ticket_active_at?(record, at)
-          next if record.is_a?(PrivacyRequest) && record.executed_at.nil?
-          next if record.is_a?(MessageDelivery) && (record.queued? || record.delayed?)
+          next if unfinished_privacy_request?(record, at: at)
+          next if active_or_pending_delivery?(record, at: at)
           related_order = record.order if record.respond_to?(:order)
           related_order ||= record.payment&.order if record.respond_to?(:payment)
           related_order ||= record.payment_event&.payment&.order if record.respond_to?(:payment_event)
@@ -57,6 +57,9 @@ class DataRetentionPurgeJob < ApplicationJob
               next
             end
             with_ranked_record_lock(record) do
+              next if unfinished_privacy_request?(record, at: at)
+              next if active_or_pending_delivery?(record, at: at)
+
               if RetentionGuard.protected?(record)
                 Rails.logger.info("[DataRetention] skipped protected #{table} record")
                 next
@@ -108,6 +111,33 @@ class DataRetentionPurgeJob < ApplicationJob
 
   private
 
+  def unfinished_privacy_request?(record, at: Time.current)
+    return false unless record.is_a?(PrivacyRequest)
+    if record.executed_at.nil?
+      return !record.abandoned_guest_challenge?(at: at)
+    end
+
+    result = record.result
+    return false unless result.is_a?(Hash)
+
+    %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
+      .any? { |marker| result[marker] == true }
+  end
+
+  def active_or_pending_delivery?(record, at: Time.current)
+    return false unless record.is_a?(MessageDelivery)
+    return true if record.delayed?
+    return record.queued? unless record.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+
+    eligibility_time = [at, Time.current].min
+    return true if record.active_send_lease?(eligibility_time) || record.privacy_request&.live_guest_challenge?(at: at)
+    return false unless record.queued?
+    return true if record.provider_id.present?
+    return false if record.send_lease_expires_at.present? || record.attempts.positive?
+
+    record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
+  end
+
   def event_active_at?(event, at)
     return false unless event
 
@@ -126,6 +156,8 @@ class DataRetentionPurgeJob < ApplicationJob
       record.organization.with_lock do
         record.event.with_lock { record.with_lock(&block) }
       end
+    elsif record.is_a?(MessageProviderEvent) && record.message_delivery
+      record.message_delivery.with_lock { record.with_lock(&block) }
     else
       record.with_lock(&block)
     end

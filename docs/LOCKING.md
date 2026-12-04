@@ -231,6 +231,12 @@ Do not update a target user's derived member label while owning organization or 
 
 Provider receipts are always recorded in `message_provider_events`, including contradictory receipts. Only the transitions in `MessageProviderEventProcessor::ALLOWED_TRANSITIONS` may mutate a delivery; a newer timestamp alone never overrides a terminal failure. A receipt for a known message ID is marked processed even when its status transition is rejected. `last_event_at` describes the receipt that set the delivery status, not necessarily the last receipt received.
 
+Receipt settlement (`MessageProviderEventProcessor#process_receipt!`), privacy redaction (`PrivacyRequestProcessor`), and retention (`DataRetention`) share the same lock order: `MessageDelivery` (via `WaitlistLocks.for_delivery` or `delivery.with_lock`) before `MessageProviderEvent` (in ascending `id` order). When a delivery has been privacy-redacted, late webhooks and duplicate settlements still preserve receipt identity and provider outcome without storing or reintroducing redacted diagnostics (`payload`, `processing_error`, or `delivery.last_error`).
+
+Guest privacy submission takes organization `FOR KEY SHARE` and order `FOR NO KEY UPDATE` before inserting a new request and its audit. Guest challenge paths that check an existing request and its order take the global retention advisory lock, then the request, organization, order and matching delivery, skipping locks a path does not need. The retention/request prefix matches deletion execution, which then locks organization, event and order. The order lock fences recipient edits and credential rotation while permitting foreign-key references. Activation and code verification check persisted acceptance with the delivery row locked. Receipt settlement never acquires an order, request or retention lock after acquiring the guest delivery row. Retention takes its advisory lock before reading active challenge state under the request or delivery row lock.
+
+Guest challenge dispatch rechecks the owned send lease, verified credential and exact recipient under this order, including fresh local suppression reads. It releases all ranked locks before calling the provider. Provider response settlement takes the delivery lock alone and compares the original lease owner and attempt. A concurrent receipt or redaction can change what the subsequent activation transaction observes. Only activation writes the code digest, and the challenge deadline cannot exceed the original signed link deadline.
+
 | Current status | Allowed next provider statuses | Additional rule |
 | --- | --- | --- |
 | queued | sent, delivered, delayed, failed, bounced, complained, suppressed | — |
@@ -280,13 +286,19 @@ organization → membership/assignment. Membership changes and ownership transfe
 share the organization lock. Event-staff mutations recheck `manage_staff` after
 waiting. Derived user-label refreshes follow the commit boundary above.
 
-A campaign delivery commits its existing durable payload and lease before network
-activity, then takes the organization lock and rechecks `requested_by` immediately
-before provider dispatch. This one provider call holds the organization lock,
-with the existing 30-second timeout, so revocation cannot complete between the
-check and dispatch. It does not hold the delivery row during the network call.
-Unauthorized deliveries are cancelled and any prior unknown-provider outcome is
-preserved for reconciliation. Other templates keep their existing delivery rules.
+A campaign delivery commits its prepared payload and lease before network activity.
+After pacing, both `MessageDeliveryJob` and direct `EmailService` campaign dispatch
+share the same short organization lock boundary (`MessageDeliveryJob.authorize_campaign_dispatch!`)
+to recheck `requested_by` (`manage_marketing`) and lease ownership. It releases that
+lock before the final persisted lease and prepared-content checks. After wire and
+staging recipient validation, a final short delivery lock rechecks persisted lease
+ownership, terminal/replay-block state, and remaining lease time, capping the bounded
+provider HTTP deadline by the remaining lease. The bounded provider call runs outside
+organization and delivery locks so door check-ins can proceed during the call. Every
+retry rechecks authorization. Unauthorized deliveries are cancelled and any prior
+unknown-provider outcome is preserved for reconciliation (while a first attempt
+blocked with zero provider I/O clears its own provisional unknown marker). See
+[campaign lock isolation](https://github.com/Shimizu-Technology/HafaPass/pull/233).
 
 Bulk event cloning creates every new event and its ticket types before linking
 passes within the same transaction. The destination events are uncommitted
