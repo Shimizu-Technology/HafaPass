@@ -24,7 +24,16 @@ const publicDer = publicKey.export({ type: 'spki', format: 'der' })
 
 function signedManifest(version, tickets) {
   const event = { id: 42, title: 'Copa rehearsal', status: 'published', venue_name: 'Field House', starts_at: new Date(Date.now() + 3600_000).toISOString(), ends_at: new Date(Date.now() + 10_800_000).toISOString(), timezone: 'Pacific/Guam' }
-  const payload = { schema_version: 1, event, version, generated_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), tickets }
+  const payload = {
+    schema_version: 2,
+    age_rule_format: 1,
+    age_rule_revision: 1,
+    event,
+    version,
+    generated_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    tickets,
+  }
   const digest = hash(canonicalJson(payload))
   const signature = crypto.sign('sha256', digest, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 }).toString('base64url')
   return { payload, digest, signature, algorithm: 'PS256', key_id: hash(publicDer), public_key_spki: publicDer.toString('base64') }
@@ -90,7 +99,9 @@ test('door phone refreshes in the background and tells unknown from refused whil
   await page.clock.fastForward('05:00')
   await expect.poll(() => manifestRequests).toBe(afterSetup + 1)
   // Background polls name the list the phone holds, so the server can answer cheaply.
-  expect(backgroundQueries).toEqual([{ background: '1', known_digest: firstDigest }])
+  expect(backgroundQueries).toEqual([{
+    background: '1', known_digest: firstDigest, id_check_capable: 'true', age_rule_format: '1', age_rule_revision: '1',
+  }])
   await expectManifest(page, 'Saved ticket list · version 2 · 4 tickets')
 
   // The signal drops at the door.
