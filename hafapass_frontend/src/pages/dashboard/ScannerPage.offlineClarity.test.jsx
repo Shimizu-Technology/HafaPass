@@ -4,9 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
-import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
+import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, localScanState, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
 import { MANIFEST_REFRESH_INTERVAL_MS, MANIFEST_REFRESH_JITTER_MS, MANIFEST_STALE_AFTER_MS } from '../../utils/manifestRefresh'
+import { journalExport, parseJournal } from '../../utils/admissionJournal'
+import { serviceDayString } from '../../utils/reEntryRules'
 import ScannerPage from './ScannerPage'
 
 const camera = vi.hoisted(() => ({ constraints: [], deviceCalls: [], callbacks: [], failConstraints: null }))
@@ -63,6 +65,7 @@ beforeEach(async () => {
   camera.callbacks = []
   camera.failConstraints = null
   window.localStorage.clear()
+  window.sessionStorage.clear()
   window.localStorage.setItem('hafapass_scanner_user_id', 'offline-clarity-staff')
   await clearAllAdmissionData()
   await clearEventAdmissionData(eventId)
@@ -74,6 +77,70 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   await clearAllAdmissionData()
   window.localStorage.clear()
+})
+
+describe('offline photo ID verification', () => {
+  const eventMeta = { id: eventId, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' }
+  const ageOptions = { schema_version: 2, age_rule_format: 1, age_rule_revision: 3, event: eventMeta }
+
+  it('keeps the denial and later admission in the exported journal without marking the denial inside', async () => {
+    const entry = await ticket(501, 'synthetic-id-qr', {
+      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'verify', stored_door_alert_label: 'Verify crew pass',
+      door_check_mode: 'verify', door_alert_label: 'CHECK ID · 18+ · Verify crew pass', waiver_signed: false,
+    })
+    await prepareOffline([entry], ageOptions)
+    expect(screen.queryByText('Age rules not loaded · check ID manually')).not.toBeInTheDocument()
+    await enterCode('synthetic-id-qr')
+    const first = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
+    expect(within(first).getByText(/born on or before/)).toBeInTheDocument()
+    expect(within(first).getByText('Verify crew pass')).toBeInTheDocument()
+    expect(within(first).getByText('Waiver missing: verify')).toBeInTheDocument()
+    fireEvent.click(within(first).getByRole('button', { name: 'Deny ID' }))
+    await waitFor(async () => expect(await queuedActions(eventId, device.id)).toHaveLength(1))
+    const denied = await localScanState(eventId, entry.ticket_id)
+    expect(denied.occupancy_state).toBeUndefined()
+    expect(denied.pending_id_denial).toHaveProperty('occurred_at')
+    await dismiss()
+
+    await enterCode('synthetic-id-qr')
+    const next = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
+    expect(within(next).getByText(/previous ID denial/i)).toBeInTheDocument()
+    fireEvent.click(within(next).getByRole('button', { name: 'ID OK & Admit' }))
+    await waitFor(async () => expect(await queuedActions(eventId, device.id)).toHaveLength(2))
+    const saved = await queuedActions(eventId, device.id)
+    const journal = parseJournal(JSON.stringify(journalExport(eventId, { device_id: device.id }, saved)), eventId)
+    expect(journal.actions.map(action => [action.kind, action.id_check_outcome])).toEqual([['id_denied', 'denied'], ['admit', 'ok']])
+    expect(journal.actions[0].id_check).toMatchObject({
+      credential_hash: entry.credential_hash, rule_version: 3, min_age: 18, service_day: serviceDayString(Date.now(), eventMeta),
+    })
+    expect(journal.actions[0].manifest_digest).toEqual(journal.actions[1].manifest_digest)
+    expect(await localScanState(eventId, entry.ticket_id)).toMatchObject({ occupancy_state: 'inside', pending_id_denial: denied.pending_id_denial })
+  })
+
+  it.each([[18, 'Re-entry · check wristband'], [21, 'Re-entry · check ID']])(
+    'presents the appropriate re-entry check at age %s with an 18+ prior proof', async (minAge, label) => {
+      const entry = await ticket(502, 'synthetic-re-entry-qr', {
+        state: 'admitted', occupancy_state: 'outside', occupancy_day: serviceDayString(Date.now(), eventMeta),
+        last_entry_at: new Date(Date.now() - 30_000).toISOString(),
+        id_check: { min_age: minAge, rule_version: 3, timezone: 'Pacific/Guam' },
+        stored_door_check_mode: 'instant', door_check_mode: 'verify',
+      })
+      entry.id_check_coverage = { outcome: 'ok', credential_hash: entry.credential_hash,
+        min_age: 18, rule_version: 2, service_day: entry.occupancy_day }
+      await prepareOffline([entry], ageOptions)
+      await enterCode('synthetic-re-entry-qr')
+      expect(await screen.findByRole('dialog', { name: label })).toBeInTheDocument()
+      expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+    },
+  )
+
+  it('shows the offline manual check and the clock hint when a known revision is newer', async () => {
+    window.sessionStorage.setItem(`hafapass:scanner-age:${eventId}`, JSON.stringify({ revision: 4, skewMs: 6 * MINUTE }))
+    await prepareOffline([], ageOptions)
+    expect(screen.getByText('Age rules not loaded · check ID manually')).toBeInTheDocument()
+    expect(screen.getByText(/clock differed from the server by more than 5 minutes/)).toBeInTheDocument()
+  })
 })
 
 describe('offline scan results', () => {
@@ -381,7 +448,7 @@ describe('connected scanner', () => {
 
   it('asks for background lists by digest, and an unchanged reply only renews the list age', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
-    await prepareOnline([await ticket(581, 'same-qr')])
+    await prepareOnline([await ticket(581, 'same-qr')], { age_rule_format: 1, age_rule_revision: 1 })
     const atSetup = manifestCalls()
     const saved = serverManifest
     expect(manifestRequests().at(-1)[1]?.params).toBeUndefined()
@@ -390,16 +457,29 @@ describe('connected scanner', () => {
       : Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } }))
     await advanceToRefresh()
     await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
-    expect(manifestRequests().at(-1)[1].params).toEqual({ background: 1, known_digest: saved.digest })
+    expect(manifestRequests().at(-1)[1].params).toEqual({ background: 1, known_digest: saved.digest, id_check_capable: true, age_rule_format: 1, age_rule_revision: 1 })
     await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated just now'))
     openDetails()
     expect(screen.getByText(/Saved ticket list · version 1 · 1 ticket/)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it.each([{}, { age_rule_format: 1, age_rule_revision: 1 }])('requests a full list for missing or stale age markers %o', async markers => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    window.sessionStorage.setItem(`hafapass:scanner-age:${eventId}`, JSON.stringify({ revision: 2 }))
+    await prepareOnline([], markers)
+    const atSetup = manifestCalls()
+    serverManifest = await signedManifest(eventId, [], { version: 2, age_rule_format: 1, age_rule_revision: 2 })
+    await advanceToRefresh()
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
+    expect(manifestRequests().at(-1)[1].params).toEqual({ id_check_capable: true })
+    openDetails()
+    expect(await screen.findByText(/Saved ticket list · version 2/)).toBeInTheDocument()
+  })
+
   it('cancels a background poll for Sync now and aborts downloads when the page closes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
-    await prepareOnline([await ticket(591, 'sync-qr')])
+    await prepareOnline([await ticket(591, 'sync-qr')], { age_rule_format: 1, age_rule_revision: 1 })
     const atSetup = manifestCalls()
     const synced = serverManifest
     const held = []

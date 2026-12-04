@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import DoorScanCard from './DoorScanCard'
 
-export default function VerificationOverlay({ ticket, onConfirm, onCancel, busy }) {
+export default function VerificationOverlay({ ticket, onConfirm, onCancel, onDeny, busy }) {
   const dialogRef = useRef(null)
   const cancelRef = useRef(onCancel)
   cancelRef.current = onCancel
@@ -9,7 +9,6 @@ export default function VerificationOverlay({ ticket, onConfirm, onCancel, busy 
 
   useEffect(() => {
     const dialog = dialogRef.current
-    const [confirm, cancel] = dialog.querySelectorAll('button')
     const previous = document.activeElement
     // Focus the heading container first, so a repeated Enter cannot admit.
     dialog.focus({ preventScroll: true })
@@ -19,10 +18,11 @@ export default function VerificationOverlay({ ticket, onConfirm, onCancel, busy 
         cancelRef.current()
       } else if (event.key === 'Tab') {
         event.preventDefault()
-        const next = event.shiftKey
-          ? (document.activeElement === cancel ? confirm : cancel)
-          : (document.activeElement === confirm ? cancel : confirm)
-        next.focus()
+        const buttons = [...dialog.querySelectorAll('button')]
+        const index = buttons.indexOf(document.activeElement)
+        const next = index < 0 ? (event.shiftKey ? buttons.length - 1 : 0)
+          : (index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length
+        buttons[next]?.focus()
       }
     }
     const onFocusIn = event => {
@@ -43,7 +43,7 @@ export default function VerificationOverlay({ ticket, onConfirm, onCancel, busy 
     <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
       className="fixed inset-0 z-[60] overflow-y-auto overscroll-contain bg-neutral-950 focus:outline-none">
       <div className="flex min-h-full items-center justify-center">
-        <DoorScanCard ticket={ticket} verifying titleId={titleId} onConfirm={onConfirm} onCancel={onCancel} busy={busy} />
+        <DoorScanCard ticket={ticket} verifying titleId={titleId} onConfirm={onConfirm} onDeny={onDeny} onCancel={onCancel} busy={busy} />
       </div>
     </div>
   )

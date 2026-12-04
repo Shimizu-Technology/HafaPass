@@ -30,6 +30,7 @@ module Admissions
         event.lock!
         raise ManifestError, "Only published events can issue scanner manifests" unless event.published?
 
+        @generated_at = Time.current
         tickets = manifest_tickets
         source_digest = digest_for(source_payload(tickets))
         manifest = event.admission_manifests.order(version: :desc).first
@@ -38,10 +39,11 @@ module Admissions
         end
 
         version = manifest ? manifest.version + 1 : 1
-        generated_at = Time.current
+        generated_at = @generated_at
         expires_at = manifest_expiration(generated_at)
         payload = {
           schema_version: SCHEMA_VERSION,
+          **age_rule_markers,
           event: event_payload,
           version: version,
           generated_at: generated_at.iso8601(6),
@@ -126,8 +128,34 @@ module Admissions
             re_entry_conflict_flagged: ticket.re_entry_conflict_flagged
           )
         end
-        entry.merge(DoorPayload.call(ticket, required_waivers_by_event: required_waivers_by_event))
+        payload = DoorPayload.call(ticket, required_waivers_by_event: required_waivers_by_event, event: event)
+        if (rule = payload[:id_check])
+          day = event.occupancy_day_for(@generated_at)
+          payload[:id_check_scope] = IdEvidence.presented_scope(rule, entry.fetch(:credential_hash), day)
+          proof = age_coverage_by_ticket[ticket.id]&.find do |action|
+            action.credential_hash == entry[:credential_hash] && action.id_check_min_age >= rule.fetch("min_age")
+          end
+          payload[:id_check_coverage] = IdEvidence.coverage_json(proof) if proof
+        end
+        denial = latest_denials_by_credential[[ticket.id, entry.fetch(:credential_hash)]]
+        payload[:last_id_denial] = IdEvidence.denial_json(denial) if denial
+        entry.merge(payload)
       end
+    end
+
+    def age_coverage_by_ticket
+      @age_coverage_by_ticket ||= begin
+        day = event.occupancy_day_for(@generated_at)
+        IdEvidence.reusable(event).where(id_check_service_day: day, occurred_at: ..@generated_at)
+          .order(id_check_min_age: :desc, occurred_at: :desc, id: :desc).group_by(&:ticket_id)
+      end
+    end
+
+    def latest_denials_by_credential
+      @latest_denials_by_credential ||= IdEvidence.denials(event)
+        .select("DISTINCT ON (ticket_id, credential_hash) admission_actions.*")
+        .order(:ticket_id, :credential_hash, occurred_at: :desc, id: :desc)
+        .index_by { |action| [action.ticket_id, action.credential_hash] }
     end
 
     def prior_credential_hashes(ticket)
@@ -168,12 +196,21 @@ module Admissions
         venue_name: event.venue_name,
         starts_at: event.starts_at&.iso8601(6),
         ends_at: event.ends_at&.iso8601(6),
-        timezone: event.timezone
+        timezone: event.timezone,
+        doors_open_at: event.doors_open_at&.iso8601(6),
+        service_day: event.occupancy_day_for(@generated_at).iso8601,
+        service_day_ends_at: IdEvidence.service_day_ends_at(event, @generated_at).iso8601(6)
       }
+      if (window = event.single_session_occupancy_window)
+        base.merge!(
+          single_session_service_day: event.occupancy_day_for(window.begin).iso8601,
+          single_session_service_day_starts_at: window.begin.iso8601(6),
+          single_session_service_day_ends_at: (window.end + Rational(1, 1_000_000)).iso8601(6)
+        )
+      end
       return base unless event.re_entry_enabled?
 
       base.merge(
-        doors_open_at: event.doors_open_at&.iso8601(6),
         re_entry_mode: event.re_entry_mode,
         re_entry_max_count: event.re_entry_max_count,
         re_entry_cutoff_time: event.re_entry_cutoff_time,
@@ -185,7 +222,11 @@ module Admissions
     # The payment mode decides whether test-card tickets admit people, so a
     # mode switch yields a new manifest version and scanners re-download it.
     def source_payload(tickets)
-      { schema_version: SCHEMA_VERSION, event: event_payload, payment_mode: payment_mode, tickets: tickets }
+      { schema_version: SCHEMA_VERSION, **age_rule_markers, event: event_payload, payment_mode: payment_mode, tickets: tickets }
+    end
+
+    def age_rule_markers
+      { age_rule_format: IdEvidence::FORMAT, age_rule_revision: event.age_rule_version }
     end
 
     def payment_mode

@@ -65,7 +65,8 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     return render_device_expired unless @device.effective?
 
     known_digest = params[:known_digest].presence&.to_s
-    reusable = reusable_manifest if ActiveModel::Type::Boolean.new.cast(params[:background])
+    force_age_refresh = age_refresh_required?
+    reusable = reusable_manifest if !force_age_refresh && ActiveModel::Type::Boolean.new.cast(params[:background])
     if reusable && reusable.digest == known_digest && @device.last_manifest_digest == known_digest
       return render json: unchanged_manifest_json(reusable)
     end
@@ -92,7 +93,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       )
     end
     record_manifest_confirmation(manifest, manifest_generation) if rebuilt
-    return render json: unchanged_manifest_json(manifest) if manifest.digest == known_digest
+    return render json: unchanged_manifest_json(manifest) if !force_age_refresh && manifest.digest == known_digest
 
     # A reused list was read without its payload; load it only to hand it out.
     manifest = AdmissionManifest.find(manifest.id) unless rebuilt
@@ -108,9 +109,9 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
 
     result = Admissions::Reconciler.new(device: @device, actor: current_user, actions: []).preview(
       ticket_id: params[:ticket_id], credential_hash: params[:credential_hash],
-      manifest_version: params[:manifest_version], kind: params[:kind]
+      manifest_version: params[:manifest_version], kind: params[:kind], id_check_capable: params[:id_check_capable] == true
     )
-    render json: result
+    render json: result.merge(age_markers(@device.event))
   rescue Admissions::Reconciler::SyncError => e
     render json: { error: e.message }, status: :forbidden
   end
@@ -127,7 +128,9 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     render json: {
       results: results.map { |result| sync_result_json(result) },
       device: device_json(@device.reload),
-      summary: admission_summary
+      summary: admission_summary,
+      server_now: Time.current.iso8601(3),
+      **age_markers(@device.event)
     }
   rescue Admissions::Reconciler::SyncError => e
     render json: { error: e.message }, status: :unprocessable_entity
@@ -214,15 +217,28 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     }
   end
 
-  def manifest_confirmation_key(event_id, generation)
-    "admissions/manifest_confirmed/#{event_id}/#{generation}"
+  def age_markers(event)
+    { age_rule_format: Admissions::IdEvidence::FORMAT, age_rule_revision: event.age_rule_version }
+  end
+
+  def age_refresh_required?
+    return false unless ActiveModel::Type::Boolean.new.cast(params[:id_check_capable])
+
+    age_markers(@event).any? { |key, value| params[key].to_s != value.to_s }
+  end
+
+  def manifest_confirmation_key(event_id, generation, revision)
+    "admissions/manifest_confirmed/#{event_id}/#{generation}/age-#{Admissions::IdEvidence::FORMAT}-#{revision}"
   end
 
   # Only a full build confirms that the newest stored list still matches the
   # tickets. Reusing a list never extends its confirmation.
   def record_manifest_confirmation(manifest, generation)
-    Rails.cache.write(manifest_confirmation_key(manifest.event_id, generation),
-      { "digest" => manifest.digest, "version" => manifest.version }, expires_in: MANIFEST_REUSE_WINDOW)
+    markers = manifest.payload.slice("age_rule_format", "age_rule_revision")
+    Rails.cache.write(manifest_confirmation_key(manifest.event_id, generation, markers.fetch("age_rule_revision")),
+      markers.merge("digest" => manifest.digest, "version" => manifest.version,
+        "service_day_ends_at" => manifest.payload.dig("event", "service_day_ends_at")),
+      expires_in: MANIFEST_REUSE_WINDOW)
   end
 
   # Metadata only: an unchanged poll never reads the (large) signed payload.
@@ -231,17 +247,28 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   def reusable_manifest
     return unless @event.published?
 
-    confirmed = Rails.cache.read(manifest_confirmation_key(@event.id, @event.admission_manifest_generation))
-    return unless confirmed.is_a?(Hash)
+    confirmed = confirmed_manifest_metadata(@event)
+    return unless confirmed
 
     latest = @event.admission_manifests.select(*REUSABLE_MANIFEST_COLUMNS).order(version: :desc).first
-    latest if latest && latest.digest == confirmed["digest"] && reusable_stored_manifest?(latest)
+    latest if latest && latest.digest == confirmed["digest"] && latest.version == confirmed["version"] && reusable_stored_manifest?(latest)
   end
 
   # Under the event lock: still the newest list and still safe to hand out.
   def still_reusable?(manifest, generation)
-    generation == @event.admission_manifest_generation && @device.event.published? && reusable_stored_manifest?(manifest) &&
-      @device.event.admission_manifests.maximum(:version) == manifest.version
+    event = @device.event
+    return false unless generation == @event.admission_manifest_generation && event.published? && reusable_stored_manifest?(manifest)
+
+    confirmed = confirmed_manifest_metadata(event)
+    confirmed && confirmed["digest"] == manifest.digest && event.admission_manifests.maximum(:version) == manifest.version
+  end
+
+  def confirmed_manifest_metadata(event)
+    confirmed = Rails.cache.read(manifest_confirmation_key(event.id, event.admission_manifest_generation, event.age_rule_version))
+    return unless confirmed.is_a?(Hash) && age_markers(event).all? { |key, value| confirmed[key.to_s] == value }
+    return unless confirmed["service_day_ends_at"].present? && Time.iso8601(confirmed["service_day_ends_at"]) > Time.current
+
+    confirmed
   end
 
   def reusable_stored_manifest?(manifest)
@@ -249,12 +276,13 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   end
 
   def unchanged_manifest_json(manifest)
-    { unchanged: true, digest: manifest.digest, version: manifest.version }
+    { unchanged: true, digest: manifest.digest, version: manifest.version, server_now: Time.current.iso8601(3) }
   end
 
   def manifest_json(manifest)
     {
       payload: manifest.payload,
+      server_now: Time.current.iso8601(3),
       digest: manifest.digest,
       signature: manifest.signature,
       algorithm: manifest.algorithm,
@@ -269,12 +297,12 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       "cooldown_minutes", "retry_after_at", "re_entry", "re_entry_number",
       "re_entry_count", "re_entry_max_count", "cutoff_at", "gate_name",
       "offline_conflict", "winner_by_occurred_at", "override_action",
-      "waiver_unverified", "waiver_verified_at_door"
+      "waiver_unverified", "waiver_verified_at_door", "id_check_scope"
     )
     json = {
       action_uuid: action.action_uuid,
       ticket_id: action.ticket_id,
-      kind: action.kind,
+      kind: action.submitted_kind,
       source: action.source,
       result: action.result,
       reason_code: action.reason_code,
@@ -284,6 +312,11 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
       attendee: action.attendee_snapshot
     }
     json[:details] = details if details.any?
+    json[:id_check_outcome] = action.id_check_outcome if action.id_check_outcome
+    if action.result_accepted? && Admissions::IdEvidence::CHECKED_OUTCOMES.include?(action.id_check_outcome)
+      json[:id_check_coverage] = Admissions::IdEvidence.coverage_json(action)
+    end
+    json[:last_id_denial] = Admissions::IdEvidence.denial_json(action) if action.kind_id_denied?
     json
   end
 

@@ -681,6 +681,85 @@ RSpec.describe "Scanner download lock ordering", type: :request, webmock: true d
     workers&.each(&:join)
   end
 
+  it "serializes an outgoing confirmation behind the uncommitted age prompt and permits exactly one admit" do
+    @event.update!(age_restriction: :eighteen_plus)
+    ticket = create(:ticket, event: @event, order: create(:order, event: @event), ticket_type: create(:ticket_type, event: @event))
+    get "#{@base}/#{@device.id}/manifest", headers: @headers
+    manifest = response.parsed_body.fetch("payload")
+    scan = { ticket_id: ticket.id, credential_hash: manifest.fetch("tickets").sole.fetch("credential_hash"),
+      manifest_version: manifest.fetch("version") }
+    paused, resume, outcomes, connections, completed = Queue.new, Queue.new, Queue.new, Queue.new, Queue.new
+    allow(Admissions::LegacyIdPrompt).to receive(:issue).and_wrap_original do |original, *args, **options|
+      original.call(*args, **options)
+      paused << true
+      Timeout.timeout(8) { resume.pop }
+    end
+
+    threads = [worker(:preview, outcomes, connections, completed) do
+      Admissions::Reconciler.new(device: ScannerDevice.find(@device.id), actor: User.find(@staff.id), actions: []).preview(**scan)
+    end]
+    preview_pid = connections.pop.last
+    Timeout.timeout(8) { paused.pop }
+    threads << worker(:sync, outcomes, connections, completed) do
+      input = scan.merge(action_uuid: "outgoing-prompt-race", sequence: 1, kind: "admit", source: "online",
+        confirmed: true, occurred_at: Time.current.iso8601(6))
+      Admissions::Reconciler.call(device: ScannerDevice.find(@device.id), actor: User.find(@staff.id), actions: [input]).sole.action
+    end
+    sync_pid = connections.pop.last
+    expect(sync_pid).not_to eq(preview_pid)
+    await { blocked_by?(sync_pid, preview_pid) }
+    expect(DoorIdPrompt.count).to eq(0)
+    expect(ticket.reload).to be_issued
+    resume << true
+    Timeout.timeout(10) { threads.each(&:join) }
+    results = 2.times.map { outcomes.pop }.to_h
+    results.values.each { |value| raise value if value.is_a?(Exception) }
+    expect(results.fetch(:preview)).to include(status: "verification_required")
+    expect(results.fetch(:sync)).to have_attributes(result: "accepted", id_check_outcome: "legacy_verify")
+    expect(ticket.reload).to be_checked_in
+    expect(DoorIdPrompt.sole.admission_action).to eq(results.fetch(:sync))
+    expect(ticket.admission_actions.count).to eq(1)
+  ensure
+    threads&.each { |thread| thread.kill if thread.alive? }
+    threads&.each(&:join)
+  end
+
+  it "rechecks the age revision after waiting behind the event writer" do
+    @event.update!(age_restriction: :eighteen_plus)
+    ticket = create(:ticket, event: @event, order: create(:order, event: @event), ticket_type: create(:ticket_type, event: @event))
+    get "#{@base}/#{@device.id}/manifest", headers: @headers
+    manifest = response.parsed_body.fetch("payload")
+    scope = manifest.fetch("tickets").sole.fetch("id_check_scope")
+    outcomes, connections, completed = Queue.new, Queue.new, Queue.new
+    sync = nil
+    @event.with_lock do
+      writer_pid = ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+      @event.update!(age_restriction: :twenty_one_plus)
+      sync = worker(:sync, outcomes, connections, completed) do
+        input = { action_uuid: "id-revision-race", sequence: 1, kind: "admit", source: "online",
+          ticket_id: ticket.id, credential_hash: scope.fetch("credential_hash"), manifest_version: manifest.fetch("version"),
+          id_check_capable: true, id_check: scope, id_check_outcome: "ok", occurred_at: Time.current.iso8601(6) }
+        Admissions::Reconciler.call(device: ScannerDevice.find(@device.id), actor: User.find(@staff.id), actions: [input]).sole.action
+      end
+      sync_pid = connections.pop.last
+      expect(sync_pid).not_to eq(writer_pid)
+      await { blocked_by?(sync_pid, writer_pid) }
+      ScannerDevice.transaction { ScannerDevice.lock("FOR UPDATE NOWAIT").find(@device.id) }
+    end
+
+    Timeout.timeout(8) { sync.join }
+    _, result = outcomes.pop
+    raise result if result.is_a?(Exception)
+
+    expect(result).to have_attributes(result: "rejected", reason_code: "verification_required", id_check_outcome: nil)
+    expect(result.metadata.fetch("id_check_scope")).to include("min_age" => 21, "rule_version" => 3)
+    expect(ticket.reload).to be_issued
+    expect(DoorIdPrompt.count).to eq(0)
+  ensure
+    sync&.kill if sync&.alive?
+    sync&.join
+  end
+
   def worker(name, outcomes, connections, completed)
     Thread.new do
       Thread.current[:scanner_worker] = name

@@ -114,8 +114,9 @@ RSpec.describe "Event re-entry, live headcount, lead override, and reports", :po
       travel_to(Time.zone.parse("2027-01-30T10:00:00+10:00"))
       device = register_device(user: owner, identifier: "gate-off", name: "Gate 1")
       manifest = fetch_manifest(device)
-      # Minor #2: Off-mode manifest stays identical to main (no re-entry event/ticket fields)
-      expect(manifest.dig("payload", "event").keys).to match_array(%w[id title status venue_name starts_at ends_at timezone])
+      # Even mode off has signed service-day data; it still omits re-entry controls.
+      expect(manifest.dig("payload", "event").keys).to include(*%w[id title status venue_name starts_at ends_at timezone service_day service_day_ends_at])
+      expect(manifest.dig("payload", "event")).not_to have_key("re_entry_mode")
       manifest_ticket = manifest.dig("payload", "tickets", 0)
       %w[occupancy_state occupancy_day last_entry_at last_entry_gate last_exit_at re_entry_count re_entry_conflict_flagged].each do |key|
         expect(manifest_ticket).not_to have_key(key)

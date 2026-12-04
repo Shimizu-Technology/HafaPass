@@ -49,8 +49,45 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     end.not_to change { [AdmissionManifest.count, AuditLog.count] }
 
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to eq("unchanged" => true, "digest" => digest, "version" => 1)
+    expect(response.parsed_body).to include("unchanged" => true, "digest" => digest, "version" => 1,
+      "server_now" => a_string_matching(/Z\z/))
     expect(device.reload.manifest_downloaded_at).to eq(downloaded_at)
+  end
+
+  %i[all_ages eighteen_plus].each do |rule|
+    it "rebuilds a warm pre-upgrade schema-2 list for an outgoing scanner at a #{rule} event" do
+      event.update!(age_restriction: rule)
+      id = register("old-bundle")
+      old = Admissions::ManifestBuilder.call(event: event, actor: owner)
+      payload = old.payload.except("age_rule_format", "age_rule_revision")
+      payload["tickets"].each { |row| row.except!("id_check", "id_check_scope", "stored_door_check_mode", "stored_door_alert_label") }
+      digest = Digest::SHA256.hexdigest(Admissions::ManifestBuilder.canonical_json(payload))
+      AdmissionManifest.where(id: old.id).update_all(payload: payload, digest: digest, signature: Admissions::ManifestSigner.sign(digest), source_digest: "d" * 64)
+      ScannerDevice.find(id).update_columns(last_manifest_version: old.version, last_manifest_digest: digest)
+      cache.write("admissions/manifest_confirmed/#{event.id}/#{event.admission_manifest_generation}",
+        { "digest" => digest, "version" => old.version })
+      cache.write("admissions/manifest_confirmed/#{event.id}/#{event.admission_manifest_generation}/age-1-#{event.age_rule_version}",
+        { "digest" => digest, "version" => old.version })
+
+      get manifest_path(id), params: { background: 1, known_digest: digest }, headers: headers
+      expect(response.parsed_body.fetch("payload")).to include("schema_version" => 2, "age_rule_format" => 1,
+        "age_rule_revision" => event.age_rule_version, "version" => old.version + 1)
+      new_digest = response.parsed_body.fetch("digest")
+      expect(response.parsed_body.dig("payload", "tickets", 0, "door_check_mode")).to eq(rule == :all_ages ? "instant" : "verify")
+      get manifest_path(id), params: { background: 1, known_digest: new_digest }, headers: headers
+      expect(response.parsed_body.fetch("unchanged")).to be(true)
+    end
+  end
+
+  it "forces a full recheck when a typed phone omits its markers or reports a stale revision" do
+    id = register("typed")
+    get manifest_path(id), headers: headers
+    digest = response.parsed_body.fetch("digest")
+    expect(Admissions::ManifestBuilder).to receive(:call).twice.and_call_original
+    [{}, { age_rule_format: 1, age_rule_revision: event.age_rule_version + 1 }].each do |markers|
+      get manifest_path(id), params: { background: 1, known_digest: digest, id_check_capable: true }.merge(markers), headers: headers
+      expect(response.parsed_body.fetch("payload")).to include("age_rule_format" => 1, "age_rule_revision" => event.age_rule_version)
+    end
   end
 
   it "reads only list metadata, never the signed payload, for an unchanged background poll" do
@@ -126,7 +163,8 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
       expect do
         get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
       end.not_to change(AdmissionManifest, :count)
-      expect(response.parsed_body).to eq("unchanged" => true, "digest" => digest, "version" => 1)
+      expect(response.parsed_body).to include("unchanged" => true, "digest" => digest, "version" => 1,
+      "server_now" => a_string_matching(/Z\z/))
       expect(download_audits(device_id).count).to eq(2)
     end
   end

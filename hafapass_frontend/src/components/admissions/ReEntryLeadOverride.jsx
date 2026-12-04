@@ -1,5 +1,6 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
+import { birthDateCutoff } from '../../utils/scannerAgeRules'
 
 export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, defaultAction = 'admit', compact = false }) {
   const [open, setOpen] = useState(false)
@@ -7,6 +8,12 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
   const [reason, setReason] = useState('')
   const [localError, setLocalError] = useState('')
   const fieldId = useId()
+  const [checkedScope, setCheckedScope] = useState(null)
+  const submitted = useRef(null)
+  const idCheck = overrideAction === 'admit' ? ticket?.id_check_scope : null
+  const cutoff = birthDateCutoff(idCheck)
+  const scopeKey = idCheck ? JSON.stringify(idCheck) : null
+  const idConfirmed = checkedScope === scopeKey
 
   if (!ticket?.ticket_id && !ticket?.id) return null
   const ticketId = ticket.ticket_id || ticket.id
@@ -18,10 +25,18 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
       setLocalError('Enter a short reason (at least 3 characters) for the audit log.')
       return
     }
+    if (idCheck && !idConfirmed) {
+      setLocalError('Check photo ID before admitting.')
+      return
+    }
     setLocalError('')
-    const ok = await onSubmit({ ticketId, overrideAction, reason: trimmed })
+    const submission = JSON.stringify([ticketId, overrideAction, trimmed, idCheck])
+    if (submitted.current?.submission !== submission) submitted.current = { submission, actionUuid: crypto.randomUUID() }
+    const ok = await onSubmit({ ticketId, overrideAction, reason: trimmed, idCheck, actionUuid: submitted.current.actionUuid })
     if (ok) {
       setReason('')
+      setCheckedScope(null)
+      submitted.current = null
       setOpen(false)
     }
   }
@@ -63,7 +78,7 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
               name={`${fieldId}-action`}
               value={value}
               checked={overrideAction === value}
-              onChange={() => setOverrideAction(value)}
+              onChange={() => { setOverrideAction(value); setCheckedScope(null) }}
               className="sr-only"
             />
             {label}
@@ -86,6 +101,10 @@ export default function ReEntryLeadOverride({ ticket, busy = false, onSubmit, de
         />
         {localError && <p role="alert" className="mt-1 text-xs text-red-700">{localError}</p>}
       </div>
+      {idCheck && <label className="flex min-h-11 items-start gap-2 text-sm font-semibold">
+        <input type="checkbox" checked={idConfirmed} onChange={event => setCheckedScope(event.target.checked ? scopeKey : null)} />
+        Photo ID checked · {idCheck.min_age}+ · born on or before {cutoff}
+      </label>}
       <button
         type="submit"
         disabled={busy}
