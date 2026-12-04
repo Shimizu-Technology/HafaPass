@@ -107,10 +107,14 @@ RSpec.describe "Phase 1 p1.03 batched correctness regressions", :webmock do
 
       allow(EmailService).to receive(:configured?).and_return(false)
 
-      # Simulate an abrupt failure while scrubbing the ordinary related request.
+      ordinary_fields = ordinary_access.reload.attributes
+      unverified_fields = unverified_guest.reload.attributes
+      ordinary_scrub_seen = false
       fail_once = true
       allow_any_instance_of(PrivacyRequest).to receive(:update_columns).and_wrap_original do |original, *args|
         if fail_once && original.receiver.id == unverified_guest.id
+          ordinary_scrub_seen = PrivacyRequest.find(ordinary_access.id).requester_email ==
+            "deleted+request-#{ordinary_access.id}@privacy.invalid"
           fail_once = false
           raise ActiveRecord::StatementInvalid, "simulated crash mid related-request scrub"
         end
@@ -120,6 +124,10 @@ RSpec.describe "Phase 1 p1.03 batched correctness regressions", :webmock do
       expect do
         PrivacyRequestProcessor.new(primary_req).execute!(actor: admin)
       end.to raise_error(ActiveRecord::StatementInvalid, /simulated crash mid related-request scrub/)
+
+      expect(ordinary_scrub_seen).to be(true)
+      expect(ordinary_access.reload.attributes).to eq(ordinary_fields)
+      expect(unverified_guest.reload.attributes).to eq(unverified_fields)
 
       # Primary request must NOT have prematurely claimed completed or consumed pending markers,
       # and Admin API must read partially_completed with 0 audits and no PII in recovery result.
@@ -1020,34 +1028,41 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
     outcomes = Queue.new
     observed_wait = false
 
-    # Connection 1 enters LegalHold.place! (acquiring LegalHold.with_retention_lock),
-    # waits until Connection 2 blocks on the retention lock in settle_deletion_confirmation!,
-    # then commits the hold so Connection 2 observes the hold atomically.
-    t1 = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do |conn|
-        conn.execute("SET lock_timeout = '5000ms'")
-        LegalHold.with_retention_lock do
+    allow(LegalHold).to receive(:with_retention_lock).and_wrap_original do |original, **options, &operation|
+      original.call(**options) do
+        if Thread.current[:placing_privacy_test_hold]
+          conn = LegalHold.connection
           hold_entered << true
-          peer_pid = Timeout.timeout(5) { peer_pid_q.pop }
+          peer_pid = Integer(Timeout.timeout(5) { peer_pid_q.pop })
           Timeout.timeout(5) do
             loop do
-              wait_type = conn.select_value(
-                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(peer_pid)}"
-              )
-              if wait_type == "Lock"
-                observed_wait = true
-                break
-              end
+              observed_wait = conn.select_value(<<~SQL)
+                SELECT EXISTS (
+                  SELECT 1 FROM pg_locks
+                  WHERE pid = #{peer_pid} AND locktype = 'advisory'
+                    AND classid = 728314 AND objid = 0 AND objsubid = 2 AND NOT granted
+                )
+              SQL
+              break if observed_wait
+
               sleep 0.01
             end
           end
-          LegalHold.create!(
-            scope_type: "buyer_email",
-            scope_value: held_email,
-            reason: "Concurrent legal hold placed during finalization",
-            placed_by: admin
-          )
         end
+        operation.call
+      end
+    end
+
+    t1 = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.execute("SET lock_timeout = '5000ms'")
+        Thread.current[:placing_privacy_test_hold] = true
+        LegalHold.place!(
+          scope_type: "buyer_email",
+          scope_value: held_email,
+          reason: "Concurrent legal hold placed during finalization",
+          actor: admin
+        )
         outcomes << [:hold, :ok]
       rescue StandardError => err
         outcomes << [:hold, err]
