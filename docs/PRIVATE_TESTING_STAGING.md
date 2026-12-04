@@ -71,6 +71,19 @@ Readiness requires recent actual job-worker/dispatcher/scheduler heartbeats from
 
 Run `bundle exec rails runner 'abort "Encryption readiness failed" unless StageSafety.active_record_encryption?(runtime: true)'` with the staging environment of the web service and each worker before enabling encrypted writes. After the first ciphertext write, keep web and workers on a dual-format build during any code rollback and keep the same keys available to both.
 
+### Encrypted delivery rollout order and staging rollback fixture
+
+1. **Provision keys first:** configure `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, and `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` on staging web and every worker, leaving `HAFAPASS_ENCRYPTED_DELIVERY_WRITES` unset (`false`).
+2. **Deploy the dual-format floor (mixed old/new window safe with writes off):** run migrations `20261204021000`, `20261204021200`, and `20261204021300` via `bin/release-migrate`, then roll workers and web onto the dual-format release with `HAFAPASS_ENCRYPTED_DELIVERY_WRITES=false`. During a mixed deploy where new web runs alongside an outgoing worker, privacy redaction on a prepared non-terminal delivery atomically cancels the row alongside `content_replay_blocked_at` so an older worker never resends redacted bytes under the original idempotency key, while unchanged legacy rows continue to replay original bytes.
+3. **Verify key usability on every runtime before flipping writes:** run the `StageSafety.active_record_encryption?(runtime: true)` check above on web and every worker process. Confirm all workers and web are on the dual-format floor before setting `HAFAPASS_ENCRYPTED_DELIVERY_WRITES=true`.
+4. **Controlled staging rollback fixture (outstanding live-staging gate until run against real staging):**
+   - With `HAFAPASS_ENCRYPTED_DELIVERY_WRITES=true`, prepare and trigger an ambiguous Resend delivery to an approved rehearsal recipient and confirm ciphertext-only storage in `encrypted_outbound_payload` / `encrypted_outbound_wire_body` (`outbound_payload = '{}'`, `outbound_wire_body IS NULL`).
+   - Roll web and workers back to the dual-format floor (`HAFAPASS_ENCRYPTED_DELIVERY_WRITES=false`, retaining the same encryption keys).
+   - Replay the still-valid ambiguous encrypted delivery and confirm byte-identical UTF-8 wire replay with the original `idempotency_key`, plus cancellation with preserved `provider_outcome_unknown` when a live link gate closes after preparation.
+   - Schema rollback of `20261204021300` and `20261204021000` is permitted only when zero encrypted or replay-blocked rows exist; both down migrations lock `message_deliveries` in `ACCESS EXCLUSIVE` mode before checking so concurrent writers cannot slip between the guard and DDL.
+
+Observed local/CI automated proofs (fake Resend, localhost PG16, synthetic keys) do not substitute for the live staging environment verification above, which remains an outstanding staging gate until executed on the staging host.
+
 Configure the TLS reverse proxy and trusted network path so Rails receives the correct HTTPS scheme. The API accepts only its configured hostname. Keep private testing access limited to the selected testers at the hosting layer; application authentication and organization permissions remain enforced.
 
 Build the frontend with `VITE_CLERK_PUBLISHABLE_KEY` set to the matching test key and `VITE_API_URL` set to the staging API URL including `/api/v1` (for example, `https://api-staging.hafapass.example/api/v1`). Serve the production build at the configured frontend HTTPS origin. No live backend secret belongs in a `VITE_` variable.

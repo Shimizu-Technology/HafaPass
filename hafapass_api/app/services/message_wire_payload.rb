@@ -71,6 +71,10 @@ class MessageWirePayload
       SdkHash.new(payload, delivery.effective_outbound_wire_body)
     end
 
+    def payload_digest_for(payload)
+      Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h))
+    end
+
     def verify!(delivery, payload)
       if delivery.content_replay_blocked?
         raise Unavailable, "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
@@ -79,13 +83,23 @@ class MessageWirePayload
       utf8_body = body.is_a?(String) ? (body.encoding == Encoding::UTF_8 ? body : body.dup.force_encoding(Encoding::UTF_8)) : nil
       unless utf8_body.present? && utf8_body.valid_encoding? &&
           delivery.wire_body_digest == Digest::SHA256.hexdigest(utf8_body) &&
-          payload.is_a?(Hash) && payload.present? &&
-          JSON.parse(utf8_body) == payload
+          payload.is_a?(Hash) && payload.present?
         raise Unavailable, "The original email wire body or digest is unavailable or inconsistent"
       end
-      if delivery.payload_digest.present? &&
-          delivery.payload_digest != Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h))
-        raise Unavailable, "The frozen payload digest does not match the prepared payload"
+      parsed_wire = JSON.parse(utf8_body)
+      unless parsed_wire == payload
+        raise Unavailable, "The original email wire body or digest is unavailable or inconsistent"
+      end
+      if delivery.payload_digest.present?
+        # PostgreSQL jsonb reorders nested object keys (such as PDF attachment
+        # filename/path by key length). The verified frozen wire JSON preserves
+        # the original pre-jsonb key order, while an outgoing retry could also
+        # have computed payload_digest from the loaded jsonb payload. Accept
+        # only digests derived from these verified equivalent representations.
+        valid_digests = [payload_digest_for(parsed_wire), payload_digest_for(payload)].uniq
+        unless valid_digests.include?(delivery.payload_digest)
+          raise Unavailable, "The frozen payload digest does not match the prepared payload"
+        end
       end
     rescue JSON::ParserError
       raise Unavailable, "The original email wire body is invalid"

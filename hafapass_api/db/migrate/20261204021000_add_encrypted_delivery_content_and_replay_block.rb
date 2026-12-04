@@ -31,6 +31,9 @@ class AddEncryptedDeliveryContentAndReplayBlock < ActiveRecord::Migration[8.1]
   end
 
   def down
+    # Take the table-level lock before reading so no concurrent writer can commit
+    # encrypted or replay-blocked rows between this guard and the DDL below.
+    safety_assured { execute "LOCK TABLE message_deliveries IN ACCESS EXCLUSIVE MODE" }
     if select_value(<<~SQL.squish)
       SELECT 1 FROM message_deliveries
       WHERE encrypted_outbound_payload IS NOT NULL

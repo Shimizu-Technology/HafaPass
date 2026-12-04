@@ -160,5 +160,87 @@ RSpec.describe "Encrypted delivery compatibility migrations (p1.03)" do
       expect(migration).not_to receive(:remove_check_constraint)
       expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /encrypted\/blocked/)
     end
+
+    it "acquires ACCESS EXCLUSIVE lock before checking in both down migrations" do
+      drop_migration = DropLegacyWireDigestConstraint.new
+      expect(drop_migration).to receive(:execute).with("LOCK TABLE message_deliveries IN ACCESS EXCLUSIVE MODE").ordered
+      expect(drop_migration).to receive(:select_value).and_return(1).ordered
+      expect { drop_migration.down }.to raise_error(ActiveRecord::IrreversibleMigration)
+
+      add_migration = AddEncryptedDeliveryContentAndReplayBlock.new
+      expect(add_migration).to receive(:execute).with("LOCK TABLE message_deliveries IN ACCESS EXCLUSIVE MODE").ordered
+      expect(add_migration).to receive(:select_value).and_return(1).ordered
+      expect { add_migration.down }.to raise_error(ActiveRecord::IrreversibleMigration)
+    end
+  end
+end
+
+RSpec.describe "Encrypted delivery rollback guard concurrency (two-connection)", :non_transactional do
+  self.use_transactional_tests = false
+
+  before { clean_test_data }
+  after { clean_test_data }
+
+  it "blocks rollback behind an in-flight encrypted writer and rejects rollback once the writer commits" do
+    order = create(:order)
+    payload = { "from" => "tickets@example.test", "to" => order.buyer_email, "subject" => "Race", "html" => "<p>Race</p>" }
+    wire = JSON.generate(payload)
+    digest = Digest::SHA256.hexdigest(wire)
+
+    rollback_pid = Queue.new
+    rollback_error = Queue.new
+    writer_row_id = nil
+    rollback_thread = nil
+
+    ActiveRecord::Base.transaction do
+      # Hold ROW EXCLUSIVE on message_deliveries with an uncommitted encrypted row.
+      created = create(:message_delivery, order: order, outbound_payload: {}, outbound_wire_body: nil,
+        encrypted_outbound_payload: wire, encrypted_outbound_wire_body: wire, wire_body_digest: digest)
+      writer_row_id = created.id
+
+      rollback_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          rollback_pid << connection.select_value("SELECT pg_backend_pid()")
+          connection.transaction do
+            AddEncryptedDeliveryContentAndReplayBlock.new.down
+          end
+          rollback_error << nil
+        rescue StandardError => error
+          rollback_error << error
+        end
+      end
+
+      pid = Timeout.timeout(10) { rollback_pid.pop }
+      Timeout.timeout(10) do
+        loop do
+          waiting = ActiveRecord::Base.connection.select_value(
+            "SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(pid)}")
+          break if waiting == "Lock"
+
+          sleep 0.01
+        end
+      end
+      # Writer commits while rollback is waiting on LOCK TABLE ... ACCESS EXCLUSIVE.
+    end
+
+    Timeout.timeout(10) { rollback_thread.join }
+    error = rollback_error.pop
+    expect(error).to be_a(ActiveRecord::IrreversibleMigration)
+    expect(error.message).to include("encrypted/blocked")
+    expect(MessageDelivery.find(writer_row_id).effective_outbound_wire_body).to eq(wire)
+  ensure
+    rollback_thread&.kill if rollback_thread&.alive?
+    rollback_thread&.join
+  end
+
+  def clean_test_data
+    unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
+      raise "Isolated test database required"
+    end
+
+    ActiveRecord::Base.connection.execute(<<~SQL)
+      TRUNCATE TABLE audit_logs, audit_write_failures, organizations, users, organizer_profiles, events, site_settings, webhook_events, checkout_attempts
+      RESTART IDENTITY CASCADE
+    SQL
   end
 end

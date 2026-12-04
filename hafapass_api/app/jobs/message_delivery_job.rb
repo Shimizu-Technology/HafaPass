@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "cgi"
 require "timeout"
 
 class MessageDeliveryJob < ApplicationJob
@@ -40,6 +41,27 @@ class MessageDeliveryJob < ApplicationJob
 
       result = predicate.arity == 1 ? predicate.call(delivery) : predicate.call(delivery, phase: phase)
       normalize_template_eligibility(result)
+    end
+
+    def terminal?(delivery)
+      delivery.provider_id.present? || delivery.sent? || delivery.delivered? || delivery.bounced? ||
+        delivery.complained? || delivery.suppressed? || delivery.cancelled?
+    end
+
+    def evaluate_live_dispatch_gate(delivery)
+      new.send(:evaluate_dispatch_gate, delivery)
+    end
+
+    def apply_blocked_dispatch!(delivery, blocked, previously_unknown:, clear_lease:)
+      job = new
+      if blocked[:waitlist_offer_close]
+        job.send(:release_closed_waitlist_offer!, delivery, reason: blocked[:reason],
+          clear_lease: clear_lease, previously_unknown: previously_unknown)
+      else
+        job.send(:block_delivery!, delivery, status: blocked[:status], reason: blocked[:reason],
+          previously_unknown: previously_unknown, clear_lease: clear_lease)
+        blocked[:after_block]&.call(delivery)
+      end
     end
 
     private
@@ -110,8 +132,28 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if obsolete_ticket_transfer?(delivery)
+        block_delivery!(delivery, status: :cancelled, reason: "Ticket transfer is no longer active or eligible",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
       if obsolete_waiver_link?(delivery)
         block_delivery!(delivery, status: :cancelled, reason: "Waiver signing link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if obsolete_platform_confirmation?(delivery)
+        block_delivery!(delivery, status: :cancelled, reason: "Platform confirmation link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if obsolete_order_recovery?(delivery)
+        block_delivery!(delivery, status: :cancelled, reason: "Guest order recovery link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if obsolete_privacy_request_confirmation?(delivery)
+        block_delivery!(delivery, status: :cancelled, reason: "Privacy export link is no longer active",
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -252,7 +294,7 @@ class MessageDeliveryJob < ApplicationJob
       payload_digest_value = if delivery.prepared_payload_present? && delivery.payload_digest.present?
         delivery.payload_digest
       else
-        Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h))
+        MessageWirePayload.payload_digest_for(payload)
       end
 
       delivery.update!(
@@ -263,7 +305,7 @@ class MessageDeliveryJob < ApplicationJob
         attempts: delivery.attempts + 1,
         status: :queued,
         last_error: nil,
-        provider_attempted_at: real_provider ? (delivery.provider_attempted_at || Time.current) : nil,
+        provider_attempted_at: real_provider ? (previously_unknown ? (delivery.provider_attempted_at || Time.current) : Time.current) : nil,
         provider_outcome_unknown: real_provider,
         send_lease_token: lease_token,
         send_lease_expires_at: SEND_LEASE.from_now
@@ -333,6 +375,10 @@ class MessageDeliveryJob < ApplicationJob
       mark_reminder_sent!(delivery)
     end
     MessageProviderEventProcessor.reconcile_for!(delivery)
+  rescue EmailService::DispatchBlocked
+    WaitlistDelivery.reconcile_failure!(delivery) if delivery
+    MessageProviderEventProcessor.reconcile_for!(delivery) if delivery
+    nil
   rescue StandardError => error
     EmailRateSlot.backoff! if delivery&.bulk_marketing? && error.is_a?(Resend::Error::RateLimitExceededError)
     with_delivery_lock(delivery) do
@@ -385,11 +431,26 @@ class MessageDeliveryJob < ApplicationJob
     if obsolete_invitation?(delivery)
       return { status: :cancelled, reason: "Invitation was accepted, revoked, expired or resent" }
     end
+    if obsolete_ticket_transfer?(delivery)
+      return { status: :cancelled, reason: "Ticket transfer is no longer active or eligible" }
+    end
     if obsolete_waitlist?(delivery)
       return { status: :cancelled, reason: "Waitlist request or offer is no longer active" }
     end
     if obsolete_waiver_link?(delivery)
       return { status: :cancelled, reason: "Waiver signing link is no longer active" }
+    end
+    if obsolete_platform_confirmation?(delivery)
+      return { status: :cancelled, reason: "Platform confirmation link is no longer active" }
+    end
+    if obsolete_order_recovery?(delivery)
+      return { status: :cancelled, reason: "Guest order recovery link is no longer active" }
+    end
+    if obsolete_privacy_request_confirmation?(delivery)
+      return { status: :cancelled, reason: "Privacy export link is no longer active" }
+    end
+    if obsolete_event_change?(delivery)
+      return { status: :cancelled, reason: "This is not a material event change" }
     end
     if delivery.template == "fee_change_notice" &&
         !FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")).effective_owner?
@@ -431,16 +492,27 @@ class MessageDeliveryJob < ApplicationJob
 
   # Authorization is checked after pacing, in a short transaction. Revocation
   # after this check cannot withdraw an in-flight provider request. Never hold
-  # an organizer lock across HTTP; the durable lease/key govern retries.
+  # an organizer lock across HTTP; the durable lease/key govern retries (PR #233
+  # B3/N1 door check-in lock isolation).
   def dispatch_with_campaign_authorization(delivery, previously_unknown)
     return yield unless delivery.template == "communication_campaign"
 
     organization = delivery.event&.organization
+    lease_lost = false
     authorized = organization&.with_lock do
       delivery.reload
+      if @current_lease_token.present? &&
+          (delivery.send_lease_token != @current_lease_token || !delivery.active_send_lease? ||
+            terminal?(delivery) || delivery.content_replay_blocked?)
+        lease_lost = true
+        next false
+      end
       sender = delivery.requested_by
       sender && OrganizationAuthorization.allowed?(user: sender, organization: organization,
         permission: :manage_marketing, event: delivery.event)
+    end
+    if lease_lost
+      raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
     end
     return yield if authorized
 
@@ -448,6 +520,8 @@ class MessageDeliveryJob < ApplicationJob
       if @current_lease_token.present? && delivery.send_lease_token != @current_lease_token
         raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
       end
+      next if terminal?(delivery)
+
       delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
         provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     end
@@ -471,7 +545,11 @@ class MessageDeliveryJob < ApplicationJob
 
     if delivery.template == "waitlist_offer"
       offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
-      offer.nil? || !offer.active? || offer.order_id.present?
+      return true if offer.nil? || !offer.active? || offer.order_id.present?
+      if (token = prepared_link_token(delivery, /waitlist_offer=([^"&'\s<>]+)/))
+        return true unless WaitlistCredential.find_offer(token)&.id == offer.id
+      end
+      false
     else
       entry = WaitlistEntry.find_by(id: delivery.metadata["waitlist_entry_id"])
       return true if entry.nil? || !entry.notified?
@@ -530,8 +608,7 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def terminal?(delivery)
-    delivery.provider_id.present? || delivery.sent? || delivery.delivered? || delivery.bounced? ||
-      delivery.complained? || delivery.suppressed? || delivery.cancelled?
+    self.class.terminal?(delivery)
   end
 
   def obsolete_reminder?(delivery)
@@ -556,7 +633,104 @@ class MessageDeliveryJob < ApplicationJob
     else
       return false
     end
-    !open || invitation.invitation_version != delivery.metadata["invitation_version"].to_i
+    return true if !open || invitation.invitation_version != delivery.metadata["invitation_version"].to_i
+
+    if delivery.template == "organization_invitation"
+      if (token = prepared_link_token(delivery, %r{/organization-invitations/accept\?token=([^"&'\s<>]+)}))
+        payload = SignedCredential.verify(namespace: "organization_invitation", token: token)
+        return true unless payload &&
+          (payload["membership_id"] || payload[:membership_id]).to_i == invitation.id &&
+          (payload["version"] || payload[:version]).to_i == invitation.invitation_version
+      end
+    elsif (token = prepared_link_token(delivery, %r{/platform-invitations/accept\?token=([^"&'\s<>]+)}))
+      payload = SignedCredential.verify(namespace: PlatformInvitations::NAMESPACE, token: token)
+      return true unless payload &&
+        payload["invitation_id"].to_i == invitation.id &&
+        payload["version"].to_i == invitation.invitation_version
+    end
+    false
+  end
+
+  def obsolete_ticket_transfer?(delivery)
+    return false unless delivery.template == "ticket_transfer"
+
+    transfer = TicketTransfer.includes(ticket: [:event, :order, :ticket_type]).find_by(id: delivery.metadata["ticket_transfer_id"])
+    return true if transfer.nil? || !transfer.active?
+    return true if delivery.ticket_id.present? && transfer.ticket_id != delivery.ticket_id
+    return true unless transfer.recipient_email.casecmp?(delivery.recipient.to_s.strip)
+    if delivery.metadata.key?("token_version") && transfer.token_version != delivery.metadata["token_version"].to_i
+      return true
+    end
+    if (token = prepared_link_token(delivery, %r{/ticket-transfers/accept\?token=([^"&'\s<>]+)}))
+      return true unless TicketTransferCredential.find(token)&.id == transfer.id
+    end
+
+    ticket = transfer.ticket
+    return true if ticket.nil? || ticket.pass_child?
+    if ticket.pass_parent?
+      return Passes::Transfer.block_reason(ticket, children: ticket.child_tickets.includes(:event).to_a).present?
+    end
+
+    !(ticket.issued? && ticket.event&.transfers_available? &&
+      ticket.event.starts_at.present? && ticket.event.starts_at > Time.current &&
+      ticket.admission_allowed?)
+  end
+
+  def obsolete_platform_confirmation?(delivery)
+    return false unless delivery.template == "platform_confirmation"
+
+    subscriber = delivery.platform_subscriber
+    token = delivery.metadata["token"]
+    return true if subscriber.nil? || subscriber.status != "pending" || token.blank?
+
+    identity = Rails.application.message_verifier(:email_confirmation).verified(token, purpose: :confirm)
+    return true unless identity.is_a?(Array) && identity[0] == subscriber.id &&
+      ActiveSupport::SecurityUtils.secure_compare(subscriber.confirmation_nonce.to_s, identity[1].to_s)
+
+    if (embedded = prepared_link_token(delivery, %r{/email-confirm/([^"&'\s<>]+)}))
+      embedded_identity = Rails.application.message_verifier(:email_confirmation).verified(embedded, purpose: :confirm)
+      return true unless embedded_identity.is_a?(Array) && embedded_identity[0] == subscriber.id &&
+        ActiveSupport::SecurityUtils.secure_compare(subscriber.confirmation_nonce.to_s, embedded_identity[1].to_s)
+    end
+    false
+  end
+
+  def obsolete_order_recovery?(delivery)
+    return false unless delivery.template == "order_recovery"
+    return true if delivery.order&.guest_access_revoked_at.present?
+
+    tokens = prepared_link_tokens(delivery, /#guest_token=([^"&'\s<>]+)/)
+    return false if tokens.empty?
+
+    tokens.any? { |token| GuestOrderAccess.find(token).nil? }
+  end
+
+  def obsolete_privacy_request_confirmation?(delivery)
+    return false unless delivery.template == "privacy_request_confirmation"
+
+    privacy_request = delivery.privacy_request
+    return false unless privacy_request&.kind == "access"
+    return true unless privacy_request.status == "completed"
+
+    if (token = prepared_link_token(delivery, %r{/api/v1/privacy_export\?token=([^"&'\s<>]+)}))
+      return true unless PrivacyRequestAccess.find(token)&.id == privacy_request.id
+    end
+    false
+  end
+
+  def prepared_link_token(delivery, pattern)
+    prepared_link_tokens(delivery, pattern).first
+  end
+
+  def prepared_link_tokens(delivery, pattern)
+    return [] unless delivery.prepared_payload_present?
+
+    html = delivery.effective_outbound_payload["html"].to_s
+    return [] if html.blank?
+
+    html.scan(pattern).flatten.uniq.map { |raw| CGI.unescape(raw) }
+  rescue MessageWirePayload::Unavailable
+    []
   end
 
   def obsolete_event_change?(delivery)
@@ -659,6 +833,11 @@ class MessageDeliveryJob < ApplicationJob
     link_id = delivery.metadata["waiver_signing_link_id"]
     link = WaiverSigningLink.includes(:order, :ticket).find_by(id: link_id)
     return true if link.nil? || !link.active?
+    return true if delivery.ticket_id.present? && link.ticket_id != delivery.ticket_id
+    return true unless link.recipient_email.casecmp?(delivery.recipient.to_s.strip)
+    if (token = prepared_link_token(delivery, %r{/waivers/sign#token=([^"&'\s<>]+)}))
+      return true unless WaiverSigningLink.find_by_raw_token(token)&.id == link.id
+    end
 
     ticket = link.ticket
     order = link.order

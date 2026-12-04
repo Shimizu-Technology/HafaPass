@@ -20,19 +20,26 @@ class Api::V1::Support::MessageDeliveriesController < Api::V1::Support::BaseCont
 
   def resend
     delivery = MessageDelivery.find(params[:id])
-    unless delivery.retryable?
-      return render json: { error: "Only failed pre-provider deliveries can be safely replayed" },
-        status: :unprocessable_entity
+    error_message = nil
+    delivery.with_lock do
+      unless delivery.retryable?
+        error_message = "Only failed pre-provider deliveries can be safely replayed"
+        next
+      end
+      if delivery.suppressed_recipient?
+        error_message = "Recipient is suppressed after a bounce or complaint"
+        next
+      end
+
+      delivery.update_columns(replay_requested_at: Time.current)
+      MessageDeliveryJob.perform_later(delivery.id)
+      AuditLogger.record!(action: "message_delivery.replayed", auditable: delivery, actor: current_user,
+        request: request)
     end
-    if delivery.suppressed_recipient?
-      return render json: { error: "Recipient is suppressed after a bounce or complaint" },
-        status: :unprocessable_entity
+    if error_message
+      return render json: { error: error_message }, status: :unprocessable_entity
     end
 
-    delivery.update_columns(replay_requested_at: Time.current)
-    MessageDeliveryJob.perform_later(delivery.id)
-    AuditLogger.record!(action: "message_delivery.replayed", auditable: delivery, actor: current_user,
-      request: request)
     render json: delivery_json(delivery.reload), status: :accepted
   end
 
@@ -136,6 +143,10 @@ class Api::V1::Support::MessageDeliveriesController < Api::V1::Support::BaseCont
       bounced_at: delivery.bounced_at,
       complained_at: delivery.complained_at,
       suppressed_at: delivery.suppressed_at,
+      provider_outcome_unknown: delivery.provider_outcome_unknown,
+      content_replay_blocked_at: delivery.content_replay_blocked_at,
+      content_replay_block_reason: delivery.content_replay_block_reason,
+      retryable: delivery.retryable?,
       requested_by: delivery.requested_by&.email,
       created_at: delivery.created_at
     }

@@ -446,4 +446,364 @@ RSpec.describe "Encrypted delivery compatibility (p1.03)", :webmock do
         provider_outcome_unknown: false)
     end
   end
+
+  describe "JSONB nested key ordering compatibility and tamper detection (Item 1)" do
+    it "dispatches a fresh legacy ticket email with nested PDF attachments when encrypted writes are off" do
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "false"
+      allow(PublicSiteUrl).to receive(:api).and_return("https://api.hafapass.example")
+      event = create(:event, :published)
+      order = create(:order, event: event, status: :completed)
+      ticket = create(:ticket, order: order, event: event, status: :issued, attendee_email: order.buyer_email)
+      delivery = create(:message_delivery, order: order, ticket: ticket, event: event,
+        template: "ticket_delivery", recipient: ticket.attendee_email, provider: "resend")
+
+      requests = []
+      allow(http).to receive(:request) do |request|
+        requests << [request.body.dup, request["Idempotency-Key"]]
+        raise IOError, "lost pdf ticket response" if requests.one?
+
+        provider_response(200, '{"id":"legacy_pdf_msg"}')
+      end
+
+      expect { MessageDeliveryJob.new.perform(delivery.id) }.to raise_error(IOError)
+      delivery.reload
+      expect(delivery.content_format).to eq(:legacy)
+      # PostgreSQL jsonb reorders nested attachment keys ("path" before "filename").
+      expect(delivery.outbound_payload.fetch("attachments").first.keys).to eq(%w[path filename])
+      expect(JSON.parse(delivery.outbound_wire_body).fetch("attachments").first.keys).to eq(%w[filename path])
+
+      MessageDeliveryJob.new.perform(delivery.id)
+      expect(requests.size).to eq(2)
+      expect(requests.last[0].b).to eq(requests.first[0].b)
+      expect(requests.last[1]).to eq(delivery.idempotency_key)
+      expect(delivery.reload).to have_attributes(status: "sent", provider_id: "legacy_pdf_msg",
+        provider_outcome_unknown: false, attempts: 2)
+    end
+
+    it "replays an outgoing-generated ambiguous legacy row with nested PDF attachments without regenerating" do
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "false"
+      allow(PublicSiteUrl).to receive(:api).and_return("https://api.hafapass.example")
+      event = create(:event, :published)
+      order = create(:order, event: event, status: :completed)
+      ticket = create(:ticket, order: order, event: event, status: :issued, attendee_email: order.buyer_email)
+      delivery = create(:message_delivery, order: order, ticket: ticket, event: event,
+        template: "order_confirmation", recipient: order.buyer_email, provider: "resend")
+
+      # Simulate exact outgoing a9548f19 initial prepare: pre-jsonb nested key order in wire & payload_digest.
+      outgoing_payload = EmailService.prepare_delivery_payload(delivery)
+      expect(outgoing_payload.fetch("attachments").first.keys).to eq(%w[filename path])
+      outgoing_wire = JSON.generate(outgoing_payload)
+      outgoing_wire_digest = Digest::SHA256.hexdigest(outgoing_wire)
+      outgoing_payload_digest = Digest::SHA256.hexdigest(JSON.generate(outgoing_payload.sort.to_h))
+      delivery.update!(
+        outbound_payload: outgoing_payload,
+        outbound_wire_body: outgoing_wire,
+        wire_body_digest: outgoing_wire_digest,
+        payload_digest: outgoing_payload_digest,
+        transport_context_digest: EmailService.transport_context_digest,
+        status: :failed,
+        attempts: 1,
+        provider_attempted_at: 2.minutes.ago,
+        provider_outcome_unknown: true
+      )
+      delivery.reload
+      expect(delivery.outbound_payload.fetch("attachments").first.keys).to eq(%w[path filename])
+
+      allow(EmailService).to receive(:prepare_delivery_payload)
+      sent_body = nil
+      sent_key = nil
+      allow(http).to receive(:request) do |request|
+        sent_body = request.body.dup
+        sent_key = request["Idempotency-Key"]
+        provider_response(200, '{"id":"outgoing_pdf_replayed"}')
+      end
+
+      MessageDeliveryJob.new.perform(delivery.id)
+
+      expect(EmailService).not_to have_received(:prepare_delivery_payload)
+      expect(sent_body.b).to eq(outgoing_wire.b)
+      expect(sent_key).to eq(delivery.idempotency_key)
+      expect(delivery.reload).to have_attributes(status: "sent", provider_id: "outgoing_pdf_replayed",
+        provider_outcome_unknown: false)
+    end
+
+    it "replays encrypted nested PDF attachments and still rejects tampered content with mismatched payload_digest" do
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "true"
+      allow(PublicSiteUrl).to receive(:api).and_return("https://api.hafapass.example")
+      event = create(:event, :published)
+      order = create(:order, event: event, status: :completed)
+      ticket = create(:ticket, order: order, event: event, status: :issued, attendee_email: order.buyer_email)
+      delivery = create(:message_delivery, order: order, ticket: ticket, event: event,
+        template: "order_confirmation", recipient: order.buyer_email, provider: "resend")
+
+      requests = []
+      allow(http).to receive(:request) do |request|
+        requests << [request.body.dup, request["Idempotency-Key"]]
+        raise IOError, "lost enc pdf response" if requests.one?
+
+        provider_response(200, '{"id":"enc_pdf_ok"}')
+      end
+
+      expect { MessageDeliveryJob.new.perform(delivery.id) }.to raise_error(IOError)
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "false"
+      MessageDeliveryJob.new.perform(delivery.id)
+      expect(requests.size).to eq(2)
+      expect(requests.last[0].b).to eq(requests.first[0].b)
+      expect(delivery.reload).to be_sent
+
+      # Tamper both payload and wire+wire_body_digest while keeping original payload_digest -> rejected!
+      tampered_delivery = create(:message_delivery, order: order, ticket: ticket, event: event,
+        template: "order_confirmation", recipient: order.buyer_email, provider: "resend")
+      original_payload = EmailService.prepare_delivery_payload(tampered_delivery)
+      tampered_payload = original_payload.merge("subject" => "Tampered subject")
+      tampered_wire = JSON.generate(tampered_payload)
+      tampered_delivery.update_columns(
+        outbound_payload: tampered_payload,
+        outbound_wire_body: tampered_wire,
+        wire_body_digest: Digest::SHA256.hexdigest(tampered_wire),
+        payload_digest: Digest::SHA256.hexdigest(JSON.generate(original_payload.sort.to_h)),
+        transport_context_digest: EmailService.transport_context_digest,
+        status: MessageDelivery.statuses.fetch("failed"),
+        attempts: 1,
+        provider_attempted_at: 2.minutes.ago,
+        provider_outcome_unknown: true
+      )
+
+      expect { MessageDeliveryJob.new.perform(tampered_delivery.id) }
+        .to raise_error(MessageWirePayload::Unavailable, /payload digest does not match/)
+      expect(tampered_delivery.reload.provider_outcome_unknown).to be(true)
+    end
+  end
+
+  describe "Live eligibility for ticket_transfer and shipped link templates (Item 2)" do
+    it "replays an active TicketTransfers::Manager transfer and cancels with preserved ambiguity after cancellation" do
+      ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"] = "false"
+      event = create(:event, :published, starts_at: 3.days.from_now, transfers_enabled: true)
+      holder = create(:user)
+      order = create(:order, user: holder, buyer_email: holder.email, event: event, status: :completed)
+      ticket = create(:ticket, order: order, event: event, status: :issued,
+        holder_user: holder, holder_email: holder.email, attendee_email: holder.email)
+
+      # Allowed path: ambiguous first attempt -> still active -> replays byte-identically
+      transfer_ok = TicketTransfers::Manager.create!(ticket: ticket, recipient_email: "friend-ok@example.test",
+        initiated_by: holder)
+      delivery_ok = MessageDelivery.find_by!(template: "ticket_transfer", idempotency_key: "ticket-transfer/#{transfer_ok.id}")
+      requests_ok = []
+      allow(http).to receive(:request) do |request|
+        requests_ok << [request.body.dup, request["Idempotency-Key"]]
+        raise IOError, "lost transfer response" if requests_ok.one?
+
+        provider_response(200, '{"id":"transfer_ok_msg"}')
+      end
+
+      expect { MessageDeliveryJob.new.perform(delivery_ok.id) }.to raise_error(IOError)
+      MessageDeliveryJob.new.perform(delivery_ok.id)
+      expect(requests_ok.size).to eq(2)
+      expect(requests_ok.last).to eq(requests_ok.first)
+      expect(delivery_ok.reload).to have_attributes(status: "sent", provider_id: "transfer_ok_msg")
+
+      # Revoked path: cancel via real TicketTransfers::Manager.cancel! after ambiguous send
+      TicketTransfers::Manager.cancel!(transfer_ok, initiated_by: holder)
+      transfer_revoked = TicketTransfers::Manager.create!(ticket: ticket.reload, recipient_email: "friend-revoked@example.test",
+        initiated_by: holder)
+      delivery_revoked = MessageDelivery.find_by!(template: "ticket_transfer",
+        idempotency_key: "ticket-transfer/#{transfer_revoked.id}")
+
+      revoked_calls = 0
+      allow(http).to receive(:request) do
+        revoked_calls += 1
+        raise IOError, "lost transfer response before cancel"
+      end
+
+      expect { MessageDeliveryJob.new.perform(delivery_revoked.id) }.to raise_error(IOError)
+      expect(revoked_calls).to eq(1)
+      expect(delivery_revoked.reload).to have_attributes(status: "failed", provider_outcome_unknown: true, attempts: 1)
+
+      TicketTransfers::Manager.cancel!(transfer_revoked, initiated_by: holder)
+      MessageDeliveryJob.new.perform(delivery_revoked.id)
+
+      expect(revoked_calls).to eq(1)
+      expect(delivery_revoked.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true,
+        attempts: 1, send_lease_token: nil)
+      expect(delivery_revoked.last_error).to include("Ticket transfer is no longer active")
+    end
+
+    it "preserves legacy-unknown ambiguity on cancelled ticket_transfer without provider_id or provider_attempted_at" do
+      event = create(:event, :published, starts_at: 3.days.from_now, transfers_enabled: true)
+      holder = create(:user)
+      order = create(:order, user: holder, buyer_email: holder.email, event: event, status: :completed)
+      ticket = create(:ticket, order: order, event: event, status: :issued,
+        holder_user: holder, holder_email: holder.email, attendee_email: holder.email)
+      transfer = TicketTransfers::Manager.create!(ticket: ticket, recipient_email: "legacy-transfer@example.test",
+        initiated_by: holder)
+      delivery = MessageDelivery.find_by!(template: "ticket_transfer", idempotency_key: "ticket-transfer/#{transfer.id}")
+      payload = EmailService.prepare_delivery_payload(delivery)
+      delivery.update_columns(
+        outbound_payload: payload,
+        status: MessageDelivery.statuses.fetch("failed"),
+        attempts: 1,
+        provider_id: nil,
+        provider_attempted_at: nil,
+        provider_outcome_unknown: false
+      )
+      TicketTransfers::Manager.cancel!(transfer, initiated_by: holder)
+
+      expect(http).not_to receive(:request)
+      MessageDeliveryJob.new.perform(delivery.id)
+
+      expect(delivery.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true,
+        attempts: 1, provider_id: nil, provider_attempted_at: nil)
+      expect(delivery.unconfirmed_provider_result?).to be(true)
+    end
+
+    it "blocks cancelled ticket_transfer, revoked guest order_recovery, and rotated platform_confirmation on direct and job paths" do
+      event = create(:event, :published, starts_at: 3.days.from_now, transfers_enabled: true)
+      order = create(:order, user: nil, event: event, status: :completed, buyer_email: "guest-link@example.test")
+      ticket = create(:ticket, order: order, event: event, status: :issued,
+        holder_email: order.buyer_email, attendee_email: order.buyer_email)
+
+      # 1. Direct send on cancelled transfer with active lease -> blocked, zero HTTP, preserves ambiguity
+      transfer = TicketTransfers::Manager.create!(ticket: ticket, recipient_email: "direct-cancel@example.test")
+      transfer_delivery = MessageDelivery.find_by!(template: "ticket_transfer", idempotency_key: "ticket-transfer/#{transfer.id}")
+      payload = EmailService.prepare_delivery_payload(transfer_delivery)
+      attrs = MessageWirePayload.prepare(transfer_delivery, payload, encrypted: false)
+      transfer_delivery.update!(**attrs, payload_digest: MessageWirePayload.payload_digest_for(payload),
+        transport_context_digest: EmailService.transport_context_digest, attempts: 1, status: :queued,
+        provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true,
+        send_lease_token: "direct-transfer-lease", send_lease_expires_at: 2.minutes.from_now)
+      TicketTransfers::Manager.cancel!(transfer)
+
+      expect(http).not_to receive(:request)
+      expect { EmailService.send_ticket_transfer(transfer, delivery: transfer_delivery.reload) }
+        .to raise_error(EmailService::DispatchBlocked, /Ticket transfer/)
+      expect(transfer_delivery.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true,
+        send_lease_token: nil)
+
+      # 2. Guest order_recovery after GuestOrderAccess.revoke! -> blocked on job & direct
+      GuestOrderAccess.issue!(order)
+      recovery_delivery = create(:message_delivery, order: order, event: event, template: "order_recovery",
+        recipient: order.buyer_email, provider: "resend")
+      rec_payload = EmailService.prepare_delivery_payload(recovery_delivery)
+      rec_attrs = MessageWirePayload.prepare(recovery_delivery, rec_payload, encrypted: false)
+      recovery_delivery.update!(**rec_attrs, payload_digest: MessageWirePayload.payload_digest_for(rec_payload),
+        transport_context_digest: EmailService.transport_context_digest, attempts: 1, status: :failed,
+        provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true)
+      GuestOrderAccess.revoke!(order)
+
+      MessageDeliveryJob.new.perform(recovery_delivery.id)
+      expect(recovery_delivery.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true)
+
+      # 3. Platform confirmation after subscriber confirms / rotates nonce -> blocked
+      subscriber = PlatformSubscriber.create!(email: "confirm-link@example.test", source: "footer", status: "pending")
+      confirm_delivery = subscriber.message_deliveries.create!(channel: "email", template: "platform_confirmation",
+        recipient: subscriber.email, provider: "resend", status: :queued,
+        idempotency_key: "platform-confirm/#{subscriber.id}/#{subscriber.confirmation_nonce}",
+        metadata: { token: subscriber.confirmation_token })
+      subscriber.update!(status: "confirmed", confirmed_at: Time.current)
+
+      MessageDeliveryJob.new.perform(confirm_delivery.id)
+      expect(confirm_delivery.reload).to have_attributes(status: "cancelled", attempts: 0)
+    end
+  end
+
+  describe "Unified direct EmailService gates, stale-instance fencing, and campaign lease check (Item 3)" do
+    after do
+      MessageDeliveryJob.unregister_template_eligibility("direct_gate_fixture")
+    end
+
+    it "blocks direct EmailService when a live gate closes and refuses a stale instance after lease release + redaction" do
+      order = create(:order, user: nil, buyer_email: "direct-stale@example.test")
+      delivery = create(:message_delivery, order: nil, event: order.event, template: "order_confirmation",
+        recipient: order.buyer_email, provider: "resend")
+      wire_body = JSON.generate({
+        "from" => "tickets@example.test",
+        "to" => delivery.recipient,
+        "subject" => "Your tickets",
+        "html" => "<p>Original bytes</p>"
+      })
+      payload = JSON.parse(wire_body)
+      attrs = MessageWirePayload.prepare(delivery, payload, encrypted: false)
+      delivery.update!(**attrs, payload_digest: MessageWirePayload.payload_digest_for(payload),
+        transport_context_digest: EmailService.transport_context_digest, attempts: 1, status: :queued,
+        provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true,
+        send_lease_token: "worker-lease-1", send_lease_expires_at: 3.minutes.from_now)
+
+      # Hold a stale in-memory copy with the original lease and bytes.
+      stale = MessageDelivery.find(delivery.id)
+      expect(stale.send_lease_token).to eq("worker-lease-1")
+      expect(stale.outbound_wire_body).to be_present
+
+      # Worker releases lease and retention/privacy redacts the row in DB.
+      delivery.update!(send_lease_token: nil, send_lease_expires_at: nil)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
+      SiteSetting.instance.update_columns(retention_purge_enabled: true)
+      expect(DataRetention.anonymize_message_delivery!(delivery)).to be(true)
+
+      expect(http).not_to receive(:request)
+      expect { EmailService.send_delivery_payload(stale) }
+        .to raise_error(MessageWirePayload::Unavailable, /privacy_redacted/)
+      expect { EmailService.send_order_confirmation(order, delivery: stale) }
+        .to raise_error(MessageWirePayload::Unavailable, /privacy_redacted/)
+
+      # Stale lease token after another worker took over cannot send or clear the new worker's lease.
+      delivery2 = create(:message_delivery, order: order, event: order.event, template: "order_confirmation",
+        recipient: "live-takeover@example.test", provider: "resend")
+      payload2 = EmailService.prepare_delivery_payload(delivery2)
+      attrs2 = MessageWirePayload.prepare(delivery2, payload2, encrypted: false)
+      delivery2.update!(**attrs2, payload_digest: MessageWirePayload.payload_digest_for(payload2),
+        transport_context_digest: EmailService.transport_context_digest, attempts: 1, status: :queued,
+        provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true,
+        send_lease_token: "old-lease", send_lease_expires_at: 3.minutes.from_now)
+      stale2 = MessageDelivery.find(delivery2.id)
+      delivery2.update!(send_lease_token: "new-worker-lease", send_lease_expires_at: 4.minutes.from_now)
+
+      expect { EmailService.send_delivery_payload(stale2) }
+        .to raise_error(MessageWirePayload::Unavailable, /durable active send attempt/)
+      expect(delivery2.reload.send_lease_token).to eq("new-worker-lease")
+
+      # Closed custom live gate on direct send cancels and clears lease without hitting Resend.
+      MessageDeliveryJob.register_template_eligibility("direct_gate_fixture") do |_row, phase:|
+        phase == :dispatch ? { allowed: false, status: :cancelled, reason: "Direct gate closed" } : { allowed: true }
+      end
+      delivery3 = create(:message_delivery, order: order, event: order.event, template: "direct_gate_fixture",
+        recipient: "direct-gate@example.test", provider: "resend")
+      wire3 = JSON.generate({ "from" => "tickets@example.test", "to" => delivery3.recipient, "subject" => "Hi", "html" => "<p>Hi</p>" })
+      delivery3.update!(outbound_payload: JSON.parse(wire3), outbound_wire_body: wire3,
+        wire_body_digest: Digest::SHA256.hexdigest(wire3),
+        payload_digest: MessageWirePayload.payload_digest_for(JSON.parse(wire3)),
+        transport_context_digest: EmailService.transport_context_digest, attempts: 1, status: :queued,
+        provider_attempted_at: 1.minute.ago, provider_outcome_unknown: true,
+        send_lease_token: "direct-gate-lease", send_lease_expires_at: 3.minutes.from_now)
+
+      expect { EmailService.send_delivery_payload(delivery3.reload) }
+        .to raise_error(EmailService::DispatchBlocked, /Direct gate closed/)
+      expect(delivery3.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true, send_lease_token: nil)
+    end
+
+    it "aborts campaign dispatch when lease is lost before organization reauthorization reload" do
+      event = create(:event, :published)
+      organization = event.organization
+      organization.update!(marketing_mailing_address: "123 Marine Drive, Hagåtña, GU 96910",
+        marketing_address_certified_at: Time.current)
+      order = create(:order, event: event, marketing_opt_in: true)
+      sender = create(:user)
+      create(:organization_membership, organization: organization, user: sender, role: :marketer)
+      campaign = create(:communication_campaign, event: event, status: :sending, sent_by_user: sender)
+      message = create(:message_delivery, event: event, order: order, communication_campaign: campaign,
+        requested_by: sender, template: "communication_campaign", recipient: order.buyer_email, provider: "resend",
+        metadata: { subject: campaign.subject, body: campaign.body,
+          mailing_address: organization.marketing_mailing_address, organizer_name: organization.name })
+
+      job = MessageDeliveryJob.new
+      allow(job).to receive(:dispatch_with_campaign_authorization).and_wrap_original do |original, row, prev_unknown, &block|
+        row.update_columns(send_lease_token: "other-worker-lease", send_lease_expires_at: 5.minutes.from_now)
+        original.call(row, prev_unknown, &block)
+      end
+
+      expect(http).not_to receive(:request)
+      expect { job.perform(message.id) }.to raise_error(MessageDeliveryJob::UnknownProviderResult, /lease changed/)
+      expect(message.reload.send_lease_token).to eq("other-worker-lease")
+    end
+  end
 end

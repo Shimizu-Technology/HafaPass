@@ -174,7 +174,9 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
       expect(JSON.parse(decrypted_wire)).to eq(decrypted_payload)
       expect(digest.wire_body_digest).to eq(Digest::SHA256.hexdigest(decrypted_wire))
 
-      # Terminal no-replay disposition and preserved reconciliation metadata
+      # Terminal no-replay disposition, old-worker-compatible cancelled status,
+      # and preserved reconciliation metadata
+      expect(digest.status).to eq("cancelled")
       expect(digest.content_replay_blocked?).to be(true)
       expect(digest.content_replay_block_reason).to eq("privacy_redacted")
       expect(digest.idempotency_key).to eq(original_key)
@@ -192,6 +194,186 @@ RSpec.describe "Encrypted delivery privacy redaction, lease fencing, and Retenti
       MessageDeliveryJob.new.perform(digest.id)
       expect(Resend::Emails).not_to have_received(:send)
       expect(digest.reload).to have_attributes(status: "cancelled", provider_outcome_unknown: true)
+    end
+
+    it "marks redacted legacy prepared ambiguous digests cancelled so mixed old workers never resend changed bytes (Item 4)" do
+      allow(ENV).to receive(:[]).with("HAFAPASS_ENCRYPTED_DELIVERY_WRITES").and_return("false")
+      bob = create(:user, first_name: "Bob", last_name: "Santos")
+      bob_order = create(:order, buyer_email: bob.email, buyer_name: "Bob Santos", event: order.event)
+
+      legacy_payload = {
+        "from" => "tickets@example.test",
+        "to" => admin.email,
+        "subject" => "Refund reconciliation",
+        "html" => "<p>#{order.reference} Alice Cruz #{buyer.email}</p><p>#{bob_order.reference} Bob Santos #{bob.email}</p>"
+      }
+      legacy_wire = JSON.generate(legacy_payload)
+      digest = create(:message_delivery,
+        order: nil,
+        event: order.event,
+        template: "refund_reconciliation_digest",
+        recipient: admin.email,
+        provider: "resend",
+        status: :failed,
+        attempts: 1,
+        provider_id: nil,
+        provider_attempted_at: 10.minutes.ago,
+        provider_outcome_unknown: true,
+        outbound_payload: legacy_payload,
+        outbound_wire_body: legacy_wire,
+        wire_body_digest: Digest::SHA256.hexdigest(legacy_wire),
+        payload_digest: MessageWirePayload.payload_digest_for(legacy_payload),
+        transport_context_digest: EmailService.transport_context_digest,
+        metadata: {
+          "items" => [
+            { "order_reference" => order.reference, "buyer_email" => buyer.email, "name" => "Alice Cruz",
+              "reason" => "Alice reason" },
+            { "order_reference" => bob_order.reference, "buyer_email" => bob.email, "name" => "Bob Santos",
+              "reason" => "Bob reason" }
+          ]
+        }
+      )
+
+      original_buyer_email = buyer.email.dup
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      digest.reload
+      expect(digest).to have_attributes(
+        status: "cancelled",
+        content_replay_block_reason: "privacy_redacted",
+        provider_outcome_unknown: true,
+        send_lease_token: nil
+      )
+      expect(digest.content_format).to eq(:legacy)
+      expect(digest.outbound_wire_body).not_to include("Alice", original_buyer_email)
+      expect(digest.outbound_wire_body).to include("Bob Santos")
+      expect(digest.wire_body_digest).to eq(Digest::SHA256.hexdigest(digest.outbound_wire_body))
+      expect(digest.retryable?).to be(false)
+      expect(MessageDelivery.retryable.where(id: digest.id)).not_to exist
+      expect(RuntimeRecoveryJob.recoverable_deliveries(MessageDelivery.where(id: digest.id))).not_to exist
+    end
+  end
+
+  describe "Confirmation cleanup overlap, legal holds, and idempotent recovery (Item 5)" do
+    it "records durable partially_completed + truthful audit when confirmation has an active lease, then finishes idempotently after settlement" do
+      confirmation_delivery = create(:message_delivery,
+        privacy_request: privacy_request,
+        order: nil,
+        event: nil,
+        template: "privacy_request_confirmation",
+        recipient: buyer.email,
+        provider: "resend",
+        status: :queued,
+        attempts: 1,
+        provider_attempted_at: 1.minute.ago,
+        provider_outcome_unknown: true,
+        send_lease_token: "live-confirm-lease",
+        send_lease_expires_at: 3.minutes.from_now,
+        outbound_payload: { "from" => "tickets@example.test", "to" => buyer.email, "subject" => "Done", "html" => "<p>Done</p>" },
+        outbound_wire_body: '{"from":"tickets@example.test","to":"' + buyer.email + '","subject":"Done","html":"<p>Done</p>"}',
+        wire_body_digest: Digest::SHA256.hexdigest('{"from":"tickets@example.test","to":"' + buyer.email + '","subject":"Done","html":"<p>Done</p>"}'))
+      receipt = MessageProviderEvent.create!(
+        message_delivery: confirmation_delivery,
+        provider: "resend",
+        provider_event_id: "evt_confirm_overlap",
+        provider_message_id: "re_confirm_overlap",
+        event_type: "email.sent",
+        occurred_at: 30.seconds.ago,
+        received_at: 20.seconds.ago,
+        payload: { "error" => { "message" => "transient" } }
+      )
+      allow(EmailService).to receive(:send_privacy_request_confirmation_async).and_return(confirmation_delivery)
+      allow(MessageDeliveryJob).to receive(:perform_now) # simulates worker still holding active lease
+
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      end.to have_enqueued_job(PrivacyRequestConfirmationCleanupJob).with(privacy_request.id)
+
+      privacy_request.reload
+      confirmation_delivery.reload
+      receipt.reload
+
+      # Active confirmation lease and its receipt are untouched while in flight.
+      expect(confirmation_delivery.recipient).not_to eq("deleted@privacy.invalid")
+      expect(confirmation_delivery.send_lease_token).to eq("live-confirm-lease")
+      expect(confirmation_delivery.outbound_wire_body).to be_present
+      expect(receipt.payload).to eq("error" => { "message" => "transient" })
+
+      # Request durably records partial status + recovery metadata while scrubbing requester PII.
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.requester_email).to eq("deleted+request-#{privacy_request.id}@privacy.invalid")
+      expect(privacy_request.result["manual_steps"]).to include("Confirmation delivery redaction")
+      expect(privacy_request.result["pending_confirmation_redaction_delivery_ids"]).to eq([confirmation_delivery.id])
+
+      # Audit truthfully recorded partially_completed, NOT completed.
+      executed_audit = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).last
+      expect(executed_audit.metadata["status"]).to eq("partially_completed")
+      expect(executed_audit.metadata["manual_steps"]).to include("Confirmation delivery redaction")
+
+      # Once the lease settles, cleanup job finishes redaction and transitions request to completed.
+      confirmation_delivery.update!(status: :sent, provider_id: "re_confirm_overlap", sent_at: Time.current,
+        provider_outcome_unknown: false, send_lease_token: nil, send_lease_expires_at: nil)
+
+      PrivacyRequestConfirmationCleanupJob.perform_now(privacy_request.id)
+
+      confirmation_delivery.reload
+      privacy_request.reload
+      receipt.reload
+      expect(confirmation_delivery).to have_attributes(
+        recipient: "deleted@privacy.invalid",
+        status: "sent",
+        provider_id: "re_confirm_overlap",
+        outbound_payload: {},
+        outbound_wire_body: nil,
+        wire_body_digest: nil,
+        content_replay_block_reason: "privacy_redacted"
+      )
+      expect(receipt).to have_attributes(provider_event_id: "evt_confirm_overlap", payload: {}, processing_error: nil)
+      expect(privacy_request.status).to eq("completed")
+      expect(privacy_request.result).to eq({})
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).count).to eq(2)
+      expect(AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).order(:id).last.metadata["status"]).to eq("completed")
+
+      # Re-running cleanup is completely idempotent (no-op, no extra audit).
+      expect do
+        PrivacyRequestConfirmationCleanupJob.perform_now(privacy_request.id)
+      end.not_to change { AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).count }
+    end
+
+    it "preserves a legally held confirmation delivery and its receipts during confirmation cleanup" do
+      confirmation_delivery = create(:message_delivery,
+        privacy_request: privacy_request,
+        order: nil,
+        event: nil,
+        template: "privacy_request_confirmation",
+        recipient: "held-confirm@example.test",
+        provider: "resend",
+        status: :sent,
+        provider_id: "re_held_confirm",
+        outbound_payload: { "from" => "tickets@example.test", "to" => "held-confirm@example.test", "subject" => "Done", "html" => "<p>Done</p>" },
+        outbound_wire_body: '{"from":"tickets@example.test","to":"held-confirm@example.test","subject":"Done","html":"<p>Done</p>"}',
+        wire_body_digest: Digest::SHA256.hexdigest('{"from":"tickets@example.test","to":"held-confirm@example.test","subject":"Done","html":"<p>Done</p>"}'))
+      receipt = MessageProviderEvent.create!(
+        message_delivery: confirmation_delivery,
+        provider: "resend",
+        provider_event_id: "evt_held_confirm",
+        provider_message_id: "re_held_confirm",
+        event_type: "email.delivered",
+        occurred_at: 10.seconds.ago,
+        received_at: 5.seconds.ago,
+        payload: { "provenance" => { "application" => "hafapass" } }
+      )
+      LegalHold.place!(scope_type: "buyer_email", scope_value: "held-confirm@example.test",
+        reason: "Preserve confirmation evidence", actor: admin)
+      allow(EmailService).to receive(:send_privacy_request_confirmation_async).and_return(confirmation_delivery)
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      expect(confirmation_delivery.reload.recipient).to eq("held-confirm@example.test")
+      expect(confirmation_delivery.outbound_wire_body).to be_present
+      expect(receipt.reload.payload).to eq("provenance" => { "application" => "hafapass" })
+      expect(privacy_request.reload.status).to eq("partially_completed")
+      expect(privacy_request.result["manual_steps"]).to include("Protected confirmation delivery")
     end
   end
 

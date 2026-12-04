@@ -397,7 +397,11 @@ class DataRetention
           send_lease_expires_at: nil
         }
         attrs[:recipient] = recipient unless preserve_recipient
-        attrs[:status] = :cancelled if cancel_pending && %w[queued delayed failed].include?(delivery.status)
+        if (cancel_pending || delivery.prepared_request?) &&
+            %w[queued delayed failed].include?(delivery.status) &&
+            delivery.provider_id.blank?
+          attrs[:status] = :cancelled
+        end
         if clear_digests
           attrs[:payload_digest] = nil
           attrs[:transport_context_digest] = nil
