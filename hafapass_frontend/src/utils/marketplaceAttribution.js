@@ -363,6 +363,11 @@ export function resolvePartnerRefHandoff(handoff, eventSlugOrTarget, urlRef, eve
 
   const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   const recordEventId = record.eventId ?? (record.settled ? record.outcome?.eventId ?? null : null)
+  // The route marker can rule out reuse, but only the registry and API can confirm it.
+  if (handoff.eventId != null) {
+    if (target.eventId != null && String(target.eventId) !== String(handoff.eventId)) return null
+    if (recordEventId != null && String(recordEventId) !== String(handoff.eventId)) return null
+  }
   if (target.eventId != null && recordEventId != null) {
     return String(target.eventId) === String(recordEventId) ? record : null
   }
@@ -438,7 +443,7 @@ function isSupersededPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId =
   if (!Number.isFinite(carryMs)) return false
   const trusted = promoterRefEntryFor(target)
   if (!trusted || !isFreshTimestamp(trusted.captured_at) || trusted.code === normalizedRef) return false
-  return Date.parse(trusted.captured_at) > carryMs
+  return Date.parse(trusted.captured_at) >= carryMs
 }
 
 function resolveTrustedPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {

@@ -388,10 +388,12 @@ describe('partner link referral attribution', () => {
     await capturePromoterRef('?ref=NEWER_VALID', 'summer', { eventId: 19, apiClient })
     expect(apiClient.post).toHaveBeenCalledTimes(2)
 
-    const forgedOlderCarry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'OLDER_VALID', validated: true })
+    const current = JSON.parse(localStorage.getItem('hafapass_promoter_ref'))['event:19']
+    const forgedAt = new Date(Date.parse(current.captured_at) + 1).toISOString()
+    const forgedOlderCarry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'OLDER_VALID', capturedAt: forgedAt })
     expect(isValidPartnerRefCarry(forgedOlderCarry, { eventId: 19, slug: 'summer', ref: 'OLDER_VALID' })).toBe(false)
 
-    // Must not skip validation when router state claims an older ref is current
+    // A later timestamp claimed by router state still requires validation.
     apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { valid: false } } })
     const outcome = await capturePromoterRef('?ref=OLDER_VALID', 'summer', {
       eventId: 19,
@@ -589,14 +591,18 @@ describe('partner link referral attribution', () => {
     expect(externalOutcome).toMatchObject({ status: 'valid', code: 'OLD' })
   })
 
-  it('prefers a strictly newer cross-tab validated referral over an older carried ref without reposting /partner_landings', async () => {
-    const t0 = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-    const t5 = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+  it.each([
+    ['newer', 5 * 60 * 1000],
+    ['same-millisecond', 0],
+  ])('preserves %s cross-tab credit after a settled referral handoff', async (_scenario, offset) => {
+    const capturedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    const currentAt = new Date(Date.parse(capturedAt) + offset).toISOString()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'TAB1_OLD', capturedAt })
     localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
-      'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: t5 },
+      'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: currentAt },
     }))
-    const oldCarry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'TAB1_OLD', capturedAt: t0, validated: true })
-    const apiClient = { post: vi.fn() }
+    const oldCarry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'TAB1_OLD', capturedAt, validated: true })
+    const apiClient = { post: vi.fn().mockResolvedValue({ data: { valid: true, event_id: 9 } }) }
 
     const outcome = await capturePromoterRef('?ref=TAB1_OLD', 'copa', {
       eventId: 9,
@@ -897,6 +903,10 @@ describe('partner link referral attribution', () => {
     expect(resolvePartnerRefHandoff(token, { slug: 'copa-old', eventId: null }, 'OLD')).toBeNull()
     expect(resolvePartnerRefHandoff(token, { slug: 'other', eventId: 10 }, 'OLD')).toBeNull()
     expect(resolvePartnerRefHandoff(token, { slug: 'copa-2027', eventId: 9 }, 'DIFFERENT')).toBeNull()
+
+    const newlyBound = createPartnerRefHandoff({ id: op.id, ref: 'OLD', eventId: 9, slug: 'Copa-Old' })
+    expect(resolvePartnerRefHandoff(newlyBound, { slug: 'Copa-Old', eventId: 9 }, 'OLD')).toBe(op)
+    expect(resolvePartnerRefHandoff(newlyBound, { slug: 'Copa-Old', eventId: 10 }, 'OLD')).toBeNull()
 
     // Event-ID-bound operation strictly rejects another event ID even if slug matches
     const idBound = registerPartnerRefOperation({
