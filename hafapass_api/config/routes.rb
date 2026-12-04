@@ -147,6 +147,7 @@ Rails.application.routes.draw do
       resources :organizers, only: [:index, :show], param: :slug
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
+      post "partner_landings", to: "partner_landings#create"
       resources :marketplace_funnel_events, only: [:create]
 
       # Organizer events (protected)

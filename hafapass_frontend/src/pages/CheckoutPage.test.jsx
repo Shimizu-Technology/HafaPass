@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-route
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
-import { promoterRefFor } from '../utils/marketplaceAttribution'
+import { promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -1072,11 +1072,16 @@ it('offers free tickets in live mode and creates the free order without a paymen
   expect(apiClient.post.mock.calls[0][1]).toMatchObject({ expected_total_cents: 0 })
 })
 
-it('captures direct checkout ?ref= promoter attribution for the event slug and submits referral_code', async () => {
-  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
+it('captures validated direct checkout ?ref= partner attribution keyed by event ID and submits referral_code', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
   apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
-  apiClient.post.mockResolvedValue({ data: { id: 923, status: 'completed', guest_access_token: 'guest-token' } })
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.resolve({ data: { valid: true, event_id: 39, event_slug: 'direct-ref-event', referral_code: 'PARTNER10', recorded: true } })
+    }
+    return Promise.resolve({ data: { id: 923, status: 'completed', guest_access_token: 'guest-token' } })
+  })
   render(
     <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=PARTNER10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>
       <Routes>
@@ -1085,11 +1090,95 @@ it('captures direct checkout ?ref= promoter attribution for the event slug and s
       </Routes>
     </MemoryRouter>
   )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'PARTNER10' })))
   await userEvent.type(await screen.findByLabelText('Full name'), 'Ref Buyer')
   await userEvent.type(screen.getByLabelText('Email address'), 'ref@example.invalid')
   await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
   await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
   expect(await screen.findByRole('heading', { name: 'Ref order confirmed' })).toBeInTheDocument()
-  expect(promoterRefFor('direct-ref-event')).toBe('PARTNER10')
-  expect(apiClient.post.mock.calls[0][1]).toMatchObject({ referral_code: 'PARTNER10' })
+  expect(promoterRefFor('direct-ref-event', 39)).toBe('PARTNER10')
+  expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))).toHaveProperty('event:39')
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ referral_code: 'PARTNER10' })
+})
+
+it('preserves prior accepted partner attribution when direct checkout receives an invalid ?ref=', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'VALID_PARTNER' })
+  const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.reject({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
+    }
+    return Promise.resolve({ data: { id: 924, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+  render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=INVALID_CODE', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Ref order confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'INVALID_CODE' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Ref Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'ref2@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+  expect(await screen.findByRole('heading', { name: 'Ref order confirmed' })).toBeInTheDocument()
+  expect(promoterRefFor('direct-ref-event', 39)).toBe('VALID_PARTNER')
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ referral_code: 'VALID_PARTNER' })
+})
+
+it('carries URL ref and code through direct checkout even when browser localStorage fails', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const blockedKeys = new Set(['hafapass_promoter_ref', 'hafapass_anonymous_id', 'hafapass_attribution'])
+  const originalGetItem = Storage.prototype.getItem
+  const originalSetItem = Storage.prototype.setItem
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+    if (this === window.localStorage && blockedKeys.has(key)) {
+      throw new DOMException('Blocked', 'SecurityError')
+    }
+    return originalGetItem.call(this, key)
+  })
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (this === window.localStorage && blockedKeys.has(key)) {
+      throw new DOMException('Blocked', 'QuotaExceededError')
+    }
+    return originalSetItem.call(this, key, value)
+  })
+  try {
+    const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+    apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.post.mockImplementation(path => {
+      if (path === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 39, event_slug: 'direct-ref-event', referral_code: 'PARTNER10', recorded: true } })
+      }
+      if (path === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [9] } })
+      }
+      return Promise.resolve({ data: { id: 925, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?code=VIP&ref=PARTNER10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Ref order confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'VIP' })))
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Storage Fault Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'nofs@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Ref order confirmed' })).toBeInTheDocument()
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ promo_code: 'VIP', referral_code: 'PARTNER10' })
+  } finally {
+    getItemSpy.mockRestore()
+    setItemSpy.mockRestore()
+  }
 })

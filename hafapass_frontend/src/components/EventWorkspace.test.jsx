@@ -109,7 +109,7 @@ describe('connected event workspace', () => {
   })
 
   it.each([
-    ['marketer', { edit_event_content: true, manage_marketing: true }, ['Edit event', 'Promo codes', 'Promoters & Messages']],
+    ['marketer', { edit_event_content: true, manage_marketing: true }, ['Edit event', 'Promo codes', 'Partner links & Messages']],
     ['finance', { view_finance: true, refund: true }, ['Reports', 'End-of-night summary', 'Reports & Sales', 'Refunds']],
     ['box office', { view_attendees: true, manage_attendees: true, scan: true, box_office: true }, ['Attendee list', 'Guest list', 'Waitlist', 'Door Scanner', 'Box office', 'Door kit', 'Reports', 'End-of-night summary']],
     ['scanner', { scan: true }, ['Door Scanner']],
@@ -135,10 +135,11 @@ describe('connected event workspace', () => {
     for (const old of ['Sales tools & messages', 'Sales & finances', 'Scan tickets', 'Registration & waivers']) expect(labels).not.toContain(old)
   })
 
-  it('hides questions & waivers from marketer-only members when advanced sales tools are disabled', () => {
+  it('offers Partner links to marketer-only members in general admission while hiding Questions & Waivers', () => {
     launch.assigned_seating = false; launch.advanced_sales_tools = false
     mount({ event: { ...dto(), permissions: { edit_event_content: true, manage_marketing: true } } })
     expect(screen.queryByRole('link', { name: 'Questions & Waivers' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Partner links' })).toHaveAttribute('href', '/dashboard/events/37/sales-tools')
     expect(screen.getByRole('link', { name: 'Promo codes' })).toBeInTheDocument()
   })
 

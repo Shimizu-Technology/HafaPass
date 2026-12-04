@@ -20,7 +20,7 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { MAX_LOOKUP_CODE_LENGTH, anonymousId, capturePromoterRef, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import { MAX_LOOKUP_CODE_LENGTH, anonymousId, capturePromoterRef, checkoutCarrySearch, currentAttribution, parsePromoterRef, resolvePromoterRef, trackFunnel } from '../utils/marketplaceAttribution'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -193,12 +193,14 @@ function CheckoutContent({ buyerId }) {
   const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
   const selectedSeats = location.state?.selectedSeats || []
   const liveMoneyProof = location.state?.liveMoneyProof === true
+  const [refValidation, setRefValidation] = useState(null)
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
-  // keeps the selection. A promoter's ?ref= rides along the same way.
+  // keeps the selection. A partner's ?ref= rides along independently.
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
-  const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
-  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
+  const rawUrlRef = parsePromoterRef(location.search)
+  const carriedRef = resolvePromoterRef(location.search, slug, event?.id, refValidation)
+  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: refValidation?.status === 'invalid' && refValidation?.ref === rawUrlRef ? carriedRef : (rawUrlRef || carriedRef) })}`
   const autoCode = useRef(carriedCode)
   const validateCode = useRef(null)
   validateCode.current = null
@@ -286,8 +288,15 @@ function CheckoutContent({ buyerId }) {
   const [secondsRemaining, setSecondsRemaining] = useState(null)
 
   useEffect(() => {
-    capturePromoterRef(location.search, slug)
-  }, [location.search, slug])
+    if (!event?.id) return undefined
+    let active = true
+    capturePromoterRef(location.search, event.slug || slug, {
+      eventId: event.id,
+      apiClient,
+      onValidated: outcome => { if (active) setRefValidation(outcome) },
+    })
+    return () => { active = false }
+  }, [location.search, slug, event?.id, event?.slug])
 
   useEffect(() => {
     if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return

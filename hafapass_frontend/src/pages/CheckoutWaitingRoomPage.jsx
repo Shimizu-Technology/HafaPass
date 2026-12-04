@@ -10,6 +10,12 @@ import {
   updateWaitingRoomProgress,
   waitingRoomVisitorId,
 } from '../utils/checkoutWaitingRoom'
+import {
+  capturePromoterRef,
+  parsePromoterRef,
+  resolvePromoterRef,
+  waitingRoomCarrySearch,
+} from '../utils/marketplaceAttribution'
 
 function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
   if (!band || !Number.isFinite(rate) || rate <= 0) return null
@@ -37,12 +43,31 @@ export default function CheckoutWaitingRoomPage() {
   const retryNoticeId = useId()
   const selection = location.state
   const [entry, setEntry] = useState(null)
+  const [refValidation, setRefValidation] = useState(null)
+  const refValidationRef = useRef(null)
+  refValidationRef.current = refValidation
   const [error, setError] = useState(null)
   const [placeLost, setPlaceLost] = useState(false)
   const [retryAt, setRetryAt] = useState(0)
   const [retrySeconds, setRetrySeconds] = useState(0)
   const refresh = useRef(null)
   const eventTitle = selection?.event?.title || entry?.title
+  const resolvedEventId = selection?.event?.id ?? entry?.event_id ?? null
+
+  useEffect(() => {
+    if (!parsePromoterRef(location.search)) return undefined
+    let active = true
+    capturePromoterRef(location.search, slug, {
+      eventId: resolvedEventId,
+      apiClient,
+      onValidated: outcome => {
+        if (!active) return
+        refValidationRef.current = outcome
+        setRefValidation(outcome)
+      },
+    })
+    return () => { active = false }
+  }, [location.search, slug, resolvedEventId])
   const salesOpenAt = entry?.sales_open_at && Date.parse(entry.sales_open_at)
   const salesOpenLabel = Number.isFinite(salesOpenAt) && new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -103,10 +128,19 @@ export default function CheckoutWaitingRoomPage() {
         setError(null)
         if (data.status === 'admitted' || data.status === 'disabled') {
           const destination = data.slug || slug
+          const destinationEventId = data.event_id ?? selection?.event?.id ?? null
           clearWaitingRoomBestPosition(slug)
           if (destination !== slug) clearWaitingRoomBestPosition(destination)
           if (data.status === 'admitted') saveWaitingRoomAdmission(destination, data)
           else clearWaitingRoomAdmission(destination)
+
+          const currentValidation = refValidationRef.current
+          const urlRef = parsePromoterRef(location.search)
+          const carryRef = resolvePromoterRef(location.search, destination, destinationEventId, currentValidation)
+          const carrySearch = waitingRoomCarrySearch(location.search, {
+            ref: carryRef,
+            dropInvalidRef: Boolean(urlRef && currentValidation?.ref === urlRef && currentValidation?.status === 'invalid'),
+          })
 
           const freshSeatHold = !selection?.seatHoldToken || Date.parse(selection.seatHoldExpiresAt) > Date.now()
           const hasSelection = Boolean(selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0)))
@@ -114,9 +148,9 @@ export default function CheckoutWaitingRoomPage() {
             const state = data.status === 'disabled' && selection.event
               ? { ...selection, event: { ...selection.event, checkout_waiting_room_enabled: false } }
               : selection
-            navigate(`/checkout/${slug}${location.search}`, { replace: true, state })
+            navigate(`/checkout/${slug}${carrySearch}`, { replace: true, state })
           } else {
-            navigate(`/events/${destination}${location.search}#tickets`, { replace: true })
+            navigate(`/events/${destination}${carrySearch}#tickets`, { replace: true })
           }
           return
         }
@@ -245,7 +279,13 @@ export default function CheckoutWaitingRoomPage() {
             {t(placeLost ? 'checkoutWaitingRoom.rejoin' : 'checkoutWaitingRoom.tryAgain')}
           </button>
         )}
-        <Link to={`/events/${slug}${location.search}`} className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">
+        <Link
+          to={`/events/${slug}${waitingRoomCarrySearch(location.search, {
+            ref: resolvePromoterRef(location.search, slug, resolvedEventId, refValidation),
+            dropInvalidRef: Boolean(parsePromoterRef(location.search) && refValidation?.ref === parsePromoterRef(location.search) && refValidation?.status === 'invalid'),
+          })}`}
+          className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline"
+        >
           {t('checkout.backToEvent')}
         </Link>
       </div>

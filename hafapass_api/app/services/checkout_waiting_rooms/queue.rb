@@ -165,7 +165,7 @@ module CheckoutWaitingRooms
     attr_reader :event, :visitor_digest, :ip_digest
 
     def disabled
-      { status: "disabled", slug: event.slug }
+      { status: "disabled", event_id: event.id, slug: event.slug }
     end
 
     def enabled?
@@ -173,7 +173,7 @@ module CheckoutWaitingRooms
     end
 
     def result(status, **details)
-      { status: status, title: event.title, slug: event.slug }.merge(details)
+      { status: status, event_id: event.id, title: event.title, slug: event.slug }.merge(details)
     end
 
     def current_entry(room)

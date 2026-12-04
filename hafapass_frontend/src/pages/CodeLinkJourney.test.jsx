@@ -58,12 +58,14 @@ describe('code links from the event page to checkout', () => {
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
 
-  it('opens hidden tickets from ?code= and carries the code and promoter ref to the order', async () => {
+  it('opens hidden tickets from ?code= and carries the code and validated partner ref to the order', async () => {
     apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config
       : url === '/events/copa?code=VIP' ? unlocked : base }))
-    apiClient.post.mockImplementation(url => url === '/promo_codes/validate'
-      ? Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
-      : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))
+    apiClient.post.mockImplementation(url => url === '/partner_landings'
+      ? Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'JOSE10', recorded: true } })
+      : url === '/promo_codes/validate'
+        ? Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+        : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))
     const user = userEvent.setup()
     render(view('/events/copa?code=vip&ref=JOSE10'))
 
@@ -224,5 +226,48 @@ describe('code links from the event page to checkout', () => {
     await user.click(screen.getByRole('button', { name: 'Check code again' }))
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('preserves prior valid partner attribution across an invalid ref and untagged URL-only code visit through checkout', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config
+      : url === '/events/copa?code=VIP' ? unlocked : base }))
+    apiClient.post.mockImplementation((url, body) => {
+      if (url === '/partner_landings') {
+        if (body.referral_code === 'TUMON10') {
+          return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TUMON10', recorded: true } })
+        }
+        return Promise.reject({ response: { status: 422, data: { valid: false } } })
+      }
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      return Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } })
+    })
+
+    // 1. Valid partner link landing
+    const first = render(view('/events/copa?ref=TUMON10'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'TUMON10' })))
+    first.unmount()
+
+    // 2. Invalid partner link visit must not overwrite TUMON10
+    const second = render(view('/events/copa?ref=WRONG'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'WRONG' })))
+    second.unmount()
+
+    // 3. Untagged URL-only code visit preserves TUMON10 and carries both code and ref independently to checkout
+    const user = userEvent.setup()
+    render(view('/events/copa?code=VIP'))
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      promo_code: 'VIP', referral_code: 'TUMON10',
+    })))
   })
 })

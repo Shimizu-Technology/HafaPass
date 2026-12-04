@@ -32,7 +32,7 @@ import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../util
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
-import { MAX_LOOKUP_CODE_LENGTH, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import { MAX_LOOKUP_CODE_LENGTH, capturePromoterRef, captureQueryAttribution, checkoutCarrySearch, resolvePromoterRef, trackFunnel } from '../utils/marketplaceAttribution'
 import EventCodeEntry from '../components/EventCodeEntry'
 
 // React 18 does not know `inert` and only renders it from a string (''), while React 19
@@ -138,6 +138,7 @@ function EventDetailContent() {
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const resumedAction = useRef(false)
   const [waitlistOffer, setWaitlistOffer] = useState(null)
+  const [refValidation, setRefValidation] = useState(null)
   useEffect(() => {
     if (!legacyPreviewToken) return
     const remaining = new URLSearchParams(location.search)
@@ -186,10 +187,6 @@ function EventDetailContent() {
     let active = true
     const current = () => active && liveRoute.current.slug === slug
     if (!current() || legacyPreviewToken) return undefined
-    if (!previewToken) {
-      captureQueryAttribution(window.location.search)
-      capturePromoterRef(window.location.search, slug)
-    }
     const initialEvent = handedOffEvent.current
     if (initialEvent && loadAttempt === 0) {
       resolvedEventHandoff = null
@@ -244,6 +241,23 @@ function EventDetailContent() {
       } })
     return () => { active = false }
   }, [slug, isPreview, previewToken, tokenRoute, legacyPreviewToken, isLiveMoneyProof, loadAttempt, navigate])
+
+  useEffect(() => {
+    if (!previewToken) captureQueryAttribution(location.search)
+  }, [previewToken, location.search])
+
+  const publicEventId = !previewToken && !isPreview && !isLiveMoneyProof && !event?.private_preview ? event?.id : null
+  const publicEventSlug = event?.slug || slug
+  useEffect(() => {
+    if (!publicEventId) return undefined
+    let active = true
+    capturePromoterRef(location.search, publicEventSlug, {
+      eventId: publicEventId,
+      apiClient,
+      onValidated: outcome => { if (active) setRefValidation(outcome) },
+    })
+    return () => { active = false }
+  }, [location.search, publicEventId, publicEventSlug])
 
   usePricingScheduleRefresh(event, tokenRoute || isPreview ? null
     : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : publicEventUrl(slug, codeParam), setEvent)
@@ -316,10 +330,12 @@ function EventDetailContent() {
     return () => { active = false }
   }, [waitlistOfferToken, slug])
 
+  const activePartnerRef = resolvePromoterRef(location.search, publicEventSlug, publicEventId, refValidation)
+
   // Only a code the server accepted travels on; a rejected one stays here with its message.
   const checkoutSearch = () => checkoutCarrySearch({
     code: event?.applied_code?.valid ? event.applied_code.code : null,
-    ref: searchParams.get('ref') || promoterRefFor(slug),
+    ref: activePartnerRef,
   })
   const setCode = code => {
     // The same code again after a refused lookup: retry it.
@@ -359,7 +375,7 @@ function EventDetailContent() {
       const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
       return item?.kind === 'donation' && item.quantity_remaining == null
     })
-    const refSearch = checkoutCarrySearch({ ref: searchParams.get('ref') || promoterRefFor(slug) })
+    const refSearch = checkoutCarrySearch({ ref: activePartnerRef })
     const state = { event, lineItems: [], catalogSelections, liveMoneyProof: isLiveMoneyProof, browseFrom }
     if (event.checkout_waiting_room_enabled && !isDonationOnly && !getWaitingRoomAdmission(slug)) {
       navigate(`${waitingRoomPath(slug)}${refSearch}`, { state })

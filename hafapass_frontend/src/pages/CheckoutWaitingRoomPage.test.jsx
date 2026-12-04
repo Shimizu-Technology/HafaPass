@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HelmetProvider } from 'react-helmet-async'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import apiClient from '../api/client'
 import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
 import { clearWaitingRoomBestPosition } from '../utils/checkoutWaitingRoom'
+import { promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 
@@ -310,5 +311,95 @@ describe('CheckoutWaitingRoomPage', () => {
     fireEvent(window, new Event('focus'))
     expect(await screen.findByText('Event tickets')).toBeInTheDocument()
     expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('carries URL code and validated ref independently through waiting room admission even when localStorage fails', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(key => {
+      if (key === 'hafapass_promoter_ref' || key === 'hafapass_anonymous_id') throw new DOMException('Blocked', 'SecurityError')
+      return null
+    })
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(key => {
+      if (key === 'hafapass_promoter_ref' || key === 'hafapass_anonymous_id') throw new DOMException('Blocked', 'QuotaExceededError')
+    })
+
+    try {
+      const LocationProbe = () => {
+        const loc = useLocation()
+        return <p data-testid="dest">{loc.pathname}{loc.search}</p>
+      }
+      apiClient.post.mockImplementation(url => {
+        if (url === '/partner_landings') {
+          return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TUMON10', recorded: true } })
+        }
+        return Promise.resolve({ data: {} })
+      })
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'admitted', event_id: 9, slug: 'copa', token: 'wr-token', expires_at: '2099-01-01T00:00:00Z' },
+      })
+
+      render(
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: '/events/copa/waiting-room',
+            search: '?code=VIP&ref=TUMON10',
+            state: { event: { id: 9, slug: 'copa', title: 'Copa' }, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+          }]}>
+            <Routes>
+              <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+              <Route path="/checkout/:slug" element={<LocationProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>,
+      )
+
+      expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+    } finally {
+      getItemSpy.mockRestore()
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('drops an invalid URL ref in waiting room while preserving prior accepted attribution and URL-only code', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR_PARTNER' })
+
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.reject({ response: { status: 422, data: { valid: false } } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', event_id: 9, title: 'Copa', slug: 'copa', position: 2, poll_after: 15 },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/copa/waiting-room?code=VIP&ref=INVALID']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    // Wait for /partner_landings rejection to settle
+    await act(async () => { await Promise.resolve() })
+    expect(promoterRefFor('copa', 9)).toBe('PRIOR_PARTNER')
+
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'disabled', event_id: 9, slug: 'copa' },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP&ref=PRIOR_PARTNER#tickets')
   })
 })
