@@ -16,6 +16,16 @@ class RuntimeRecoveryJob < ApplicationJob
   CANCELLATION_ITEM_STALE_AFTER = 10.minutes
 
   class << self
+    def privacy_cleanup_cursor_id
+      @privacy_cleanup_cursor_mutex ||= Mutex.new
+      @privacy_cleanup_cursor_mutex.synchronize { @privacy_cleanup_cursor_id || 0 }
+    end
+
+    def privacy_cleanup_cursor_id=(value)
+      @privacy_cleanup_cursor_mutex ||= Mutex.new
+      @privacy_cleanup_cursor_mutex.synchronize { @privacy_cleanup_cursor_id = Integer(value) }
+    end
+
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
       scope.where(status: [:queued, :failed], provider_id: [nil, ""])
         .not_content_replay_blocked
@@ -222,6 +232,7 @@ class RuntimeRecoveryJob < ApplicationJob
 
   PRIVACY_CLEANUP_JOB_CLASS = "PrivacyRequestConfirmationCleanupJob"
   PRIVACY_CLEANUP_RECOVERY_LOCK_NAMESPACE = 20_261_204
+  PRIVACY_CLEANUP_MAX_SCAN_BATCHES = 10
 
   def recover_privacy_confirmation_cleanups
     return if DataRetention.dry_run?
@@ -237,27 +248,63 @@ class RuntimeRecoveryJob < ApplicationJob
     pending_confirmations = pending_confirmation_deliveries_scope(now: now)
       .where("message_deliveries.privacy_request_id = privacy_requests.id")
 
-    PrivacyRequest.where(kind: "deletion")
+    candidates = PrivacyRequest.where(kind: "deletion")
       .where.not(executed_at: nil)
       .where(
         "(result ? 'pending_confirmation_redaction_delivery_ids') " \
         "OR (result ->> 'confirmation_cleanup_pending' = 'true') " \
-        "OR CASE " \
-        "WHEN result ->> 'confirmation_handoff_pending' = 'true' THEN " \
-        "CASE " \
-        "WHEN NULLIF(result ->> 'confirmation_handoff_lease_expires_at', '') IS NULL THEN TRUE " \
-        "ELSE (result ->> 'confirmation_handoff_lease_expires_at')::timestamptz <= :now " \
-        "END " \
-        "ELSE FALSE " \
-        "END",
-        now: now
+        "OR (result ->> 'confirmation_handoff_pending' = 'true')"
       )
       .where("NOT EXISTS (?)", active_jobs.select(1))
       .where("NOT EXISTS (?)", non_old_worker_failures.select(1))
       .where("NOT EXISTS (?)", pending_confirmations.select(1))
-      .order(:id).limit(BATCH_SIZE).each do |privacy_request|
-        enqueue_privacy_confirmation_cleanup!(privacy_request.id, require_no_pending_deliveries: true)
+      .where("NOT (#{direct_legal_hold_sql} AND #{protected_partial_audit_sql})")
+
+    start_cursor = self.class.privacy_cleanup_cursor_id
+    cursor = start_cursor
+    wrapped = false
+    processed = 0
+    batches_scanned = 0
+    max_batches = [PRIVACY_CLEANUP_MAX_SCAN_BATCHES, 1].max
+
+    while processed < BATCH_SIZE && batches_scanned < max_batches
+      page_scope = candidates.where("privacy_requests.id > ?", cursor)
+      page_scope = page_scope.where("privacy_requests.id <= ?", start_cursor) if wrapped
+      batch = page_scope.order(:id).limit(BATCH_SIZE).to_a
+
+      if batch.empty?
+        if cursor.positive? && !wrapped
+          cursor = 0
+          wrapped = true
+          next
+        end
+        cursor = 0
+        break
       end
+
+      batches_scanned += 1
+      batch.each do |privacy_request|
+        cursor = privacy_request.id
+        next unless privacy_cleanup_or_handoff_due?(privacy_request, now: now)
+
+        if enqueue_privacy_confirmation_cleanup!(privacy_request.id, require_no_pending_deliveries: true)
+          processed += 1
+          break if processed >= BATCH_SIZE
+        end
+      end
+
+      if processed < BATCH_SIZE && batch.size < BATCH_SIZE
+        if start_cursor.positive? && !wrapped
+          cursor = 0
+          wrapped = true
+        else
+          cursor = 0
+          break
+        end
+      end
+    end
+
+    self.class.privacy_cleanup_cursor_id = cursor
   end
 
   def acquire_privacy_cleanup_recovery_lock!(privacy_request_id)
@@ -289,22 +336,83 @@ class RuntimeRecoveryJob < ApplicationJob
     )
   end
 
-  def privacy_cleanup_eligible?(privacy_request, now:, require_no_pending_deliveries: true)
+  def privacy_cleanup_or_handoff_due?(privacy_request, now:)
     return false unless privacy_request.kind == "deletion" && privacy_request.executed_at.present?
     return false unless privacy_request.result.is_a?(Hash)
 
     cleanup_pending = privacy_request.result.key?("pending_confirmation_redaction_delivery_ids") ||
       privacy_request.result["confirmation_cleanup_pending"] == true
-    handoff_recoverable = privacy_handoff_recoverable?(privacy_request.result, now: now)
-    return false unless cleanup_pending || handoff_recoverable
+    cleanup_pending || privacy_handoff_recoverable?(privacy_request.result, now: now)
+  end
+
+  def privacy_cleanup_eligible?(privacy_request, now:, require_no_pending_deliveries: true)
+    return false unless privacy_cleanup_or_handoff_due?(privacy_request, now: now)
 
     if RetentionGuard.protected?(privacy_request)
-      return false if AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).exists?
+      return false if protected_partial_audit_exists?(privacy_request)
     end
     return true unless require_no_pending_deliveries
 
     !pending_confirmation_deliveries_scope(now: now)
       .where(privacy_request_id: privacy_request.id).exists?
+  end
+
+  def protected_partial_audit_exists?(privacy_request)
+    scope = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request)
+    if privacy_request.result["execution_audit_pending"] == true
+      scope.where(
+        "metadata ->> 'phase' = ? OR (COALESCE(metadata ->> 'phase', '') = '' AND metadata ->> 'protected_by_legal_hold' = 'true')",
+        PrivacyRequestProcessor::PROTECTED_EXECUTION_PHASE
+      ).exists?
+    else
+      scope.where(
+        "metadata ->> 'phase' IN (?)",
+        [PrivacyRequestProcessor::PROTECTED_CLEANUP_PHASE, PrivacyRequestProcessor::CONFIRMATION_CLEANUP_PHASE]
+      ).exists?
+    end
+  end
+
+  def direct_legal_hold_sql
+    <<~SQL.squish
+      EXISTS (
+        SELECT 1 FROM legal_holds
+        WHERE legal_holds.released_at IS NULL AND (
+          (legal_holds.scope_type = 'buyer_email' AND legal_holds.scope_value = lower(privacy_requests.requester_email))
+          OR (privacy_requests.user_id IS NOT NULL AND legal_holds.scope_type = 'user' AND legal_holds.scope_value = privacy_requests.user_id::text)
+          OR (privacy_requests.order_id IS NOT NULL AND legal_holds.scope_type = 'order' AND legal_holds.scope_value = privacy_requests.order_id::text)
+          OR (
+            privacy_requests.order_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM orders
+              INNER JOIN events ON events.id = orders.event_id
+              WHERE orders.id = privacy_requests.order_id AND (
+                (legal_holds.scope_type = 'event' AND legal_holds.scope_value = orders.event_id::text)
+                OR (legal_holds.scope_type = 'organization' AND legal_holds.scope_value = events.organization_id::text)
+              )
+            )
+          )
+        )
+      )
+    SQL
+  end
+
+  def protected_partial_audit_sql
+    <<~SQL.squish
+      EXISTS (
+        SELECT 1 FROM audit_logs
+        WHERE audit_logs.action = 'privacy_request.executed'
+          AND audit_logs.auditable_type = 'PrivacyRequest'
+          AND audit_logs.auditable_id = privacy_requests.id
+          AND (
+            CASE
+            WHEN privacy_requests.result ->> 'execution_audit_pending' = 'true' THEN
+              audit_logs.metadata ->> 'phase' = '#{PrivacyRequestProcessor::PROTECTED_EXECUTION_PHASE}'
+              OR (COALESCE(audit_logs.metadata ->> 'phase', '') = '' AND audit_logs.metadata ->> 'protected_by_legal_hold' = 'true')
+            ELSE
+              audit_logs.metadata ->> 'phase' IN ('#{PrivacyRequestProcessor::PROTECTED_CLEANUP_PHASE}', '#{PrivacyRequestProcessor::CONFIRMATION_CLEANUP_PHASE}')
+            END
+          )
+      )
+    SQL
   end
 
   # Only exclude the exact currently claimed execution of this job/arguments so

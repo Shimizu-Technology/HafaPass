@@ -47,11 +47,12 @@ class GuestOrderAccess
       )
     end
 
-    def find(token)
+    def find(token, lock: nil)
       payload = SignedCredential.verify(namespace: PURPOSE, token: token)
       return if payload.blank?
 
-      order = Order.find_by(id: payload["order_id"] || payload[:order_id])
+      scope = lock ? Order.lock(lock) : Order
+      order = scope.find_by(id: payload["order_id"] || payload[:order_id])
       version = payload["version"] || payload[:version]
       return unless order&.guest_access_valid?(version: version)
 
