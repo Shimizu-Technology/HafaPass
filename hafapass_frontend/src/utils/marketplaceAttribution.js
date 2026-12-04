@@ -236,7 +236,7 @@ export function hasAnyFreshPromoterRef() {
 export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = null, validated = true } = {}) {
   const normalizedRef = normalizePromoterRef(ref)
   if (!normalizedRef || eventId == null || !validated) return null
-  const timestamp = capturedAt || new Date().toISOString()
+  const timestamp = capturedAt || new Date(Date.now()).toISOString()
   if (!isFreshTimestamp(timestamp)) return null
   return {
     eventId,
@@ -338,16 +338,32 @@ export function saveValidatedPromoterRef({
   previousSlugs = null,
   redirectedFrom = null,
   code,
-  capturedAt = new Date().toISOString(),
+  capturedAt = new Date(Date.now()).toISOString(),
   seq = null,
 }) {
   const normalizedCode = normalizePromoterRef(code)
   const key = promoterEventKey(eventId)
   if (!key || !normalizedCode) return null
 
-  const writeSeq = seq ?? ++promoterCaptureSeq
   const aliases = collectAliasSlugs(slug, redirectedFrom, previousSlugs)
   if (aliases.length > 0) recordEventSlugs(key, aliases)
+
+  const acceptedSeq = latestAcceptedSeqByEvent.get(key) || 0
+  const currentAuthoritative = promoterRefEntryFor({ slug, eventId, previousSlugs, redirectedFrom })
+  if (seq != null && seq < acceptedSeq) {
+    return currentAuthoritative?.code || null
+  }
+  const capturedMs = Date.parse(capturedAt)
+  if (
+    currentAuthoritative
+    && isFreshTimestamp(currentAuthoritative.captured_at)
+    && Number.isFinite(capturedMs)
+    && Date.parse(currentAuthoritative.captured_at) > capturedMs
+  ) {
+    return currentAuthoritative.code
+  }
+
+  const writeSeq = seq ?? ++promoterCaptureSeq
 
   const entry = {
     code: normalizedCode,
@@ -490,7 +506,7 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
   }
 
   const captureSeq = ++promoterCaptureSeq
-  const capturedAt = new Date().toISOString()
+  const capturedAt = new Date(Date.now()).toISOString()
   if (eventKey) latestCaptureSeqByEvent.set(eventKey, captureSeq)
 
   const payload = {
@@ -530,27 +546,51 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
             redirectedFrom,
           })
         }
+        const resolvedAliases = [...new Set([
+          ...aliases,
+          ...(resolvedSlug ? [resolvedSlug] : []),
+          ...(Array.isArray(previousSlugs) ? previousSlugs : []),
+        ])]
         const acceptedSeq = resolvedKey ? (latestAcceptedSeqByEvent.get(resolvedKey) || 0) : 0
-        const stale = Boolean(resolvedKey && captureSeq < acceptedSeq)
+        const staleBySeq = Boolean(resolvedKey && captureSeq < acceptedSeq)
+        const currentAuthoritative = resolvedEventId != null
+          ? promoterRefEntryFor({
+            slug: resolvedSlug,
+            eventId: resolvedEventId,
+            previousSlugs: resolvedAliases,
+            redirectedFrom,
+          })
+          : null
+        const capturedMs = Date.parse(capturedAt)
+        const supersededByNewer = Boolean(
+          currentAuthoritative
+          && isFreshTimestamp(currentAuthoritative.captured_at)
+          && Number.isFinite(capturedMs)
+          && Date.parse(currentAuthoritative.captured_at) > capturedMs,
+        )
+        const stale = staleBySeq || supersededByNewer
         if (!stale && resolvedEventId != null) {
           saveValidatedPromoterRef({
             eventId: resolvedEventId,
             slug: resolvedSlug,
-            previousSlugs: [...aliases, ...(Array.isArray(previousSlugs) ? previousSlugs : [])],
+            previousSlugs: resolvedAliases,
             redirectedFrom,
             code: canonicalCode,
             capturedAt,
             seq: captureSeq,
           })
         }
+        const winningEntry = stale && currentAuthoritative && isFreshTimestamp(currentAuthoritative.captured_at)
+          ? currentAuthoritative
+          : null
         const outcome = {
           status: 'valid',
           ref: urlRef,
-          code: canonicalCode,
+          code: winningEntry ? winningEntry.code : canonicalCode,
           eventId: resolvedEventId,
           eventSlug: resolvedSlug,
           requestedSlug: eventSlug || null,
-          capturedAt,
+          capturedAt: winningEntry ? winningEntry.captured_at : capturedAt,
           ...(stale ? { stale: true } : {}),
         }
         if (!stale) onValidated?.(outcome)
@@ -678,6 +718,10 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
     if (validationMatchesTarget(validation, target, urlRef)) {
       if (validation.status === 'valid') {
         const code = validation.code || urlRef
+        if (validation.stale) {
+          if (priorEntry && isFreshTimestamp(priorEntry.captured_at)) return priorEntry.code
+          return code || priorRef
+        }
         if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) return priorRef
         if (validation.carried) {
           if (!priorEntry || !isFreshTimestamp(priorEntry.captured_at)) return null
@@ -732,6 +776,22 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
         return { ref: null, dropInvalidRef: true, carry: null }
       }
       const trusted = promoterRefEntryFor(target)
+      if (validation.stale) {
+        if (trusted && trusted.code === urlRef && isFreshTimestamp(trusted.captured_at)) {
+          return {
+            ref: urlRef,
+            dropInvalidRef: false,
+            carry: createPartnerRefCarry({
+              eventId: target.eventId ?? validation.eventId,
+              slug: target.slug,
+              ref: urlRef,
+              capturedAt: trusted.captured_at,
+              validated: true,
+            }),
+          }
+        }
+        return { ref: null, dropInvalidRef: true, carry: null }
+      }
       if (validation.carried) {
         if (!trusted || trusted.code !== code || !isFreshTimestamp(trusted.captured_at)) {
           return { ref: null, dropInvalidRef: true, carry: null }

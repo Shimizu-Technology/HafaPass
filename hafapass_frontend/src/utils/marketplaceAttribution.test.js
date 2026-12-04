@@ -580,4 +580,127 @@ describe('partner link referral attribution', () => {
     expect(resolvePartnerNavigation('?code=VIP&ref=TAB1_OLD', { slug: 'copa', eventId: 9 }, null, { eventId: 9, carried: oldCarry }))
       .toEqual({ ref: null, dropInvalidRef: true, carry: null })
   })
+
+  it('prevents an older in-flight landing from overwriting newer cross-tab credit and resolves deterministically in both request-start-versus-store orders', async () => {
+    let nowMs = Date.parse('2026-12-04T10:00:00.000Z')
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      const t1 = new Date(nowMs).toISOString()
+      const t5Ms = nowMs + 5_000
+      const t5 = new Date(t5Ms).toISOString()
+      const t6Ms = nowMs + 6_000
+
+      // Order 1: store time (T5) is newer than request-start time (T1)
+      let finishTab1Old
+      const apiClient = {
+        post: vi.fn((_path, body) => {
+          if (body.referral_code === 'TAB1_OLD') return new Promise(resolve => { finishTab1Old = resolve })
+          return Promise.resolve({
+            data: { valid: true, event_id: body.event_id, event_slug: 'copa', referral_code: body.referral_code, recorded: true },
+          })
+        }),
+      }
+
+      // Unrelated event credit must remain untouched
+      saveValidatedPromoterRef({ eventId: 10, slug: 'other', code: 'OTHER_EVT', capturedAt: t1 })
+
+      const tab1Promise = capturePromoterRef('?ref=TAB1_OLD', 'copa', { eventId: 9, apiClient })
+
+      // Another tab validates TAB2_NEWER at T5 > T1 and writes to shared attribution storage
+      nowMs = t5Ms
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        ...JSON.parse(localStorage.getItem('hafapass_promoter_ref') || '{}'),
+        'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: t5 },
+      }))
+
+      // TAB1_OLD settles at T6 with valid:true
+      nowMs = t6Ms
+      finishTab1Old({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TAB1_OLD', recorded: true } })
+      const tab1Outcome = await tab1Promise
+
+      expect(tab1Outcome).toMatchObject({
+        status: 'valid',
+        ref: 'TAB1_OLD',
+        code: 'TAB2_NEWER',
+        eventId: 9,
+        capturedAt: t5,
+        stale: true,
+      })
+      const storedAfterTab1 = JSON.parse(localStorage.getItem('hafapass_promoter_ref'))
+      expect(storedAfterTab1['event:9']).toEqual({ code: 'TAB2_NEWER', event_id: 9, captured_at: t5 })
+      expect(storedAfterTab1['event:10']).toEqual({ code: 'OTHER_EVT', event_id: 10, captured_at: t1 })
+      expect(promoterRefFor('copa', 9)).toBe('TAB2_NEWER')
+      expect(resolvePromoterRef('?ref=TAB1_OLD', 'copa', 9, tab1Outcome)).toBe('TAB2_NEWER')
+      expect(resolvePartnerNavigation('?code=VIP&ref=TAB1_OLD', { slug: 'copa', eventId: 9 }, tab1Outcome, { eventId: 9 }))
+        .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+
+      // Order 2: request-start time (T10) is newer than cross-tab store time (T8 written while T10 is in flight)
+      resetMemoryAttribution()
+      localStorage.clear()
+      const t8Ms = t6Ms + 2_000
+      const t8 = new Date(t8Ms).toISOString()
+      const t10Ms = t6Ms + 4_000
+      const t10 = new Date(t10Ms).toISOString()
+      const t12Ms = t6Ms + 6_000
+
+      let finishTab1Newer
+      const apiClient2 = {
+        post: vi.fn(() => new Promise(resolve => { finishTab1Newer = resolve })),
+      }
+
+      nowMs = t10Ms
+      const tab1NewerPromise = capturePromoterRef('?ref=TAB1_NEWER', 'copa', { eventId: 9, apiClient: apiClient2 })
+
+      // Another tab writes an earlier-arrived credit (T8 < T10) while TAB1_NEWER is still in flight
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'TAB2_OLDER', event_id: 9, captured_at: t8 },
+      }))
+
+      // TAB1_NEWER settles at T12; it must win and keep its exact T10 request-start timestamp
+      nowMs = t12Ms
+      finishTab1Newer({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TAB1_NEWER', recorded: true } })
+      const newerOutcome = await tab1NewerPromise
+
+      expect(newerOutcome).toMatchObject({
+        status: 'valid',
+        ref: 'TAB1_NEWER',
+        code: 'TAB1_NEWER',
+        eventId: 9,
+        capturedAt: t10,
+      })
+      expect(newerOutcome.stale).toBeUndefined()
+      expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref'))['event:9']).toEqual({
+        code: 'TAB1_NEWER',
+        event_id: 9,
+        captured_at: t10,
+      })
+      expect(promoterRefFor('copa', 9)).toBe('TAB1_NEWER')
+      expect(resolvePromoterRef('?ref=TAB1_NEWER', 'copa', 9, newerOutcome)).toBe('TAB1_NEWER')
+
+      // Blocked storage writes while read returns a strictly newer cross-tab entry still respects the newer credit
+      const t15Ms = t12Ms + 3_000
+      const t20Ms = t12Ms + 8_000
+      const t20 = new Date(t20Ms).toISOString()
+      let finishBlockedOld
+      const apiClient3 = {
+        post: vi.fn(() => new Promise(resolve => { finishBlockedOld = resolve })),
+      }
+      nowMs = t15Ms
+      const blockedOldPromise = capturePromoterRef('?ref=BLOCKED_OLD', 'copa', { eventId: 9, apiClient: apiClient3 })
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'TAB2_LATEST', event_id: 9, captured_at: t20 },
+      }))
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Blocked', 'QuotaExceededError')
+      })
+      nowMs = t20Ms + 1_000
+      finishBlockedOld({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'BLOCKED_OLD', recorded: true } })
+      const blockedOutcome = await blockedOldPromise
+      expect(blockedOutcome).toMatchObject({ status: 'valid', ref: 'BLOCKED_OLD', code: 'TAB2_LATEST', capturedAt: t20, stale: true })
+      expect(promoterRefFor('copa', 9)).toBe('TAB2_LATEST')
+      setItemSpy.mockRestore()
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
 })

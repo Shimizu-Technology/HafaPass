@@ -1893,3 +1893,369 @@ it('uses newer cross-tab validated credit on checkout submit while an older vali
   expect(recoveredOrderCall[1].checkout_key).toBe(savedAttempt.payload.checkout_key)
   expect(recoveredOrderCall[1].referral_code).toBe('TAB1_OLD')
 })
+
+it('isolates stale OLD checkout submit across OLD -> NEW -> back history navigation and lets active buyer submit independently', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  const oldLandingRequests = []
+  let resolveNewLanding
+  let navigateFn
+  const NavHelper = () => {
+    navigateFn = useNavigate()
+    return null
+  }
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockImplementation((path, body) => {
+    if (path === '/partner_landings') {
+      if (body.referral_code === 'OLD') {
+        return new Promise((resolve, reject) => { oldLandingRequests.push({ resolve, reject }) })
+      }
+      if (body.referral_code === 'NEW') {
+        return new Promise(resolve => { resolveNewLanding = resolve })
+      }
+    }
+    return Promise.resolve({ data: { id: 940, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <NavHelper />
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Back navigation confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(oldLandingRequests).toHaveLength(1))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'History Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'history@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  // Navigate to ?ref=NEW, then back via browser history (reusing entry key) while OLD #1 is still pending
+  await act(async () => {
+    navigateFn('/checkout/copa?ref=NEW', { state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] } })
+  })
+  await waitFor(() => expect(resolveNewLanding).toBeTypeOf('function'))
+
+  await act(async () => {
+    navigateFn(-1)
+  })
+  await waitFor(() => expect(oldLandingRequests).toHaveLength(2))
+
+  // Original OLD #1 returns explicit valid:false while the new OLD #2 visit is pending
+  await act(async () => {
+    oldLandingRequests[0].reject({ response: { status: 422, data: { valid: false, error: 'Invalid partner' } } })
+    await Promise.resolve()
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // Stale submit must NOT post /orders with OLD while the new visit is pending, and button must be enabled
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+  const submitButton = screen.getByRole('button', { name: /Get free tickets/ })
+  expect(submitButton).toBeEnabled()
+
+  // Active buyer submits independently on the current visit; OLD #2 rejects with explicit valid:false
+  await userEvent.click(submitButton)
+  await act(async () => {
+    oldLandingRequests[1].reject({ response: { status: 422, data: { valid: false, error: 'Invalid partner' } } })
+    await Promise.resolve()
+  })
+
+  expect(await screen.findByRole('heading', { name: 'Back navigation confirmed' })).toBeInTheDocument()
+  const orderCalls = apiClient.post.mock.calls.filter(([path]) => path === '/orders')
+  expect(orderCalls).toHaveLength(1)
+  expect(orderCalls[0][1]).toMatchObject({ event_id: 9, referral_code: null })
+})
+
+it('re-enables checkout submit when remaining on ref=NEW after navigating away from a pending ref=OLD submit', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  let rejectOld
+  let resolveNew
+  let navigateFn
+  const NavHelper = () => {
+    navigateFn = useNavigate()
+    return null
+  }
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockImplementation((path, body) => {
+    if (path === '/partner_landings') {
+      if (body.referral_code === 'OLD') return new Promise((_resolve, reject) => { rejectOld = reject })
+      if (body.referral_code === 'NEW') return new Promise(resolve => { resolveNew = resolve })
+    }
+    return Promise.resolve({ data: { id: 941, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <NavHelper />
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Remaining on NEW confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(rejectOld).toBeTypeOf('function'))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Stay New Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'staynew@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  // Navigate to ?ref=NEW and remain there while both settlements finish
+  await act(async () => {
+    navigateFn('/checkout/copa?ref=NEW', { state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] } })
+  })
+  await waitFor(() => expect(resolveNew).toBeTypeOf('function'))
+
+  await act(async () => {
+    rejectOld({ response: { status: 422, data: { valid: false } } })
+    resolveNew({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'NEW', recorded: true } })
+    await Promise.resolve()
+  })
+
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+  const submitButton = screen.getByRole('button', { name: /Get free tickets/ })
+  expect(submitButton).toBeEnabled()
+
+  await userEvent.click(submitButton)
+  expect(await screen.findByRole('heading', { name: 'Remaining on NEW confirmed' })).toBeInTheDocument()
+  const orderCalls = apiClient.post.mock.calls.filter(([path]) => path === '/orders')
+  expect(orderCalls).toHaveLength(1)
+  expect(orderCalls[0][1]).toMatchObject({ event_id: 9, referral_code: 'NEW' })
+})
+
+it('preserves original saved attempt key/ref/code and recovery behavior without clearing in-flight attempt across OLD -> NEW -> back history navigation', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 1000, service_fee_cents: 0, all_in_price_cents: 1000 }] }
+  const orderRequests = []
+  let navigateFn
+  const NavHelper = () => {
+    navigateFn = useNavigate()
+    return null
+  }
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockImplementation((path, body) => {
+    if (path === '/partner_landings') {
+      return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: body.referral_code, recorded: true } })
+    }
+    if (path === '/promo_codes/validate') {
+      return Promise.resolve({ data: { valid: true, code: 'VIP', promo_code_id: 77, kind: 'promo', discount_cents: 200, description: null, ticket_type_ids: [1] } })
+    }
+    if (path === '/orders') {
+      return new Promise((resolve, reject) => { orderRequests.push({ body, resolve, reject }) })
+    }
+    if (path === '/orders/942/payment_resume') {
+      return Promise.resolve({
+        data: {
+          id: 942,
+          status: 'pending',
+          client_secret: 'cs_942',
+          stripe_publishable_key: 'pk_test_942',
+          buyer_name: 'Persisted Buyer',
+          buyer_email: 'persisted@example.invalid',
+          total_cents: 800,
+          subtotal_cents: 1000,
+          service_fee_cents: 0,
+          discount_cents: 200,
+          event,
+          order_items: [{ id: 1, ticket_type_id: 1, name: 'General', quantity: 1, unit_price_cents: 1000, subtotal_cents: 1000, fee_cents: 0 }],
+        },
+      })
+    }
+    return Promise.resolve({ data: {} })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?code=VIP&ref=OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <NavHelper />
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Recovered paid confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'OLD' })))
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'VIP' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Persisted Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'persisted@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Continue to payment/ }))
+
+  await waitFor(() => expect(orderRequests).toHaveLength(1))
+  const persistedAttempt = orderAccess.getCheckoutAttempt('copa')
+  expect(persistedAttempt).toBeTruthy()
+  const originalKey = persistedAttempt.payload.checkout_key
+  expect(persistedAttempt.payload).toMatchObject({ referral_code: 'OLD', promo_code: 'VIP', promo_code_id: 77 })
+
+  // Navigate to ?ref=NEW and back via browser history while original /orders POST #1 is still in-flight
+  await act(async () => {
+    navigateFn('/checkout/copa?code=VIP&ref=NEW', { state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] } })
+  })
+  await waitFor(() => expect(orderRequests).toHaveLength(2))
+
+  await act(async () => {
+    navigateFn(-1)
+  })
+  await waitFor(() => expect(orderRequests).toHaveLength(3))
+
+  // Stale POST #1 returns a definitive rejection: must NOT clear the active persisted attempt!
+  await act(async () => {
+    orderRequests[0].reject({ response: { status: 422, data: { checkout_recovery_required: false, error: 'Stale reject' } } })
+    await Promise.resolve()
+  })
+  expect(orderAccess.getCheckoutAttempt('copa')?.payload?.checkout_key).toBe(originalKey)
+
+  // Active recovery POST #3 succeeds with the exact same checkout_key/ref/code -> transitions to payment with controls enabled
+  await act(async () => {
+    orderRequests[2].resolve({ data: { id: 942, status: 'pending', guest_access_token: 'tok-942' } })
+    await Promise.resolve()
+  })
+
+  expect(await screen.findByText('Payment form')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Cancel checkout and edit details' })).toBeEnabled()
+  for (const req of orderRequests) {
+    expect(req.body.checkout_key).toBe(originalKey)
+    expect(req.body.referral_code).toBe('OLD')
+    expect(req.body.promo_code).toBe('VIP')
+  }
+})
+
+it('does not let an older in-flight TAB1_OLD landing overwrite newer cross-tab TAB2_NEWER credit on mounted checkout submit', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  let nowMs = Date.parse('2026-12-04T10:00:00.000Z')
+  const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+  try {
+    const t5Ms = nowMs + 5_000
+    const t5 = new Date(t5Ms).toISOString()
+    const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+    let resolveTab1Old
+
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/events/copa'
+        ? event
+        : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+    }))
+    apiClient.post.mockImplementation((path, body) => {
+      if (path === '/partner_landings' && body.referral_code === 'TAB1_OLD') {
+        return new Promise(resolve => { resolveTab1Old = resolve })
+      }
+      return Promise.resolve({ data: { id: 943, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+
+    const view = render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/copa',
+        search: '?ref=TAB1_OLD',
+        state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Cross-tab in-flight confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(resolveTab1Old).toBeTypeOf('function'))
+    await userEvent.type(await screen.findByLabelText('Full name'), 'CrossTab Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'crosstab@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+
+    // Another tab validates TAB2_NEWER at T5 > T1 and persists it to shared attribution storage
+    nowMs = t5Ms
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: t5 },
+    }))
+
+    // Older in-flight TAB1_OLD settles after TAB2_NEWER was persisted
+    nowMs = t5Ms + 1_000
+    await act(async () => {
+      resolveTab1Old({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TAB1_OLD', recorded: true } })
+      await Promise.resolve()
+    })
+
+    // Persisted credit must remain TAB2_NEWER with its exact original timestamp
+    expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9']).toEqual({
+      code: 'TAB2_NEWER',
+      event_id: 9,
+      captured_at: t5,
+    })
+
+    // Immediate /orders submit must send TAB2_NEWER without re-posting /partner_landings
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Cross-tab in-flight confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(1)
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ event_id: 9, referral_code: 'TAB2_NEWER' })
+    view.unmount()
+
+    // Original saved attempt recovery payload & key still replay untouched even when TAB2_NEWER is in attribution storage
+    vi.clearAllMocks(); window.sessionStorage.clear()
+    const originalPayload = {
+      event_id: 9,
+      buyer_name: 'Recovery Buyer',
+      buyer_email: 'recover@example.invalid',
+      line_items: [{ ticket_type_id: 1, quantity: 1 }],
+      expected_total_cents: 0,
+      referral_code: 'TAB1_OLD',
+      promo_code: 'VIP',
+      terms_accepted: true,
+      terms_version: 'buyer-v1',
+    }
+    const savedAttempt = orderAccess.prepareCheckoutAttempt('copa', originalPayload)
+    apiClient.post.mockImplementation(path => {
+      if (path === '/orders') return Promise.resolve({ data: { id: 944, status: 'pending', guest_access_token: 'tok-944' } })
+      if (path === '/orders/944/payment_resume') return Promise.resolve({ data: { id: 944, status: 'completed', client_secret: null } })
+      return Promise.resolve({ data: {} })
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/copa',
+        search: '?code=VIP&ref=TAB1_OLD',
+        state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Cross-tab recovery intact</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Cross-tab recovery intact' })).toBeInTheDocument()
+    const recoveredOrderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(recoveredOrderCall[1]).toEqual(savedAttempt.payload)
+    expect(recoveredOrderCall[1].checkout_key).toBe(savedAttempt.payload.checkout_key)
+    expect(recoveredOrderCall[1].referral_code).toBe('TAB1_OLD')
+    expect(recoveredOrderCall[1].promo_code).toBe('VIP')
+  } finally {
+    dateSpy.mockRestore()
+  }
+})

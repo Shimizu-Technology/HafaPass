@@ -166,14 +166,20 @@ function CheckoutContent({ buyerId }) {
   const currentRoute = useRef(null)
   const paymentContext = useRef(null)
   const rejectionContext = useRef(null)
-  currentRoute.current = { slug, pathname: location.pathname, search: location.search, buyerId }
+  const activeSubmitRef = useRef(0)
+  currentRoute.current = { slug, pathname: location.pathname, search: location.search, key: location.key, buyerId }
   useLayoutEffect(() => {
     const state = lifecycle.current
     state.active = true
     state.generation += 1
     state.buyerId = buyerId
-    return () => { state.active = false; state.generation += 1 }
-  }, [buyerId])
+    activeSubmitRef.current += 1
+    return () => {
+      state.active = false
+      state.generation += 1
+      activeSubmitRef.current += 1
+    }
+  }, [buyerId, slug, location.pathname, location.search, location.key])
   const captureContext = useCallback(() => ({
     ...currentRoute.current, generation: lifecycle.current.generation,
   }), [])
@@ -181,7 +187,8 @@ function CheckoutContent({ buyerId }) {
     && lifecycle.current.generation === context.generation && lifecycle.current.buyerId === context.buyerId
     && checkoutBuyerIdentity() === context.buyerId
     && currentRoute.current.slug === context.slug && currentRoute.current.pathname === context.pathname
-    && currentRoute.current.search === context.search, [])
+    && currentRoute.current.search === context.search
+    && currentRoute.current.key === context.key, [])
 
   const { t } = useTranslation()
   const translation = useRef(t)
@@ -323,6 +330,11 @@ function CheckoutContent({ buyerId }) {
   const [stripePublishableKey, setStripePublishableKey] = useState(null)
   const [stripeAccount, setStripeAccount] = useState(null)
   const [recovering, setRecovering] = useState(false)
+  useLayoutEffect(() => {
+    setSubmitting(false)
+    setRetryingBusy(false)
+    setRecovering(false)
+  }, [buyerId, slug, location.pathname, location.search, location.key])
   const [orderId, setOrderId] = useState(null)
   const [orderData, setOrderData] = useState(null)
   const refreshEventUrl = `/events/${slug}${liveMoneyProof ? '?live_money_proof=true' : carriedCode ? `?code=${encodeURIComponent(carriedCode)}` : ''}`
@@ -470,7 +482,7 @@ function CheckoutContent({ buyerId }) {
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
     return () => { cancelled = true }
-  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, updateConfirmedPartnerEvent])
+  }, [navigate, slug, location.pathname, location.search, location.key, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, updateConfirmedPartnerEvent])
 
   const retrySavedCheckout = () => {
     setError(null)
@@ -550,7 +562,7 @@ function CheckoutContent({ buyerId }) {
         .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
       return () => { active = false }
     }
-  }, [slug, event, confirmedEventIdMismatch, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
+  }, [slug, event, confirmedEventIdMismatch, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, location.key, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent, updateConfirmedPartnerEvent])
 
   // Confirm API event identity and exact-case historical aliases before using
@@ -594,7 +606,7 @@ function CheckoutContent({ buyerId }) {
       active = false
       if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
     }
-  }, [slug, event, orderData, location.pathname, location.search, location.state?.partnerRefCarry, liveMoneyProof, carriedCode, captureContext, contextCurrent])
+  }, [slug, event, orderData, location.pathname, location.search, location.key, location.state?.partnerRefCarry, liveMoneyProof, carriedCode, captureContext, contextCurrent])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -847,6 +859,7 @@ function CheckoutContent({ buyerId }) {
 
   const handleInfoSubmit = async (e) => {
     e.preventDefault()
+    if (submitting) return
     if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') return
     if (pricingConflict?.code === 'sales_closed') return
     // Placing the order before a carried code is checked would drop its discount.
@@ -882,8 +895,10 @@ function CheckoutContent({ buyerId }) {
     }
 
     const context = captureContext()
+    const submitId = ++activeSubmitRef.current
     let attempt
-    const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
+    const submitCurrent = () => contextCurrent(context) && activeSubmitRef.current === submitId
+    const current = () => submitCurrent() && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
       let activeConfirmed = confirmedPartnerEventRef.current
@@ -921,7 +936,7 @@ function CheckoutContent({ buyerId }) {
       const latestRefValidation = currentUrlRef
         ? await ensureRefValidation(partnerTarget, currentUrlRef)
         : null
-      if (!current()) return
+      if (!current() || (currentUrlRef && !latestRefValidation)) return
       const effectiveReferralCode = resolvePromoterRef(
         location.search,
         partnerTarget,
@@ -1068,7 +1083,7 @@ function CheckoutContent({ buyerId }) {
         : isTimeoutError(err) ? [slowConnectionMessage(), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
           : t('buyer.Checkout.somethingWentWrongRetryToRecoverTheSame')))
     } finally {
-      if (contextCurrent(context)) setSubmitting(false)
+      if (submitCurrent()) setSubmitting(false)
     }
   }
 
@@ -1855,6 +1870,7 @@ function CheckoutContent({ buyerId }) {
                   && lifecycle.current.buyerId === context.buyerId && currentRoute.current.buyerId === context.buyerId
                   && currentRoute.current.slug === context.slug && currentRoute.current.pathname === context.pathname
                   && currentRoute.current.search === context.search
+                  && currentRoute.current.key === context.key
                 const current = () => {
                   try { return contextCurrent(context) && getActiveCheckout(slug) === String(cancellingOrderId) && !getCheckoutAttempt(slug) }
                   catch { return false }
