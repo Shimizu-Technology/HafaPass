@@ -239,5 +239,33 @@ RSpec.describe Wallet::PassSync do
       expect(described_class.call(wallet_pass)).to eq(:disabled)
       expect(a_request(:any, /googleapis/)).not_to have_been_made
     end
+
+    it "pushes localized Japanese status updates cleanly on credential rotation and marks the pass current" do
+      with_locales_enabled(%w[en ja])
+      ja_ticket = wallet_ticket(locale: "ja")
+      configure_google_wallet
+      Wallet::GoogleSaveLink.call(ja_ticket)
+      ja_pass = WalletPass.google.find_by!(ticket: ja_ticket)
+      ja_url = %r{\Ahttps://walletobjects\.googleapis\.com/walletobjects/v1/eventTicketObject/3388000000000000000\.hafapass_ticket_#{ja_ticket.id}_v1\z}
+      body = nil
+      update = stub_request(:put, ja_url)
+        .with { |request| body = JSON.parse(request.body) }
+        .to_return(status: 200, body: "{}")
+
+      ja_ticket.rotate_scan_credential!
+
+      expect(described_class.call(ja_pass.reload)).to eq(:updated)
+      expect(update).to have_been_requested.once
+      expect(body).to include("state" => "INACTIVE")
+      expect(body).not_to have_key("barcode")
+      status_module = body.fetch("textModulesData").find { |entry| entry["id"] == "status" }
+      expect(status_module.dig("localizedHeader", "defaultValue")).to eq("language" => "ja", "value" => "状態")
+      expect(status_module.dig("localizedBody", "defaultValue")).to eq(
+        "language" => "ja",
+        "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
+      )
+      expect(described_class.call(ja_pass.reload)).to eq(:current)
+      expect(update).to have_been_requested.once
+    end
   end
 end

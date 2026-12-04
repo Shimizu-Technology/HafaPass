@@ -22,16 +22,88 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(pass.dig("eventTicket", "headerFields", 0, "value")).to eq("Valid")
   end
 
-  it "writes localized wallet labels without changing admission data" do
+  it "writes localized wallet labels, event title, notice, and valid signature without changing admission data" do
     configure_apple_wallet
-    ticket = wallet_ticket
+    ticket = wallet_ticket(locale: "ja")
+    ticket.event.update!(
+      title: "Sunset Fiesta",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } }
+    )
+    ticket.ticket_type.update!(name: "General Admission")
     with_locales_enabled(%w[en ja])
-    ticket.order.update!(locale: "ja")
 
-    pass = pass_json(described_class.call(ticket))
+    pkpass = described_class.call(ticket)
+    archive = Zip::File.open_buffer(pkpass)
+    pass_bytes = archive.read("pass.json")
+    manifest = JSON.parse(archive.read("manifest.json"))
+    pass = JSON.parse(pass_bytes)
 
-    expect(pass.dig("eventTicket", "headerFields", 0)).to include("label" => "状態", "value" => "有効")
+    expect(manifest.fetch("pass.json")).to eq(Digest::SHA1.hexdigest(pass_bytes))
+    expect(archive.read("signature")).not_to be_empty
+    expect(pass["description"]).to eq("サンセット・フィエスタの入場券")
+    expect(pass.dig("eventTicket", "headerFields", 0)).to include(
+      "label" => "状態",
+      "value" => "有効",
+      "changeMessage" => "チケットの状態：%@"
+    )
+    expect(pass.dig("eventTicket", "primaryFields", 0)).to include("label" => "イベント", "value" => "サンセット・フィエスタ")
+    expect(pass.dig("eventTicket", "secondaryFields", 0)).to include("label" => "日時", "changeMessage" => "イベントの日時が%@に変更されました")
+    expect(pass.dig("eventTicket", "auxiliaryFields", 0)).to include("label" => "チケット", "value" => "General Admission")
+    notice_field = pass.dig("eventTicket", "backFields").find { |field| field["key"] == "language_notice" }
+    expect(notice_field).to include(
+      "label" => I18n.t("ticket_documents.wallet.english_details_notice_header", locale: :ja),
+      "value" => I18n.t("ticket_documents.wallet.english_details_notice_body", locale: :ja)
+    )
     expect(pass.dig("barcode", "message")).to eq(ticket.scan_credential)
+    expect(pass.dig("barcodes", 0, "message")).to eq(ticket.scan_credential)
+  end
+
+  it "falls back to English labels without a language notice when the buyer locale is disabled or lacks document copy" do
+    configure_apple_wallet
+    ja_ticket = wallet_ticket(locale: "ja")
+    ja_ticket.event.update!(
+      title: "Sunset Fiesta",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } }
+    )
+
+    disabled_pass = pass_json(described_class.call(ja_ticket))
+    expect(disabled_pass["description"]).to eq("Ticket for Sunset Fiesta")
+    expect(disabled_pass.dig("eventTicket", "primaryFields", 0, "value")).to eq("Sunset Fiesta")
+    expect(disabled_pass.dig("eventTicket", "headerFields", 0)).to include("label" => "STATUS", "value" => "Valid")
+    expect(disabled_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+    expect(disabled_pass.dig("barcode", "message")).to eq(ja_ticket.scan_credential)
+
+    with_locales_enabled(%w[en zh])
+    zh_ticket = wallet_ticket(locale: "zh")
+    zh_pass = pass_json(described_class.call(zh_ticket))
+    expect(zh_pass.dig("eventTicket", "headerFields", 0)).to include("label" => "STATUS", "value" => "Valid")
+    expect(zh_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+    expect(zh_pass.dig("barcode", "message")).to eq(zh_ticket.scan_credential)
+  end
+
+  it "keeps localized Japanese status and hides new holder details when a Japanese pass is refreshed after rotation" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+    token = pass_json(described_class.call(ticket))["authenticationToken"]
+    wallet_pass = WalletPass.apple.sole
+    before_digest = wallet_pass.content_digest
+
+    ticket.update!(attendee_name: "New Holder", scan_credential_version: ticket.scan_credential_version + 1)
+    refreshed = pass_json(described_class.latest(wallet_pass.reload, authentication_token: token))
+
+    expect(described_class.content_digest(wallet_pass)).not_to eq(before_digest)
+    expect(refreshed["voided"]).to be(true)
+    expect(refreshed).not_to include("barcode", "barcodes")
+    expect(refreshed.to_json).not_to include("New Holder")
+    expect(refreshed.dig("eventTicket", "headerFields", 0)).to include(
+      "label" => "状態",
+      "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
+    )
+    expect(refreshed.dig("eventTicket", "backFields").map { |field| field["key"] }).to eq(%w[address language_notice])
+    expect(refreshed["authenticationToken"]).to eq(token)
   end
 
   it "uses the bundled icon and its retina variants from a path relative to the app root" do
