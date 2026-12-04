@@ -25,22 +25,7 @@ class RuntimeRecoveryJob < ApplicationJob
         .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
     end
 
-    def recover_privacy_confirmation_cleanups
-    return if DataRetention.dry_run?
-
-    PrivacyRequest.where(kind: "deletion", status: "partially_completed")
-      .where("result ? 'pending_confirmation_redaction_delivery_ids'")
-      .where(no_pending_job_sql("PrivacyRequestConfirmationCleanupJob", "jsonb_build_array(privacy_requests.id)"))
-      .order(:id).limit(BATCH_SIZE).each do |privacy_request|
-        active_lease = MessageDelivery.where(privacy_request_id: privacy_request.id)
-          .where("send_lease_expires_at > ?", Time.current).exists?
-        next if active_lease
-
-        enqueue_unless_pending(PrivacyRequestConfirmationCleanupJob, privacy_request.id)
-      end
-  end
-
-  def enqueue_unless_pending(job_class, *arguments)
+    def enqueue_unless_pending(job_class, *arguments)
       pending = SolidQueue::Job.where(finished_at: nil, class_name: job_class.name)
         .where("arguments::jsonb -> 'arguments' = ?::jsonb", arguments.to_json).exists?
       job_class.perform_later(*arguments) unless pending
