@@ -41,6 +41,7 @@ RSpec.describe "Deletion path inventory" do
     "services/privacy_request_processor.rb" => [
       [/pass\.destroy!/, 1, "guarded under pass lock by RetentionGuard"],
       [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"],
+      [/current_result\.delete\("pending_confirmation_redaction_delivery_ids"\)/, 2, "exempt: removes an in-memory confirmation recovery key"],
       [/S3Service\.delete_upload!/, 2, "guarded by upload row and retention advisory locks"],
       [/upload\.destroy!/, 1, "guarded under upload row and retention advisory locks"]
     ],
