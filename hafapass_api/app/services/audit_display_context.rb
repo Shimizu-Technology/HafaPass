@@ -10,7 +10,7 @@ class AuditDisplayContext
     return {} if allowed.empty?
 
     data = {}
-    data[:event_title] = event.title if event
+    data[:event_title] = event.title if event && allowed.include?("event_title")
     if LABELLED_TYPES.include?(record.class.name)
       data[:subject_label] = record.is_a?(PromoCode) ? record.code : record.name
     end

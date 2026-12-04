@@ -207,13 +207,29 @@ module Api
         end
 
         def destroy
-          unless @event.draft?
-            return render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
-              status: :unprocessable_entity
+          outcome = ActiveRecord::Base.transaction do
+            Organization.lock("FOR NO KEY UPDATE").find(current_organization.id)
+            locked_event = current_organization.events.lock("FOR UPDATE").find(@event.id)
+            next :not_draft unless locked_event.draft?
+
+            if locked_event.roster_import_previews.exists? || locked_event.roster_import_rows.exists?
+              next :has_roster_data
+            end
+
+            locked_event.destroy ? :destroyed : :restricted
           end
 
-          if @event.destroy
+          case outcome
+          when :destroyed
             head :no_content
+          when :not_draft
+            render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
+              status: :unprocessable_entity
+          when :has_roster_data
+            render json: {
+              error: "This event has private participant import staging or retention records and cannot be deleted. Archive it instead so retention and legal holds remain enforced.",
+              code: "roster_import_records_present"
+            }, status: :unprocessable_entity
           else
             render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
           end

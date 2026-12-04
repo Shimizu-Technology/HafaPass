@@ -98,7 +98,20 @@ RSpec.describe AuditSanitizer do
   end
 
   it "preserves typed monetary and identity numbers while rejecting numeric tax fields" do
-    expect(described_class.call({ amount_cents: 123456789, event_id: 123456789, tax_id: 123456789 }))
-      .to eq("amount_cents" => 123456789, "event_id" => 123456789, "tax_id" => "[redacted]")
+    expect(described_class.call({
+      amount_cents: 123456789,
+      event_id: 123456789,
+      erased_row_ids: [123456789],
+      invalidated_preview_ids: [987654321],
+      unrelated_ids: [123456789],
+      tax_id: 123456789
+    })).to eq(
+      "amount_cents" => 123456789,
+      "event_id" => 123456789,
+      "erased_row_ids" => [123456789],
+      "invalidated_preview_ids" => [987654321],
+      "unrelated_ids" => ["[redacted]"],
+      "tax_id" => "[redacted]"
+    )
   end
 end

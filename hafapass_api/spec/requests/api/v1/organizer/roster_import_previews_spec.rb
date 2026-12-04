@@ -1,0 +1,381 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "tempfile"
+
+RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
+  let(:organization) { create(:organization) }
+  let(:other_organization) { create(:organization) }
+  let(:owner) { create(:user) }
+  let(:scanner_user) { create(:user) }
+  let(:other_owner) { create(:user) }
+  let(:no_org_user) { create(:user) }
+  let(:admin_user) { create(:user, role: :admin) }
+
+  let!(:owner_membership) { create(:organization_membership, organization: organization, user: owner, role: :owner, status: :active) }
+  let!(:scanner_membership) { create(:organization_membership, organization: organization, user: scanner_user, role: :scanner, status: :active) }
+  let!(:other_membership) { create(:organization_membership, organization: other_organization, user: other_owner, role: :owner, status: :active) }
+
+  let(:event) { create(:event, organization: organization, title: "Secret Tournament Title 2027", starts_at: 10.days.from_now, ends_at: 10.days.from_now + 6.hours) }
+  let!(:scanner_assignment) { create(:event_staff_assignment, event: event, user: scanner_user, role: :scanner) }
+
+  def auth_headers_for(user, org: organization)
+    allow(ClerkAuthenticator).to receive(:verify).with("token-#{user.id}").and_return({ "sub" => user.clerk_id, "email" => user.email })
+    headers = { "Authorization" => "Bearer token-#{user.id}" }
+    headers["X-Organization-Id"] = org.id.to_s if org
+    headers
+  end
+
+  def csv_upload(body, filename: "synthetic_roster.csv")
+    tf = Tempfile.new(["req-roster", ".csv"])
+    tf.binmode
+    tf.write(body)
+    tf.rewind
+    Rack::Test::UploadedFile.new(tf.path, "text/csv", original_filename: filename)
+  end
+
+  it "allows authorized organizer preview with no-store headers, requires explicit literal choices, strips event_title from roster audits, and blocks inline email editing" do
+    csv = "Full Name,Email,Member ID\nRen Takahashi,ren@example.test,00042\nNo Email Athlete,,00043\n"
+
+    # Non-literal eligible_only_confirmed ("1", "yes") is rejected
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }.to_json,
+        eligible_only_confirmed: "1"
+      },
+      headers: auth_headers_for(owner)
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("eligible_only_confirmation_required")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload(csv, filename: "PRIVATE_COPA_GI_2027.csv"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+
+    expect(response).to have_http_status(:created)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.headers["Cache-Control"]).to include("private")
+
+    body = response.parsed_body
+    preview_id = body.dig("preview", "id")
+    expect(body.dig("preview", "counts", "ready")).to eq(1)
+    expect(body.dig("preview", "counts", "review")).to eq(1)
+    expect(body["rows"].first["has_member_id"]).to be(true)
+    expect(body.to_s).not_to include("00042")
+
+    # Organizer display context must NOT snapshot free-text event_title for roster actions
+    created_audit = AuditLog.where(action: "roster_import.preview_created").last
+    expect(created_audit.metadata).not_to have_key("event_title")
+    expect(created_audit.metadata.to_s).not_to include("Secret Tournament Title 2027")
+    expect(created_audit.metadata.to_s).not_to include("PRIVATE_COPA_GI_2027")
+
+    no_email_row_id = body["rows"].find { |r| r["reason_code"] == "missing_email" }["id"]
+
+    # Omitted or non-literal choice is refused (never defaults to issue_without_email)
+    patch "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}/resolve_no_email",
+      params: { row_ids: [no_email_row_id] },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("invalid_choice")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Inline email editing is explicitly refused
+    patch "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}/resolve_no_email",
+      params: { row_ids: [no_email_row_id], email: "edited@example.test" },
+      headers: auth_headers_for(owner)
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("inline_email_editing_disallowed")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Explicit literal issue_without_email succeeds
+    patch "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}/resolve_no_email",
+      params: { row_ids: [no_email_row_id], choice: "issue_without_email" },
+      headers: auth_headers_for(owner)
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("preview", "counts", "ready")).to eq(2)
+    expect(response.parsed_body.dig("preview", "counts", "no_email")).to eq(1)
+    resolved_audit = AuditLog.where(action: "roster_import.no_email_resolved").last
+    expect(resolved_audit.metadata).not_to have_key("event_title")
+
+    # Admin erasure rejects naked row_ids and unverified requests
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
+      params: { row_ids: [no_email_row_id] },
+      headers: auth_headers_for(admin_user)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("naked_row_ids_disallowed")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Admin erasure rejects request-supplied manual_verification bypass and requires explicit case subject binding
+    guardian = create(:user, email: "guardian@example.test")
+    unbound_case = PrivacyRequest.create!(
+      kind: "deletion",
+      status: "verified",
+      user: guardian,
+      requester_email: guardian.email,
+      verified_emails: [guardian.email],
+      verified_at: Time.current,
+      verified_by: admin_user
+    )
+
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
+      params: {
+        privacy_request_id: unbound_case.id,
+        reference_type: "member_id",
+        reference_value: "00043",
+        manual_verification: "true",
+        verification_basis: "guardian_authority_verified"
+      },
+      headers: auth_headers_for(admin_user)
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("request_self_verification_disallowed")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Admin erasure succeeds when the verified deletion PrivacyRequest carries an explicit digest subject binding
+    verified_case = PrivacyRequest.create!(
+      kind: "deletion",
+      status: "verified",
+      user: guardian,
+      requester_email: guardian.email,
+      verified_emails: [guardian.email],
+      verified_at: Time.current,
+      verified_by: admin_user,
+      result: {
+        RosterImports::IndividualEraser::SUBJECT_BINDING_KEY => RosterImports::IndividualEraser.build_subject_binding(
+          event: event,
+          reference_type: "member_id",
+          reference_value: "00043",
+          verification_basis: "guardian_authority_verified",
+          verified_by: admin_user,
+          verified_at: Time.current
+        )
+      }
+    )
+
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
+      params: {
+        privacy_request_id: verified_case.id,
+        reference_type: "member_id",
+        reference_value: "00043"
+      },
+      headers: auth_headers_for(admin_user)
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["erased_row_count"]).to eq(1)
+    expect(response.parsed_body["privacy_request_id"]).to eq(verified_case.id)
+    expect(response.parsed_body["binding_mode"]).to eq("case_subject_binding")
+    expect(response.parsed_body["evidence_chunk_count"]).to eq(1)
+    expect(response.parsed_body["erasure_operation_id"]).to be_present
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Show returns zero rows (no names/emails) for invalidated preview
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.parsed_body["rows"]).to eq([])
+    expect(response.parsed_body.to_s).not_to include("Ren Takahashi")
+    expect(response.parsed_body.to_s).not_to include("ren@example.test")
+
+    # Invalidated preview refuses further mutations and organizer discard
+    patch "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}/resolve_no_email",
+      params: { row_ids: [no_email_row_id], choice: "issue_without_email" },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("preview_not_active")
+
+    delete "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("preview_not_active")
+  end
+
+  it "returns no names or emails on show/index for clock-expired previews even before purge runs" do
+    csv = "Full Name,Email,Member ID\nClock Athlete,clock@example.test,00051\n"
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+
+    preview_id = response.parsed_body.dig("preview", "id")
+    RosterImportPreview.where(id: preview_id).update_all(created_at: 80.hours.ago, expires_at: 1.minute.ago)
+
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("preview", "active")).to be(false)
+    expect(response.parsed_body.dig("preview", "status")).to eq("expired")
+    expect(response.parsed_body["rows"]).to eq([])
+    expect(response.parsed_body.to_s).not_to include("Clock Athlete", "clock@example.test")
+
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["previews"].first["active"]).to be(false)
+    expect(response.parsed_body.to_s).not_to include("Clock Athlete", "clock@example.test")
+  end
+
+  it "closes private mapped-data reads and organizer writes when intake is disabled (e.g. during restore)" do
+    csv = "Full Name,Email,Member ID\nRestored Athlete,restored@example.test,00061\n"
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+    preview_id = response.parsed_body.dig("preview", "id")
+
+    allow(RosterImports::Config).to receive(:intake_enabled?).and_return(false)
+
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.parsed_body["intake_enabled"]).to be(false)
+    expect(response.parsed_body["previews"]).to eq([])
+
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("roster_import_disabled")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.body).not_to include("Restored Athlete", "restored@example.test")
+
+    delete "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("roster_import_disabled")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+  end
+
+  it "maintains no-store on every roster outcome including inherited auth/admin/org early returns" do
+    # Unauthenticated organizer route -> 401 with no-store
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews"
+    expect(response).to have_http_status(:unauthorized)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Authenticated user with no organization membership -> 403 with no-store
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(no_org_user, org: nil)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Scan-only staff -> 403 with no-store
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(scanner_user)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Cross-org event -> 404 with no-store
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(other_owner, org: other_organization)
+    expect(response).to have_http_status(:not_found)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Unauthenticated admin erasure -> 401 with no-store
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures"
+    expect(response).to have_http_status(:unauthorized)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Non-admin on admin erasure -> 403 with no-store
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+  end
+
+  it "refuses draft event deletion when staged roster data exists while keeping empty draft deletion working" do
+    empty_draft = create(:event, organization: organization, status: :draft, starts_at: 10.days.from_now, ends_at: 10.days.from_now + 4.hours)
+    delete "/api/v1/organizer/events/#{empty_draft.id}", headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:no_content)
+    expect(Event.exists?(empty_draft.id)).to be(false)
+
+    staged_draft = create(:event, organization: organization, status: :draft, starts_at: 10.days.from_now, ends_at: 10.days.from_now + 4.hours)
+    post "/api/v1/organizer/events/#{staged_draft.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload("Full Name,Email,Member ID\nHeld Athlete,held@example.test,00091\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+
+    LegalHold.place!(scope_type: "event", scope_value: staged_draft.id.to_s, reason: "Synthetic hold protecting draft roster preview", actor: admin_user)
+
+    delete "/api/v1/organizer/events/#{staged_draft.id}", headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("roster_import_records_present")
+    expect(Event.exists?(staged_draft.id)).to be(true)
+    expect(staged_draft.roster_import_previews.count).to eq(1)
+    expect(staged_draft.roster_import_rows.count).to eq(1)
+  end
+
+  it "bounds oversized uploads and malformed/interrupted multipart requests with no-store and cleans up Rack tempfiles" do
+    # 1. Oversized CONTENT_LENGTH header rejected pre-parse
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: "",
+      headers: auth_headers_for(owner).merge("CONTENT_LENGTH" => (RosterImportBodyLimit::MAX_BODY_BYTES + 1).to_s)
+    expect(response).to have_http_status(:payload_too_large)
+    expect(response.parsed_body["code"]).to eq("file_too_large")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # 2. Malformed/truncated multipart body cleans up Rack tempfiles, leaks no filename, returns 400 no-store
+    events = []
+    subscriber = ActiveSupport::Notifications.subscribe("roster_import.upload_request") do |*, payload|
+      events << payload
+    end
+
+    spool_root = RosterImports::TempSpool.root_dir
+    before_entries = Dir.exist?(spool_root) ? Dir.children(spool_root) : []
+
+    boundary = "----HafaPassBrokenBoundary"
+    truncated_multipart = "--#{boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"csv_file\"; filename=\"SENSITIVE_ATHLETE_LIST.csv\"\r\n" \
+      "Content-Type: text/csv\r\n\r\n" \
+      "Full Name,Email\nPartial Row,partial@example.test\n" # intentionally missing closing boundary
+
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: truncated_multipart,
+      headers: auth_headers_for(owner).merge(
+        "CONTENT_TYPE" => "multipart/form-data; boundary=#{boundary}"
+      )
+
+    expect(response).to have_http_status(:bad_request)
+    expect(response.parsed_body["code"]).to eq("malformed_upload")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.body).not_to include("SENSITIVE_ATHLETE_LIST")
+    expect(response.body).not_to include(boundary)
+
+    after_entries = Dir.exist?(spool_root) ? Dir.children(spool_root) : []
+    expect(after_entries - before_entries).to be_empty
+    expect(events.last).to include(status: 400, outcome_code: "malformed_upload")
+    expect(events.last.to_s).not_to include("SENSITIVE_ATHLETE_LIST")
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+  end
+
+  it "preserves event_title display context for non-roster organizer actions while omitting it for roster actions" do
+    non_roster_ctx = AuditDisplayContext.call(action: "guest_list.created", record: double("GuestListEntry", class: double(name: "Other")), event: event)
+    expect(non_roster_ctx[:event_title]).to eq("Secret Tournament Title 2027")
+
+    roster_ctx = AuditDisplayContext.call(action: "roster_import.preview_created", record: double("Preview", class: double(name: "RosterImportPreview")), event: event)
+    expect(roster_ctx).to eq({})
+  end
+end
