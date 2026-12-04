@@ -330,26 +330,19 @@ class PrivacyRequestProcessor
     end
 
     cleanup_redacted_ids = []
-    cleanup = { status: :completed, in_flight_ids: [], protected_ids: [], redacted_ids: cleanup_redacted_ids }
     cleanup_failed = false
     begin
-      cleanup = cleanup_deletion_confirmations!(
-        schedule_retry: true,
-        finalize_request: false,
-        clear_markers_on_success: false,
-        redacted_ids_out: cleanup_redacted_ids
-      )
+      redact_settled_confirmation_deliveries!(redacted_ids_out: cleanup_redacted_ids)
     rescue StandardError => error
       cleanup_failed = true
-      mark_confirmation_cleanup_pending!(schedule_retry: true, redacted_ids: cleanup_redacted_ids)
       Sentry.capture_exception(error, extra: { privacy_request_id: @request.id, phase: "confirmation_cleanup" })
     end
 
     finalize_synchronous_deletion!(
       actor: actor,
       request: request,
-      cleanup: cleanup,
       cleanup_failed: cleanup_failed,
+      redacted_ids: cleanup_redacted_ids,
       order_count: orders.count
     )
   rescue DataRetention::InFlightDelivery => error
@@ -379,10 +372,11 @@ class PrivacyRequestProcessor
 
     redacted_ids_out = []
     begin
-      cleanup_deletion_confirmations!(
+      redact_settled_confirmation_deliveries!(redacted_ids_out: redacted_ids_out)
+      settle_deletion_confirmation!(
+        newly_redacted_ids: redacted_ids_out,
         schedule_retry: schedule_retry,
-        finalize_request: true,
-        redacted_ids_out: redacted_ids_out
+        synchronous: false
       )
     rescue StandardError
       mark_confirmation_cleanup_pending!(schedule_retry: false, redacted_ids: redacted_ids_out)
@@ -459,11 +453,6 @@ class PrivacyRequestProcessor
 
       pending_external_steps = Array(current_result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?).uniq
       manual_steps = Array(current_result["manual_steps"]) | pending_external_steps
-      post_deletion_status = manual_steps.any? ? "partially_completed" : "completed"
-
-      # Reflect the post-deletion outcome before creating/enqueuing confirmation
-      # so the rendered email matches whether external cleanup completed cleanly.
-      @request.status = post_deletion_status
 
       existing_delivery = MessageDelivery.find_by(idempotency_key: "privacy-confirmation/#{@request.id}")
       if existing_delivery
@@ -474,7 +463,6 @@ class PrivacyRequestProcessor
         creating_delivery = false
       else
         manual_steps |= ["Confirmation email"]
-        post_deletion_status = "partially_completed"
       end
 
       updated_result = current_result.except(
@@ -494,7 +482,9 @@ class PrivacyRequestProcessor
           (Array(updated_result["pending_confirmation_redaction_delivery_ids"]).map(&:to_i) | [delivery.id]).sort
       end
 
-      @request.update!(status: post_deletion_status, result: updated_result)
+      # Keep persisted executed state partially_completed until the final
+      # settlement and audit commit atomically together.
+      @request.update!(status: "partially_completed", result: updated_result)
       outcome = :handed_off
     end
 
@@ -599,75 +589,21 @@ class PrivacyRequestProcessor
     handoff_owned ? :recorded : :handoff_lost
   end
 
-  def finalize_synchronous_deletion!(actor:, request:, cleanup:, cleanup_failed:, order_count:)
-    related_ids = related_privacy_requests.where.not(id: @request.id).order(:id).pluck(:id)
-    finalized = false
-    @request.with_lock do
-      current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-      next unless current_result["execution_audit_pending"] == true ||
-        current_result["confirmation_handoff_pending"] == true
-
-      all_redacted_ids = merged_redacted_confirmation_ids(current_result, cleanup[:redacted_ids])
-      in_flight_ids = Array(cleanup[:in_flight_ids]).map(&:to_i).uniq.sort
-      protected_ids = Array(cleanup[:protected_ids]).map(&:to_i).uniq.sort
-      settled_cleanup = !cleanup_failed && in_flight_ids.empty? && protected_ids.empty?
-
-      if settled_cleanup
-        remaining_manual = Array(current_result["manual_steps"]) -
-          [CONFIRMATION_CLEANUP_MANUAL_STEP, PROTECTED_CONFIRMATION_MANUAL_STEP]
-        final_status = remaining_manual.any? ? "partially_completed" : "completed"
-        final_pending_ids = []
-        keep_pending_cleanup = false
-      else
-        remaining_manual = Array(current_result["manual_steps"])
-        final_status = "partially_completed"
-        final_pending_ids = in_flight_ids.any? ? in_flight_ids :
-          (cleanup_failed ? Array(current_result["pending_confirmation_redaction_delivery_ids"]).map(&:to_i).uniq.sort : [])
-        keep_pending_cleanup = cleanup_failed || in_flight_ids.any?
-      end
-
-      exempted_waivers = current_result["retained_waiver_acceptances"].to_i
-      audit_meta = { kind: @request.kind, status: final_status, order_count: order_count }
-      if exempted_waivers.positive?
-        audit_meta[:retained_waiver_acceptances] = exempted_waivers
-        audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
-      end
-      audit_meta[:manual_steps] = remaining_manual if remaining_manual.any?
-      audit_meta[:pending_confirmation_redaction_delivery_ids] = final_pending_ids if final_pending_ids.any?
-      audit_meta[:redacted_delivery_ids] = all_redacted_ids if all_redacted_ids.any?
-      audit_meta[:protected_delivery_ids] = protected_ids if protected_ids.any?
-
-      unless RetentionGuard.protected?(@request)
-        scrubbed_result = {}
-        if final_status == "partially_completed" &&
-            (keep_pending_cleanup || final_pending_ids.any? || remaining_manual.any?)
-          scrubbed_result["manual_steps"] = remaining_manual if remaining_manual.any?
-          scrubbed_result["pending_confirmation_redaction_delivery_ids"] = final_pending_ids if final_pending_ids.any?
-          scrubbed_result["confirmation_cleanup_pending"] = true if keep_pending_cleanup
-          if keep_pending_cleanup && all_redacted_ids.any?
-            scrubbed_result["redacted_confirmation_delivery_ids"] = all_redacted_ids
-          end
-        end
-        @request.update!(
-          status: final_status,
-          requester_email: "deleted+request-#{@request.id}@privacy.invalid",
-          guest_challenge_digest: nil,
-          guest_challenge_expires_at: nil,
-          result: scrubbed_result,
-          verified_emails: []
-        )
-      end
-
-      AuditLogger.record!(action: "privacy_request.executed", auditable: @request, actor: actor,
-        metadata: audit_meta, request: request)
-      finalized = true
-    end
-
-    scrub_other_related_privacy_requests!(related_ids) if finalized
+  def finalize_synchronous_deletion!(actor:, request:, cleanup_failed:, redacted_ids: [], order_count:, cleanup: nil)
+    observed_redacted_ids = redacted_ids.any? ? redacted_ids : Array(cleanup&.[](:redacted_ids))
+    settle_deletion_confirmation!(
+      actor: actor,
+      request: request,
+      order_count: order_count,
+      cleanup_failed: cleanup_failed,
+      newly_redacted_ids: observed_redacted_ids,
+      schedule_retry: true,
+      synchronous: true
+    )
   rescue StandardError
     mark_confirmation_cleanup_pending!(
       schedule_retry: true,
-      redacted_ids: cleanup[:redacted_ids],
+      redacted_ids: observed_redacted_ids,
       audit_pending: true,
       order_count: order_count
     )
@@ -683,22 +619,65 @@ class PrivacyRequestProcessor
           Rails.logger.info("[PrivacyRequest] skipped protected privacy_requests record")
           next
         end
-        item.update_columns(requester_email: "deleted+request-#{item.id}@privacy.invalid",
-          guest_challenge_digest: nil, guest_challenge_expires_at: nil, result: {},
-          verified_emails: [], updated_at: Time.current)
+        if active_deletion_lifecycle?(item)
+          Rails.logger.info("[PrivacyRequest] preserved independently executing privacy_requests record")
+          next
+        end
+
+        item.update_columns(
+          requester_email: "deleted+request-#{item.id}@privacy.invalid",
+          guest_challenge_digest: nil,
+          guest_challenge_expires_at: nil,
+          result: preserved_manual_work_result(item),
+          verified_emails: [],
+          updated_at: Time.current
+        )
       end
     end
   end
 
-  def merged_redacted_confirmation_ids(current_result, newly_redacted_ids)
+  def active_deletion_lifecycle?(item)
+    return false unless item.kind == "deletion" && item.executed_at.present?
+
+    item_result = item.result.is_a?(Hash) ? item.result : {}
+    item_result["confirmation_handoff_pending"] == true ||
+      item_result["confirmation_cleanup_pending"] == true ||
+      item_result["execution_audit_pending"] == true ||
+      Array(item_result["pending_confirmation_redaction_delivery_ids"]).any? ||
+      Array(item_result["redacted_confirmation_delivery_ids"]).any? ||
+      Array(item_result["pending_external_cleanup_steps"]).any?
+  end
+
+  def preserved_manual_work_result(item)
+    return {} unless item.kind == "deletion" && item.executed_at.present?
+
+    item_result = item.result.is_a?(Hash) ? item.result : {}
+    manual_steps = Array(item_result["manual_steps"]).map(&:to_s).reject(&:blank?).uniq
+    manual_steps.any? ? { "manual_steps" => manual_steps } : {}
+  end
+
+  def confirmation_cleanup_owner?(result)
+    result["confirmation_cleanup_pending"] == true ||
+      result["execution_audit_pending"] == true ||
+      Array(result["pending_confirmation_redaction_delivery_ids"]).any? ||
+      Array(result["redacted_confirmation_delivery_ids"]).any? ||
+      Array(result["manual_steps"]).include?(CONFIRMATION_CLEANUP_MANUAL_STEP) ||
+      Array(result["manual_steps"]).include?(PROTECTED_CONFIRMATION_MANUAL_STEP)
+  end
+
+  def merged_redacted_confirmation_ids(current_result, newly_redacted_ids, live_anonymized_ids: nil, include_live_anonymized: false)
     known_redacted = Array(current_result["redacted_confirmation_delivery_ids"]).map(&:to_i)
     pending_ids = Array(current_result["pending_confirmation_redaction_delivery_ids"]).map(&:to_i)
-    already_anonymized_pending = if pending_ids.any?
+    already_anonymized_pending = if live_anonymized_ids
+      pending_ids & live_anonymized_ids
+    elsif pending_ids.any?
       MessageDelivery.where(id: pending_ids).select { |delivery| confirmation_already_anonymized?(delivery) }.map(&:id)
     else
       []
     end
-    (Array(newly_redacted_ids).map(&:to_i) | known_redacted | already_anonymized_pending).select(&:positive?).sort
+    extra_live = include_live_anonymized ? Array(live_anonymized_ids).map(&:to_i) : []
+    (Array(newly_redacted_ids).map(&:to_i) | known_redacted | already_anonymized_pending | extra_live)
+      .select(&:positive?).sort
   end
 
   def confirmation_awaiting_delivery?(delivery)
@@ -719,55 +698,57 @@ class PrivacyRequestProcessor
     scope
   end
 
+  def enqueue_confirmation_cleanup_retry!(wait_until:)
+    RuntimeRecoveryJob.enqueue_privacy_confirmation_cleanup!(
+      @request.id,
+      wait_until: wait_until,
+      require_no_pending_deliveries: false
+    )
+  rescue StandardError => enqueue_error
+    Rails.logger.error("[PrivacyRequest] Failed to enqueue confirmation cleanup retry request=#{@request.id}: #{enqueue_error.class}")
+  end
+
   def mark_confirmation_cleanup_pending!(schedule_retry:, redacted_ids: [], audit_pending: false, order_count: nil)
-    pending_ids = MessageDelivery.where(privacy_request_id: @request.id).order(:id).filter_map do |delivery|
-      delivery.id unless confirmation_already_anonymized?(delivery)
-    end
     updated = false
     @request.with_lock do
-      unless RetentionGuard.protected?(@request)
-        current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-        if pending_ids.empty? &&
-            current_result["confirmation_handoff_pending"] != true &&
-            current_result["confirmation_cleanup_pending"] != true &&
-            current_result["execution_audit_pending"] != true &&
-            Array(current_result["pending_confirmation_redaction_delivery_ids"]).empty?
-          next
-        end
+      next if RetentionGuard.protected?(@request)
 
-        manual_steps = Array(current_result["manual_steps"]) | [CONFIRMATION_CLEANUP_MANUAL_STEP]
-        current_result["manual_steps"] = manual_steps
-        if pending_ids.any?
-          current_result["pending_confirmation_redaction_delivery_ids"] = pending_ids
-        else
-          current_result = current_result.except("pending_confirmation_redaction_delivery_ids")
-        end
-        merged_redacted = merged_redacted_confirmation_ids(current_result, redacted_ids)
-        current_result["redacted_confirmation_delivery_ids"] = merged_redacted if merged_redacted.any?
-        current_result["confirmation_cleanup_pending"] = true
-        if audit_pending
-          current_result["execution_audit_pending"] = true
-          current_result["order_count"] = order_count unless order_count.nil?
-        end
-        @request.update!(status: "partially_completed", result: current_result)
-        updated = true
+      current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
+      unless confirmation_cleanup_owner?(current_result) || current_result["confirmation_handoff_pending"] == true
+        next
       end
+
+      live = inspect_live_confirmations
+      pending_ids = (live[:in_flight_ids] | live[:unredacted_ids]).uniq.sort
+      manual_steps = Array(current_result["manual_steps"]) | [CONFIRMATION_CLEANUP_MANUAL_STEP]
+      current_result["manual_steps"] = manual_steps
+      if pending_ids.any?
+        current_result["pending_confirmation_redaction_delivery_ids"] = pending_ids
+      else
+        current_result = current_result.except("pending_confirmation_redaction_delivery_ids")
+      end
+      merged_redacted = merged_redacted_confirmation_ids(
+        current_result,
+        redacted_ids,
+        live_anonymized_ids: live[:anonymized_ids],
+        include_live_anonymized: audit_pending || current_result["execution_audit_pending"] == true
+      )
+      current_result["redacted_confirmation_delivery_ids"] = merged_redacted if merged_redacted.any?
+      current_result["confirmation_cleanup_pending"] = true
+      if audit_pending
+        current_result["execution_audit_pending"] = true
+        current_result["order_count"] = order_count unless order_count.nil?
+      end
+      @request.update!(status: "partially_completed", result: current_result)
+      updated = true
     end
     return unless schedule_retry && updated
 
-    begin
-      PrivacyRequestConfirmationCleanupJob.set(wait: 1.second).perform_later(@request.id)
-    rescue StandardError => enqueue_error
-      Rails.logger.error("[PrivacyRequest] Failed to enqueue confirmation cleanup retry request=#{@request.id}: #{enqueue_error.class}")
-    end
+    enqueue_confirmation_cleanup_retry!(wait_until: Time.current + 1.second)
   end
 
-  def cleanup_deletion_confirmations!(schedule_retry: true, finalize_request: false, clear_markers_on_success: true,
-    redacted_ids_out: nil)
+  def redact_settled_confirmation_deliveries!(redacted_ids_out: nil)
     confirmations = MessageDelivery.where(privacy_request_id: @request.id).order(:id)
-    in_flight_ids = []
-    earliest_lease_expires_at = nil
-    protected_ids = []
     redacted_ids = redacted_ids_out || []
 
     confirmations.find_each do |confirmation|
@@ -775,14 +756,10 @@ class PrivacyRequestProcessor
         confirmation.with_lock do
           if RetentionGuard.protected?(confirmation)
             Rails.logger.info("[PrivacyRequest] skipped protected confirmation message_deliveries record")
-            protected_ids << confirmation.id
             next
           end
           if confirmation.active_send_lease? || confirmation_awaiting_delivery?(confirmation)
             Rails.logger.info("[PrivacyRequest] deferred in-flight confirmation message_deliveries record")
-            in_flight_ids << confirmation.id
-            candidate_retry_at = confirmation.active_send_lease? ? confirmation.send_lease_expires_at : Time.current
-            earliest_lease_expires_at = [earliest_lease_expires_at, candidate_retry_at].compact.min
             next
           end
 
@@ -802,42 +779,211 @@ class PrivacyRequestProcessor
             event.with_lock do
               next if RetentionGuard.protected?(event)
 
-              DataRetention.preserve_bounce_classification_for_receipt!(event)
-              if event.payload != {} || event.processing_error.present?
-                MessageProviderEvent.where(id: event.id).update_all(
-                  payload: {}, processing_error: nil, updated_at: Time.current
-                )
-              end
+              DataRetention.anonymize_message_provider_event_locked!(event, stamp_retention: false)
             end
           end
         end
       end
     end
 
-    related_ids_to_scrub = []
-    if in_flight_ids.any? || protected_ids.any?
+    redacted_ids
+  end
+
+  def inspect_live_confirmations
+    in_flight_ids = []
+    earliest_lease_expires_at = nil
+    protected_ids = []
+    unredacted_ids = []
+    anonymized_ids = []
+
+    MessageDelivery.where(privacy_request_id: @request.id).order(:id).each do |confirmation|
+      if RetentionGuard.protected?(confirmation)
+        protected_ids << confirmation.id
+      elsif confirmation_already_anonymized?(confirmation)
+        anonymized_ids << confirmation.id
+      elsif confirmation.active_send_lease? || confirmation_awaiting_delivery?(confirmation)
+        in_flight_ids << confirmation.id
+        candidate_retry_at = confirmation.active_send_lease? ? confirmation.send_lease_expires_at : Time.current
+        earliest_lease_expires_at = [earliest_lease_expires_at, candidate_retry_at].compact.min
+      else
+        unredacted_ids << confirmation.id
+      end
+    end
+
+    {
+      in_flight_ids: in_flight_ids,
+      earliest_lease_expires_at: earliest_lease_expires_at,
+      protected_ids: protected_ids,
+      unredacted_ids: unredacted_ids,
+      anonymized_ids: anonymized_ids
+    }
+  end
+
+  def settle_deletion_confirmation!(actor: nil, request: nil, order_count: nil, cleanup_failed: false,
+    newly_redacted_ids: [], schedule_retry: true, synchronous: false)
+    2.times do |pass|
+      outcome = nil
+      related_ids_to_scrub = []
+      retry_at = nil
+
       @request.with_lock do
-        unless RetentionGuard.protected?(@request)
-          current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-          all_redacted_ids = merged_redacted_confirmation_ids(current_result, redacted_ids)
-          audit_pending = current_result["execution_audit_pending"] == true
-          manual_steps = Array(current_result["manual_steps"])
-          manual_steps |= [CONFIRMATION_CLEANUP_MANUAL_STEP] if in_flight_ids.any?
-          manual_steps -= [CONFIRMATION_CLEANUP_MANUAL_STEP] if in_flight_ids.empty?
+        if RetentionGuard.protected?(@request)
+          Rails.logger.info("[PrivacyRequest] skipped protected privacy_requests record")
+          outcome = { status: :protected, in_flight_ids: [], protected_ids: [], redacted_ids: newly_redacted_ids }
+          next
+        end
+
+        current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
+        if current_result["confirmation_handoff_pending"] == true
+          outcome = { status: :deferred, in_flight_ids: [], protected_ids: [], redacted_ids: newly_redacted_ids }
+          next
+        end
+
+        audit_pending = current_result["execution_audit_pending"] == true
+        owned = synchronous ? audit_pending : confirmation_cleanup_owner?(current_result)
+        unless owned
+          outcome = { status: :already_settled, in_flight_ids: [], protected_ids: [], redacted_ids: newly_redacted_ids }
+          next
+        end
+
+        live = inspect_live_confirmations
+        if live[:unredacted_ids].any? && !cleanup_failed && pass.zero?
+          outcome = :retry_scan
+          next
+        end
+
+        all_redacted_ids = merged_redacted_confirmation_ids(
+          current_result,
+          newly_redacted_ids,
+          live_anonymized_ids: live[:anonymized_ids],
+          include_live_anonymized: audit_pending
+        )
+        pending_ids = (live[:in_flight_ids] | live[:unredacted_ids]).uniq.sort
+        protected_ids = live[:protected_ids]
+        settled_cleanup = !cleanup_failed && pending_ids.empty? && protected_ids.empty?
+        scrubbed_email = "deleted+request-#{@request.id}@privacy.invalid"
+        exempted_waivers = current_result["retained_waiver_acceptances"].to_i
+        resolved_order_count = order_count.nil? ? current_result["order_count"] : order_count
+
+        if settled_cleanup
+          related_ids_to_scrub = related_privacy_requests.where.not(id: @request.id).order(:id).pluck(:id)
+          remaining_manual = Array(current_result["manual_steps"]) -
+            [CONFIRMATION_CLEANUP_MANUAL_STEP, PROTECTED_CONFIRMATION_MANUAL_STEP]
+          final_status = remaining_manual.any? ? "partially_completed" : "completed"
+          attrs = {
+            status: final_status,
+            result: remaining_manual.any? ? { "manual_steps" => remaining_manual } : {}
+          }
+          if @request.requester_email != scrubbed_email
+            attrs.merge!(
+              requester_email: scrubbed_email,
+              guest_challenge_digest: nil,
+              guest_challenge_expires_at: nil,
+              verified_emails: []
+            )
+          end
+          @request.update!(attrs)
+
+          audit_meta = build_execution_audit_metadata(
+            synchronous: synchronous,
+            audit_pending: audit_pending,
+            final_status: final_status,
+            order_count: resolved_order_count,
+            exempted_waivers: exempted_waivers,
+            manual_steps: remaining_manual,
+            pending_ids: [],
+            redacted_ids: all_redacted_ids,
+            protected_ids: protected_ids
+          )
+          AuditLogger.record!(
+            action: "privacy_request.executed",
+            auditable: @request,
+            actor: actor || (audit_pending ? @request.executed_by : nil),
+            metadata: audit_meta,
+            request: request
+          )
+          outcome = {
+            status: :completed,
+            in_flight_ids: [],
+            protected_ids: protected_ids,
+            redacted_ids: all_redacted_ids
+          }
+        elsif pending_ids.any? || cleanup_failed
+          manual_steps = Array(current_result["manual_steps"]) | [CONFIRMATION_CLEANUP_MANUAL_STEP]
           manual_steps |= [PROTECTED_CONFIRMATION_MANUAL_STEP] if protected_ids.any?
           manual_steps -= [PROTECTED_CONFIRMATION_MANUAL_STEP] if protected_ids.empty?
-          current_result["manual_steps"] = manual_steps
-          if in_flight_ids.any?
-            current_result["pending_confirmation_redaction_delivery_ids"] = in_flight_ids
-            current_result["confirmation_cleanup_pending"] = true
-            current_result["redacted_confirmation_delivery_ids"] = all_redacted_ids if all_redacted_ids.any?
-            next_status = audit_pending ? @request.status : "partially_completed"
-            @request.update!(status: next_status, result: current_result)
-          elsif finalize_request && audit_pending
+          final_pending_ids = if pending_ids.any?
+            pending_ids
+          else
+            Array(current_result["pending_confirmation_redaction_delivery_ids"]).map(&:to_i).uniq.sort
+          end
+
+          if synchronous
             related_ids_to_scrub = related_privacy_requests.where.not(id: @request.id).order(:id).pluck(:id)
-            exempted_waivers = current_result["retained_waiver_acceptances"].to_i
-            settled_result = { "manual_steps" => manual_steps }
-            scrubbed_email = "deleted+request-#{@request.id}@privacy.invalid"
+            scrubbed_result = {
+              "manual_steps" => manual_steps,
+              "confirmation_cleanup_pending" => true
+            }
+            scrubbed_result["pending_confirmation_redaction_delivery_ids"] = final_pending_ids if final_pending_ids.any?
+            scrubbed_result["redacted_confirmation_delivery_ids"] = all_redacted_ids if all_redacted_ids.any?
+            @request.update!(
+              status: "partially_completed",
+              requester_email: scrubbed_email,
+              guest_challenge_digest: nil,
+              guest_challenge_expires_at: nil,
+              result: scrubbed_result,
+              verified_emails: []
+            )
+            audit_meta = build_execution_audit_metadata(
+              synchronous: true,
+              audit_pending: audit_pending,
+              final_status: "partially_completed",
+              order_count: resolved_order_count,
+              exempted_waivers: exempted_waivers,
+              manual_steps: manual_steps,
+              pending_ids: final_pending_ids,
+              redacted_ids: all_redacted_ids,
+              protected_ids: protected_ids
+            )
+            AuditLogger.record!(
+              action: "privacy_request.executed",
+              auditable: @request,
+              actor: actor,
+              metadata: audit_meta,
+              request: request
+            )
+          else
+            updated_result = current_result.merge(
+              "manual_steps" => manual_steps,
+              "confirmation_cleanup_pending" => true
+            )
+            if final_pending_ids.any?
+              updated_result["pending_confirmation_redaction_delivery_ids"] = final_pending_ids
+            else
+              updated_result = updated_result.except("pending_confirmation_redaction_delivery_ids")
+            end
+            updated_result["redacted_confirmation_delivery_ids"] = all_redacted_ids if all_redacted_ids.any?
+            @request.update!(status: "partially_completed", result: updated_result)
+          end
+
+          retry_at = if live[:earliest_lease_expires_at]
+            [live[:earliest_lease_expires_at] + 1.second, Time.current + 1.second].max
+          else
+            Time.current + 1.second
+          end
+          outcome = {
+            status: :deferred,
+            in_flight_ids: live[:in_flight_ids],
+            protected_ids: protected_ids,
+            redacted_ids: all_redacted_ids
+          }
+        else
+          # Only legally protected confirmation deliveries remain; no in-flight work.
+          remaining_manual = (Array(current_result["manual_steps"]) - [CONFIRMATION_CLEANUP_MANUAL_STEP]) |
+            [PROTECTED_CONFIRMATION_MANUAL_STEP]
+          settled_result = { "manual_steps" => remaining_manual }
+          if synchronous || audit_pending
+            related_ids_to_scrub = related_privacy_requests.where.not(id: @request.id).order(:id).pluck(:id)
             attrs = { status: "partially_completed", result: settled_result }
             if @request.requester_email != scrubbed_email
               attrs.merge!(
@@ -848,128 +994,74 @@ class PrivacyRequestProcessor
               )
             end
             @request.update!(attrs)
-            audit_meta = {
-              kind: @request.kind,
-              status: @request.status,
-              phase: "confirmation_cleanup",
-              manual_steps: manual_steps,
-              redacted_delivery_ids: all_redacted_ids,
-              protected_delivery_ids: protected_ids
-            }
-            audit_meta[:order_count] = current_result["order_count"].to_i if current_result.key?("order_count")
-            if exempted_waivers.positive?
-              audit_meta[:retained_waiver_acceptances] = exempted_waivers
-              audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
-            end
+            audit_meta = build_execution_audit_metadata(
+              synchronous: synchronous,
+              audit_pending: audit_pending,
+              final_status: "partially_completed",
+              order_count: resolved_order_count,
+              exempted_waivers: exempted_waivers,
+              manual_steps: remaining_manual,
+              pending_ids: [],
+              redacted_ids: all_redacted_ids,
+              protected_ids: protected_ids
+            )
             AuditLogger.record!(
               action: "privacy_request.executed",
               auditable: @request,
-              actor: @request.executed_by,
-              metadata: audit_meta
+              actor: actor || @request.executed_by,
+              metadata: audit_meta,
+              request: request
             )
           else
-            if clear_markers_on_success
-              current_result.delete("pending_confirmation_redaction_delivery_ids")
-              current_result.delete("confirmation_cleanup_pending")
-              current_result = current_result.except("redacted_confirmation_delivery_ids")
-            end
-            @request.update!(status: "partially_completed", result: current_result)
+            @request.update!(status: "partially_completed", result: settled_result)
           end
+          outcome = {
+            status: :completed,
+            in_flight_ids: [],
+            protected_ids: protected_ids,
+            redacted_ids: all_redacted_ids
+          }
         end
       end
-      scrub_other_related_privacy_requests!(related_ids_to_scrub)
-      if in_flight_ids.any? && schedule_retry
-        retry_at = [earliest_lease_expires_at + 1.second, Time.current + 1.second].max
-        PrivacyRequestConfirmationCleanupJob.set(wait_until: retry_at).perform_later(@request.id)
+
+      if outcome == :retry_scan
+        redact_settled_confirmation_deliveries!(redacted_ids_out: newly_redacted_ids)
+        next
       end
-    elsif finalize_request
-      @request.with_lock do
-        unless RetentionGuard.protected?(@request)
-          current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-          all_redacted_ids = merged_redacted_confirmation_ids(current_result, redacted_ids)
-          audit_pending = current_result["execution_audit_pending"] == true
-          had_pending = current_result["confirmation_cleanup_pending"] == true ||
-            audit_pending ||
-            Array(current_result["manual_steps"]).include?(CONFIRMATION_CLEANUP_MANUAL_STEP) ||
-            Array(current_result["pending_confirmation_redaction_delivery_ids"]).any? ||
-            Array(current_result["redacted_confirmation_delivery_ids"]).any? ||
-            Array(current_result["manual_steps"]).include?(PROTECTED_CONFIRMATION_MANUAL_STEP)
-          if had_pending || all_redacted_ids.any?
-            related_ids_to_scrub = related_privacy_requests.where.not(id: @request.id).order(:id).pluck(:id)
-            remaining_manual = Array(current_result["manual_steps"]) -
-              [CONFIRMATION_CLEANUP_MANUAL_STEP, PROTECTED_CONFIRMATION_MANUAL_STEP]
-            exempted_waivers = current_result["retained_waiver_acceptances"].to_i
-            order_count = current_result["order_count"]
-            current_result.delete("pending_confirmation_redaction_delivery_ids")
-            current_result.delete("confirmation_cleanup_pending")
-            scrubbed_email = "deleted+request-#{@request.id}@privacy.invalid"
-            attrs = {}
-            if remaining_manual.empty?
-              attrs[:status] = "completed"
-              attrs[:result] = {}
-            else
-              attrs[:status] = "partially_completed"
-              attrs[:result] = { "manual_steps" => remaining_manual }
-            end
-            if @request.requester_email != scrubbed_email
-              attrs.merge!(
-                requester_email: scrubbed_email,
-                guest_challenge_digest: nil,
-                guest_challenge_expires_at: nil,
-                verified_emails: []
-              )
-            end
-            @request.update!(attrs)
-            audit_meta = {
-              kind: @request.kind,
-              status: @request.status,
-              phase: "confirmation_cleanup",
-              redacted_delivery_ids: all_redacted_ids,
-              protected_delivery_ids: protected_ids
-            }
-            audit_meta[:manual_steps] = remaining_manual if remaining_manual.any?
-            if audit_pending
-              audit_meta[:order_count] = order_count.to_i unless order_count.nil?
-              if exempted_waivers.positive?
-                audit_meta[:retained_waiver_acceptances] = exempted_waivers
-                audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
-              end
-            end
-            AuditLogger.record!(
-              action: "privacy_request.executed",
-              auditable: @request,
-              actor: audit_pending ? @request.executed_by : nil,
-              metadata: audit_meta
-            )
-          end
-        end
+
+      scrub_other_related_privacy_requests!(related_ids_to_scrub) if related_ids_to_scrub.any?
+      enqueue_confirmation_cleanup_retry!(wait_until: retry_at) if retry_at && schedule_retry
+      return outcome
+    end
+  end
+
+  def build_execution_audit_metadata(synchronous:, audit_pending:, final_status:, order_count:,
+    exempted_waivers:, manual_steps:, pending_ids:, redacted_ids:, protected_ids:)
+    audit_meta = { kind: @request.kind, status: final_status }
+    if synchronous
+      audit_meta[:order_count] = order_count.to_i
+      if exempted_waivers.positive?
+        audit_meta[:retained_waiver_acceptances] = exempted_waivers
+        audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
       end
-      scrub_other_related_privacy_requests!(related_ids_to_scrub)
-    elsif clear_markers_on_success
-      @request.with_lock do
-        unless RetentionGuard.protected?(@request)
-          current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-          settled_result = current_result.except(
-            "confirmation_handoff_pending",
-            "confirmation_handoff_lease_expires_at",
-            "pending_external_cleanup_steps",
-            "confirmation_cleanup_pending",
-            "pending_confirmation_redaction_delivery_ids",
-            "redacted_confirmation_delivery_ids",
-            "execution_audit_pending",
-            "order_count"
-          )
-          @request.update!(result: settled_result) unless settled_result == current_result
+      audit_meta[:manual_steps] = manual_steps if manual_steps.any?
+      audit_meta[:pending_confirmation_redaction_delivery_ids] = pending_ids if pending_ids.any?
+      audit_meta[:redacted_delivery_ids] = redacted_ids if redacted_ids.any?
+      audit_meta[:protected_delivery_ids] = protected_ids if protected_ids.any?
+    else
+      audit_meta[:phase] = "confirmation_cleanup"
+      audit_meta[:redacted_delivery_ids] = redacted_ids
+      audit_meta[:protected_delivery_ids] = protected_ids
+      audit_meta[:manual_steps] = manual_steps if manual_steps.any?
+      if audit_pending
+        audit_meta[:order_count] = order_count.to_i unless order_count.nil?
+        if exempted_waivers.positive?
+          audit_meta[:retained_waiver_acceptances] = exempted_waivers
+          audit_meta[:exemptions] = ["signed_waiver_legal_claims"]
         end
       end
     end
-
-    {
-      status: in_flight_ids.any? ? :deferred : :completed,
-      in_flight_ids: in_flight_ids,
-      protected_ids: protected_ids,
-      redacted_ids: redacted_ids
-    }
+    audit_meta
   end
 
   def confirmation_already_anonymized?(delivery)
@@ -1161,11 +1253,17 @@ class PrivacyRequestProcessor
           next
         end
         updated_result = current_result.except("pending_external_cleanup_steps").merge(
-          "manual_steps" => (Array(current_result["manual_steps"]) | manual.uniq),
           "deleted_uploads" => deleted_uploads_count
         )
+        merged_manual = Array(current_result["manual_steps"]) | manual.uniq
+        if merged_manual.any?
+          updated_result["manual_steps"] = merged_manual
+        else
+          updated_result = updated_result.except("manual_steps")
+        end
+        # Keep persisted executed state partially_completed until final audit commits.
         @request.update!(
-          status: manual.any? ? "partially_completed" : "completed",
+          status: "partially_completed",
           result: updated_result
         )
       end
@@ -1249,8 +1347,9 @@ class PrivacyRequestProcessor
     end
     DataRetention.anonymize_message_deliveries!(MessageDelivery.where(id: current_plan.recipient_delivery_ids),
       recipient: "deleted@privacy.invalid", stamp_retention: false, raise_on_in_flight: true)
-    DataRetention.update_unheld(MessageProviderEvent.where(message_delivery_id: current_plan.recipient_delivery_ids).order(:id),
-      payload: {}, processing_error: nil, updated_at: Time.current)
+    MessageProviderEvent.where(message_delivery_id: current_plan.recipient_delivery_ids).order(:id).find_each do |event|
+      DataRetention.anonymize_message_provider_event!(event, stamp_retention: false)
+    end
   end
 
   def redact_metadata_delivery!(delivery, owned_references, tokens)

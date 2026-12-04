@@ -87,10 +87,15 @@ class MessageProviderEventProcessor
       next unless locked_receipt
 
       if locked_delivery&.privacy_redacted?
-        if (locked_receipt.payload != {} || locked_receipt.processing_error.present?) &&
+        target_payload = DataRetention.redacted_receipt_payload(
+          event_type: locked_receipt.event_type,
+          payload: locked_receipt.payload,
+          processed: locked_receipt.processed_at.present?
+        )
+        if (locked_receipt.payload != target_payload || locked_receipt.processing_error.present?) &&
             !RetentionGuard.protected?(locked_receipt)
           MessageProviderEvent.where(id: locked_receipt.id).update_all(
-            payload: {},
+            payload: target_payload,
             processing_error: nil,
             updated_at: Time.current
           )
@@ -168,10 +173,15 @@ class MessageProviderEventProcessor
         locked_delivery = MessageDelivery.lock.find_by(id: delivery.id)
         redacted_delivery = locked_delivery&.privacy_redacted?
         MessageProviderEvent.find_or_create_by!(provider: "resend", provider_event_id: provider_event_id) do |record|
+          stored_payload = if redacted_delivery
+            DataRetention.redacted_receipt_payload(event_type: event_type, payload: raw_payload, processed: false)
+          else
+            raw_payload
+          end
           record.assign_attributes(
             message_delivery: locked_delivery, provider_message_id: message_id, event_type: event_type,
             occurred_at: occurred_at, received_at: Time.current,
-            payload: redacted_delivery ? {} : raw_payload
+            payload: stored_payload
           )
         end
       end

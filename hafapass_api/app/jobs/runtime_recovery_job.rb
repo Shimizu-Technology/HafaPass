@@ -35,6 +35,67 @@ class RuntimeRecoveryJob < ApplicationJob
       "NOT EXISTS (SELECT 1 FROM solid_queue_jobs WHERE class_name = '#{class_name}' AND finished_at IS NULL " \
         "AND arguments::jsonb -> 'arguments' = #{arguments_sql})"
     end
+
+    def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil, require_no_pending_deliveries: false)
+      new.enqueue_privacy_confirmation_cleanup!(
+        privacy_request_id,
+        wait_until: wait_until,
+        require_no_pending_deliveries: require_no_pending_deliveries
+      )
+    end
+  end
+
+  def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil, require_no_pending_deliveries: false)
+    return nil if DataRetention.dry_run?
+
+    unless solid_queue_privacy_cleanup_adapter?
+      eligible = PrivacyRequest.transaction do
+        locked_request = PrivacyRequest.lock("FOR NO KEY UPDATE").find_by(id: privacy_request_id)
+        locked_request.present? &&
+          privacy_cleanup_eligible?(
+            locked_request,
+            now: Time.current,
+            require_no_pending_deliveries: require_no_pending_deliveries
+          )
+      end
+      return nil unless eligible
+
+      return if_wait_enqueue_privacy_cleanup(privacy_request_id, wait_until: wait_until)
+    end
+
+    PrivacyRequest.transaction do
+      acquire_privacy_cleanup_recovery_lock!(privacy_request_id)
+      locked_request = PrivacyRequest.lock("FOR NO KEY UPDATE").find_by(id: privacy_request_id)
+      now = Time.current
+      next nil unless locked_request &&
+        privacy_cleanup_eligible?(
+          locked_request,
+          now: now,
+          require_no_pending_deliveries: require_no_pending_deliveries
+        )
+
+      request_jobs = SolidQueue::Job.where(class_name: PRIVACY_CLEANUP_JOB_CLASS, finished_at: nil)
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [locked_request.id].to_json)
+      next nil if request_jobs.where.not(id: SolidQueue::FailedExecution.select(:job_id)).exists?
+      next nil if SolidQueue::FailedExecution.where(job_id: request_jobs.select(:id))
+        .where.not(old_worker_cleanup_failure_sql).exists?
+
+      old_worker_failure = SolidQueue::FailedExecution
+        .where(job_id: request_jobs.select(:id))
+        .where(old_worker_cleanup_failure_sql)
+        .order(created_at: :desc, id: :desc)
+        .first
+      if old_worker_failure
+        unless pending_confirmation_deliveries_scope(now: now).where(privacy_request_id: locked_request.id).exists?
+          old_worker_failure.retry
+        end
+        old_worker_failure.job
+      elsif !request_jobs.exists?
+        enqueue_privacy_cleanup_in_transaction!(locked_request.id, wait_until: wait_until)
+      end
+    end
+  rescue ActiveRecord::RecordNotFound
+    nil
   end
 
   def perform
@@ -186,35 +247,8 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("NOT EXISTS (?)", non_old_worker_failures.select(1))
       .where("NOT EXISTS (?)", pending_confirmations.select(1))
       .order(:id).limit(BATCH_SIZE).each do |privacy_request|
-        recover_privacy_confirmation_cleanup_for!(privacy_request.id, cleanup_jobs: cleanup_jobs)
+        enqueue_privacy_confirmation_cleanup!(privacy_request.id, require_no_pending_deliveries: true)
       end
-  end
-
-  def recover_privacy_confirmation_cleanup_for!(privacy_request_id, cleanup_jobs:)
-    PrivacyRequest.transaction do
-      acquire_privacy_cleanup_recovery_lock!(privacy_request_id)
-      locked_request = PrivacyRequest.lock("FOR NO KEY UPDATE").find_by(id: privacy_request_id)
-      next unless locked_request && privacy_cleanup_eligible?(locked_request, now: Time.current)
-
-      request_jobs = cleanup_jobs.where(finished_at: nil)
-        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [locked_request.id].to_json)
-      next if request_jobs.where.not(id: SolidQueue::FailedExecution.select(:job_id)).exists?
-      next if SolidQueue::FailedExecution.where(job_id: request_jobs.select(:id))
-        .where.not(old_worker_cleanup_failure_sql).exists?
-
-      old_worker_failure = SolidQueue::FailedExecution
-        .where(job_id: request_jobs.select(:id))
-        .where(old_worker_cleanup_failure_sql)
-        .order(created_at: :desc, id: :desc)
-        .first
-      if old_worker_failure
-        old_worker_failure.retry
-      elsif !request_jobs.exists?
-        enqueue_privacy_cleanup_in_transaction!(locked_request.id)
-      end
-    end
-  rescue ActiveRecord::RecordNotFound
-    nil
   end
 
   def acquire_privacy_cleanup_recovery_lock!(privacy_request_id)
@@ -246,7 +280,7 @@ class RuntimeRecoveryJob < ApplicationJob
     )
   end
 
-  def privacy_cleanup_eligible?(privacy_request, now:)
+  def privacy_cleanup_eligible?(privacy_request, now:, require_no_pending_deliveries: true)
     return false unless privacy_request.kind == "deletion" && privacy_request.executed_at.present?
     return false unless privacy_request.result.is_a?(Hash)
 
@@ -254,9 +288,23 @@ class RuntimeRecoveryJob < ApplicationJob
       privacy_request.result["confirmation_cleanup_pending"] == true
     handoff_recoverable = privacy_handoff_recoverable?(privacy_request.result, now: now)
     return false unless cleanup_pending || handoff_recoverable
+    return true unless require_no_pending_deliveries
 
     !pending_confirmation_deliveries_scope(now: now)
       .where(privacy_request_id: privacy_request.id).exists?
+  end
+
+  def solid_queue_privacy_cleanup_adapter?
+    RuntimeConfiguration.solid_queue? &&
+      PrivacyRequestConfirmationCleanupJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+  end
+
+  def if_wait_enqueue_privacy_cleanup(privacy_request_id, wait_until:)
+    if wait_until
+      PrivacyRequestConfirmationCleanupJob.set(wait_until: wait_until).perform_later(privacy_request_id)
+    else
+      PrivacyRequestConfirmationCleanupJob.perform_later(privacy_request_id)
+    end
   end
 
   def privacy_handoff_recoverable?(result, now:)
@@ -271,12 +319,19 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   # Insert the SolidQueue::Job inside the locked recovery transaction so a
-  # competing sweep waiting on the per-request lock observes it immediately
-  # after commit instead of racing an after-commit enqueue callback.
-  def enqueue_privacy_cleanup_in_transaction!(privacy_request_id)
+  # competing sweep or direct delayed enqueue waiting on the per-request lock
+  # observes it immediately after commit instead of racing after-commit callbacks.
+  def enqueue_privacy_cleanup_in_transaction!(privacy_request_id, wait_until: nil)
     job = PrivacyRequestConfirmationCleanupJob.new(privacy_request_id)
-    job.run_callbacks(:enqueue) do
-      job.queue_adapter.enqueue(job)
+    if wait_until
+      job.scheduled_at = wait_until
+      job.run_callbacks(:enqueue) do
+        job.queue_adapter.enqueue_at(job, wait_until.to_f)
+      end
+    else
+      job.run_callbacks(:enqueue) do
+        job.queue_adapter.enqueue(job)
+      end
     end
     job.successfully_enqueued = true
     job

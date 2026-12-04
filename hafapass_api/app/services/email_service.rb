@@ -232,7 +232,7 @@ class EmailService
       text = privacy_request.kind == "access" ?
         "Your data export is ready. Use the secure link below within seven days." :
         "We have processed your deletion request. Some financial records remain as explained in your request result."
-      if privacy_request.status == "partially_completed"
+      if privacy_confirmation_partial?(privacy_request)
         subject = "Update on your HåfaPass privacy request"
         text += " Some information still needs to be removed from connected services. HåfaPass support will follow up."
       end
@@ -241,6 +241,23 @@ class EmailService
       html = email_wrapper(subject) { "<p>#{ERB::Util.html_escape(text)}</p>#{link}" }
       deliver(to: privacy_request.requester_email, subject: subject, html: html,
         tag: "privacy_request", delivery: delivery)
+    end
+
+    def privacy_confirmation_partial?(privacy_request)
+      return privacy_request.status == "partially_completed" unless privacy_request.kind == "deletion"
+
+      result = privacy_request.result.is_a?(Hash) ? privacy_request.result : {}
+      manual_steps = Array(result["manual_steps"]).map(&:to_s).reject(&:blank?) -
+        [PrivacyRequestProcessor::CONFIRMATION_CLEANUP_MANUAL_STEP]
+      pending_external = Array(result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?)
+      return true if manual_steps.any? || pending_external.any?
+
+      interim_pending = result["confirmation_handoff_pending"] == true ||
+        result["confirmation_cleanup_pending"] == true ||
+        result["execution_audit_pending"] == true
+      return false if interim_pending
+
+      privacy_request.status == "partially_completed"
     end
 
     def send_ticket_email_async(ticket, requested_by: nil)
