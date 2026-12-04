@@ -431,7 +431,7 @@ class MessageDeliveryJob < ApplicationJob
     # Lease, payload and unknown marker are durable before any network activity.
     # This works with transaction-pooled PostgreSQL, without session affinity.
     response = dispatch_with_campaign_authorization(delivery, previously_unknown) do
-      Timeout.timeout(PROVIDER_TIMEOUT) { EmailService.send_delivery_payload(delivery) }
+      EmailService.send_delivery_payload(delivery)
     end
     return if response == :authorization_cancelled
     simulated = response.is_a?(Hash) && (response[:simulated] || response["simulated"])

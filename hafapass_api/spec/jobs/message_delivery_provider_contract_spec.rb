@@ -120,8 +120,11 @@ RSpec.describe MessageDeliveryJob do
 
   it "bounds stalled requests and keeps their acceptance unknown" do
     stub_const("MessageDeliveryJob::PROVIDER_TIMEOUT", 0.01)
+    allow(Timeout).to receive(:timeout).and_call_original
     allow(Resend::Emails).to receive(:send) { sleep 0.1 }
     expect { described_class.new.perform(delivery.id) }.to raise_error(Timeout::Error)
+    expect(Resend::Emails).to have_received(:send).once
+    expect(Timeout).to have_received(:timeout).with(0.01).once
     expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: true,
       send_lease_token: nil, send_lease_expires_at: nil)
     expect(delivery.provider_attempted_at).to be_present
