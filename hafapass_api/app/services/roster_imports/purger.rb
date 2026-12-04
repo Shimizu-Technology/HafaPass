@@ -21,7 +21,8 @@ module RosterImports
       :purged_deadline_previews,
       :purged_rows,
       :deferred_scopes,
-      :reached_limit
+      :reached_limit,
+      :next_cursor
     )
 
     def self.call(**)
@@ -29,10 +30,11 @@ module RosterImports
     end
 
     def initialize(at: Time.current, dry_run: !Config.purge_enabled?, event_id: nil,
-      max_previews: MAX_PREVIEWS_PER_RUN, max_inspected: nil)
+      max_previews: MAX_PREVIEWS_PER_RUN, max_inspected: nil, cursor: nil)
       @at = at
       @dry_run = dry_run == true
       @event_id = event_id
+      @after_event_id, @after_preview_id, @through_preview_id = cursor
       @max_previews = Integer(max_previews)
       raise ArgumentError, "max_previews must be positive" unless @max_previews.positive?
 
@@ -52,25 +54,30 @@ module RosterImports
       deferred_scopes = []
       processed_previews = 0
       inspected_previews = 0
-      reached_limit = false
+      candidates = candidate_scope
+      # Bound the sweep even when new previews are created while jobs are queued.
+      through_id = through_preview_id || candidates.maximum(:id) || 0
+      candidates = candidates.where(id: ..through_id)
+      position = [after_event_id, after_preview_id]
+      pending = after_cursor(candidates, position)
+      event_ids = pending.distinct.order(:event_id).limit(max_inspected).pluck(:event_id)
 
-      candidate_event_ids.each do |eid|
-        remaining = max_previews - processed_previews
-        remaining_inspections = max_inspected - inspected_previews
-        if remaining <= 0 || remaining_inspections <= 0
-          reached_limit = true
-          break
-        end
-
+      event_ids.each do |eid|
         event = Event.find_by(id: eid)
+        # A missing or scope-held event advances past the whole event this sweep.
+        position = [eid, through_id]
         next unless event
 
         events_checked += 1
         outcome = process_event(
           event: event,
-          remaining: remaining,
-          remaining_inspections: remaining_inspections
+          candidates: pending,
+          remaining: max_previews - processed_previews,
+          remaining_inspections: max_inspected - inspected_previews
         )
+        next unless outcome
+
+        position = [eid, outcome[:last_inspected_id]] if outcome[:last_inspected_id]
 
         if outcome[:deferred]
           deferred_scopes.concat(Array(outcome[:deferred]))
@@ -85,12 +92,10 @@ module RosterImports
         processed_previews += outcome[:processed_previews]
         inspected_previews += outcome[:inspected_previews]
 
-        if processed_previews >= max_previews || outcome[:reached_inspection_limit]
-          reached_limit = true
-          break
-        end
+        break if processed_previews >= max_previews || inspected_previews >= max_inspected
       end
 
+      next_cursor = [*position, through_id] if event_ids.any? && after_cursor(candidates, position).exists?
       Result.new(
         dry_run: dry_run,
         events_checked: events_checked,
@@ -101,19 +106,26 @@ module RosterImports
         purged_deadline_previews: purged_deadline,
         purged_rows: purged_rows,
         deferred_scopes: deferred_scopes,
-        reached_limit: reached_limit
+        reached_limit: processed_previews >= max_previews || next_cursor.present?,
+        next_cursor: next_cursor
       )
     end
 
     private
 
-    attr_reader :at, :dry_run, :event_id, :max_previews, :max_inspected
+    attr_reader :at, :dry_run, :event_id, :max_previews, :max_inspected,
+      :after_event_id, :after_preview_id, :through_preview_id
 
-    def candidate_event_ids
+    def candidate_scope
       scope = RosterImportPreview.where("roster_deadline_at <= ?", at)
         .or(RosterImportPreview.where(staging_purged_at: nil).where("expires_at <= ?", at))
-      scope = scope.where(event_id: event_id) if event_id.present?
-      scope.distinct.order(:event_id).pluck(:event_id)
+      event_id.present? ? scope.where(event_id: event_id) : scope
+    end
+
+    def after_cursor(scope, position)
+      return scope unless position.first
+
+      scope.where("(event_id, id) > (?, ?)", *position)
     end
 
     def build_deferred_scope(organization_id:, event_id:, preview_id: nil, reason_code: "legal_hold")
@@ -126,14 +138,17 @@ module RosterImports
       }.compact
     end
 
-    def process_event(event:, remaining:, remaining_inspections:)
+    def process_event(event:, candidates:, remaining:, remaining_inspections:)
       # Lock order per design-athlete-import.md §5 and docs/LOCKING.md:
       # LegalHold.with_retention_lock -> Organization (FOR NO KEY UPDATE) -> Event (FOR NO KEY UPDATE)
       # -> candidate RosterImportPreview rows (FOR UPDATE, strictly ascending ID across all modes).
       # Takes no Order, Ticket, or Delivery locks.
       LegalHold.with_retention_lock(organization_id: event.organization_id) do
-        locked_org = Organization.lock("FOR NO KEY UPDATE").find(event.organization_id)
-        locked_event = Event.lock("FOR NO KEY UPDATE").find(event.id)
+        locked_org = Organization.lock("FOR NO KEY UPDATE").find_by(id: event.organization_id)
+        next unless locked_org
+
+        locked_event = Event.lock("FOR NO KEY UPDATE").find_by(id: event.id, organization_id: locked_org.id)
+        next unless locked_event
 
         if LegalHoldGuard.event_scope_held?(organization: locked_org, event: locked_event)
           return {
@@ -145,8 +160,7 @@ module RosterImports
             purged_deadline: 0,
             purged_rows: 0,
             processed_previews: 0,
-            inspected_previews: 0,
-            reached_inspection_limit: false
+            inspected_previews: 0
           }
         end
 
@@ -155,22 +169,18 @@ module RosterImports
         deadline_previews = []
         expired_previews = []
         inspected = 0
-        last_seen_id = 0
-        reached_inspection_limit = false
+        last_seen_id = nil
 
-        base_candidates = RosterImportPreview.where(event_id: locked_event.id)
-          .where("roster_deadline_at <= ? OR (staging_purged_at IS NULL AND expires_at <= ?)", at, at)
-          .order(:id)
+        base_candidates = candidates.where(event_id: locked_event.id, organization_id: locked_org.id).order(:id)
 
         # Acquire preview locks in strictly ascending ID order across both deadline
-        # and draft-expiry modes. Held previews are deferred without consuming the
-        # eligible preview budget so held records cannot starve eligible work.
+        # and draft-expiry modes. Held previews consume only the inspection budget.
         while (deadline_previews.size + expired_previews.size) < remaining && inspected < remaining_inspections
           eligible_needed = remaining - (deadline_previews.size + expired_previews.size)
           slice_limit = [eligible_needed, remaining_inspections - inspected].min
           break if slice_limit <= 0
 
-          slice = base_candidates.where("id > ?", last_seen_id)
+          slice = base_candidates.where("id > ?", last_seen_id || 0)
             .limit(slice_limit)
             .lock("FOR UPDATE")
             .to_a
@@ -196,12 +206,6 @@ module RosterImports
           break if slice.size < slice_limit
         end
 
-        if (deadline_previews.size + expired_previews.size) < remaining &&
-            inspected >= remaining_inspections &&
-            base_candidates.where("id > ?", last_seen_id).exists?
-          reached_inspection_limit = true
-        end
-
         deadline_ids = deadline_previews.map(&:id)
         expired_ids = expired_previews.map(&:id)
         deadline_row_count = deadline_ids.empty? ? 0 : RosterImportRow.where(roster_import_preview_id: deadline_ids).count
@@ -217,7 +221,7 @@ module RosterImports
           purged_rows: 0,
           processed_previews: deadline_previews.size + expired_previews.size,
           inspected_previews: inspected,
-          reached_inspection_limit: reached_inspection_limit
+          last_inspected_id: last_seen_id
         }
 
         return result if dry_run || result[:processed_previews].zero?

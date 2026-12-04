@@ -64,6 +64,160 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
   end
 
   describe "PurgeRosterImportsJob and RosterImports::Purger" do
+    context "when a scheduled sweep reaches the inspection cap" do
+      include ActiveSupport::Testing::TimeHelpers
+
+      let(:queue) { ActiveJob::QueueAdapters::TestAdapter.new }
+      let(:at) { base_time + 73.hours }
+      let(:purge_audits) { AuditLog.where(action: "roster_import.retention_purged") }
+      let!(:held_previews) do
+        3.times.map do |index|
+          build_preview(target_event: event, csv: "Name,Email,ID\nHeld Athlete,held@example.test,#{index}\n")
+        end
+      end
+      let!(:hold) do
+        LegalHold.place!(scope_type: "buyer_email", scope_value: "held@example.test",
+          reason: "Synthetic hold exceeding inspection cap", actor: admin)
+      end
+      let!(:draft) do
+        build_preview(target_event: event, csv: "Name,Email,ID\nDraft Athlete,draft@example.test,100\n")
+      end
+      let!(:deadline) do
+        build_preview(target_event: other_event, csv: "Name,Email,ID\nDeadline Athlete,deadline@example.test,200\n").tap do |preview|
+          preview.update_columns(roster_deadline_at: at)
+        end
+      end
+
+      around do |example|
+        original_adapter = PurgeRosterImportsJob.queue_adapter
+        PurgeRosterImportsJob.queue_adapter = queue
+        travel_to(at) { example.run }
+      ensure
+        PurgeRosterImportsJob.queue_adapter = original_adapter
+      end
+
+      before do
+        allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("true")
+        allow(RosterImports::Purger).to receive(:call).and_wrap_original do |call, **options|
+          call.call(**options, max_previews: 1, max_inspected: 2)
+        end
+      end
+
+      def take_continuation
+        expect(queue.enqueued_jobs.size).to eq(1)
+        queue.enqueued_jobs.shift
+      end
+
+      it "resumes serialized jobs within an event and across events, then revisits released holds on the next sweep" do
+        first = PurgeRosterImportsJob.perform_now
+        expect(first.deferred_scopes.pluck(:preview_id)).to eq(held_previews.first(2).map(&:id))
+        expect(first.purged_rows).to eq(0)
+        expect(draft.rows.count).to eq(1)
+
+        draft_payload = take_continuation
+        expect(ActiveJob::Arguments.deserialize(draft_payload.fetch("arguments"))).to eq([
+          { cursor: [event.id, held_previews[1].id, deadline.id] }
+        ])
+        second = ActiveJob::Base.execute(draft_payload)
+        expect(second.deferred_scopes.pluck(:preview_id)).to eq([held_previews.last.id])
+        expect(second.purged_expired_previews).to eq(1)
+        expect(draft.reload).to be_expired
+        expect(draft.rows).to be_empty
+
+        deadline_payload = take_continuation
+        third = ActiveJob::Base.execute(deadline_payload)
+        expect(third.purged_deadline_previews).to eq(1)
+        expect(RosterImportPreview.exists?(deadline.id)).to be(false)
+        expect(RosterImportRow.where(roster_import_preview_id: deadline.id)).to be_empty
+        expect(purge_audits.count).to eq(2)
+        expect(queue.enqueued_jobs).to be_empty
+
+        expect do
+          ActiveJob::Base.execute(draft_payload)
+          ActiveJob::Base.execute(deadline_payload)
+        end.not_to change { [RosterImportPreview.count, RosterImportRow.count, purge_audits.count] }
+        expect(queue.enqueued_jobs).to be_empty
+        expect(held_previews.map { |preview| preview.rows.count }).to eq([1, 1, 1])
+
+        hold.release!(actor: admin)
+        expect(PurgeRosterImportsJob.perform_now.purged_expired_previews).to eq(1)
+        2.times do
+          expect(ActiveJob::Base.execute(take_continuation).purged_expired_previews).to eq(1)
+        end
+        expect(held_previews.map { |preview| preview.reload.rows.count }).to eq([0, 0, 0])
+        expect(purge_audits.count).to eq(5)
+        expect(queue.enqueued_jobs).to be_empty
+      end
+
+      it "carries the event scope and rechecks the switch before a continuation can write" do
+        scoped_job = PurgeRosterImportsJob.new(event_id: event.id.to_s)
+        scoped_job.audit_context = { "actor_id" => admin.id, "ip_address" => "192.0.2.123" }
+        scoped_job.perform_now
+        payload = take_continuation
+        expect(ActiveJob::Arguments.deserialize(payload.fetch("arguments"))).to eq([
+          { cursor: [event.id, held_previews[1].id, draft.id], event_id: event.id }
+        ])
+        expect(payload.fetch("audit_context")).to be_empty
+        allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return(nil)
+
+        expect do
+          result = ActiveJob::Base.execute(payload)
+          expect(result.dry_run).to be(true)
+          expect(result.eligible_expired_previews).to eq(1)
+          expect(result.eligible_deadline_previews).to eq(0)
+        end.not_to change { [draft.reload.attributes, RosterImportRow.count, purge_audits.count] }
+        expect(queue.enqueued_jobs).to be_empty
+
+        allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("true")
+        expect(ActiveJob::Base.execute(payload).purged_expired_previews).to eq(1)
+        expect(deadline.reload.rows.count).to eq(1)
+        expect(queue.enqueued_jobs).to be_empty
+      end
+
+      it "keeps an over-cap dry run read-only even when another page exists" do
+        allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return(nil)
+
+        expect do
+          result = PurgeRosterImportsJob.perform_now
+          expect(result.dry_run).to be(true)
+          expect(result.reached_limit).to be(true)
+        end.not_to change { [RosterImportPreview.count, RosterImportRow.count, purge_audits.count] }
+        expect(queue.enqueued_jobs).to be_empty
+      end
+
+      it "retries a rejected continuation enqueue without purging or auditing a committed page twice" do
+        PurgeRosterImportsJob.perform_now
+        payload = take_continuation
+        allow(queue).to receive(:enqueue).and_raise(ActiveJob::EnqueueError, "Synthetic queue rejection")
+        ActiveJob::Base.execute(payload)
+        expect(draft.reload.rows).to be_empty
+        expect(purge_audits.count).to eq(1)
+
+        retry_payload = take_continuation
+        expect(retry_payload.fetch("job_id")).to eq(payload.fetch("job_id"))
+        allow(queue).to receive(:enqueue).and_call_original
+        result = ActiveJob::Base.execute(retry_payload)
+        expect([result.purged_expired_previews, result.purged_deadline_previews, result.purged_rows]).to eq([0, 1, 1])
+        expect(purge_audits.where(event_id: event.id).count).to eq(1)
+        expect(purge_audits.count).to eq(2)
+        expect(queue.enqueued_jobs).to be_empty
+      end
+
+      it "stops a queued continuation when the remaining candidates disappear" do
+        PurgeRosterImportsJob.perform_now
+        payload = take_continuation
+        held_previews.last.destroy!
+        draft.destroy!
+        deadline.destroy!
+        new_preview = build_preview(target_event: other_event, csv: "Name,Email,ID\nNew Athlete,new@example.test,201\n")
+
+        expect(ActiveJob::Base.execute(payload).events_checked).to eq(0)
+        expect(new_preview.rows.count).to eq(1)
+        expect(purge_audits).to be_empty
+        expect(queue.enqueued_jobs).to be_empty
+      end
+    end
+
     it "defaults to dry-run and can be activated independently while global destructive retention stays off" do
       preview = build_preview(target_event: event, csv: "Name,Email,ID\nAlex Cruz,alex@example.test,001\n")
       expect(preview.expires_at).to be_within(1.second).of(base_time + 72.hours)
