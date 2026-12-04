@@ -865,13 +865,7 @@ class PrivacyRequestProcessor
   end
 
   def receipts_for_delivery(delivery)
-    scope = MessageProviderEvent.where(message_delivery_id: delivery.id)
-    if delivery.provider_id.present?
-      scope = scope.or(
-        MessageProviderEvent.where(provider: delivery.provider, provider_message_id: delivery.provider_id)
-      )
-    end
-    scope
+    DataRetention.receipts_for_delivery(delivery)
   end
 
   def enqueue_confirmation_cleanup_retry!(wait_until:, current_active_job_id: nil, current_provider_job_id: nil)
@@ -1024,7 +1018,8 @@ class PrivacyRequestProcessor
       already_audited = existing_audits.any? do |entry|
         meta = entry.metadata.is_a?(Hash) ? entry.metadata : {}
         meta["phase"] == PROTECTED_EXECUTION_PHASE ||
-          (meta["phase"].blank? && meta["protected_by_legal_hold"] == true)
+          ((meta["phase"].blank? || meta["phase"] == CONFIRMATION_CLEANUP_PHASE) &&
+            meta["protected_by_legal_hold"] == true)
       end
       all_redacted_ids = merged_redacted_confirmation_ids(
         current_result,
@@ -1698,17 +1693,21 @@ class PrivacyRequestProcessor
     end
     unreadable_recipient_delivery_ids = []
     MessageDelivery.where(id: current_plan.recipient_delivery_ids).order(:id).find_each do |delivery|
-      written = DataRetention.anonymize_message_delivery!(
-        delivery,
-        recipient: "deleted@privacy.invalid",
-        stamp_retention: false,
-        raise_on_in_flight: true
-      )
-      if written
-        MessageProviderEvent.where(message_delivery_id: delivery.id).order(:id).find_each do |event|
-          DataRetention.anonymize_message_provider_event!(event, stamp_retention: false)
+      written = false
+      LegalHold.with_retention_lock do
+        delivery.with_lock do
+          written = DataRetention.anonymize_message_delivery!(
+            delivery,
+            recipient: "deleted@privacy.invalid",
+            stamp_retention: false,
+            raise_on_in_flight: true
+          )
+          if written
+            DataRetention.anonymize_delivery_receipts_locked!(delivery, stamp_retention: false)
+          end
         end
-      elsif unreadable_encrypted_delivery?(delivery)
+      end
+      if !written && unreadable_encrypted_delivery?(delivery)
         unreadable_recipient_delivery_ids << delivery.id
       end
     end

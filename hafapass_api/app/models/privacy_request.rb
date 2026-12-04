@@ -18,10 +18,13 @@ class PrivacyRequest < ApplicationRecord
     verified_at.present? && (user_id.present? || guest_challenge_passed_at.present?)
   end
 
-  def issue_guest_challenge!
+  def self.generate_guest_challenge_code
+    SecureRandom.random_number(1_000_000).to_s.rjust(6, "0")
+  end
+
+  def issue_guest_challenge!(code: self.class.generate_guest_challenge_code)
     raise ArgumentError, "Only guest requests need an email challenge" if user_id.present?
 
-    code = SecureRandom.random_number(1_000_000).to_s.rjust(6, "0")
     update!(guest_challenge_digest: Digest::SHA256.hexdigest(code),
       guest_challenge_expires_at: 15.minutes.from_now, guest_challenge_attempts: 0)
     code

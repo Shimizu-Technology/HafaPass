@@ -147,6 +147,7 @@ class MessageDelivery < ApplicationRecord
   # provider outcome is unknown.
   scope :retryable, ->(now = Time.current) {
     failed.not_content_replay_blocked
+      .where.not(template: "guest_privacy_challenge")
       .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
       .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
         (provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0))
@@ -306,7 +307,7 @@ class MessageDelivery < ApplicationRecord
   end
 
   def retryable?
-    failed? && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
+    failed? && template != "guest_privacy_challenge" && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
   end
 
   def provider_replay_expired?

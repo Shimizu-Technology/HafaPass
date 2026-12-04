@@ -179,9 +179,7 @@ class DataRetention
       .or(MessageDelivery.where(ticket_id: ticket_ids))
     deliveries = deliveries.where("lower(recipient) IN (?)", privacy_emails) if privacy_emails
     anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?) do |delivery|
-      MessageProviderEvent.where(message_delivery_id: delivery.id).find_each do |event|
-        anonymize_message_provider_event!(event, stamp_retention: true)
-      end
+      anonymize_delivery_receipts_locked!(delivery, stamp_retention: true)
     end
     update_unheld(Payment.where(order_id: order.id), provider_payload: {}, failure_message: nil, stripe_checkout_url: nil, updated_at: Time.current)
     refunds = Refund.where(order_id: order.id)
@@ -243,14 +241,16 @@ class DataRetention
         before_data: {}, after_data: {}, metadata: {}, retention_anonymized_at: Time.current,
         updated_at: Time.current)
     end
-    reconciliation_digests_for_orders([order]).find_each do |delivery|
+    reconciliation_digests_for_orders([order]).order(:id).find_each do |delivery|
       next if privacy_emails
 
-      anonymized = anonymize_message_delivery!(delivery, preserve_recipient: true, cancel_pending: false)
-      next unless anonymized
+      LegalHold.with_retention_lock do
+        delivery.with_lock do
+          anonymized = anonymize_message_delivery!(delivery, preserve_recipient: true, cancel_pending: false)
+          next unless anonymized
 
-      MessageProviderEvent.where(message_delivery_id: delivery.id).order(:id).find_each do |event|
-        anonymize_message_provider_event!(event, stamp_retention: true)
+          anonymize_delivery_receipts_locked!(delivery, stamp_retention: true)
+        end
       end
     end
     raise Protected if RetentionGuard.protected?(order)
@@ -363,8 +363,28 @@ class DataRetention
   def self.anonymize_message_deliveries!(scope, **options)
     ensure_destructive_enabled!
     scope.order(:id).find_each(batch_size: BATCH_SIZE) do |delivery|
-      written = anonymize_message_delivery!(delivery, **options)
-      yield delivery if written && block_given?
+      LegalHold.with_retention_lock do
+        delivery.with_lock do
+          written = anonymize_message_delivery!(delivery, **options)
+          yield delivery if written && block_given?
+        end
+      end
+    end
+  end
+
+  def self.receipts_for_delivery(delivery)
+    scope = MessageProviderEvent.where(message_delivery_id: delivery.id)
+    if delivery.provider.present? && delivery.provider_id.present?
+      scope = scope.or(
+        MessageProviderEvent.where(provider: delivery.provider, provider_message_id: delivery.provider_id)
+      )
+    end
+    scope
+  end
+
+  def self.anonymize_delivery_receipts_locked!(delivery, stamp_retention: false)
+    receipts_for_delivery(delivery).order(:id).find_each do |event|
+      anonymize_message_provider_event!(event, stamp_retention: stamp_retention, delivery: delivery)
     end
   end
 
@@ -448,7 +468,7 @@ class DataRetention
     {}
   end
 
-  def self.anonymize_message_provider_event!(event, stamp_retention: false)
+  def self.anonymize_message_provider_event!(event, stamp_retention: false, delivery: nil)
     ensure_destructive_enabled!
     event.with_lock do
       ensure_destructive_enabled!
@@ -457,13 +477,13 @@ class DataRetention
         next false
       end
 
-      anonymize_message_provider_event_locked!(event, stamp_retention: stamp_retention)
+      anonymize_message_provider_event_locked!(event, stamp_retention: stamp_retention, delivery: delivery)
       true
     end
   end
 
-  def self.anonymize_message_provider_event_locked!(event, stamp_retention: false)
-    preserve_bounce_classification_for_receipt!(event)
+  def self.anonymize_message_provider_event_locked!(event, stamp_retention: false, delivery: nil)
+    preserve_bounce_classification_for_receipt!(event, delivery: delivery)
     target_payload = redacted_receipt_payload(
       event_type: event.event_type,
       payload: event.payload,
@@ -479,10 +499,10 @@ class DataRetention
     MessageProviderEvent.where(id: event.id).update_all(attrs)
   end
 
-  def self.preserve_bounce_classification_for_receipt!(event)
+  def self.preserve_bounce_classification_for_receipt!(event, delivery: nil)
     return unless event.is_a?(MessageProviderEvent) && event.event_type == "email.bounced"
 
-    delivery = event.message_delivery
+    delivery ||= event.message_delivery
     return unless delivery&.bounced?
     metadata = delivery.metadata.is_a?(Hash) ? delivery.metadata : {}
     classification = WaitlistDelivery.transient_bounce?(delivery, settled_only: true) ? "transient" : "definitive"

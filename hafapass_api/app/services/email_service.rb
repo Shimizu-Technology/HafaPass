@@ -9,11 +9,12 @@ class EmailService
   class ProviderDisabled < StandardError; end
   class TransportContextChanged < StandardError; end
   class DispatchBlocked < MessageWirePayload::Unavailable; end
-  # The guest privacy code is sent inside the request that creates it. HTTP
-  # timeouts bound each read, not the whole exchange, so a response that
-  # trickles in could otherwise hold the request (and its open transaction)
-  # far longer. This caps the provider call's total wall-clock time; the
-  # resulting Timeout::Error rolls the transaction back.
+  # The guest privacy code is sent synchronously outside the ranked DB
+  # transaction. HTTP timeouts bound each read, not the whole exchange, so a
+  # slowly trickling response could otherwise stall the web worker far longer.
+  # This caps the provider call's total wall-clock time; Timeout::Error leaves
+  # the challenge inactive, marks the request blocked and the delivery failed
+  # (non-replayable), and answers with the retryable 503.
   GUEST_CHALLENGE_SEND_DEADLINE = 15.seconds
 
   class << self
@@ -182,6 +183,7 @@ class EmailService
         idempotency_key: "guest-privacy-challenge/#{privacy_request.id}")
       return delivery if delivery.suppressed?
 
+      already_attempted = false
       delivery.preparing_outbound_payload = true
       payload = send_guest_privacy_challenge(privacy_request, code: code, delivery: delivery)
       delivery.preparing_outbound_payload = false
@@ -189,25 +191,86 @@ class EmailService
         if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(payload)
           raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
         end
-        delivery.update!(provider: "resend", attempts: 1, provider_attempted_at: Time.current,
-          provider_outcome_unknown: true, transport_context_digest: transport_context_digest)
+
+        lease_token = SecureRandom.uuid
+        already_terminal = false
+        delivery.with_lock do
+          if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
+              delivery.privacy_redacted? || delivery.content_replay_blocked?
+            already_terminal = true
+            next
+          end
+          if delivery.attempts.positive? || delivery.provider_outcome_unknown? || delivery.provider_attempted_at.present?
+            already_attempted = true
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Guest privacy challenge delivery was already attempted and cannot be replayed"
+          end
+
+          delivery.update!(
+            provider: "resend",
+            attempts: 1,
+            provider_attempted_at: Time.current,
+            provider_outcome_unknown: true,
+            transport_context_digest: transport_context_digest,
+            send_lease_token: lease_token,
+            send_lease_expires_at: Time.current + GUEST_CHALLENGE_SEND_DEADLINE + 5.seconds
+          )
+        end
+        return delivery if already_terminal
+
         response = Timeout.timeout(GUEST_CHALLENGE_SEND_DEADLINE) do
           Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
         end
         provider_id = response[:id] || response["id"] if response.respond_to?(:[])
         raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID" if provider_id.blank?
 
-        delivery.update!(status: :sent, provider_id: provider_id, sent_at: Time.current, provider_outcome_unknown: false)
+        delivery.with_lock do
+          delivery.update!(
+            status: :sent,
+            provider_id: provider_id,
+            sent_at: Time.current,
+            provider_outcome_unknown: false,
+            send_lease_token: nil,
+            send_lease_expires_at: nil
+          )
+        end
       else
         raise ProviderDisabled, "Production email is disabled" if Rails.env.production?
 
-        delivery.update!(provider: "simulated", attempts: 1, status: :sent, sent_at: Time.current)
+        delivery.with_lock do
+          if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
+              delivery.privacy_redacted? || delivery.content_replay_blocked?
+            next
+          end
+          if delivery.attempts.positive?
+            already_attempted = true
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Guest privacy challenge delivery was already attempted and cannot be replayed"
+          end
+
+          delivery.update!(provider: "simulated", attempts: 1, status: :sent, sent_at: Time.current)
+        end
       end
       delivery
     rescue StandardError => error
-      delivery&.update_columns(status: MessageDelivery.statuses.fetch("failed"), last_error: error.class.name,
-        failed_at: Time.current) unless delivery&.suppressed?
+      if !already_attempted && delivery&.persisted? && !delivery.suppressed?
+        delivery.with_lock do
+          next if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
+            delivery.privacy_redacted?
+
+          delivery.update_columns(
+            status: MessageDelivery.statuses.fetch("failed"),
+            last_error: error.class.name,
+            failed_at: Time.current,
+            send_lease_token: nil,
+            send_lease_expires_at: nil,
+            updated_at: Time.current
+          )
+        end
+      end
       raise
+    ensure
+      delivery.preparing_outbound_payload = false if delivery
     end
 
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)

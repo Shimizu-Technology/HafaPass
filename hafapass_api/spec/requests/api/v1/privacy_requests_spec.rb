@@ -46,29 +46,71 @@ RSpec.describe "Privacy requests and holds", type: :request do
     expect(response.parsed_body).to include("retryable" => true, "error" => /couldn't send your code/)
   end
 
-  it "keeps no request, delivery or audit row from a timed-out code email, so a retry starts clean" do
+  it "durably closes a timed-out code email without activating or replaying it, so a retry starts clean" do
     guest = create(:order)
     token = GuestOrderAccess.issue!(guest)
     allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_call_original
     allow(EmailService).to receive(:configured?).and_return(true)
-    allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+    timed_out_code = nil
+    allow(Resend::Emails).to receive(:send) do |payload, **_opts|
+      timed_out_code = payload["html"][%r{<strong>(\d{6})</strong>}, 1]
+      raise Net::ReadTimeout
+    end
 
     expect do
       post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
-    end.not_to change { [PrivacyRequest.count, MessageDelivery.count, AuditLog.count] }
+    end.to change(PrivacyRequest, :count).by(1)
+      .and change(MessageDelivery, :count).by(1)
+      .and change(AuditLog, :count).by(1)
     expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers["Retry-After"]).to eq("60")
+    expect(response.parsed_body).to include("retryable" => true, "error" => /couldn't send your code/)
 
-    allow(Resend::Emails).to receive(:send).and_return({ id: "re_privacy_retry" })
+    failed_request = PrivacyRequest.order(:id).last
+    expect(failed_request).to have_attributes(
+      status: "blocked",
+      guest_challenge_digest: nil,
+      guest_challenge_expires_at: nil
+    )
+    expect(failed_request.result).to include("challenge_delivery_failed" => true, "retryable" => true)
+    expect(AuditLog.where(action: "privacy_request.submitted", auditable: failed_request)).to exist
+    failed_delivery = MessageDelivery.find_by!(privacy_request: failed_request)
+    expect(failed_delivery).to have_attributes(
+      status: "failed",
+      provider_outcome_unknown: true,
+      last_error: "Net::ReadTimeout",
+      send_lease_token: nil,
+      send_lease_expires_at: nil
+    )
+    expect(failed_delivery.retryable?).to be(false)
+    expect(MessageDelivery.retryable).not_to include(failed_delivery)
+    expect(RuntimeRecoveryJob.recoverable_deliveries).not_to include(failed_delivery)
+
+    # A code that reached the inbox despite the timeout can never verify the failed request.
+    expect(timed_out_code).to match(/\A\d{6}\z/)
+    post "/api/v1/guest_privacy_requests/#{failed_request.id}/verify", params: { code: timed_out_code }
+    expect(response).to have_http_status(:forbidden)
+
+    retry_code = nil
+    allow(Resend::Emails).to receive(:send) do |payload, **_opts|
+      retry_code = payload["html"][%r{<strong>(\d{6})</strong>}, 1]
+      { id: "re_privacy_retry" }
+    end
     expect do
       post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
     end.to change(PrivacyRequest, :count).by(1)
     expect(response).to have_http_status(:created)
     request_row = PrivacyRequest.find(response.parsed_body["id"])
+    expect(request_row.id).not_to eq(failed_request.id)
     expect(AuditLog.where(action: "privacy_request.submitted", auditable: request_row)).to exist
     expect(MessageDelivery.find_by!(privacy_request: request_row)).to have_attributes(status: "sent", provider_id: "re_privacy_retry")
+
+    post "/api/v1/guest_privacy_requests/#{request_row.id}/verify", params: { code: retry_code }
+    expect(response).to have_http_status(:ok)
+    expect(request_row.reload.verified?).to be(true)
   end
 
-  it "caps a trickling provider response at a total deadline and keeps no rows" do
+  it "caps a trickling provider response at a total deadline and leaves no active or replayable challenge" do
     guest = create(:order)
     stub_const("EmailService::GUEST_CHALLENGE_SEND_DEADLINE", 0.3)
     allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_call_original
@@ -83,11 +125,18 @@ RSpec.describe "Privacy requests and holds", type: :request do
     expect do
       post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
         guest_token: GuestOrderAccess.issue!(guest) }
-    end.not_to change { [PrivacyRequest.count, MessageDelivery.count, AuditLog.count] }
+    end.to change(PrivacyRequest, :count).by(1)
+      .and change(MessageDelivery, :count).by(1)
+      .and change(AuditLog, :count).by(1)
     expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
     expect(response).to have_http_status(:service_unavailable)
     expect(response.headers["Retry-After"]).to eq("60")
     expect(response.parsed_body).to include("retryable" => true)
+    failed_request = PrivacyRequest.order(:id).last
+    expect(failed_request).to have_attributes(status: "blocked", guest_challenge_digest: nil, guest_challenge_expires_at: nil)
+    failed_delivery = MessageDelivery.find_by!(privacy_request: failed_request)
+    expect(failed_delivery).to have_attributes(status: "failed", provider_outcome_unknown: true)
+    expect(RuntimeRecoveryJob.recoverable_deliveries).not_to include(failed_delivery)
   end
 
   it "requires admin verification before execution and audits the purge setting" do

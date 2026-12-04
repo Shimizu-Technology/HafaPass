@@ -28,6 +28,7 @@ class RuntimeRecoveryJob < ApplicationJob
 
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
       scope.where(status: [:queued, :failed], provider_id: [nil, ""])
+        .where.not(template: "guest_privacy_challenge")
         .not_content_replay_blocked
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
         .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
@@ -361,8 +362,9 @@ class RuntimeRecoveryJob < ApplicationJob
     scope = AuditLog.where(action: "privacy_request.executed", auditable: privacy_request)
     if privacy_request.result["execution_audit_pending"] == true
       scope.where(
-        "metadata ->> 'phase' = ? OR (COALESCE(metadata ->> 'phase', '') = '' AND metadata ->> 'protected_by_legal_hold' = 'true')",
-        PrivacyRequestProcessor::PROTECTED_EXECUTION_PHASE
+        "metadata ->> 'phase' = ? OR (COALESCE(metadata ->> 'phase', '') IN ('', ?) AND metadata ->> 'protected_by_legal_hold' = 'true')",
+        PrivacyRequestProcessor::PROTECTED_EXECUTION_PHASE,
+        PrivacyRequestProcessor::CONFIRMATION_CLEANUP_PHASE
       ).exists?
     else
       scope.where(
@@ -406,7 +408,10 @@ class RuntimeRecoveryJob < ApplicationJob
             CASE
             WHEN privacy_requests.result ->> 'execution_audit_pending' = 'true' THEN
               audit_logs.metadata ->> 'phase' = '#{PrivacyRequestProcessor::PROTECTED_EXECUTION_PHASE}'
-              OR (COALESCE(audit_logs.metadata ->> 'phase', '') = '' AND audit_logs.metadata ->> 'protected_by_legal_hold' = 'true')
+              OR (
+                COALESCE(audit_logs.metadata ->> 'phase', '') IN ('', '#{PrivacyRequestProcessor::CONFIRMATION_CLEANUP_PHASE}')
+                AND audit_logs.metadata ->> 'protected_by_legal_hold' = 'true'
+              )
             ELSE
               audit_logs.metadata ->> 'phase' IN ('#{PrivacyRequestProcessor::PROTECTED_CLEANUP_PHASE}', '#{PrivacyRequestProcessor::CONFIRMATION_CLEANUP_PHASE}')
             END
