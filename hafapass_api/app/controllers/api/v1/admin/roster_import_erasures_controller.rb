@@ -5,8 +5,8 @@ class Api::V1::Admin::RosterImportErasuresController < Api::V1::Admin::BaseContr
 
   # Exact verified individual staged erasure bound to a real verified deletion
   # PrivacyRequest and an exact official reference (Member ID or source-scoped
-  # Registration Number). Rejects naked row IDs and email/name-only selectors;
-  # makes zero commerce writes.
+  # Registration Number). Rejects naked row IDs, email/name-only selectors, and
+  # request-supplied self-verification flags; makes zero commerce writes.
   def create
     if params.key?(:row_ids)
       return render json: {
@@ -38,12 +38,15 @@ class Api::V1::Admin::RosterImportErasuresController < Api::V1::Admin::BaseContr
 
     render json: {
       event_id: event.id,
+      erasure_operation_id: result.erasure_operation_id,
       privacy_request_id: result.privacy_request_id,
       reference_type: result.reference_type,
       source_scope: result.source_scope,
+      binding_mode: result.binding_mode,
       verification_basis: result.verification_basis,
       erased_row_count: result.erased_row_count,
-      invalidated_preview_ids: result.invalidated_preview_ids
+      invalidated_preview_ids: result.invalidated_preview_ids,
+      evidence_chunk_count: result.evidence_chunk_count
     }, status: :ok
   rescue ActiveRecord::RecordNotFound
     render json: { error: "Event not found" }, status: :not_found

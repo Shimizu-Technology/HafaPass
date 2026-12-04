@@ -115,9 +115,9 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     expect(response.parsed_body["code"]).to eq("naked_row_ids_disallowed")
     expect(response.headers["Cache-Control"]).to include("no-store")
 
-    # Admin erasure succeeds with a real verified deletion PrivacyRequest + exact official reference + manual verification for no-email
+    # Admin erasure rejects request-supplied manual_verification bypass and requires explicit case subject binding
     guardian = create(:user, email: "guardian@example.test")
-    verified_case = PrivacyRequest.create!(
+    unbound_case = PrivacyRequest.create!(
       kind: "deletion",
       status: "verified",
       user: guardian,
@@ -129,7 +129,7 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
 
     post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
       params: {
-        privacy_request_id: verified_case.id,
+        privacy_request_id: unbound_case.id,
         reference_type: "member_id",
         reference_value: "00043",
         manual_verification: "true",
@@ -137,9 +137,45 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
       },
       headers: auth_headers_for(admin_user)
 
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["code"]).to eq("request_self_verification_disallowed")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # Admin erasure succeeds when the verified deletion PrivacyRequest carries an explicit digest subject binding
+    verified_case = PrivacyRequest.create!(
+      kind: "deletion",
+      status: "verified",
+      user: guardian,
+      requester_email: guardian.email,
+      verified_emails: [guardian.email],
+      verified_at: Time.current,
+      verified_by: admin_user,
+      result: {
+        RosterImports::IndividualEraser::SUBJECT_BINDING_KEY => RosterImports::IndividualEraser.build_subject_binding(
+          event: event,
+          reference_type: "member_id",
+          reference_value: "00043",
+          verification_basis: "guardian_authority_verified",
+          verified_by: admin_user,
+          verified_at: Time.current
+        )
+      }
+    )
+
+    post "/api/v1/admin/events/#{event.id}/roster_import_erasures",
+      params: {
+        privacy_request_id: verified_case.id,
+        reference_type: "member_id",
+        reference_value: "00043"
+      },
+      headers: auth_headers_for(admin_user)
+
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body["erased_row_count"]).to eq(1)
     expect(response.parsed_body["privacy_request_id"]).to eq(verified_case.id)
+    expect(response.parsed_body["binding_mode"]).to eq("case_subject_binding")
+    expect(response.parsed_body["evidence_chunk_count"]).to eq(1)
+    expect(response.parsed_body["erasure_operation_id"]).to be_present
     expect(response.headers["Cache-Control"]).to include("no-store")
 
     # Show returns zero rows (no names/emails) for invalidated preview

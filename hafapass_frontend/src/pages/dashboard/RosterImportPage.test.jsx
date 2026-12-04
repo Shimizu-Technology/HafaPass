@@ -352,4 +352,229 @@ describe('RosterImportPage', () => {
     expect(await screen.findByRole('heading', { name: 'Org 2 Event' })).toBeInTheDocument()
     expect(screen.queryByText('Review Only Athlete')).not.toBeInTheDocument()
   })
+
+  it('fences late no-email mutation completions after filter change, row selection change, new file/preview, discard, and workspace remount', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+
+    const preview77 = {
+      id: 77,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 3, ready: 1, repeated: 0, excluded: 0, review: 2, invalid: 0, no_email: 0 },
+    }
+    const reviewRows77 = [
+      { id: 102, row_number: 2, outcome: 'review', reason_code: 'missing_email', display_name: 'Old Review Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+      { id: 103, row_number: 3, outcome: 'review', reason_code: 'missing_email', display_name: 'Second Review Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+    ]
+    const readyRows77 = [
+      { id: 101, row_number: 1, outcome: 'ready', display_name: 'Current Ready Athlete', email: 'ready@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false },
+    ]
+
+    // Scenario A: Filter switch during slow PATCH must NOT restore old 'review' filter/rows
+    const patchAfterFilter = createDeferred()
+    apiClient.patch.mockReturnValueOnce(patchAfterFilter.promise)
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [preview77] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        if (config?.params?.outcome === 'ready') {
+          return Promise.resolve({
+            data: { preview: preview77, rows: readyRows77, pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 } },
+          })
+        }
+        return Promise.resolve({
+          data: { preview: preview77, rows: reviewRows77, pagination: { page: 1, per_page: 50, total_count: 2, total_pages: 1 } },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    const { rerender } = renderRosterImport()
+    await waitFor(() => expect(screen.getByText('Old Review Athlete')).toBeInTheDocument())
+
+    const reviewTab = screen.getByRole('button', { name: /^review$/i })
+    const readyTab = screen.getByRole('button', { name: /^ready$/i })
+    await user.click(reviewTab)
+    await waitFor(() => expect(reviewTab).toHaveAttribute('aria-pressed', 'true'))
+
+    // Start slow PATCH on 'review' filter
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 2' }))
+    await user.click(screen.getByRole('button', { name: /Issue selected without email \(1\)/i }))
+    const filterPatchController = activeControllers[activeControllers.length - 1]
+
+    // Switch filter to 'ready' while PATCH is still pending -> PATCH aborted & 'ready' loads
+    await user.click(readyTab)
+    expect(filterPatchController.signal.aborted).toBe(true)
+    expect(readyTab).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('Current Ready Athlete')).toBeInTheDocument()
+
+    const getsBeforeLatePatch = apiClient.get.mock.calls.length
+    await act(async () => {
+      patchAfterFilter.resolve({ data: { preview: { ...preview77, revision: 2 } } })
+      await Promise.resolve()
+    })
+    expect(apiClient.get.mock.calls.length).toBe(getsBeforeLatePatch)
+    expect(readyTab).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Current Ready Athlete')).toBeInTheDocument()
+    expect(screen.queryByText('Old Review Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Marked 1 row\(s\)/i)).not.toBeInTheDocument()
+
+    // Scenario B: Checkbox selection change during slow PATCH fences late mutation
+    await user.click(reviewTab)
+    await waitFor(() => expect(screen.getByText('Old Review Athlete')).toBeInTheDocument())
+    const patchAfterSelection = createDeferred()
+    apiClient.patch.mockReturnValueOnce(patchAfterSelection.promise)
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 2' }))
+    await user.click(screen.getByRole('button', { name: /Issue selected without email \(1\)/i }))
+    const selectionPatchController = activeControllers[activeControllers.length - 1]
+
+    // Toggle another row checkbox while PATCH is in flight
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 3' }))
+    expect(selectionPatchController.signal.aborted).toBe(true)
+    expect(screen.getByRole('checkbox', { name: 'Select row 3' })).toBeChecked()
+    await act(async () => {
+      patchAfterSelection.resolve({ data: { preview: { ...preview77, revision: 3 } } })
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('checkbox', { name: 'Select row 3' })).toBeChecked()
+    expect(screen.queryByText(/Marked 1 row\(s\)/i)).not.toBeInTheDocument()
+
+    // Scenario C: Uploading a new file & submitting preview 88 while preview 77 PATCH & delayed rows are pending
+    const patchBeforeNewFile = createDeferred()
+    const delayedRows77 = createDeferred()
+    apiClient.patch.mockReturnValueOnce(patchBeforeNewFile.promise)
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        preview: {
+          id: 88,
+          source_scope: 'no_gi',
+          status: 'previewed',
+          active: true,
+          revision: 1,
+          counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+        },
+        rows: [
+          { id: 201, row_number: 1, outcome: 'ready', display_name: 'Fresh Preview 88 Athlete', email: 'fresh88@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false },
+        ],
+        pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    const newFilePatchController = activeControllers[activeControllers.length - 1]
+
+    // Selecting a new CSV file aborts/fences the in-flight PATCH
+    await user.upload(
+      screen.getByLabelText(/UTF-8 CSV file/i),
+      makeCsvFile('Full Name,Email\nFresh Preview 88 Athlete,fresh88@example.test\n', 'nogi.csv')
+    )
+    expect(newFilePatchController.signal.aborted).toBe(true)
+    await waitFor(() => expect(screen.getByText(/Detected 2 columns and 1 data rows locally/i)).toBeInTheDocument())
+
+    await user.selectOptions(screen.getByLabelText(/Authoritative file source/i), 'no_gi')
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this file contains eligible participants only/i }))
+    await user.click(screen.getByRole('button', { name: /Build preview/i }))
+    expect(await screen.findByText('Fresh Preview 88 Athlete')).toBeInTheDocument()
+
+    // Late preview-77 PATCH and delayed preview-77 rows resolve -> MUST NOT restore preview 77
+    await act(async () => {
+      patchBeforeNewFile.resolve({ data: { preview: preview77 } })
+      delayedRows77.resolve({ data: { preview: preview77, rows: reviewRows77, pagination: { page: 1, per_page: 50, total_count: 2, total_pages: 1 } } })
+      await Promise.resolve()
+    })
+    expect(screen.getByText('Fresh Preview 88 Athlete')).toBeInTheDocument()
+    expect(screen.queryByText('Old Review Athlete')).not.toBeInTheDocument()
+
+    // Scenario D: Clicking Discard while a no-email PATCH is in flight aborts PATCH and keeps preview cleared
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews/88') {
+        return delayedRows77.promise
+      }
+      return baseGet(url, config)
+    })
+    // Remount onto preview 77 to exercise Discard during in-flight PATCH + delayed rows
+    mockIdentity = { ...mockIdentity, organizationId: '1b' }
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [preview77] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        return Promise.resolve({
+          data: { preview: preview77, rows: reviewRows77, pagination: { page: 1, per_page: 50, total_count: 2, total_pages: 1 } },
+        })
+      }
+      return baseGet(url, config)
+    })
+    rerender(
+      <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
+        <Routes>
+          <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    expect(await screen.findByText('Old Review Athlete')).toBeInTheDocument()
+
+    const patchBeforeDiscard = createDeferred()
+    apiClient.patch.mockReturnValueOnce(patchBeforeDiscard.promise)
+    apiClient.delete.mockResolvedValueOnce({ data: { preview: { ...preview77, status: 'invalidated', active: false } } })
+
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    const discardPatchController = activeControllers[activeControllers.length - 1]
+    const discardBtn = screen.getByRole('button', { name: /Discard preview/i })
+    expect(discardBtn).toBeEnabled()
+    await user.click(discardBtn)
+
+    expect(discardPatchController.signal.aborted).toBe(true)
+    expect(await screen.findByText('Preview discarded and staged rows cleared.')).toBeInTheDocument()
+
+    await act(async () => {
+      patchBeforeDiscard.resolve({ data: { preview: preview77 } })
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('Old Review Athlete')).not.toBeInTheDocument()
+    expect(screen.getByText('Preview discarded and staged rows cleared.')).toBeInTheDocument()
+
+    // Scenario E: Workspace remount during an in-flight PATCH fences late completion cleanly
+    mockIdentity = { ...mockIdentity, organizationId: '1c' }
+    rerender(
+      <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
+        <Routes>
+          <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    expect(await screen.findByText('Old Review Athlete')).toBeInTheDocument()
+
+    const patchBeforeRemount = createDeferred()
+    apiClient.patch.mockReturnValueOnce(patchBeforeRemount.promise)
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    const remountPatchController = activeControllers[activeControllers.length - 1]
+
+    mockIdentity = { ...mockIdentity, organizationId: '2' }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/organizations') return Promise.resolve({ data: [{ id: 2, name: 'Org 2', role: 'owner' }] })
+      if (url === '/organizer/events/11') return Promise.resolve({ data: { id: 11, title: 'Org 2 Remounted Event', permissions: { manage_attendees: true } } })
+      return Promise.resolve({ data: { intake_enabled: true, previews: [] } })
+    })
+    rerender(
+      <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
+        <Routes>
+          <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    expect(remountPatchController.signal.aborted).toBe(true)
+    expect(await screen.findByRole('heading', { name: 'Org 2 Remounted Event' })).toBeInTheDocument()
+
+    await act(async () => {
+      patchBeforeRemount.resolve({ data: { preview: preview77 } })
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('Old Review Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Marked 2 row\(s\)/i)).not.toBeInTheDocument()
+  })
 })
