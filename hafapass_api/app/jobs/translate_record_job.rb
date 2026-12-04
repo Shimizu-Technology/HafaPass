@@ -20,13 +20,17 @@ class TranslateRecordJob < ApplicationJob
   def perform(class_name, record_id, fields = nil, force = false)
     record = find_record(class_name, record_id)
     return unless record
-    return reset_pending(record) unless GtTranslationService.enabled? && record.machine_translation_eligible?
+    requested_at = record.translation_requested_at
+    return reset_pending(record, requested_at) unless dispatch_allowed?(record)
 
     names = fields ? record.translatable_field_names & Array(fields).map(&:to_s) : record.translatable_field_names
     sources = names.index_with { |field| record[field].to_s }
     results = request_translations(record, sources, force)
 
-    store(record, sources, results)
+    store(record, sources, results, requested_at) if results
+  rescue ActiveRecord::RecordNotFound
+    # The record or its parent was removed while the job was running.
+    nil
   end
 
   # Final outcome after retries ran out (or the service is unavailable). A
@@ -51,27 +55,57 @@ class TranslateRecordJob < ApplicationJob
     class_name.constantize.find_by(id: record_id)
   end
 
-  def reset_pending(record)
-    record.update_column(:translation_status, "untranslated") if record.translation_status == "pending"
+  def dispatch_allowed?(record)
+    GtTranslationService.enabled? && record.machine_translation_dispatch_allowed?
   end
 
-  # { field => { locale => text } } for the locales each field still needs.
+  def reset_pending(record, requested_at)
+    record.with_lock { clear_pending(record, requested_at) }
+  end
+
+  def clear_pending(record, requested_at)
+    return unless record.translation_status == "pending" && record.translation_requested_at == requested_at
+
+    record.update_column(:translation_status, "untranslated")
+  end
+
+  # Keep all results tied to the initial English. The job for a newer edit
+  # owns its translation if any requested field changes between requests.
   def request_translations(record, sources, force)
     service = GtTranslationService.new
-    (AppLocale.enabled - [AppLocale::DEFAULT]).each_with_object({}) do |locale, results|
-      needed = sources.select do |field, text|
+    requested_at = record.translation_requested_at
+    AppLocale.machine_translation_targets(record.machine_translation_event_id).each_with_object({}) do |locale, results|
+      allowed = record.class.uncached do
+        record.reload
+        dispatch_allowed?(record)
+      end
+      unless allowed
+        reset_pending(record, requested_at)
+        return
+      end
+
+      fresh_sources = sources.keys.index_with { |field| record[field].to_s }
+      return if fresh_sources != sources
+      next unless AppLocale.machine_translation_targets(record.machine_translation_event_id).include?(locale)
+
+      needed = fresh_sources.select do |field, text|
         text.present? && (force || !record.machine_translation_current?(field, text, locales: locale))
       end
       next if needed.empty?
 
       service.translate(needed, context: record.translation_context, locales: [locale]).each do |field, translated|
-        (results[field] ||= {}).merge!(translated)
+        (results[field] ||= {}).merge!(translated) if needed.key?(field)
       end
     end
   end
 
-  def store(record, sources, results)
+  def store(record, sources, results, requested_at)
     record.with_lock do
+      unless dispatch_allowed?(record) && AppLocale.machine_translation_targets(record.machine_translation_event_id).any?
+        clear_pending(record, requested_at)
+        next
+      end
+
       merged = record.translations.is_a?(Hash) ? record.translations.deep_dup : {}
       superseded = false
       sources.each do |field, source|
@@ -97,7 +131,9 @@ class TranslateRecordJob < ApplicationJob
       elsif done then "untranslated"
       else "failed"
       end
+      translations_changed = merged != record.translations
       record.update_columns(translations: merged, translation_status: status)
+      PublicEventCache.bump_after_commit! if translations_changed
     end
   end
 end

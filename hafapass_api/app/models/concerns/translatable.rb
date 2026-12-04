@@ -68,7 +68,7 @@ module Translatable
   end
 
   # True when the field has a current translation in `locale` (or every target).
-  def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.enabled - [AppLocale::DEFAULT])
+  def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
     entry.is_a?(Hash) && entry[DIGEST_KEY] == Translatable.digest(source) &&
       Array(locales).all? { |locale| entry[locale].present? }
@@ -85,14 +85,20 @@ module Translatable
   # not: :unavailable (off or no credentials), :not_public, :recently_requested.
   def retranslate!
     return :unavailable unless GtTranslationService.enabled?
-    return :not_public unless machine_translation_eligible?
+    return :not_public unless machine_translation_dispatch_allowed?
     return :recently_requested if retranslation_too_soon?
 
-    queue_translation!(nil, force: true)
-    :queued
+    queue_translation!(nil, force: true) ? :queued : :unavailable
+  end
+
+  def machine_translation_dispatch_allowed?
+    machine_translation_eligible? && GtTranslationService.event_allowed?(machine_translation_event_id)
   end
 
   def queue_translation!(fields, force: false)
+    return unless GtTranslationService.enabled? && machine_translation_dispatch_allowed?
+    return if AppLocale.machine_translation_targets(machine_translation_event_id).empty?
+
     columns = { translation_status: "pending" }
     columns[:translation_requested_at] = Time.current
     update_columns(columns)
@@ -126,7 +132,7 @@ module Translatable
     became_eligible = @translation_became_eligible
     @translatable_changes = nil
     @translation_became_eligible = nil
-    return unless GtTranslationService.enabled? && machine_translation_eligible?
+    return unless GtTranslationService.enabled? && machine_translation_dispatch_allowed?
 
     queue_translation!(fields)
     translation_cascade if became_eligible

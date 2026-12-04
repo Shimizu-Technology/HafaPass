@@ -48,7 +48,17 @@ class ApplicationController < ActionController::API
 
   # The visitor's language (see AppLocale): ?locale= first, then Accept-Language.
   def request_locale
-    @request_locale ||= AppLocale.resolve(param: params[:locale], accept_language: request.headers["Accept-Language"])
+    @request_locale ||= rehearsal_locale ||
+      AppLocale.resolve(param: params[:locale], accept_language: request.headers["Accept-Language"])
+  end
+
+  def rehearsal_locale
+    return unless request.get? && controller_path == "api/v1/events" && action_name == "show"
+    return unless @current_user&.admin? && GtTranslationService.enabled?
+    return if params.key?(:code) || params[:preview] == "true" || params[:live_money_proof] == "true"
+
+    code = AppLocale.normalize(params[:locale])
+    AppLocale::Preview.new(code).freeze if AppLocale.preview_locales.include?(code)
   end
 
   # One settings read per request for listings that show all-in prices and

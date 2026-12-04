@@ -211,6 +211,35 @@ How it works:
   while it was in flight. GT errors retry 4 times with back-off, then mark the
   record `failed`, but never over a translation another job already completed.
 
+Only publicly visible events with no active policy hold and their public ticket
+types are eligible for runtime translation. Enqueue and each provider request
+check `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` against the event ID, including
+for ticket types. Use a comma-separated list of event IDs to restrict dispatch.
+A blank or unset list permits all otherwise eligible events. The job reloads
+the record before each locale and stops if the English snapshot is superseded.
+Translation writes invalidate the public event cache after commit.
+
+For Japanese rehearsal, an explicitly allowlisted event can use
+`HAFAPASS_LOCALE_PREVIEW_LOCALES=ja` while `HAFAPASS_ENABLED_LOCALES=en`. With
+machine translation enabled and configured, a platform admin can use their
+verified bearer session on `GET /api/v1/events/:slug?locale=ja`. The response is
+private and non-cacheable. Draft previews, proof reads and promo-code reads
+are outside this path. Buyer locale negotiation and order, waitlist, transfer
+and waiver language use the public locale switch. The preview locale list
+defaults to empty.
+
+Organizer titles and descriptions, including ticket descriptions and catalog
+examples, must omit personal contact details, private links and access codes.
+Use generic wording or a public venue name. Before dispatch, detected email
+addresses, phone-like numbers, URLs and social handles cause the entire field
+to be withheld and the original English to serve as fallback. This pattern
+check catches common accidental disclosures. Organizers must also omit
+personal details that cannot be recognized from text alone. Runtime requests
+carry only allowlisted event or ticket text and static context for that record
+type. Recipient names, delivery links, QR codes, tokens and order data are
+interpolated locally from templates. Catalog examples are outside runtime
+organizer-field dispatch.
+
 What buyers see (`GET /events`, `GET /events/:slug`), in this order of
 precedence:
 

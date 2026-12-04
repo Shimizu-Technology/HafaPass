@@ -67,4 +67,22 @@ RSpec.describe GtTranslationService, :webmock do
     expect(described_class).not_to be_configured
     expect { described_class.new.translate({ "title" => "x" }) }.to raise_error(described_class::TranslationError)
   end
+
+  it "omits whole fields with contact details and sends only source text and static context" do
+    body = {
+      requests: { title: { source: "Sunset Fiesta", metadata: { context: Event.translation_context } } },
+      targetLocale: "ja", sourceLocale: "en", metadata: {}
+    }
+    request = stub_request(:post, endpoint).with(body: body.to_json)
+      .to_return(status: 200, body: { title: { translation: "祭り" } }.to_json)
+
+    result = described_class.new.translate({
+      "title" => "Sunset Fiesta",
+      "short_description" => "Contact organizer@example.com",
+      "description" => "Call +1 (671) 555-0100 or visit https://example.com/invite"
+    }, context: Event.translation_context, locales: ["ja"])
+
+    expect(request).to have_been_requested.once
+    expect(result).to eq("title" => { "ja" => "祭り" })
+  end
 end

@@ -180,4 +180,60 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect { described_class.perform_now("Event", 0, nil, false) }.not_to raise_error
     expect(service).not_to have_received(:translate)
   end
+
+  it "stops a two-locale job when an edit supersedes the initial source" do
+    with_locales_enabled(%w[en ko ja], machine_translation: true)
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      event.update!(title: "New public title")
+      fake_translations(fields, locales)
+    end
+    described_class.perform_now("Event", event.id)
+    expect(service).to have_received(:translate).once.with(hash_including("title" => "Sunset Fiesta"),
+      context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translations).not_to have_key("title")
+    expect(event.translation_status).to eq("pending")
+  end
+
+  it "stops when the event becomes hidden between ticket locale requests" do
+    ticket = create(:ticket_type, event: event)
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      event.update_columns(policy_hold_at: Time.current, policy_hold_scope: "hidden", policy_hold_reason: "Review")
+      fake_translations(fields, locales)
+    end
+    described_class.perform_now("TicketType", ticket.id)
+    expect(service).to have_received(:translate).once
+    expect(ticket.reload.translation_status).to eq("untranslated")
+    expect(ticket.translations).to be_empty
+  end
+
+  it "refuses queued jobs and new edits outside the event allowlist" do
+    ticket = create(:ticket_type, event: event)
+    allowed_event = create(:event, :published)
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => allowed_event.id.to_s))
+
+    expect { event.update!(title: "Public edit") }.not_to have_enqueued_job(described_class)
+    expect { ticket.update!(name: "Public ticket edit") }.not_to have_enqueued_job(described_class)
+    expect(Event.retranslate_with_ticket_types(event)).to eq(:not_public)
+    [event, ticket].each do |record|
+      expect(record.reload.translation_status).to eq("pending")
+      described_class.perform_now(record.class.name, record.id)
+      expect(record.reload.translation_status).to eq("untranslated")
+    end
+    expect(service).not_to have_received(:translate)
+  end
+
+  it "dispatches Japanese for an explicitly allowlisted rehearsal event and invalidates its cache" do
+    with_locales_enabled(%w[en], machine_translation: true)
+    event
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => event.id.to_s,
+      "HAFAPASS_LOCALE_PREVIEW_LOCALES" => "ja"))
+    expect(PublicEventCache).to receive(:bump_after_commit!).and_wrap_original do |bump|
+      expect(ApplicationRecord.with_connection(&:current_transaction)).to be_open
+      bump.call
+    end
+    described_class.perform_now("Event", event.id)
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.content_for("ja")).to include(locale: "en")
+  end
 end

@@ -10,6 +10,21 @@ class GtTranslationService
   API_VERSION = "2026-03-06.v1"
   TIMEOUT_SECONDS = 15
 
+  CONTACT_DETAILS = %r{
+    [[:alnum:]._%+\-]+@[[:alnum:].\-]+ | (?:https?://|www\.|mailto:|tel:) |
+    \b[[:alnum:]\-]+(?:\.[[:alnum:]\-]+)*\.(?:com|net|org|gov|edu|io|gu)\b |
+    (?:\d[[:space:]().+\-]*){7} | (?:^|[[:space:]])@[[:alnum:]_.]+
+  }ix
+
+  def self.event_allowlist
+    ENV.fetch("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS", "").split(",").map(&:strip).reject(&:empty?)
+  end
+
+  def self.event_allowed?(event_id)
+    ids = event_allowlist
+    ids.empty? || ids.include?(event_id.to_s)
+  end
+
   class TranslationError < StandardError; end
   # Out of credit or rate limited: not the content's fault, so callers show
   # English quietly instead of a failure.
@@ -33,7 +48,7 @@ class GtTranslationService
     raise TranslationError, "General Translation is not enabled" unless self.class.enabled?
 
     requests = fields.each_with_object({}) do |(key, text), entries|
-      next if text.blank?
+      next if text.blank? || CONTACT_DETAILS.match?(text)
 
       entries[key.to_s] = { "source" => text.to_s }
       entries[key.to_s]["metadata"] = { "context" => context } if context.present?

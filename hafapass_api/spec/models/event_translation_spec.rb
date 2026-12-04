@@ -90,4 +90,31 @@ RSpec.describe "Event translated content" do
     expect(event.reload.translation_status).to eq("untranslated")
     expect(event.retranslate!).to eq(:unavailable)
   end
+
+  it "excludes proof events, holds, and organizers failing the public verification gate" do
+    expect(event).to be_machine_translation_eligible
+    expect(event.dup.tap { |copy| copy.live_money_proof_candidate = true }).not_to be_machine_translation_eligible
+    event.policy_hold_at = Time.current
+    event.policy_hold_scope = "sales"
+    expect(event).not_to be_machine_translation_eligible
+    event.reload
+    allow(OrganizerProfile).to receive(:verification_gate_enabled?).and_return(true)
+    allow(event.organizer_profile).to receive(:verification_status_verified?).and_return(false)
+    expect(event).not_to be_machine_translation_eligible
+  end
+
+  %w[hidden off].each do |visibility|
+    it "only enqueues a #{visibility} ticket type when it becomes public" do
+      with_gt_credentials
+      ticket = nil
+      event
+      expect { ticket = create(:ticket_type, event: event, visibility: visibility) }
+        .not_to have_enqueued_job(TranslateRecordJob)
+      expect(ticket).not_to be_machine_translation_eligible
+      expect { Event.retranslate_with_ticket_types(event) }
+        .not_to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, nil, true)
+      expect { ticket.update!(visibility: "public") }
+        .to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, %w[name description], false)
+    end
+  end
 end

@@ -753,21 +753,24 @@ class Event < ApplicationRecord
   # Returns :queued or the reason it was refused (see Translatable#retranslate!).
   def self.retranslate_with_ticket_types(event)
     outcome = event.retranslate!
-    event.ticket_types.find_each { |ticket_type| ticket_type.queue_translation!(nil, force: true) } if outcome == :queued
+    event.ticket_types.publicly_listed.find_each { |ticket_type| ticket_type.queue_translation!(nil, force: true) } if outcome == :queued
     outcome
   end
 
   # Only text buyers can already see is sent for machine translation.
-  def machine_translation_eligible?(status_value = status, hold = policy_hold_scope, proof = live_money_proof_candidate)
-    %w[published completed].include?(status_value.to_s) && !proof && hold != "hidden"
+  def machine_translation_eligible?
+    publicly_visible? && !policy_hold?
+  end
+
+  def machine_translation_event_id
+    id
   end
 
   # Public text in a buyer's language: the organizer's own translation first,
   # then a current machine translation, then the English original. Languages
   # not enabled on the server (HAFAPASS_ENABLED_LOCALES) read as English.
   def content_for(locale)
-    code = AppLocale.normalize(locale)
-    code = AppLocale::DEFAULT unless code && AppLocale.enabled?(code)
+    code = AppLocale.content_locale(locale, record: self)
     provided = supported_locales.include?(code) ? localized_content.fetch(code, {}) : {}
     machine_translated = false
     content = CONTENT_FIELDS.to_h do |field|
@@ -1233,12 +1236,14 @@ class Event < ApplicationRecord
 
   def translation_became_eligible?
     machine_translation_eligible? &&
-      !machine_translation_eligible?(status_in_database, policy_hold_scope_in_database, live_money_proof_candidate_in_database)
+      (new_record? || %w[status policy_hold_at policy_hold_scope live_money_proof_candidate organizer_profile_id].any? do |attribute|
+        will_save_change_to_attribute?(attribute)
+      end)
   end
 
   # Ticket types were not sent while the event was private.
   def translation_cascade
-    ticket_types.find_each { |ticket_type| ticket_type.queue_translation!(nil) }
+    ticket_types.publicly_listed.find_each { |ticket_type| ticket_type.queue_translation!(nil) }
   end
 
   # Remembers which English each piece of organizer wording was written for.
