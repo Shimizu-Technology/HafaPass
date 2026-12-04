@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HelmetProvider } from 'react-helmet-async'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -952,5 +952,55 @@ describe('CheckoutWaitingRoomPage', () => {
     })
     fireEvent(window, new Event('focus'))
     expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa-2027?code=VIP&ref=LEGACY_EXPLICIT#tickets')
+  })
+
+  it.each([
+    ['admitted', { status: 'admitted', event_id: 9, slug: 'copa-2027', redirected_from: 'Copa-Old', previous_slugs: ['Copa-Old'], admission_token: 'adm-fast', expires_at: '2099-01-01T00:00:00Z' }],
+    ['disabled', { status: 'disabled', event_id: 9, slug: 'copa-2027', redirected_from: 'Copa-Old', previous_slugs: ['Copa-Old'] }],
+  ])('waits for pending /partner_landings verdict on immediate %s at retired slug Copa-Old so invalid ref is stripped without a second request', async (_label, roomResponse) => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa-2027', code: 'PRIOR' })
+
+    let rejectLanding
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return new Promise((_res, rej) => { rejectLanding = rej })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({ data: roomResponse })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/Copa-Old/waiting-room?code=VIP&ref=INVALID']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    await waitFor(() => {
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    })
+    // Must not navigate before the pending /partner_landings verdict settles
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByTestId('dest')).not.toBeInTheDocument()
+
+    await act(async () => {
+      rejectLanding({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
+      await Promise.resolve()
+    })
+
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa-2027?code=VIP#tickets')
+    expect(screen.getByTestId('dest').textContent).not.toContain('INVALID')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    expect(promoterRefFor({ slug: 'copa-2027', eventId: 9, previousSlugs: ['Copa-Old'] })).toBe('PRIOR')
   })
 })

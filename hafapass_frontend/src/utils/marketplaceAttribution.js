@@ -247,14 +247,50 @@ export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = 
   }
 }
 
+function carryMatchesTarget(carry, target) {
+  if (target.eventId != null && carry.eventId != null) {
+    return String(carry.eventId) === String(target.eventId)
+  }
+  if (target.eventId != null) return false
+  const carrySlugs = new Set()
+  if (typeof carry.slug === 'string' && carry.slug.trim()) carrySlugs.add(carry.slug.trim())
+  const carryKey = promoterEventKey(carry.eventId)
+  if (carryKey && knownEventSlugs.has(carryKey)) {
+    for (const knownSlug of knownEventSlugs.get(carryKey)) carrySlugs.add(knownSlug)
+  }
+  return target.aliases.some(alias => carrySlugs.has(alias))
+}
+
 export function isExpiredPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
   if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
   const normalizedRef = normalizePromoterRef(urlRef)
   if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
   const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
-  if (target.eventId == null || carry.eventId == null || String(carry.eventId) !== String(target.eventId)) return false
+  if (!carryMatchesTarget(carry, target)) return false
   const capturedMs = typeof carry.capturedAt === 'string' ? Date.parse(carry.capturedAt) : NaN
   return Number.isFinite(capturedMs) && Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS
+}
+
+export function isMatchingUnresolvedPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  if (target.eventId != null) return false
+  return carryMatchesTarget(carry, target)
+}
+
+function isSupersededPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  if (target.eventId == null || carry.eventId == null || String(carry.eventId) !== String(target.eventId)) return false
+  const carryMs = typeof carry.capturedAt === 'string' ? Date.parse(carry.capturedAt) : NaN
+  if (!Number.isFinite(carryMs)) return false
+  const trusted = promoterRefEntryFor(target)
+  if (!trusted || !isFreshTimestamp(trusted.captured_at) || trusted.code === normalizedRef) return false
+  return Date.parse(trusted.captured_at) > carryMs
 }
 
 function resolveTrustedPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
@@ -407,6 +443,41 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
     return Promise.resolve(outcome)
   }
 
+  // If another tab accepted a strictly newer valid partner for this same event,
+  // do not promote an older internal carry into a fresh landing that clobbers it.
+  if (isSupersededPartnerRefCarry(carried, { slug: eventSlug, eventId, previousSlugs, redirectedFrom }, urlRef)) {
+    const outcome = {
+      status: 'superseded',
+      carried: true,
+      ref: urlRef,
+      code: null,
+      eventId,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+      capturedAt: carried.capturedAt,
+    }
+    onValidated?.(outcome)
+    return Promise.resolve(outcome)
+  }
+
+  // A tagged internal history carry whose event ID is still unresolved (e.g.
+  // failed identity lookup or outgoing API without event_id) must never be
+  // revalidated by slug as a fresh external landing.
+  if (isMatchingUnresolvedPartnerRefCarry(carried, { slug: eventSlug, eventId, previousSlugs, redirectedFrom }, urlRef)) {
+    const outcome = {
+      status: 'carried_unresolved',
+      carried: true,
+      ref: urlRef,
+      code: null,
+      eventId: null,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+      capturedAt: carried.capturedAt || null,
+    }
+    onValidated?.(outcome)
+    return Promise.resolve(outcome)
+  }
+
   if (!apiClient || (eventId == null && !eventSlug)) {
     return Promise.resolve({
       status: 'pending',
@@ -438,6 +509,7 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
       if (eventId != null && data?.event_id != null && String(data.event_id) !== String(eventId)) {
         const outcome = {
           status: 'unavailable',
+          fallbackToUrlRef: false,
           ref: urlRef,
           code: null,
           eventId,
@@ -502,6 +574,7 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
       // must not reject the URL ref; preserve outgoing URL carry.
       const outcome = {
         status: 'unavailable',
+        fallbackToUrlRef: true,
         ref: urlRef,
         code: null,
         eventId,
@@ -513,12 +586,14 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
     })
     .catch(error => {
       const data = error?.response?.data
+      const responseStatus = error?.response?.status
       const isExplicitInvalid = data?.valid === false
       const resolvedEventId = data?.event_id ?? eventId
       const resolvedSlug = data?.event_slug || eventSlug || null
       if (eventId != null && data?.event_id != null && String(data.event_id) !== String(eventId)) {
         const outcome = {
           status: 'unavailable',
+          fallbackToUrlRef: false,
           ref: urlRef,
           code: null,
           eventId,
@@ -528,8 +603,13 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
         onValidated?.(outcome)
         return outcome
       }
+      // Distinguish outgoing-API 404/bare-422 compatibility fallback from
+      // transport/5xx failures so a transient failure never displaces valid
+      // prior same-event credit.
+      const fallbackToUrlRef = !isExplicitInvalid && (responseStatus === 404 || responseStatus === 422)
       const outcome = {
         status: isExplicitInvalid ? 'invalid' : 'unavailable',
+        ...(isExplicitInvalid ? {} : { fallbackToUrlRef }),
         ref: urlRef,
         code: null,
         eventId: resolvedEventId,
@@ -591,16 +671,39 @@ export function promoterRefFor(eventSlugOrTarget, eventId = null) {
 export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, validation = null) {
   const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   const urlRef = parsePromoterRef(search)
-  const priorRef = promoterRefFor(target)
+  const priorEntry = promoterRefEntryFor(target)
+  const priorRef = priorEntry?.code || null
 
   if (urlRef) {
     if (validationMatchesTarget(validation, target, urlRef)) {
       if (validation.status === 'valid') {
+        const code = validation.code || urlRef
         if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) return priorRef
-        return validation.code || urlRef
+        if (validation.carried) {
+          if (!priorEntry || !isFreshTimestamp(priorEntry.captured_at)) return null
+          return priorEntry.code
+        }
+        if (
+          priorEntry
+          && isFreshTimestamp(priorEntry.captured_at)
+          && validation.capturedAt
+          && Date.parse(priorEntry.captured_at) > Date.parse(validation.capturedAt)
+        ) {
+          return priorEntry.code
+        }
+        return code
       }
-      if (validation.status === 'invalid' || validation.status === 'expired') return priorRef
-      if (validation.status === 'unavailable') return urlRef
+      if (
+        validation.status === 'invalid'
+        || validation.status === 'expired'
+        || validation.status === 'superseded'
+        || validation.status === 'carried_unresolved'
+      ) {
+        return priorRef
+      }
+      if (validation.status === 'unavailable') {
+        return validation.fallbackToUrlRef ? urlRef : (priorRef || urlRef)
+      }
       return priorRef || urlRef
     }
     // While validation for this event + candidate is pending, retain prior good
@@ -628,8 +731,8 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
       if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) {
         return { ref: null, dropInvalidRef: true, carry: null }
       }
+      const trusted = promoterRefEntryFor(target)
       if (validation.carried) {
-        const trusted = promoterRefEntryFor(target)
         if (!trusted || trusted.code !== code || !isFreshTimestamp(trusted.captured_at)) {
           return { ref: null, dropInvalidRef: true, carry: null }
         }
@@ -645,6 +748,15 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
           }),
         }
       }
+      if (
+        trusted
+        && isFreshTimestamp(trusted.captured_at)
+        && validation.capturedAt
+        && Date.parse(trusted.captured_at) > Date.parse(validation.capturedAt)
+        && trusted.code !== code
+      ) {
+        return { ref: null, dropInvalidRef: true, carry: null }
+      }
       return {
         ref: code,
         dropInvalidRef: false,
@@ -657,8 +769,11 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
         }),
       }
     }
-    if (validation.status === 'invalid' || validation.status === 'expired') {
+    if (validation.status === 'invalid' || validation.status === 'expired' || validation.status === 'superseded') {
       return { ref: null, dropInvalidRef: true, carry: null }
+    }
+    if (validation.status === 'carried_unresolved') {
+      return { ref: urlRef, dropInvalidRef: false, carry: carried }
     }
     if (validation.status === 'unavailable') {
       return { ref: urlRef, dropInvalidRef: false, carry: null }
@@ -680,8 +795,21 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
     }
   }
 
-  if (isExpiredPartnerRefCarry(carried, target, urlRef)) {
+  if (isExpiredPartnerRefCarry(carried, target, urlRef) || isSupersededPartnerRefCarry(carried, target, urlRef)) {
     return { ref: null, dropInvalidRef: true, carry: null }
+  }
+
+  // Preserve internal carry provenance across redirects when event ID is not
+  // yet resolved so the destination cannot promote it to a fresh external landing.
+  if (
+    target.eventId == null
+    && carried
+    && typeof carried === 'object'
+    && carried.validated === true
+    && normalizePromoterRef(carried.ref) === urlRef
+    && (carryMatchesTarget(carried, target) || !carried.slug)
+  ) {
+    return { ref: urlRef, dropInvalidRef: false, carry: carried }
   }
 
   return { ref: urlRef, dropInvalidRef: false, carry: null }

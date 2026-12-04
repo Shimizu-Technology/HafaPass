@@ -330,6 +330,7 @@ function CheckoutContent({ buyerId }) {
   pricingConflictLatestRef.current = pricingConflict
   const handleScheduleRefresh = useCallback((nextEvent) => {
     updateConfirmedPartnerEvent(nextEvent)
+    if (event?.id != null && nextEvent?.id != null && String(event.id) !== String(nextEvent.id)) return
     setEvent(nextEvent)
     const current = pricingConflictLatestRef.current
     const conflictTime = Date.parse(current?.pricing_as_of || current?.server_now || current?.recorded_at || '')
@@ -341,7 +342,7 @@ function CheckoutContent({ buyerId }) {
       }
       setPricingConflict(null)
     }
-  }, [updateConfirmedPartnerEvent])
+  }, [event?.id, updateConfirmedPartnerEvent])
   usePricingScheduleRefresh(event, !orderData && !submitting && !recovering ? refreshEventUrl : null, handleScheduleRefresh)
 
   useEffect(() => {
@@ -353,6 +354,7 @@ function CheckoutContent({ buyerId }) {
       .then(response => {
         if (active && response.data.slug === slug) {
           updateConfirmedPartnerEvent(response.data)
+          if (event?.id != null && response.data?.id != null && String(event.id) !== String(response.data.id)) return
           setEvent(response.data)
         }
       })
@@ -504,6 +506,12 @@ function CheckoutContent({ buyerId }) {
     setConfigAttempt(attempt => attempt + 1)
   }
 
+  const confirmedEventIdMismatch = Boolean(
+    confirmedPartnerEvent?.eventId != null
+    && event?.id != null
+    && String(confirmedPartnerEvent.eventId) !== String(event.id),
+  )
+
   useEffect(() => {
     if (!location.pathname.startsWith('/checkout/')) return
     // Recovery owns any earlier outcome, even a legacy attempt created with a
@@ -513,6 +521,10 @@ function CheckoutContent({ buyerId }) {
     if (!lineItems || (lineItems.length === 0 && !hasInitialCatalogSelection)) {
       const activeOrderId = getActiveCheckout(slug)
       if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, eventPathNavOptionsRef.current)
+      return
+    }
+    if (confirmedEventIdMismatch) {
+      navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     if (event && !selectionMatchesEvent(event, lineItems, slug, catalogSelections) && !(lineItems.length === 0 && hasInitialCatalogSelection)) {
@@ -538,7 +550,7 @@ function CheckoutContent({ buyerId }) {
         .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
       return () => { active = false }
     }
-  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
+  }, [slug, event, confirmedEventIdMismatch, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent, updateConfirmedPartnerEvent])
 
   // Confirm API event identity and exact-case historical aliases before using
@@ -878,6 +890,26 @@ function CheckoutContent({ buyerId }) {
       if (!activeConfirmed && pendingIdentityRef.current?.slug === slug) {
         activeConfirmed = await pendingIdentityRef.current.promise
         if (!current()) return
+      }
+      if (activeConfirmed?.eventId != null && event?.id != null && String(activeConfirmed.eventId) !== String(event.id)) {
+        const resyncNav = resolvePartnerNavigation(
+          location.search,
+          {
+            slug: activeConfirmed.slug || slug,
+            eventId: activeConfirmed.eventId,
+            previousSlugs: activeConfirmed.previousSlugs ?? null,
+            redirectedFrom: activeConfirmed.redirectedFrom ?? null,
+          },
+          getLatestRefValidation(),
+          { eventId: activeConfirmed.eventId, carried: location.state?.partnerRefCarry },
+        )
+        const resyncPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: resyncNav.ref })}`
+        const resyncState = {
+          ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
+          ...(resyncNav.carry ? { partnerRefCarry: resyncNav.carry } : {}),
+        }
+        navigate(resyncPath, Object.keys(resyncState).length > 0 ? { replace: true, state: resyncState } : { replace: true })
+        return
       }
       const partnerTarget = {
         slug: activeConfirmed?.slug || slug,

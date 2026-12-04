@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuth } from '@clerk/clerk-react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
@@ -25,7 +25,7 @@ function RetainedRoute() {
 }
 
 describe('checkout navigation', () => {
-  beforeEach(() => { vi.clearAllMocks(); apiClient.post.mockReset(); apiClient.get.mockReset(); window.sessionStorage.clear(); window.localStorage.clear() })
+  beforeEach(() => { vi.clearAllMocks(); apiClient.post.mockReset(); apiClient.get.mockReset(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution() })
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
 
   it('waits for authoritative Clerk hydration and device binding before recovering an unbound legacy attempt', async () => {
@@ -1398,7 +1398,7 @@ it('uses only API-confirmed event identity and exact-case aliases on direct chec
     ticket_types: [{ id: 9, name: 'General', price_cents: 0 }],
   }
   const forgedSelectionEvent = {
-    id: 999,
+    id: 39,
     slug: 'direct-ref-event',
     title: 'Direct Ref Event',
     timezone: 'Pacific/Guam',
@@ -1489,4 +1489,407 @@ it('migrates legacy attribution on direct checkout only via exact-case API-confi
   expect(await screen.findByRole('heading', { name: 'Exact alias confirmed' })).toBeInTheDocument()
   const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
   expect(orderCall[1]).toMatchObject({ referral_code: 'EXACT_MIGRATED' })
+})
+
+it('blocks checkout ensureValidation from turning a day-31 carried ref into a fresh landing when API event identity is unresolved', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+  const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+  try {
+    const day31 = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'OLD', event_id: 9, captured_at: day31 },
+    }))
+    const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+    const oldCarry = { eventId: 9, slug: 'copa', ref: 'OLD', capturedAt: day31, validated: true }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/events/copa') return Promise.reject({ response: { status: 503 } })
+      return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    })
+    apiClient.post.mockImplementation(path => {
+      if (path === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+      }
+      if (path === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [1] } })
+      }
+      return Promise.resolve({ data: { id: 932, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/copa',
+        search: '?code=VIP&ref=OLD',
+        state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: oldCarry },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Unresolved carry confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'VIP' })))
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Unresolved Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'unresolved@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Unresolved carry confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ promo_code: 'VIP', referral_code: null })
+  } finally {
+    dateSpy.mockRestore()
+  }
+})
+
+it('stops checkout before /orders and redirects for buyer reselection when API-confirmed event ID 9 mismatches same-slug local selection event ID 88', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const day20 = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString()
+  const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+  window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+    'event:9': { code: 'EVENT9_PRIOR', event_id: 9, captured_at: day20 },
+    'event:88': { code: 'EVENT88_WRONG', event_id: 88, captured_at: day29 },
+  }))
+
+  let resolveIdentity
+  const apiEvent = {
+    id: 9,
+    slug: 'copa',
+    title: 'Real Copa Event 9',
+    timezone: 'Pacific/Guam',
+    ticket_types: [{ id: 101, name: 'Real GA', price_cents: 0 }],
+  }
+  const forgedSelectionEvent = {
+    id: 88,
+    slug: 'copa',
+    title: 'Forged Copa Event 88',
+    timezone: 'Pacific/Guam',
+    ticket_types: [{ id: 881, name: 'Forged GA', price_cents: 0 }],
+  }
+  const ReselectProbe = () => {
+    const loc = useLocation()
+    return <p data-testid="reselect-dest">{loc.pathname}{loc.search}</p>
+  }
+
+  apiClient.get.mockImplementation(url => {
+    if (url === '/events/copa') {
+      return new Promise(resolve => { resolveIdentity = resolve })
+    }
+    return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  })
+  apiClient.post.mockResolvedValue({ data: { id: 933, status: 'completed', guest_access_token: 'guest-token' } })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?code=VIP',
+      state: { event: forgedSelectionEvent, lineItems: [{ ticket_type_id: 881, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/events/:slug" element={<ReselectProbe />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Must not confirm mismatched event</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Mismatch Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'mismatch@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  // Resolve identity to real event 9 while submit is awaiting confirmation
+  resolveIdentity({ data: apiEvent })
+
+  expect(await screen.findByTestId('reselect-dest')).toHaveTextContent('/events/copa?code=VIP')
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+  expect(screen.queryByRole('heading', { name: 'Must not confirm mismatched event' })).not.toBeInTheDocument()
+  expect(promoterRefFor({ slug: 'copa', eventId: 9 })).toBe('EVENT9_PRIOR')
+
+  // Also verify immediate redirect before submit when GET /events/copa confirms event 9 ahead of buyer submission
+  apiClient.post.mockClear()
+  apiClient.get.mockImplementation(url => {
+    if (url === '/events/copa') return Promise.resolve({ data: apiEvent })
+    return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  })
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?code=VIP',
+      state: { event: forgedSelectionEvent, lineItems: [{ ticket_type_id: 881, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/events/:slug" element={<p data-testid="reselect-immediate">Reselect event 9</p>} />
+        <Route path="/orders/:id/confirmation" element={<h1>Must not confirm immediate mismatch</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  expect(await screen.findByTestId('reselect-immediate')).toHaveTextContent('Reselect event 9')
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+})
+
+it('does not post a stale /partner_landings or /orders when route ref changes from OLD to NEW while checkout submit awaits OLD', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  let resolveOld
+  let resolveNew
+  let navigateFn
+  const NavHelper = () => {
+    navigateFn = useNavigate()
+    return null
+  }
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockImplementation((path, body) => {
+    if (path === '/partner_landings') {
+      if (body.referral_code === 'OLD') return new Promise(resolve => { resolveOld = resolve })
+      if (body.referral_code === 'NEW') return new Promise(resolve => { resolveNew = resolve })
+    }
+    return Promise.resolve({ data: { id: 934, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <NavHelper />
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Order confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'OLD' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Race Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'race@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  // Change route to ?ref=NEW while OLD submit is awaiting validation
+  navigateFn('/checkout/copa?ref=NEW', { state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] } })
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'NEW' })))
+
+  // Resolve OLD first, then NEW
+  resolveOld({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true } })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resolveNew({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'NEW', recorded: true } })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const landingCalls = apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')
+  expect(landingCalls.filter(([, body]) => body.referral_code === 'OLD')).toHaveLength(1)
+  expect(landingCalls.filter(([, body]) => body.referral_code === 'NEW')).toHaveLength(1)
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+})
+
+it('does not revalidate a fresh tagged internal carry by slug after a failed identity lookup on checkout', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const day10 = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString()
+  window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+    'event:9': { code: 'CARRIED10', event_id: 9, captured_at: day10 },
+  }))
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  const freshCarry = { eventId: 9, slug: 'copa', ref: 'CARRIED10', capturedAt: day10, validated: true }
+  apiClient.get.mockImplementation(url => {
+    if (url === '/events/copa') return Promise.reject({ response: { status: 503 } })
+    return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  })
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'CARRIED10', recorded: true } })
+    }
+    if (path === '/promo_codes/validate') {
+      return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [1] } })
+    }
+    return Promise.resolve({ data: { id: 935, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?code=VIP&ref=CARRIED10',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: freshCarry },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Failed identity lookup confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'VIP' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Failed Lookup Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'failed-lookup@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  expect(await screen.findByRole('heading', { name: 'Failed identity lookup confirmed' })).toBeInTheDocument()
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ promo_code: 'VIP', referral_code: null })
+  expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9'].captured_at).toBe(day10)
+})
+
+it('keeps existing prior same-event credit in /orders when /partner_landings fails with 5xx/transport error while preserving old-API 404/bare 422 fallback', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const day10 = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString()
+  saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR_SAFE', capturedAt: day10 })
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.reject({ response: { status: 503, data: { error: 'Service Unavailable' } } })
+    }
+    return Promise.resolve({ data: { id: 936, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+
+  const first = render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=FAILED_CANDIDATE',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>5xx preserved prior</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'FAILED_CANDIDATE' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Resilient Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'resilient@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  expect(await screen.findByRole('heading', { name: '5xx preserved prior' })).toBeInTheDocument()
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ event_id: 9, referral_code: 'PRIOR_SAFE' })
+  first.unmount()
+
+  // Old-API 404 fallback still carries the URL candidate
+  vi.clearAllMocks(); window.sessionStorage.clear()
+  apiClient.post.mockImplementation(path => {
+    if (path === '/partner_landings') {
+      return Promise.reject({ response: { status: 404, data: { error: 'Not Found' } } })
+    }
+    return Promise.resolve({ data: { id: 937, status: 'completed', guest_access_token: 'guest-token' } })
+  })
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=LEGACY_404',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>404 fallback confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'LEGACY_404' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Legacy Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'legacy@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  expect(await screen.findByRole('heading', { name: '404 fallback confirmed' })).toBeInTheDocument()
+  const legacyOrderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(legacyOrderCall[1]).toMatchObject({ event_id: 9, referral_code: 'LEGACY_404' })
+})
+
+it('uses newer cross-tab validated credit on checkout submit while an older validated carried ref is open, while preserving original attempt recovery payload/key', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const t0 = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+  const t5 = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+  saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'TAB1_OLD', capturedAt: t0 })
+  const tab1Carry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'TAB1_OLD', capturedAt: t0, validated: true })
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/copa'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockResolvedValue({ data: { id: 938, status: 'completed', guest_access_token: 'guest-token' } })
+
+  const first = render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=TAB1_OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: tab1Carry },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Cross-tab newer credit confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Tab1 Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'tab1@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+
+  // Another tab validates a newer partner for the same event before Tab 1 submits
+  window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+    'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: t5 },
+  }))
+
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+  expect(await screen.findByRole('heading', { name: 'Cross-tab newer credit confirmed' })).toBeInTheDocument()
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ event_id: 9, referral_code: 'TAB2_NEWER' })
+  first.unmount()
+
+  // Original saved attempt recovery still replays its exact original payload & checkout_key with zero landings
+  vi.clearAllMocks(); window.sessionStorage.clear()
+  const originalPayload = {
+    event_id: 9,
+    buyer_name: 'Recovery Buyer',
+    buyer_email: 'recover@example.invalid',
+    line_items: [{ ticket_type_id: 1, quantity: 1 }],
+    expected_total_cents: 0,
+    referral_code: 'TAB1_OLD',
+    terms_accepted: true,
+    terms_version: 'buyer-v1',
+  }
+  const savedAttempt = orderAccess.prepareCheckoutAttempt('copa', originalPayload)
+  apiClient.post.mockImplementation(path => {
+    if (path === '/orders') return Promise.resolve({ data: { id: 939, status: 'pending', guest_access_token: 'tok-939' } })
+    if (path === '/orders/939/payment_resume') return Promise.resolve({ data: { id: 939, status: 'completed', client_secret: null } })
+    return Promise.resolve({ data: {} })
+  })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/copa',
+      search: '?ref=TAB1_OLD',
+      state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: tab1Carry },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Recovered original attempt</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  expect(await screen.findByRole('heading', { name: 'Recovered original attempt' })).toBeInTheDocument()
+  expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+  const recoveredOrderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(recoveredOrderCall[1]).toEqual(savedAttempt.payload)
+  expect(recoveredOrderCall[1].checkout_key).toBe(savedAttempt.payload.checkout_key)
+  expect(recoveredOrderCall[1].referral_code).toBe('TAB1_OLD')
 })

@@ -68,6 +68,7 @@ export default function CheckoutWaitingRoomPage() {
   const {
     validation: activeValidation,
     getLatestValidation: getLatestRefValidation,
+    awaitPendingValidation: awaitPendingRefValidation,
   } = usePartnerRefValidation({
     search: location.search,
     routeSlug: slug,
@@ -165,6 +166,8 @@ export default function CheckoutWaitingRoomPage() {
             previousSlugs: data.previous_slugs ?? matchingConfirmed?.previousSlugs ?? null,
             redirectedFrom: data.redirected_from ?? (destination !== slug ? slug : null) ?? matchingConfirmed?.redirectedFrom ?? null,
           }
+          const latestRefValidation = (await awaitPendingRefValidation(destinationTarget)) || getLatestRefValidation()
+          if (abort.signal.aborted) return
           clearWaitingRoomBestPosition(slug)
           if (destination !== slug) clearWaitingRoomBestPosition(destination)
           if (data.status === 'admitted') saveWaitingRoomAdmission(destination, data)
@@ -173,7 +176,7 @@ export default function CheckoutWaitingRoomPage() {
           const { ref: carryRef, dropInvalidRef, carry: nextCarry } = resolvePartnerNavigation(
             location.search,
             destinationTarget,
-            getLatestRefValidation(),
+            latestRefValidation,
             { eventId: destinationEventId, carried: selection?.partnerRefCarry },
           )
           const carrySearch = waitingRoomCarrySearch(location.search, {
@@ -257,7 +260,7 @@ export default function CheckoutWaitingRoomPage() {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation])
+  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation, awaitPendingRefValidation])
 
   const retryCoolingDown = retrySeconds > 0
   const showAction = placeLost || error === 'pollError'

@@ -216,13 +216,24 @@ describe('partner link referral attribution', () => {
     expect(oldApi404.status).toBe('unavailable')
     expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, oldApi404)).toBe('CLASS98')
 
-    // Network error / 503 -> unavailable, preserves URL carry
+    // Network error / 503 -> unavailable, preserves existing prior same-event credit ahead of failed candidate
     const networkErr = await capturePromoterRef('?ref=CLASS98', 'copa', {
       eventId: 9,
       apiClient: { post: vi.fn().mockRejectedValue(new Error('Network Error')) },
     })
     expect(networkErr.status).toBe('unavailable')
-    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, networkErr)).toBe('CLASS98')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, networkErr)).toBe('PRIOR')
+    expect(resolvePartnerNavigation('?ref=CLASS98', { slug: 'copa', eventId: 9 }, networkErr, { eventId: 9 }))
+      .toEqual({ ref: 'CLASS98', dropInvalidRef: false, carry: null })
+
+    const server503 = await capturePromoterRef('?ref=CLASS98', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue({ response: { status: 503, data: { error: 'Service Unavailable' } } }) },
+    })
+    expect(server503.status).toBe('unavailable')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, server503)).toBe('PRIOR')
+    // Without prior same-event credit, transport/5xx still preserves candidate for /orders
+    expect(resolvePromoterRef('?ref=CLASS98', 'other-event', 10, { ...server503, eventId: 10, eventSlug: 'other-event', requestedSlug: 'other-event' })).toBe('CLASS98')
 
     // Explicit valid: false (422 or 404) -> invalid, falls back to prior credit
     const explicit422 = await capturePromoterRef('?ref=BAD', 'copa', {
@@ -500,5 +511,64 @@ describe('partner link referral attribution', () => {
     expect(apiClient.post).toHaveBeenCalledTimes(1)
     expect(freshExternal).toMatchObject({ status: 'valid', code: 'OLD_PARTNER', eventId: 9 })
     expect(resolvePromoterRef('?ref=OLD_PARTNER', 'copa', 9, freshExternal)).toBe('OLD_PARTNER')
+  })
+
+  it('drops a day-31 expired internal carry when eventId is unresolved without posting a landing or suppressing unrelated external arrivals', async () => {
+    const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+    const day31 = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString()
+    const oldCarry = { eventId: 9, slug: 'copa', ref: 'OLD', capturedAt: day31, validated: true }
+    const apiClient = {
+      post: vi.fn().mockResolvedValue({
+        data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD', recorded: true },
+      }),
+    }
+
+    // Matching slug carry with unresolved eventId (e.g. outgoing API disabled {status:'disabled', slug:'copa'})
+    expect(isExpiredPartnerRefCarry(oldCarry, { slug: 'copa', eventId: null }, 'OLD')).toBe(true)
+    expect(resolvePartnerNavigation('?code=VIP&ref=OLD', { slug: 'copa', eventId: null }, null, { eventId: null, carried: oldCarry }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+
+    const outcome = await capturePromoterRef('?code=VIP&ref=OLD', 'copa', {
+      eventId: null,
+      carried: oldCarry,
+      apiClient,
+    })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ status: 'expired', carried: true, ref: 'OLD', code: null })
+    expect(resolvePromoterRef('?code=VIP&ref=OLD', { slug: 'copa', eventId: null }, null, outcome)).toBeNull()
+
+    // Unrelated event slug carry must NOT suppress genuine arrival on another event
+    expect(isExpiredPartnerRefCarry(oldCarry, { slug: 'other-event', eventId: null }, 'OLD')).toBe(false)
+    const externalOutcome = await capturePromoterRef('?code=VIP&ref=OLD', 'other-event', {
+      eventId: null,
+      carried: oldCarry,
+      apiClient,
+    })
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+    expect(externalOutcome).toMatchObject({ status: 'valid', code: 'OLD' })
+  })
+
+  it('prefers a strictly newer cross-tab validated referral over an older carried ref without reposting /partner_landings', async () => {
+    const t0 = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    const t5 = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'TAB2_NEWER', event_id: 9, captured_at: t5 },
+    }))
+    const oldCarry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'TAB1_OLD', capturedAt: t0, validated: true })
+    const apiClient = { post: vi.fn() }
+
+    const outcome = await capturePromoterRef('?ref=TAB1_OLD', 'copa', {
+      eventId: 9,
+      carried: oldCarry,
+      apiClient,
+    })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ status: 'superseded', carried: true, ref: 'TAB1_OLD', code: null })
+    expect(resolvePromoterRef('?ref=TAB1_OLD', 'copa', 9, outcome)).toBe('TAB2_NEWER')
+    expect(resolvePartnerNavigation('?code=VIP&ref=TAB1_OLD', { slug: 'copa', eventId: 9 }, outcome, { eventId: 9, carried: oldCarry }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+    expect(resolvePartnerNavigation('?code=VIP&ref=TAB1_OLD', { slug: 'copa', eventId: 9 }, null, { eventId: 9, carried: oldCarry }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
   })
 })
