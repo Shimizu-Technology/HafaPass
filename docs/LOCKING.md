@@ -280,13 +280,13 @@ organization → membership/assignment. Membership changes and ownership transfe
 share the organization lock. Event-staff mutations recheck `manage_staff` after
 waiting. Derived user-label refreshes follow the commit boundary above.
 
-A campaign delivery commits its existing durable payload and lease before network
-activity, then takes the organization lock and rechecks `requested_by` immediately
-before provider dispatch. This one provider call holds the organization lock,
-with the existing 30-second timeout, so revocation cannot complete between the
-check and dispatch. It does not hold the delivery row during the network call.
-Unauthorized deliveries are cancelled and any prior unknown-provider outcome is
-preserved for reconciliation. Other templates keep their existing delivery rules.
+A campaign delivery commits its prepared payload and lease before network activity.
+After pacing, it takes a short organization lock to recheck `requested_by` and
+lease ownership. It releases that lock before the final persisted lease and
+prepared-content checks. The bounded provider call runs outside organization and
+delivery locks so door check-ins can proceed during the call. Every retry rechecks
+authorization. Unauthorized deliveries are cancelled and any prior unknown-provider
+outcome is preserved for reconciliation. See [campaign lock isolation](https://github.com/Shimizu-Technology/HafaPass/pull/233).
 
 Bulk event cloning creates every new event and its ticket types before linking
 passes within the same transaction. The destination events are uncommitted
