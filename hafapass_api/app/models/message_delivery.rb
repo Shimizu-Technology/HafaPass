@@ -310,10 +310,10 @@ class MessageDelivery < ApplicationRecord
     failed? && template != "guest_privacy_challenge" && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
   end
 
-  def provider_replay_expired?
+  def provider_replay_expired?(now = Time.current)
     # Legacy attempted rows have no marker: a crash may have followed acceptance.
     unknown = provider_outcome_unknown? || (provider == "resend" && provider_attempted_at.nil? && attempts.positive?)
-    unknown && (provider_attempted_at || created_at) <= PROVIDER_REPLAY_WINDOW.ago
+    unknown && (provider_attempted_at || created_at) <= now - PROVIDER_REPLAY_WINDOW
   end
 
   # HåfaPass's own reserved placeholder addresses (e.g. guest-list entries without

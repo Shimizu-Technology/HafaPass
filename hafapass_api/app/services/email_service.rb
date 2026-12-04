@@ -184,6 +184,10 @@ class EmailService
       return delivery if delivery.suppressed?
 
       already_attempted = false
+      lease_token = nil
+      lease_claimed = false
+      expected_attempts = nil
+      provider_io_started = false
       delivery.preparing_outbound_payload = true
       payload = send_guest_privacy_challenge(privacy_request, code: code, delivery: delivery)
       delivery.preparing_outbound_payload = false
@@ -195,12 +199,14 @@ class EmailService
         lease_token = SecureRandom.uuid
         already_terminal = false
         delivery.with_lock do
-          if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
-              delivery.privacy_redacted? || delivery.content_replay_blocked?
+          if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+              delivery.content_replay_blocked? || delivery.undeliverable_recipient?
             already_terminal = true
             next
           end
-          if delivery.attempts.positive? || delivery.provider_outcome_unknown? || delivery.provider_attempted_at.present?
+          if delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
+              delivery.provider_attempted_at.present? || delivery.send_lease_token.present? ||
+              delivery.active_send_lease?
             already_attempted = true
             raise MessageDeliveryJob::UnknownProviderResult,
               "Guest privacy challenge delivery was already attempted and cannot be replayed"
@@ -215,16 +221,39 @@ class EmailService
             send_lease_token: lease_token,
             send_lease_expires_at: Time.current + GUEST_CHALLENGE_SEND_DEADLINE + 5.seconds
           )
+          lease_claimed = true
+          expected_attempts = delivery.attempts
         end
         return delivery if already_terminal
 
-        response = Timeout.timeout(GUEST_CHALLENGE_SEND_DEADLINE) do
+        provider_deadline = verify_transport_lease_fence!(
+          delivery,
+          expected_lease_token: lease_token,
+          expected_attempts: expected_attempts,
+          max_deadline: GUEST_CHALLENGE_SEND_DEADLINE,
+          check_privacy_redacted: true
+        )
+
+        provider_io_started = true
+        response = Timeout.timeout(provider_deadline) do
           Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
         end
         provider_id = response[:id] || response["id"] if response.respond_to?(:[])
         raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID" if provider_id.blank?
 
         delivery.with_lock do
+          if delivery.content_replay_blocked? || delivery.privacy_redacted? ||
+              MessageDeliveryJob.terminal?(delivery)
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Guest privacy challenge delivery state changed before acceptance settlement"
+          end
+          unless delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Provider request lease changed; reconcile acceptance before replay"
+          end
+
           delivery.update!(
             status: :sent,
             provider_id: provider_id,
@@ -238,11 +267,13 @@ class EmailService
         raise ProviderDisabled, "Production email is disabled" if Rails.env.production?
 
         delivery.with_lock do
-          if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
-              delivery.privacy_redacted? || delivery.content_replay_blocked?
+          if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+              delivery.content_replay_blocked? || delivery.undeliverable_recipient?
             next
           end
-          if delivery.attempts.positive?
+          if delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
+              delivery.provider_attempted_at.present? || delivery.send_lease_token.present? ||
+              delivery.active_send_lease?
             already_attempted = true
             raise MessageDeliveryJob::UnknownProviderResult,
               "Guest privacy challenge delivery was already attempted and cannot be replayed"
@@ -255,13 +286,27 @@ class EmailService
     rescue StandardError => error
       if !already_attempted && delivery&.persisted? && !delivery.suppressed?
         delivery.with_lock do
-          next if delivery.suppressed? || delivery.sent? || delivery.delivered? || delivery.cancelled? ||
-            delivery.privacy_redacted?
+          next if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+            delivery.content_replay_blocked?
+
+          owns_attempt = if lease_claimed
+            delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+          else
+            delivery.send_lease_token.nil? &&
+              !delivery.active_send_lease? &&
+              delivery.attempts.zero? &&
+              !delivery.provider_outcome_unknown? &&
+              delivery.provider_attempted_at.nil?
+          end
+          next unless owns_attempt
 
           delivery.update_columns(
             status: MessageDelivery.statuses.fetch("failed"),
             last_error: error.class.name,
             failed_at: Time.current,
+            provider_outcome_unknown: lease_claimed && provider_io_started ? delivery.provider_outcome_unknown : false,
             send_lease_token: nil,
             send_lease_expires_at: nil,
             updated_at: Time.current
@@ -1390,17 +1435,38 @@ class EmailService
         raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
       end
 
-      provider_deadline = delivery.with_lock do
+      provider_deadline = verify_transport_lease_fence!(
+        delivery,
+        expected_lease_token: expected_lease_token,
+        expected_attempts: caller_expected_attempts,
+        max_deadline: MessageDeliveryJob::PROVIDER_TIMEOUT
+      )
+
+      delivery.dispatch_provider_io_started = true
+      Timeout.timeout(provider_deadline) do
+        Resend::Emails.send(sdk_payload, options: { idempotency_key: prepared.fetch(:idempotency_key) })
+      end
+    end
+
+    def verify_transport_lease_fence!(delivery, expected_lease_token:, expected_attempts:, max_deadline:,
+      check_privacy_redacted: false)
+      delivery.with_lock do
         if delivery.content_replay_blocked?
           raise MessageWirePayload::Unavailable,
             "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
         end
+        if check_privacy_redacted && (delivery.privacy_redacted? || delivery.undeliverable_recipient?)
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after privacy_redacted"
+        end
         if MessageDeliveryJob.terminal?(delivery)
           raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
         end
-        unless delivery.send_lease_token == expected_lease_token &&
-            (caller_expected_attempts.nil? || delivery.attempts == caller_expected_attempts)
-          raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+        unless expected_lease_token.present? &&
+            delivery.send_lease_token == expected_lease_token &&
+            (expected_attempts.nil? || delivery.attempts == expected_attempts)
+          raise MessageDeliveryJob::UnknownProviderResult,
+            "Provider request lease changed; reconcile acceptance before replay"
         end
 
         remaining_lease = delivery.send_lease_expires_at ? (delivery.send_lease_expires_at - Time.current) : 0.0
@@ -1408,14 +1474,10 @@ class EmailService
           raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease expired before transport"
         end
 
-        [MessageDeliveryJob::PROVIDER_TIMEOUT.to_f, remaining_lease.to_f].min
-      end
-
-      delivery.dispatch_provider_io_started = true
-      Timeout.timeout(provider_deadline) do
-        Resend::Emails.send(sdk_payload, options: { idempotency_key: prepared.fetch(:idempotency_key) })
+        [max_deadline.to_f, remaining_lease.to_f].min
       end
     end
+    private :verify_transport_lease_fence!
 
     def send_prepared_direct(delivery)
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery

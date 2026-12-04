@@ -27,6 +27,8 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     # provider call by EmailService::GUEST_CHALLENGE_SEND_DEADLINE, so a
     # slowly trickling response still ends in the retryable 503 below.
     organization_id = order.event&.organization_id
+    submitted_email = nil
+    submitted_guest_access_version = nil
     item = PrivacyRequest.transaction(requires_new: true) do
       Organization.where(id: organization_id).lock("FOR KEY SHARE").load if organization_id
       locked_order = GuestOrderAccess.find(params[:guest_token], lock: "FOR KEY SHARE")
@@ -35,8 +37,10 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
       end
 
       buyer_email = locked_order.buyer_email.to_s.strip
+      submitted_email = PrivacyRequest.normalize_guest_email(buyer_email)
+      submitted_guest_access_version = locked_order.guest_access_version
       created = PrivacyRequest.create!(kind: kind, order: locked_order, requester_email: buyer_email,
-        verified_emails: [buyer_email.downcase])
+        verified_emails: [])
       AuditLogger.record!(action: "privacy_request.submitted", auditable: created,
         metadata: { kind: kind, guest: true }, request: request)
       created
@@ -46,22 +50,68 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     end
 
     code = PrivacyRequest.generate_guest_challenge_code
-    begin
+    delivery = begin
       EmailService.send_guest_privacy_challenge_now(item, code)
     rescue StandardError => error
       mark_challenge_delivery_failed!(item, retryable: error.is_a?(Timeout::Error))
       raise
     end
 
-    activated = item.with_lock do
-      current_order = GuestOrderAccess.find(params[:guest_token])
-      unless item.status == "submitted" && item.verified_at.nil? && item.executed_at.nil? &&
-          valid_guest_privacy_requester_email?(item.requester_email) &&
-          current_order && current_order.id == item.order_id && valid_guest_privacy_email?(current_order)
+    # Revalidate the current guest credential, subject, and exact normalized
+    # destination inside a short ranked Org -> Order -> PrivacyRequest
+    # transaction after transport completes.
+    activated = PrivacyRequest.transaction(requires_new: true) do
+      Organization.where(id: organization_id).lock("FOR KEY SHARE").load if organization_id
+      Order.where(id: order.id).lock("FOR KEY SHARE").load
+      current_order = GuestOrderAccess.find(params[:guest_token], lock: "FOR KEY SHARE")
+      locked_item = PrivacyRequest.lock("FOR UPDATE").find_by(id: item.id, user_id: nil)
+
+      persisted_delivery = if delivery.is_a?(MessageDelivery)
+        MessageDelivery.find_by(id: delivery.id)
+      else
+        MessageDelivery.find_by(privacy_request_id: item.id, template: "guest_privacy_challenge")
+      end
+      delivery_checked = if delivery.is_a?(MessageDelivery) || persisted_delivery.present?
+        persisted_delivery.present? && locked_item.present? &&
+          PrivacyRequest.accepted_guest_challenge_delivery?(
+            persisted_delivery,
+            privacy_request: locked_item,
+            destination: submitted_email
+          )
+      else
+        true
+      end
+      accepted_destination = persisted_delivery ?
+        PrivacyRequest.normalize_guest_email(persisted_delivery.recipient) : submitted_email
+
+      eligible = current_order && current_order.id == order.id &&
+        current_order.guest_access_version == submitted_guest_access_version &&
+        valid_guest_privacy_email?(current_order) &&
+        locked_item && locked_item.order_id == current_order.id &&
+        locked_item.status == "submitted" && locked_item.verified_at.nil? &&
+        locked_item.executed_at.nil? && locked_item.retention_anonymized_at.nil? &&
+        valid_guest_privacy_requester_email?(locked_item.requester_email) &&
+        delivery_checked &&
+        accepted_destination == submitted_email &&
+        PrivacyRequest.normalize_guest_email(current_order.buyer_email) == accepted_destination &&
+        PrivacyRequest.normalize_guest_email(locked_item.requester_email) == accepted_destination
+
+      unless eligible
+        if locked_item && locked_item.status == "submitted" && locked_item.verified_at.nil? &&
+            locked_item.executed_at.nil? && locked_item.retention_anonymized_at.nil?
+          current_result = locked_item.result.is_a?(Hash) ? locked_item.result : {}
+          locked_item.update!(
+            status: "blocked",
+            guest_challenge_digest: nil,
+            guest_challenge_expires_at: nil,
+            result: current_result.merge("challenge_activation_blocked" => true)
+          )
+        end
         next false
       end
 
-      item.issue_guest_challenge!(code: code)
+      locked_item.issue_guest_challenge!(code: code, guest_access_version: current_order.guest_access_version)
+      item = locked_item
       true
     end
     unless activated
@@ -92,13 +142,13 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
   end
 
   def valid_guest_privacy_requester_email?(email)
-    normalized = email.to_s.strip
-    normalized.present? && !normalized.downcase.end_with?("@privacy.invalid")
+    PrivacyRequest.valid_guest_email?(email)
   end
 
   def mark_challenge_delivery_failed!(item, retryable:)
     item.with_lock do
-      next unless item.status == "submitted" && item.verified_at.nil? && item.executed_at.nil?
+      next unless item.status == "submitted" && item.verified_at.nil? &&
+        item.executed_at.nil? && item.retention_anonymized_at.nil?
 
       current_result = item.result.is_a?(Hash) ? item.result : {}
       item.update!(

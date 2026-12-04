@@ -30,8 +30,8 @@ class DataRetentionPurgeJob < ApplicationJob
           next if RetentionGuard.protected?(record)
           next if record.is_a?(Order) && record.tickets.exists? && event_active_at?(record.event, at)
           next if record.is_a?(Ticket) && ticket_active_at?(record, at)
-          next if unfinished_privacy_request?(record)
-          next if record.is_a?(MessageDelivery) && (record.queued? || record.delayed?)
+          next if unfinished_privacy_request?(record, at: at)
+          next if active_or_pending_delivery?(record, at: at)
           related_order = record.order if record.respond_to?(:order)
           related_order ||= record.payment&.order if record.respond_to?(:payment)
           related_order ||= record.payment_event&.payment&.order if record.respond_to?(:payment_event)
@@ -57,7 +57,8 @@ class DataRetentionPurgeJob < ApplicationJob
               next
             end
             with_ranked_record_lock(record) do
-              next if unfinished_privacy_request?(record)
+              next if unfinished_privacy_request?(record, at: at)
+              next if active_or_pending_delivery?(record, at: at)
 
               if RetentionGuard.protected?(record)
                 Rails.logger.info("[DataRetention] skipped protected #{table} record")
@@ -110,15 +111,39 @@ class DataRetentionPurgeJob < ApplicationJob
 
   private
 
-  def unfinished_privacy_request?(record)
+  def unfinished_privacy_request?(record, at: Time.current)
     return false unless record.is_a?(PrivacyRequest)
-    return true if record.executed_at.nil?
+    if record.executed_at.nil?
+      return !record.abandoned_guest_challenge?(at: at)
+    end
 
     result = record.result
     return false unless result.is_a?(Hash)
 
     %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
       .any? { |marker| result[marker] == true }
+  end
+
+  def active_or_pending_delivery?(record, at: Time.current)
+    return false unless record.is_a?(MessageDelivery)
+    return true if record.delayed?
+    return false unless record.queued?
+
+    !expired_non_replayable_queued_delivery?(record, at: at)
+  end
+
+  def expired_non_replayable_queued_delivery?(delivery, at: Time.current)
+    return false unless delivery.queued? && delivery.provider_id.blank?
+    return false if delivery.active_send_lease?(Time.current) || delivery.active_send_lease?(at)
+
+    if delivery.template == "guest_privacy_challenge"
+      return true if delivery.send_lease_expires_at.present? || delivery.attempts.positive?
+
+      grace_cutoff = [Time.current, at].min - PrivacyRequest::GUEST_CHALLENGE_ABANDONED_GRACE
+      return delivery.created_at.present? && delivery.created_at <= grace_cutoff
+    end
+
+    delivery.content_replay_blocked? || delivery.provider_replay_expired?(at)
   end
 
   def event_active_at?(event, at)
