@@ -4,12 +4,17 @@ import {
   capturePromoterRef,
   captureQueryAttribution,
   checkoutCarrySearch,
+  confirmApiEventIdentity,
   createPartnerRefCarry,
   currentAttribution,
+  getConfirmedApiEventIdentity,
+  hasAnyFreshPromoterRef,
+  isExpiredPartnerRefCarry,
   isValidPartnerRefCarry,
   parsePromoterRef,
   promoterRefFor,
   resetMemoryAttribution,
+  resolvePartnerNavigation,
   resolvePromoterRef,
   saveValidatedPromoterRef,
   trackFunnel,
@@ -385,5 +390,110 @@ describe('partner link referral attribution', () => {
       'Partner-Original': { code: 'SAME_EVENT', captured_at: capturedAt },
     }))
     expect(promoterRefFor(renamed)).toBe('SAME_EVENT')
+  })
+
+  it('preserves API-confirmed retired-slug aliases across resolvePartnerNavigation and resolvePromoterRef when valid:false lacks event_id', async () => {
+    const capturedAt = new Date().toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'Copa-Old': { code: 'PRIOR_EXACT', captured_at: capturedAt },
+      'copa-old': { code: 'WRONG_CASE', captured_at: capturedAt },
+    }))
+
+    // Explicit valid:false from /partner_landings at retired slug lacks event_id and event_slug.
+    const invalidOutcome = await capturePromoterRef('?code=VIP&ref=INVALID', 'Copa-Old', {
+      eventId: null,
+      apiClient: {
+        post: vi.fn().mockRejectedValue({
+          response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } },
+        }),
+      },
+    })
+    expect(invalidOutcome).toMatchObject({ status: 'invalid', ref: 'INVALID', eventId: null, eventSlug: 'Copa-Old', requestedSlug: 'Copa-Old' })
+
+    const apiConfirmedTarget = {
+      slug: 'copa-2027',
+      eventId: 9,
+      previousSlugs: ['Copa-Old'],
+      redirectedFrom: 'Copa-Old',
+    }
+    // Case mismatch must not match the retired slug alias before exact-case aliases are recorded.
+    const wrongCaseTarget = { slug: 'copa-2027', eventId: 9, previousSlugs: ['copa-old'], redirectedFrom: 'copa-old' }
+    expect(validationMatchesTarget(invalidOutcome, wrongCaseTarget, 'INVALID')).toBe(false)
+
+    const nav = resolvePartnerNavigation('?code=VIP&ref=INVALID', apiConfirmedTarget, invalidOutcome, { eventId: 9 })
+    expect(nav).toEqual({ ref: null, dropInvalidRef: true, carry: null })
+    expect(resolvePromoterRef('?code=VIP&ref=INVALID', apiConfirmedTarget, 9, invalidOutcome)).toBe('PRIOR_EXACT')
+  })
+
+  it('tracks API-confirmed event identities by exact-case slug and reports fresh stored or in-memory referrals', () => {
+    expect(getConfirmedApiEventIdentity('copa-2027')).toBeNull()
+    expect(hasAnyFreshPromoterRef()).toBe(false)
+
+    const confirmed = confirmApiEventIdentity({
+      id: 9,
+      slug: 'copa-2027',
+      previous_slugs: ['Copa-Old'],
+      redirected_from: 'Copa-Old',
+    })
+    expect(confirmed).toEqual({
+      eventId: 9,
+      slug: 'copa-2027',
+      previousSlugs: ['Copa-Old'],
+      redirectedFrom: 'Copa-Old',
+    })
+    expect(getConfirmedApiEventIdentity('copa-2027')).toEqual(confirmed)
+    expect(getConfirmedApiEventIdentity('Copa-Old')).toEqual(confirmed)
+    expect(getConfirmedApiEventIdentity('copa-old')).toBeNull()
+
+    const day31 = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({ 'event:9': { code: 'OLD', event_id: 9, captured_at: day31 } }))
+    expect(hasAnyFreshPromoterRef()).toBe(false)
+    expect(isExpiredPartnerRefCarry({ eventId: 9, slug: 'copa-2027', ref: 'OLD', capturedAt: day31, validated: true }, confirmed, 'OLD')).toBe(true)
+
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa-2027', code: 'ACTIVE' })
+    expect(hasAnyFreshPromoterRef()).toBe(true)
+
+    resetMemoryAttribution()
+    expect(getConfirmedApiEventIdentity('copa-2027')).toBeNull()
+  })
+
+  it('treats an expired day-31 internal carry as expired without posting a new landing or attributing the expired ref', async () => {
+    const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+    const day31 = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'OLD_PARTNER', event_id: 9, captured_at: day31 },
+    }))
+
+    const oldCarry = { eventId: 9, slug: 'copa', ref: 'OLD_PARTNER', capturedAt: day31, validated: true }
+    const apiClient = {
+      post: vi.fn().mockResolvedValue({
+        data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD_PARTNER', recorded: true },
+      }),
+    }
+
+    const expiredOutcome = await capturePromoterRef('?code=VIP&ref=OLD_PARTNER', 'copa', {
+      eventId: 9,
+      carried: oldCarry,
+      apiClient,
+    })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(expiredOutcome).toMatchObject({ status: 'expired', carried: true, ref: 'OLD_PARTNER', code: null, eventId: 9 })
+    expect(resolvePromoterRef('?code=VIP&ref=OLD_PARTNER', 'copa', 9, expiredOutcome)).toBeNull()
+    expect(resolvePartnerNavigation('?code=VIP&ref=OLD_PARTNER', { slug: 'copa', eventId: 9 }, expiredOutcome, { eventId: 9, carried: oldCarry }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+    // Even before validation settles (e.g. immediate admission), resolvePartnerNavigation drops the expired carry.
+    expect(resolvePartnerNavigation('?code=VIP&ref=OLD_PARTNER', { slug: 'copa', eventId: 9 }, null, { eventId: 9, carried: oldCarry }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+
+    // A genuine new external URL landing (no carried state) on day 31 still validates normally.
+    const freshExternal = await capturePromoterRef('?ref=OLD_PARTNER', 'copa', {
+      eventId: 9,
+      carried: null,
+      apiClient,
+    })
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+    expect(freshExternal).toMatchObject({ status: 'valid', code: 'OLD_PARTNER', eventId: 9 })
+    expect(resolvePromoterRef('?ref=OLD_PARTNER', 'copa', 9, freshExternal)).toBe('OLD_PARTNER')
   })
 })

@@ -1075,7 +1075,11 @@ it('offers free tickets in live mode and creates the free order without a paymen
 it('captures validated direct checkout ?ref= partner attribution keyed by event ID and submits referral_code', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/direct-ref-event'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
   apiClient.post.mockImplementation(path => {
     if (path === '/partner_landings') {
       return Promise.resolve({ data: { valid: true, event_id: 39, event_slug: 'direct-ref-event', referral_code: 'PARTNER10', recorded: true } })
@@ -1106,7 +1110,11 @@ it('preserves prior accepted partner attribution when direct checkout receives a
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'VALID_PARTNER' })
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/direct-ref-event'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
   apiClient.post.mockImplementation(path => {
     if (path === '/partner_landings') {
       return Promise.reject({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
@@ -1187,7 +1195,11 @@ it('waits for pending URL referral validation before constructing /orders payloa
   saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'ORIGINAL_PARTNER' })
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
   let rejectLanding
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/direct-ref-event'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
   apiClient.post.mockImplementation(path => {
     if (path === '/partner_landings') {
       return new Promise((_resolve, reject) => { rejectLanding = reject })
@@ -1238,7 +1250,11 @@ it('uses in-memory passive carry without reposting /partner_landings when attrib
     saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'CARRIED10', capturedAt: day29 })
     const validCarry = createPartnerRefCarry({ eventId: 39, slug: 'direct-ref-event', ref: 'CARRIED10', capturedAt: day29, validated: true })
 
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/events/direct-ref-event'
+        ? event
+        : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+    }))
     apiClient.post.mockResolvedValue({ data: { id: 927, status: 'completed', guest_access_token: 'guest-token' } })
 
     const first = render(
@@ -1265,7 +1281,11 @@ it('uses in-memory passive carry without reposting /partner_landings when attrib
   // Forged same-origin router state marked validated paired with explicit invalid must NOT replace PRIOR or skip validation
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'PRIOR_OLDER', capturedAt: day29 })
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/direct-ref-event'
+      ? event
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
   apiClient.post.mockImplementation(path => {
     if (path === '/partner_landings') {
       return Promise.reject({ response: { status: 422, data: { valid: false } } })
@@ -1303,4 +1323,170 @@ it('uses in-memory passive carry without reposting /partner_landings when attrib
     </MemoryRouter>,
   )
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'STOLEN10' })))
+})
+
+it('does not turn an expired day-31 carried history entry on direct checkout into a new landing or order attribution', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+  const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+  try {
+    const day31 = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:39': { code: 'EXPIRED_PARTNER', event_id: 39, captured_at: day31 },
+    }))
+    const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
+    const oldCarry = { eventId: 39, slug: 'direct-ref-event', ref: 'EXPIRED_PARTNER', capturedAt: day31, validated: true }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/events/direct-ref-event') return Promise.resolve({ data: event })
+      return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    })
+    apiClient.post.mockImplementation(path => {
+      if (path === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 39, event_slug: 'direct-ref-event', referral_code: 'EXPIRED_PARTNER', recorded: true } })
+      }
+      if (path === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [9] } })
+      }
+      return Promise.resolve({ data: { id: 929, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/direct-ref-event',
+        search: '?code=VIP&ref=EXPIRED_PARTNER',
+        state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: oldCarry },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Day 31 order confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({ code: 'VIP' })))
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Back Button Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'day31@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Day 31 order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ promo_code: 'VIP', referral_code: null })
+  } finally {
+    dateSpy.mockRestore()
+  }
+})
+
+it('uses only API-confirmed event identity and exact-case aliases on direct checkout with staged line items so forged selection metadata cannot displace verified event-ID credit', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const day20 = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString()
+  const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+  window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+    'event:39': { code: 'VERIFIED_PRIOR', event_id: 39, captured_at: day20 },
+    'event:999': { code: 'WRONG_EVENT_CREDIT', event_id: 999, captured_at: day29 },
+    'forged-alias': { code: 'HIJACKED_ALIAS', captured_at: day29 },
+    'real-old': { code: 'WRONG_CASE_ALIAS', captured_at: day29 },
+  }))
+
+  const apiEvent = {
+    id: 39,
+    slug: 'direct-ref-event',
+    title: 'Direct Ref Event',
+    timezone: 'Pacific/Guam',
+    previous_slugs: ['Real-Old'],
+    ticket_types: [{ id: 9, name: 'General', price_cents: 0 }],
+  }
+  const forgedSelectionEvent = {
+    id: 999,
+    slug: 'direct-ref-event',
+    title: 'Direct Ref Event',
+    timezone: 'Pacific/Guam',
+    previous_slugs: ['forged-alias', 'real-old'],
+    redirected_from: 'forged-alias',
+    ticket_types: [{ id: 9, name: 'General', price_cents: 0 }],
+  }
+
+  apiClient.get.mockImplementation(url => {
+    if (url === '/events/direct-ref-event') return Promise.resolve({ data: apiEvent })
+    return Promise.resolve({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  })
+  apiClient.post.mockResolvedValue({ data: { id: 930, status: 'completed', guest_access_token: 'guest-token' } })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/direct-ref-event',
+      state: { event: forgedSelectionEvent, lineItems: [{ ticket_type_id: 9, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Identity verified confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Verified Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'verified@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  expect(await screen.findByRole('heading', { name: 'Identity verified confirmed' })).toBeInTheDocument()
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ referral_code: 'VERIFIED_PRIOR' })
+})
+
+it('migrates legacy attribution on direct checkout only via exact-case API-confirmed previous_slugs', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const day15 = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString()
+  const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+  window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+    'Real-Old': { code: 'EXACT_MIGRATED', captured_at: day15 },
+    'real-old': { code: 'WRONG_CASE', captured_at: day29 },
+    'forged-alias': { code: 'FORGED_CREDIT', captured_at: day29 },
+  }))
+
+  const apiEvent = {
+    id: 39,
+    slug: 'direct-ref-event',
+    title: 'Direct Ref Event',
+    timezone: 'Pacific/Guam',
+    previous_slugs: ['Real-Old'],
+    ticket_types: [{ id: 9, name: 'General', price_cents: 0 }],
+  }
+  const stagedEvent = {
+    id: 39,
+    slug: 'direct-ref-event',
+    title: 'Direct Ref Event',
+    timezone: 'Pacific/Guam',
+    previous_slugs: ['forged-alias', 'real-old'],
+    ticket_types: [{ id: 9, name: 'General', price_cents: 0 }],
+  }
+
+  apiClient.get.mockImplementation(url => Promise.resolve({
+    data: url === '/events/direct-ref-event'
+      ? apiEvent
+      : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+  }))
+  apiClient.post.mockResolvedValue({ data: { id: 931, status: 'completed', guest_access_token: 'guest-token' } })
+
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/checkout/direct-ref-event',
+      state: { event: stagedEvent, lineItems: [{ ticket_type_id: 9, quantity: 1 }] },
+    }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Exact alias confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Alias Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'alias@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+  expect(await screen.findByRole('heading', { name: 'Exact alias confirmed' })).toBeInTheDocument()
+  const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+  expect(orderCall[1]).toMatchObject({ referral_code: 'EXACT_MIGRATED' })
 })

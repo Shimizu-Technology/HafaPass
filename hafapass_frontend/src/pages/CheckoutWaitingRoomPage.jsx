@@ -11,6 +11,8 @@ import {
   waitingRoomVisitorId,
 } from '../utils/checkoutWaitingRoom'
 import {
+  confirmApiEventIdentity,
+  getConfirmedApiEventIdentity,
   resolvePartnerNavigation,
   waitingRoomCarrySearch,
 } from '../utils/marketplaceAttribution'
@@ -52,16 +54,24 @@ export default function CheckoutWaitingRoomPage() {
   const [retrySeconds, setRetrySeconds] = useState(0)
   const refresh = useRef(null)
   const eventTitle = (selectionMatchesSlug ? selection.event.title : null) || entry?.title
-  const resolvedEventId = (selectionMatchesSlug ? selection.event.id : null) ?? entry?.event_id ?? null
-  const resolvedPreviousSlugs = entry?.previous_slugs || (selectionMatchesSlug ? selection.event.previous_slugs : null)
-  const resolvedRedirectedFrom = entry?.redirected_from || (selectionMatchesSlug ? selection.event.redirected_from : null)
+  const confirmedForSlug = getConfirmedApiEventIdentity(slug)
+  const confirmedMatchesEntry = confirmedForSlug && (entry?.event_id == null || String(confirmedForSlug.eventId) === String(entry.event_id))
+    ? confirmedForSlug
+    : null
+  const resolvedEventId = entry?.event_id ?? confirmedMatchesEntry?.eventId ?? null
+  const resolvedSlug = entry?.slug || confirmedMatchesEntry?.slug || slug
+  const resolvedPreviousSlugs = entry?.previous_slugs ?? confirmedMatchesEntry?.previousSlugs ?? null
+  const resolvedRedirectedFrom = entry?.redirected_from
+    ?? (entry?.slug && entry.slug !== slug ? slug : null)
+    ?? confirmedMatchesEntry?.redirectedFrom
+    ?? null
   const {
     validation: activeValidation,
     getLatestValidation: getLatestRefValidation,
   } = usePartnerRefValidation({
     search: location.search,
     routeSlug: slug,
-    eventSlug: entry?.slug || slug,
+    eventSlug: resolvedSlug,
     eventId: resolvedEventId,
     previousSlugs: resolvedPreviousSlugs,
     redirectedFrom: resolvedRedirectedFrom,
@@ -134,14 +144,26 @@ export default function CheckoutWaitingRoomPage() {
         if (abort.signal.aborted) return
         clearRetryWindow()
         setError(null)
+        if (data.event_id != null) {
+          confirmApiEventIdentity({
+            eventId: data.event_id,
+            slug: data.slug || slug,
+            previousSlugs: data.previous_slugs,
+            redirectedFrom: data.redirected_from || (data.slug && data.slug !== slug ? slug : null),
+          })
+        }
         if (data.status === 'admitted' || data.status === 'disabled') {
           const destination = data.slug || slug
-          const destinationEventId = data.event_id ?? (selectionMatchesSlug ? selection?.event?.id : null) ?? null
+          const apiConfirmed = getConfirmedApiEventIdentity(destination) || getConfirmedApiEventIdentity(slug)
+          const destinationEventId = data.event_id ?? apiConfirmed?.eventId ?? null
+          const matchingConfirmed = apiConfirmed && (destinationEventId == null || String(apiConfirmed.eventId) === String(destinationEventId))
+            ? apiConfirmed
+            : null
           const destinationTarget = {
             slug: destination,
             eventId: destinationEventId,
-            previousSlugs: data.previous_slugs || (selectionMatchesSlug ? selection?.event?.previous_slugs : null),
-            redirectedFrom: data.redirected_from || (destination !== slug ? slug : null),
+            previousSlugs: data.previous_slugs ?? matchingConfirmed?.previousSlugs ?? null,
+            redirectedFrom: data.redirected_from ?? (destination !== slug ? slug : null) ?? matchingConfirmed?.redirectedFrom ?? null,
           }
           clearWaitingRoomBestPosition(slug)
           if (destination !== slug) clearWaitingRoomBestPosition(destination)
@@ -305,7 +327,7 @@ export default function CheckoutWaitingRoomPage() {
           const backOutcome = resolvePartnerNavigation(
             location.search,
             {
-              slug: entry?.slug || slug,
+              slug: resolvedSlug,
               eventId: resolvedEventId,
               previousSlugs: resolvedPreviousSlugs,
               redirectedFrom: resolvedRedirectedFrom,

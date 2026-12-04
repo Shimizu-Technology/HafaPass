@@ -36,6 +36,7 @@ import {
   MAX_LOOKUP_CODE_LENGTH,
   captureQueryAttribution,
   checkoutCarrySearch,
+  confirmApiEventIdentity,
   resolvePartnerNavigation,
   trackFunnel,
 } from '../utils/marketplaceAttribution'
@@ -230,11 +231,17 @@ function EventDetailContent() {
         if (res.data.redirected_from === slug && res.data.slug && res.data.slug !== slug) {
           // An old link: show the event at its current address.
           const { search, hash, state } = liveLocation.current
+          if (!res.data.private_preview && !isPreview && !isLiveMoneyProof && !previewToken) {
+            confirmApiEventIdentity(res.data)
+          }
           resolvedEventHandoff = { slug: res.data.slug, event: res.data }
           navigate(`/events/${encodeURIComponent(res.data.slug)}${tokenRoute ? '/preview' : ''}${search}${hash}`, { replace: true, state })
           return
         }
         if (res.data.slug !== slug) throw new Error('Event response does not match its route')
+        if (!res.data.private_preview && !isPreview && !isLiveMoneyProof && !previewToken) {
+          confirmApiEventIdentity(res.data)
+        }
         setEvent(res.data)
         if (!res.data.private_preview) trackFunnel(apiClient, res.data.id, 'event_view')
         setLoading(false)
@@ -256,6 +263,9 @@ function EventDetailContent() {
   const publicEventSlug = event?.slug || slug
   const publicEventPreviousSlugs = event?.previous_slugs
   const publicEventRedirectedFrom = event?.redirected_from
+  if (publicEventId != null && event) {
+    confirmApiEventIdentity(event)
+  }
   const { getLatestValidation: getLatestRefValidation } = usePartnerRefValidation({
     search: location.search,
     routeSlug: slug,

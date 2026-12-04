@@ -76,6 +76,7 @@ export default function usePartnerRefValidation({
   const [validationState, setValidationState] = useState({ seq: 0, outcome: null })
   const validationRef = useRef({ seq: 0, outcome: null })
   const pendingRef = useRef(null)
+  const startedSessionRef = useRef(0)
 
   useEffect(() => {
     if (validationRef.current.seq !== sessionSeq) {
@@ -86,6 +87,10 @@ export default function usePartnerRefValidation({
       pendingRef.current = null
       return undefined
     }
+    if (startedSessionRef.current === sessionSeq) {
+      return undefined
+    }
+    startedSessionRef.current = sessionSeq
 
     const meta = metaRef.current
     let active = true
@@ -153,10 +158,55 @@ export default function usePartnerRefValidation({
     return validationRef.current.seq === seq ? validationRef.current.outcome : null
   }, [])
 
+  const ensureValidation = useCallback(async (target = null, expectedRef = null) => {
+    const refToMatch = expectedRef ?? metaRef.current?.urlRef
+    if (!refToMatch) return null
+    const existing = await awaitPendingValidation(target, refToMatch)
+    if (validationMatchesTarget(existing, target || {
+      slug: metaRef.current?.eventSlug,
+      eventId: metaRef.current?.eventId,
+      previousSlugs: metaRef.current?.previousSlugs,
+      redirectedFrom: metaRef.current?.redirectedFrom,
+    }, refToMatch)) {
+      return existing
+    }
+    const meta = metaRef.current
+    const nextEventId = target?.eventId ?? meta?.eventId ?? null
+    const nextSlug = target?.slug || meta?.eventSlug || meta?.routeSlug || null
+    const nextVisitKey = `${meta?.routeSlug || ''}|${refToMatch}`
+    const nextEventKey = nextEventId == null ? null : String(nextEventId)
+    const nextSeq = activeSessionRef.current.seq + 1
+    activeSessionRef.current = { visitKey: nextVisitKey, eventKey: nextEventKey, seq: nextSeq }
+    startedSessionRef.current = nextSeq
+    const pendingEntry = { seq: nextSeq, promise: null, eventId: nextEventId, ref: refToMatch }
+    let settled = false
+    const promise = capturePromoterRef(`?ref=${encodeURIComponent(refToMatch)}`, nextSlug, {
+      eventId: nextEventId,
+      previousSlugs: target?.previousSlugs ?? meta?.previousSlugs ?? null,
+      redirectedFrom: target?.redirectedFrom ?? meta?.redirectedFrom ?? null,
+      carried: meta?.carried ?? null,
+      apiClient,
+      onValidated: outcome => {
+        settled = true
+        if (pendingRef.current === pendingEntry) pendingRef.current = null
+        if (activeSessionRef.current.seq !== nextSeq) return
+        validationRef.current = { seq: nextSeq, outcome }
+        setValidationState({ seq: nextSeq, outcome })
+      },
+    })
+    if (!settled) {
+      pendingEntry.promise = promise
+      pendingRef.current = pendingEntry
+    }
+    const outcome = await promise
+    return activeSessionRef.current.seq === nextSeq ? outcome : null
+  }, [apiClient, awaitPendingValidation])
+
   return {
     urlRef,
     validation: activeValidation,
     getLatestValidation,
     awaitPendingValidation,
+    ensureValidation,
   }
 }

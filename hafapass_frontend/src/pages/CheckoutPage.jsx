@@ -24,7 +24,10 @@ import {
   MAX_LOOKUP_CODE_LENGTH,
   anonymousId,
   checkoutCarrySearch,
+  confirmApiEventIdentity,
   currentAttribution,
+  getConfirmedApiEventIdentity,
+  hasAnyFreshPromoterRef,
   parsePromoterRef,
   resolvePartnerNavigation,
   resolvePromoterRef,
@@ -185,6 +188,19 @@ function CheckoutContent({ buyerId }) {
   translation.current = t
   const navigationMatches = !location.state?.event || location.state.event.slug === slug
   const [event, setEvent] = useState(navigationMatches ? location.state?.event || null : null)
+  const [confirmedPartnerEvent, setConfirmedPartnerEvent] = useState(() => getConfirmedApiEventIdentity(slug))
+  const confirmedPartnerEventRef = useRef(confirmedPartnerEvent)
+  confirmedPartnerEventRef.current = confirmedPartnerEvent
+  const [identitySettledForSlug, setIdentitySettledForSlug] = useState(() => (confirmedPartnerEvent ? slug : null))
+  const pendingIdentityRef = useRef(null)
+  const updateConfirmedPartnerEvent = useCallback(apiEvent => {
+    const confirmed = confirmApiEventIdentity(apiEvent)
+    if (!confirmed) return null
+    confirmedPartnerEventRef.current = confirmed
+    setConfirmedPartnerEvent(confirmed)
+    setIdentitySettledForSlug(slug)
+    return confirmed
+  }, [slug])
   const contentLanguage = useContentLanguage()
   const loadedLanguage = useRef(contentLanguage)
   const [loading, setLoading] = useState(!navigationMatches || !location.state?.event)
@@ -203,26 +219,26 @@ function CheckoutContent({ buyerId }) {
   // keeps the selection. A partner's ?ref= rides along independently.
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
   const checkoutPartnerTarget = {
-    slug: event?.slug || slug,
-    eventId: event?.id ?? null,
-    previousSlugs: event?.previous_slugs,
-    redirectedFrom: event?.redirected_from,
+    slug: confirmedPartnerEvent?.slug || slug,
+    eventId: confirmedPartnerEvent?.eventId ?? null,
+    previousSlugs: confirmedPartnerEvent?.previousSlugs ?? null,
+    redirectedFrom: confirmedPartnerEvent?.redirectedFrom ?? null,
   }
   const checkoutPartnerTargetRef = useRef(checkoutPartnerTarget)
   checkoutPartnerTargetRef.current = checkoutPartnerTarget
   const {
     validation: activeRefValidation,
     getLatestValidation: getLatestRefValidation,
-    awaitPendingValidation: awaitPendingRefValidation,
+    ensureValidation: ensureRefValidation,
   } = usePartnerRefValidation({
     search: location.search,
     routeSlug: slug,
-    eventSlug: event?.slug || slug,
-    eventId: event?.id ?? null,
-    previousSlugs: event?.previous_slugs,
-    redirectedFrom: event?.redirected_from,
+    eventSlug: checkoutPartnerTarget.slug,
+    eventId: checkoutPartnerTarget.eventId,
+    previousSlugs: checkoutPartnerTarget.previousSlugs,
+    redirectedFrom: checkoutPartnerTarget.redirectedFrom,
     carried: location.state?.partnerRefCarry,
-    enabled: Boolean(event?.id),
+    enabled: Boolean(event) && identitySettledForSlug === slug,
     apiClient,
   })
   const returnToWaitingRoom = useCallback(selection => {
@@ -246,7 +262,7 @@ function CheckoutContent({ buyerId }) {
     location.search,
     checkoutPartnerTarget,
     activeRefValidation,
-    { eventId: event?.id ?? null, carried: location.state?.partnerRefCarry },
+    { eventId: checkoutPartnerTarget.eventId, carried: location.state?.partnerRefCarry },
   )
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: eventPathRef })}`
   const eventPathState = {
@@ -313,6 +329,7 @@ function CheckoutContent({ buyerId }) {
   const pricingConflictLatestRef = useRef(null)
   pricingConflictLatestRef.current = pricingConflict
   const handleScheduleRefresh = useCallback((nextEvent) => {
+    updateConfirmedPartnerEvent(nextEvent)
     setEvent(nextEvent)
     const current = pricingConflictLatestRef.current
     const conflictTime = Date.parse(current?.pricing_as_of || current?.server_now || current?.recorded_at || '')
@@ -324,7 +341,7 @@ function CheckoutContent({ buyerId }) {
       }
       setPricingConflict(null)
     }
-  }, [])
+  }, [updateConfirmedPartnerEvent])
   usePricingScheduleRefresh(event, !orderData && !submitting && !recovering ? refreshEventUrl : null, handleScheduleRefresh)
 
   useEffect(() => {
@@ -333,10 +350,15 @@ function CheckoutContent({ buyerId }) {
     if (!event || orderData) return undefined
     let active = true
     apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
-      .then(response => { if (active && response.data.slug === slug) setEvent(response.data) })
+      .then(response => {
+        if (active && response.data.slug === slug) {
+          updateConfirmedPartnerEvent(response.data)
+          setEvent(response.data)
+        }
+      })
       .catch(() => { /* Keep the current selection and retry on the next navigation. */ })
     return () => { active = false }
-  }, [contentLanguage, event, orderData, slug, liveMoneyProof, carriedCode])
+  }, [contentLanguage, event, orderData, slug, liveMoneyProof, carriedCode, updateConfirmedPartnerEvent])
 
 
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
@@ -427,6 +449,7 @@ function CheckoutContent({ buyerId }) {
       saveActiveCheckout(slug, id)
       expectedActiveId = String(id)
       paymentContext.current = { ...context, orderId: String(id) }
+      if (order.event) updateConfirmedPartnerEvent(order.event)
       setEvent(order.event)
       setOrderData(order)
       setCheckoutRecovered(true)
@@ -445,7 +468,7 @@ function CheckoutContent({ buyerId }) {
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
     return () => { cancelled = true }
-  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom])
+  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, updateConfirmedPartnerEvent])
 
   const retrySavedCheckout = () => {
     setError(null)
@@ -508,6 +531,7 @@ function CheckoutContent({ buyerId }) {
             navigate(eventPath, eventPathNavOptionsRef.current)
             return
           }
+          updateConfirmedPartnerEvent(res.data)
           setEvent(res.data)
           setLoading(false)
         })
@@ -515,7 +539,50 @@ function CheckoutContent({ buyerId }) {
       return () => { active = false }
     }
   }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
-    canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent])
+    canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent, updateConfirmedPartnerEvent])
+
+  // Confirm API event identity and exact-case historical aliases before using
+  // partner attribution on direct checkout with staged route selection state.
+  useEffect(() => {
+    if (!location.pathname.startsWith('/checkout/')) return undefined
+    if (confirmedPartnerEventRef.current || !event || orderData || getActiveCheckout(slug) || getCheckoutAttempt(slug)) {
+      setIdentitySettledForSlug(slug)
+      return undefined
+    }
+    const needsLookup = Boolean(
+      parsePromoterRef(location.search)
+      || location.state?.partnerRefCarry
+      || hasAnyFreshPromoterRef(),
+    )
+    if (!needsLookup) {
+      setIdentitySettledForSlug(slug)
+      return undefined
+    }
+    let active = true
+    const context = captureContext()
+    const current = () => active && contextCurrent(context)
+    const promise = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
+      .then(res => {
+        const data = res?.data
+        if (!data || data.id == null || (data.slug !== slug && data.redirected_from !== slug)) return null
+        const confirmed = confirmApiEventIdentity(data)
+        if (current() && confirmed) {
+          confirmedPartnerEventRef.current = confirmed
+          setConfirmedPartnerEvent(confirmed)
+        }
+        return confirmed
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
+        if (current()) setIdentitySettledForSlug(slug)
+      })
+    pendingIdentityRef.current = { slug, promise }
+    return () => {
+      active = false
+      if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
+    }
+  }, [slug, event, orderData, location.pathname, location.search, location.state?.partnerRefCarry, liveMoneyProof, carriedCode, captureContext, contextCurrent])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -807,28 +874,26 @@ function CheckoutContent({ buyerId }) {
     const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
+      let activeConfirmed = confirmedPartnerEventRef.current
+      if (!activeConfirmed && pendingIdentityRef.current?.slug === slug) {
+        activeConfirmed = await pendingIdentityRef.current.promise
+        if (!current()) return
+      }
+      const partnerTarget = {
+        slug: activeConfirmed?.slug || slug,
+        eventId: activeConfirmed?.eventId ?? null,
+        previousSlugs: activeConfirmed?.previousSlugs ?? null,
+        redirectedFrom: activeConfirmed?.redirectedFrom ?? null,
+      }
       const currentUrlRef = parsePromoterRef(location.search)
       const latestRefValidation = currentUrlRef
-        ? await awaitPendingRefValidation(
-          {
-            slug: event.slug || slug,
-            eventId: event.id,
-            previousSlugs: event.previous_slugs,
-            redirectedFrom: event.redirected_from,
-          },
-          currentUrlRef,
-        )
+        ? await ensureRefValidation(partnerTarget, currentUrlRef)
         : null
       if (!current()) return
       const effectiveReferralCode = resolvePromoterRef(
         location.search,
-        {
-          slug: event.slug || slug,
-          eventId: event.id,
-          previousSlugs: event.previous_slugs,
-          redirectedFrom: event.redirected_from,
-        },
-        event.id,
+        partnerTarget,
+        partnerTarget.eventId,
         latestRefValidation,
       )
       trackFunnel(apiClient, event.id, 'checkout_started')

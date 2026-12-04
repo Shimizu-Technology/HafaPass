@@ -5,6 +5,7 @@ const VISITOR_ID_FORMAT = /^[A-Za-z0-9_-]{16,128}$/
 let memoryAnonymousId = null
 const memoryPromoterRefs = new Map()
 const knownEventSlugs = new Map()
+const confirmedEventIdentities = new Map()
 let promoterCaptureSeq = 0
 const latestAcceptedSeqByEvent = new Map()
 const latestCaptureSeqByEvent = new Map()
@@ -20,6 +21,7 @@ export function resetMemoryAttribution() {
   memoryAnonymousId = null
   memoryPromoterRefs.clear()
   knownEventSlugs.clear()
+  confirmedEventIdentities.clear()
   promoterCaptureSeq = 0
   latestAcceptedSeqByEvent.clear()
   latestCaptureSeqByEvent.clear()
@@ -149,7 +151,11 @@ function normalizePromoterTarget(eventSlugOrTarget, eventId = null) {
     const aliases = collectAliasSlugs(
       slug,
       eventSlugOrTarget.redirectedFrom ?? eventSlugOrTarget.redirected_from,
-      eventSlugOrTarget.previousSlugs ?? eventSlugOrTarget.previous_slugs,
+      [
+        ...(Array.isArray(eventSlugOrTarget.previousSlugs) ? eventSlugOrTarget.previousSlugs : []),
+        ...(Array.isArray(eventSlugOrTarget.previous_slugs) ? eventSlugOrTarget.previous_slugs : []),
+        ...(Array.isArray(eventSlugOrTarget.aliases) ? eventSlugOrTarget.aliases : []),
+      ],
     )
     return { slug, eventId: resolvedEventId, aliases }
   }
@@ -179,6 +185,54 @@ export function rememberEventPartnerSlugs({ eventId = null, slug = null, previou
   if (key && aliases.length > 0) recordEventSlugs(key, aliases)
 }
 
+export function confirmApiEventIdentity(apiEvent) {
+  if (!apiEvent || typeof apiEvent !== 'object') return null
+  const rawEventId = apiEvent.eventId ?? apiEvent.event_id ?? apiEvent.id ?? null
+  if (rawEventId === null || rawEventId === undefined || String(rawEventId).trim() === '') return null
+  const eventId = Number.isFinite(Number(rawEventId)) ? Number(rawEventId) : rawEventId
+  const eventKey = promoterEventKey(eventId)
+  const slug = typeof apiEvent.slug === 'string' && apiEvent.slug.trim() ? apiEvent.slug.trim() : null
+  const redirectedFromRaw = apiEvent.redirectedFrom ?? apiEvent.redirected_from
+  const redirectedFrom = typeof redirectedFromRaw === 'string' && redirectedFromRaw.trim() ? redirectedFromRaw.trim() : null
+  const previousRaw = apiEvent.previousSlugs ?? apiEvent.previous_slugs
+  const previousList = Array.isArray(previousRaw)
+    ? previousRaw.filter(value => typeof value === 'string' && value.trim())
+    : []
+  const existingForSlug = slug ? confirmedEventIdentities.get(slug) : null
+  const existingSameEvent = existingForSlug && String(existingForSlug.eventId) === String(eventId)
+    ? existingForSlug
+    : null
+  const mergedPrevious = [...new Set([
+    ...(existingSameEvent?.previousSlugs || []),
+    ...previousList,
+  ])]
+  const mergedRedirectedFrom = redirectedFrom || existingSameEvent?.redirectedFrom || null
+  const aliases = collectAliasSlugs(slug, mergedRedirectedFrom, mergedPrevious)
+  if (eventKey && aliases.length > 0) recordEventSlugs(eventKey, aliases)
+  const record = {
+    eventId,
+    slug,
+    previousSlugs: mergedPrevious.length > 0 ? mergedPrevious : null,
+    redirectedFrom: mergedRedirectedFrom,
+  }
+  for (const candidateSlug of aliases) {
+    confirmedEventIdentities.set(candidateSlug, record)
+  }
+  return record
+}
+
+export function getConfirmedApiEventIdentity(slug) {
+  if (typeof slug !== 'string' || !slug.trim()) return null
+  return confirmedEventIdentities.get(slug.trim()) || null
+}
+
+export function hasAnyFreshPromoterRef() {
+  for (const entry of memoryPromoterRefs.values()) {
+    if (freshPromoterRef(entry)) return true
+  }
+  return Object.keys(storedPromoterRefs()).length > 0
+}
+
 export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = null, validated = true } = {}) {
   const normalizedRef = normalizePromoterRef(ref)
   if (!normalizedRef || eventId == null || !validated) return null
@@ -193,13 +247,23 @@ export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = 
   }
 }
 
+export function isExpiredPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  if (target.eventId == null || carry.eventId == null || String(carry.eventId) !== String(target.eventId)) return false
+  const capturedMs = typeof carry.capturedAt === 'string' ? Date.parse(carry.capturedAt) : NaN
+  return Number.isFinite(capturedMs) && Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS
+}
+
 function resolveTrustedPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
   if (!carry || typeof carry !== 'object' || carry.validated !== true) return null
   const normalizedRef = normalizePromoterRef(urlRef)
   if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return null
   const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   if (target.eventId == null || carry.eventId == null || String(carry.eventId) !== String(target.eventId)) return null
-  if (carry.capturedAt != null && !isFreshTimestamp(carry.capturedAt)) return null
+  if (!isFreshTimestamp(carry.capturedAt)) return null
 
   // History/router state is navigation context only: skipping validation or
   // accepting passive credit requires matching fresh stored or session-memory
@@ -222,8 +286,14 @@ export function validationMatchesTarget(validation, eventSlugOrTarget, urlRef, e
     return String(target.eventId) === String(validation.eventId)
   }
   const validationSlugs = collectAliasSlugs(validation.eventSlug, validation.requestedSlug)
-  if (validationSlugs.length === 0 || target.aliases.length === 0) return false
-  return validationSlugs.some(candidate => target.aliases.includes(candidate))
+  if (validationSlugs.length === 0) return false
+  const targetAliases = new Set(target.aliases)
+  const key = promoterEventKey(target.eventId)
+  if (key && knownEventSlugs.has(key)) {
+    for (const knownSlug of knownEventSlugs.get(key)) targetAliases.add(knownSlug)
+  }
+  if (targetAliases.size === 0) return false
+  return validationSlugs.some(candidate => targetAliases.has(candidate))
 }
 
 export function saveValidatedPromoterRef({
@@ -320,6 +390,23 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
     return Promise.resolve(outcome)
   }
 
+  // An expired internal history carry (e.g. day-31 back/reload) must never be
+  // promoted into a fresh external landing or attribute the expired ref.
+  if (isExpiredPartnerRefCarry(carried, { slug: eventSlug, eventId, previousSlugs, redirectedFrom }, urlRef)) {
+    const outcome = {
+      status: 'expired',
+      carried: true,
+      ref: urlRef,
+      code: null,
+      eventId,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+      capturedAt: carried.capturedAt,
+    }
+    onValidated?.(outcome)
+    return Promise.resolve(outcome)
+  }
+
   if (!apiClient || (eventId == null && !eventSlug)) {
     return Promise.resolve({
       status: 'pending',
@@ -363,6 +450,14 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
 
       if (data?.valid === true) {
         const canonicalCode = normalizePromoterRef(data.referral_code || urlRef) || urlRef
+        if (data?.event_id != null) {
+          confirmApiEventIdentity({
+            eventId: data.event_id,
+            slug: data.event_slug || eventSlug || null,
+            previousSlugs,
+            redirectedFrom,
+          })
+        }
         const acceptedSeq = resolvedKey ? (latestAcceptedSeqByEvent.get(resolvedKey) || 0) : 0
         const stale = Boolean(resolvedKey && captureSeq < acceptedSeq)
         if (!stale && resolvedEventId != null) {
@@ -504,7 +599,7 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
         if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) return priorRef
         return validation.code || urlRef
       }
-      if (validation.status === 'invalid') return priorRef
+      if (validation.status === 'invalid' || validation.status === 'expired') return priorRef
       if (validation.status === 'unavailable') return urlRef
       return priorRef || urlRef
     }
@@ -562,7 +657,7 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
         }),
       }
     }
-    if (validation.status === 'invalid') {
+    if (validation.status === 'invalid' || validation.status === 'expired') {
       return { ref: null, dropInvalidRef: true, carry: null }
     }
     if (validation.status === 'unavailable') {
@@ -583,6 +678,10 @@ export function resolvePartnerNavigation(search, eventSlugOrTarget, validation =
         validated: true,
       }),
     }
+  }
+
+  if (isExpiredPartnerRefCarry(carried, target, urlRef)) {
+    return { ref: null, dropInvalidRef: true, carry: null }
   }
 
   return { ref: urlRef, dropInvalidRef: false, carry: null }

@@ -626,4 +626,157 @@ describe('code links from the event page to checkout', () => {
       promo_code: 'VIP', referral_code: 'TUMON10',
     })
   })
+
+  it('removes invalid URL ref on retired-slug waiting-room admission when valid:false lacks event_id while keeping code=VIP and prior selling-event credit', async () => {
+    const day10 = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'Copa-Old': { code: 'PRIOR_RETIRED', captured_at: day10 },
+    }))
+    const renamedBase = { ...base, slug: 'copa-2027', previous_slugs: ['Copa-Old'] }
+    const renamedUnlocked = { ...unlocked, slug: 'copa-2027', previous_slugs: ['Copa-Old'] }
+    const landing = deferred()
+    let roomState = {
+      status: 'waiting',
+      event_id: 9,
+      slug: 'copa-2027',
+      redirected_from: 'Copa-Old',
+      title: 'Copa de Marianas',
+      position: 2,
+      poll_after: 60,
+    }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/Copa-Old/waiting_room') return Promise.resolve({ data: roomState })
+      if (url === '/events/copa-2027?code=VIP') return Promise.resolve({ data: renamedUnlocked })
+      return Promise.resolve({ data: renamedBase })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') return landing.promise
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 896, status: 'completed', guest_access_token: 'tok-896' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    render(view('/events/Copa-Old/waiting-room?code=VIP&ref=INVALID'))
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    await act(async () => {
+      landing.reject({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
+      await Promise.resolve()
+    })
+
+    roomState = {
+      status: 'admitted',
+      event_id: 9,
+      slug: 'copa-2027',
+      redirected_from: 'Copa-Old',
+      previous_slugs: ['Copa-Old'],
+      admission_token: 'adm-retired-vip',
+      expires_at: '2099-01-01T00:00:00Z',
+    }
+    fireEvent(window, new Event('focus'))
+
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(screen.getByTestId('route')).toHaveTextContent('/events/copa-2027?code=VIP')
+    expect(screen.getByTestId('route').textContent).not.toContain('INVALID')
+
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa-2027?code=VIP')
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+      promo_code: 'VIP', referral_code: 'PRIOR_RETIRED',
+    })
+  })
+
+  it('prevents a day-31 browser back to an internal carried checkout entry from posting a new landing or attributing the expired ref while genuine external links still validate', async () => {
+    let nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const day0 = new Date(nowMs - 29 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'TUMON10', event_id: 9, captured_at: day0 },
+    }))
+
+    const wrUnlocked = { ...unlocked, checkout_waiting_room_enabled: true }
+    let roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-day29', expires_at: '2099-01-01T00:00:00Z' }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      if (url === '/events/copa?code=VIP') return Promise.resolve({ data: wrUnlocked })
+      return Promise.resolve({ data: base })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TUMON10', recorded: true } })
+      }
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 897, status: 'completed', guest_access_token: 'tok-897' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    let nav
+    const NavGrabber = () => { nav = useNavigate(); return null }
+    const first = render(view({
+      pathname: '/events/copa',
+      search: '?code=VIP&ref=TUMON10',
+      state: { partnerRefCarry: { eventId: 9, slug: 'copa', ref: 'TUMON10', capturedAt: day0, validated: true } },
+    }, <NavGrabber />))
+
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+
+    // Navigate back to event page, then advance clock to day 31 (past 30-day window) and go forward to the old carried checkout history entry.
+    await act(async () => { nav(-1) })
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    nowMs += 2 * 24 * 60 * 60 * 1000
+    await act(async () => { nav(1) })
+    expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+      promo_code: 'VIP', referral_code: null,
+    })
+    first.unmount()
+
+    // Genuine new external URL landing on day 31 still validates and posts /partner_landings.
+    vi.clearAllMocks()
+    resetMemoryAttribution()
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : base }))
+    apiClient.post.mockImplementation(url => (url === '/partner_landings'
+      ? Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TUMON10', recorded: true } })
+      : Promise.resolve({ data: { id: 898, status: 'completed', guest_access_token: 'tok-898' } })))
+
+    render(view('/events/copa?ref=TUMON10'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({
+      event_id: 9, referral_code: 'TUMON10',
+    })))
+  })
 })

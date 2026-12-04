@@ -712,4 +712,245 @@ describe('CheckoutWaitingRoomPage', () => {
     expect(eventBLandingCalls).toHaveLength(1)
     expect(eventBLandingCalls[0][1].event_id).toBeUndefined()
   })
+
+  it('drops invalid URL ref at exact retired slug when valid:false lacks event_id and preserves code=VIP and prior credit with one landing request', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa-2027', code: 'PRIOR' })
+
+    let rejectLanding
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return new Promise((_res, rej) => { rejectLanding = rej })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: {
+        status: 'waiting',
+        event_id: 9,
+        title: 'Copa',
+        slug: 'copa-2027',
+        redirected_from: 'Copa-Old',
+        position: 2,
+        poll_after: 60,
+      },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/Copa-Old/waiting-room?code=VIP&ref=INVALID']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    await act(async () => {
+      rejectLanding({ response: { status: 422, data: { valid: false, error: 'Partner link is not valid for this event' } } })
+      await Promise.resolve()
+    })
+
+    apiClient.get.mockResolvedValueOnce({
+      data: {
+        status: 'admitted',
+        event_id: 9,
+        slug: 'copa-2027',
+        redirected_from: 'Copa-Old',
+        previous_slugs: ['Copa-Old'],
+        admission_token: 'adm-retired',
+        expires_at: '2099-01-01T00:00:00Z',
+      },
+    })
+    fireEvent(window, new Event('focus'))
+
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa-2027?code=VIP#tickets')
+    expect(screen.getByTestId('dest').textContent).not.toContain('INVALID')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    expect(promoterRefFor({ slug: 'copa-2027', eventId: 9, previousSlugs: ['Copa-Old'] })).toBe('PRIOR')
+  })
+
+  it('does not turn an expired day-31 carried history entry into a new landing on waiting-room reload or back navigation', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+    try {
+      const day31 = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString()
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+        'event:9': { code: 'OLD_PARTNER', event_id: 9, captured_at: day31 },
+      }))
+      const oldCarry = { eventId: 9, slug: 'copa', ref: 'OLD_PARTNER', capturedAt: day31, validated: true }
+
+      let destState = null
+      const LocationProbe = () => {
+        const loc = useLocation()
+        destState = loc.state
+        return <p data-testid="dest">{loc.pathname}{loc.search}</p>
+      }
+      apiClient.post.mockResolvedValue({
+        data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'OLD_PARTNER', recorded: true },
+      })
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa', position: 2, poll_after: 60 },
+      })
+
+      render(
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: '/events/copa/waiting-room',
+            search: '?code=VIP&ref=OLD_PARTNER',
+            state: { event: { id: 9, slug: 'copa', title: 'Copa' }, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: oldCarry },
+          }]}>
+            <Routes>
+              <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+              <Route path="/checkout/:slug" element={<LocationProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>,
+      )
+
+      expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+      await act(async () => { await Promise.resolve() })
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-day31', expires_at: '2099-01-01T00:00:00Z' },
+      })
+      fireEvent(window, new Event('focus'))
+
+      expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP')
+      expect(screen.getByTestId('dest').textContent).not.toContain('OLD_PARTNER')
+      expect(destState?.partnerRefCarry).toBeUndefined()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('ignores forged route selection event IDs and aliases for referral lookup while preserving title render and admission', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    const day20 = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString()
+    const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'VERIFIED_PRIOR', event_id: 9, captured_at: day20 },
+      'event:999': { code: 'VICTIM_EVENT', event_id: 999, captured_at: day29 },
+      'victim-slug': { code: 'FORGED_ALIAS_REF', captured_at: day29 },
+    }))
+
+    const forgedCarry = createPartnerRefCarry({ eventId: 999, slug: 'copa', ref: 'VICTIM_EVENT', capturedAt: day29, validated: true })
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.reject({ response: { status: 422, data: { valid: false } } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa', position: 2, poll_after: 60 },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={[{
+          pathname: '/events/copa/waiting-room',
+          search: '?code=VIP&ref=VICTIM_EVENT',
+          state: {
+            event: { id: 999, slug: 'copa', title: 'Copa', previous_slugs: ['victim-slug'], redirected_from: 'victim-slug' },
+            lineItems: [{ ticket_type_id: 1, quantity: 1 }],
+            partnerRefCarry: forgedCarry,
+          },
+        }]}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/checkout/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    // Render still uses selection title while waiting; /partner_landings validates against real API event_id 9 (not forged 999).
+    expect(await screen.findByText('Copa')).toBeInTheDocument()
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    await act(async () => { await Promise.resolve() })
+    const landingCalls = apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')
+    expect(landingCalls).toHaveLength(1)
+    expect(landingCalls[0][1]).toMatchObject({ event_id: 9, referral_code: 'VICTIM_EVENT' })
+    expect(promoterRefFor({ slug: 'copa', eventId: 9 })).toBe('VERIFIED_PRIOR')
+
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-forged', expires_at: '2099-01-01T00:00:00Z' },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP')
+    expect(promoterRefFor({ slug: 'copa', eventId: 9 })).toBe('VERIFIED_PRIOR')
+  })
+
+  it.each([
+    ['old-API 404', { response: { status: 404, data: { error: 'Not Found' } } }],
+    ['bare 422 without valid:false', { response: { status: 422, data: { error: 'Unprocessable' } } }],
+  ])('preserves explicit original ref at exact retired slug across admission on %s', async (_label, failure) => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa-2027', code: 'PRIOR' })
+
+    let rejectLanding
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return new Promise((_res, rej) => { rejectLanding = rej })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', event_id: 9, title: 'Copa', slug: 'copa-2027', redirected_from: 'Copa-Old', position: 2, poll_after: 60 },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/Copa-Old/waiting-room?code=VIP&ref=LEGACY_EXPLICIT']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    await act(async () => {
+      rejectLanding(failure)
+      await Promise.resolve()
+    })
+
+    apiClient.get.mockResolvedValueOnce({
+      data: {
+        status: 'admitted',
+        event_id: 9,
+        slug: 'copa-2027',
+        redirected_from: 'Copa-Old',
+        previous_slugs: ['Copa-Old'],
+        admission_token: 'adm-old-retired',
+        expires_at: '2099-01-01T00:00:00Z',
+      },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa-2027?code=VIP&ref=LEGACY_EXPLICIT#tickets')
+  })
 })
