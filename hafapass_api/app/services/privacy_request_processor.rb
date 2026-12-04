@@ -530,10 +530,8 @@ class PrivacyRequestProcessor
       @request.with_lock do
         unless RetentionGuard.protected?(@request)
           current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-          if current_result.delete("confirmation_cleanup_pending") ||
-              current_result.delete("pending_confirmation_redaction_delivery_ids")
-            @request.update!(result: current_result)
-          end
+          settled_result = current_result.except("confirmation_cleanup_pending", "pending_confirmation_redaction_delivery_ids")
+          @request.update!(result: settled_result) unless settled_result == current_result
         end
       end
     end
