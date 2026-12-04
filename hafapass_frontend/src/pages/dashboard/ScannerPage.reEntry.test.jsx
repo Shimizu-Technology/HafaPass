@@ -358,12 +358,16 @@ describe('ScannerPage re-entry UX', () => {
     )
   })
 
-  it('refreshes the blocked-scan lead override and requires a new photo ID check after a 422', async () => {
+  it.each([
+    ['requires a new photo ID check after a 422', false],
+    ['uses the latest rule when the lead cancels and scans the same ticket again', true],
+  ])('%s', async (_description, rescan) => {
     const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
     const credentialHash = await sha256Hex('qr-301')
     const initial = { min_age: 18, rule_version: 1, credential_hash: credentialHash, service_day: today }
     const refreshed = { ...initial, min_age: 21, rule_version: 2 }
     const overrideAttempts = []
+    let scanScope = initial
     const manifest = await signedManifest(eventId, [{
       ticket_id: 301, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
       last_entry_at: new Date(Date.now() - 2 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
@@ -392,7 +396,7 @@ describe('ScannerPage re-entry UX', () => {
             status: 'rejected',
             reason_code: 'already_inside',
             details: { prior_entry_at: new Date(Date.now() - 2 * 60_000).toISOString(), prior_gate_name: 'Gate 1' },
-            ticket: { ticket_id: 301, code: 'HP-T301', attendee_name: 'Nadia Benavente', ticket_type: 'Spectator', id_check_scope: initial },
+            ticket: { ticket_id: 301, code: 'HP-T301', attendee_name: 'Nadia Benavente', ticket_type: 'Spectator', id_check_scope: scanScope },
           },
         })
       }
@@ -436,6 +440,21 @@ describe('ScannerPage re-entry UX', () => {
     await user.click(submit)
     expect(overrideAttempts).toHaveLength(1)
     expect(overrideAttempts[0]).toMatchObject({ id_check_capable: true, id_check_outcome: 'ok', id_check: initial })
+    if (rescan) {
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      scanScope = null
+      await enterCode(user, 'qr-301', 'Check in ticket')
+      const nextOverlay = await screen.findByTestId('scan-result-overlay')
+      await waitFor(() => expect(nextOverlay).toHaveAttribute('data-armed', 'true'))
+      await user.click(within(nextOverlay).getByRole('button', { name: /Dismiss scan result/ }))
+      await user.click(screen.getByRole('button', { name: /Lead override/i }))
+      expect(screen.queryByRole('checkbox', { name: /Photo ID checked/ })).not.toBeInTheDocument()
+      await user.type(screen.getByLabelText(/Reason for override/), 'Event updated to all ages')
+      await user.click(screen.getByRole('button', { name: 'Confirm override & Admit' }))
+      expect(await screen.findByText('Lead override: admitted')).toBeInTheDocument()
+      expect(overrideAttempts[1]).not.toHaveProperty('id_check')
+      return
+    }
     await user.click(newCheck)
     await user.click(submit)
     expect(await screen.findByText('Lead override: admitted')).toBeInTheDocument()

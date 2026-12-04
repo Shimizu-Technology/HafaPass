@@ -454,7 +454,7 @@ function ResultPanel({ result, className = '', panelRef, canOverride = false, on
           {result.type === 'success' && result.ticket?.door_instructions && <p className="mt-2">{result.ticket.door_instructions}</p>}
           {canOverride && online && result.overridable && result.ticket && onOverride && (
             <ReEntryLeadOverride
-              key={result.ticket.ticket_id || result.ticket.id}
+              key={result.feedbackId}
               ticket={result.ticket}
               busy={overrideBusy}
               onSubmit={onOverride}
@@ -2655,7 +2655,16 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
                   {conflict.last_entry_gate ? `First gate: ${conflict.last_entry_gate}` : 'Conflict recorded'}
                   {conflict.last_entry_at ? ` at ${formatGateTime(conflict.last_entry_at, eventTimezone)}` : ''}
                 </p>
-                {online && <ReEntryLeadOverride ticket={conflict} busy={overrideBusy} onSubmit={submitLeadOverride} defaultAction="clear" compact />}
+                {online && (
+                  <ReEntryLeadOverride
+                    key={JSON.stringify(conflict.id_check_scope ?? null)}
+                    ticket={conflict}
+                    busy={overrideBusy}
+                    onSubmit={submitLeadOverride}
+                    defaultAction="clear"
+                    compact
+                  />
+                )}
               </div>
             ))}
           </div>
