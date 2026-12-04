@@ -110,6 +110,21 @@ describe('ageDisclosure helpers', () => {
     }
   })
 
+  it('rejects noncanonical ages and rule revisions before checkout accepts a disclosure', () => {
+    const entry = event.age_disclosure.entries[0]
+    const validate = changes => isValidModernAgeDisclosure({
+      ...event.age_disclosure, entries: [{ ...entry, ...changes }],
+    })
+    for (const ruleVersion of [true, '02', '2e0', Number.MAX_SAFE_INTEGER + 1]) {
+      expect(validate({ rule_version: ruleVersion })).toBe(false)
+    }
+    for (const minAge of ['021', '2.1e1', [21]]) {
+      expect(validate({ min_age: minAge })).toBe(false)
+    }
+    expect(validate({ min_age: 21, rule_version: 2 })).toBe(true)
+    expect(validate({ min_age: '21', rule_version: '2' })).toBe(true)
+  })
+
   it('returns empty list for catalog-only or unselected tickets and changes scope key on revision drift', () => {
     expect(selectedAgeEntries(event, [])).toEqual([])
     expect(selectedAgeEntries(event, [{ ticket_type_id: 999, quantity: 1 }])).toEqual([])

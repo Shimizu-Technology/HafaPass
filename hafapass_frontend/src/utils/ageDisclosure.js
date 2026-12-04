@@ -15,20 +15,18 @@ export function isNonEmptyAgeText(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function isCanonicalId(value) {
+function isCanonicalPositiveInteger(value) {
   if (typeof value !== 'number' && typeof value !== 'string') return false
-  const id = Number(value)
-  return Number.isSafeInteger(id) && id > 0 && String(id) === String(value)
+  const number = Number(value)
+  return Number.isSafeInteger(number) && number > 0 && String(number) === String(value)
 }
 
 export function isValidAgeDisclosureEntry(entry) {
   if (!isPlainObject(entry)) return false
-  const minAge = Number(entry.min_age)
-  const ruleVersion = Number(entry.rule_version)
-  return isCanonicalId(entry.selling_ticket_type_id)
-    && isCanonicalId(entry.admission_event_id)
-    && Number.isInteger(minAge) && VALID_MIN_AGES.has(minAge)
-    && Number.isInteger(ruleVersion) && ruleVersion > 0
+  return isCanonicalPositiveInteger(entry.selling_ticket_type_id)
+    && isCanonicalPositiveInteger(entry.admission_event_id)
+    && isCanonicalPositiveInteger(entry.min_age) && VALID_MIN_AGES.has(Number(entry.min_age))
+    && isCanonicalPositiveInteger(entry.rule_version)
     && isNonEmptyAgeText(entry.disclosure_version)
     && isNonEmptyAgeText(entry.badge)
 }
