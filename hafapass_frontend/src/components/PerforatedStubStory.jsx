@@ -191,7 +191,8 @@ export default function PerforatedStubStory({ event }) {
     renderAt(shown)
 
     const tick = now => {
-      const step = 1 - Math.exp(-(now - last) / FOLLOW_MS)
+      const dt = Math.max(0, now - last)
+      const step = 1 - Math.exp(-dt / FOLLOW_MS)
       last = now
       shown += (target - shown) * step
       if (Math.abs(target - shown) < 0.0008) shown = target
@@ -272,7 +273,7 @@ export default function PerforatedStubStory({ event }) {
           <div aria-hidden="true" className="mx-auto w-full max-w-[19rem] select-none pb-4">
             <div className="ticket stub-story-ticket ticket-shadow-light">
               <div className="ticket-notch ticket-top relative z-[2] !bg-brand-950 px-5 pb-4 pt-4 text-white sm:pb-5 sm:pt-5">
-                <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-300">HåfaPass · Digital Pass</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-300">{t('pass.home.storyDigitalPass')}</p>
                 <p className="mt-1.5 font-display text-lg font-bold leading-tight [overflow-wrap:anywhere]">
                   {event?.title || t('pass.home.storyExampleEvent')}
                 </p>

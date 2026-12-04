@@ -1,9 +1,11 @@
-import { render, waitFor } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { HelmetProvider } from 'react-helmet-async'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import i18next from 'i18next'
 import SEO from './SEO'
 import indexHtml from '../../index.html?raw'
+import { configureEnabledLanguages, setActiveLanguage } from '../utils/locale'
 import { PUBLIC_WEB_URL } from '../utils/site'
 
 function siteStructuredData() {
@@ -101,5 +103,49 @@ describe('SEO', () => {
     expect(document.head.querySelector('link[rel="canonical"]')).not.toBeInTheDocument()
     expect(document.head.querySelector('meta[property="og:url"]')).not.toBeInTheDocument()
     expect(document.head.innerHTML).not.toContain('secret-credential')
+  })
+
+  describe('localized SEO defaults', () => {
+    const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
+
+    afterEach(async () => {
+      cleanup()
+      i18next.removeResourceBundle('ja', 'translation')
+      i18next.options.supportedLngs = originalSupported
+      i18next.services.languageUtils.supportedLngs = originalSupported
+      i18next.services.languageUtils.resolveHierarchyCache = {}
+      setActiveLanguage('en')
+      configureEnabledLanguages('en')
+      await i18next.changeLanguage('en')
+    })
+
+    it('resolves default title, description, and title template through i18next', async () => {
+      configureEnabledLanguages('en,ja')
+      i18next.options.supportedLngs = ['en', 'ja', 'cimode']
+      i18next.services.languageUtils.supportedLngs = ['en', 'ja', 'cimode']
+      i18next.services.languageUtils.resolveHierarchyCache = {}
+      await i18next.changeLanguage('ja')
+      i18next.addResourceBundle('ja', 'translation', {
+        seo: {
+          defaultTitle: 'HåfaPass — グアムのイベントとチケット',
+          defaultDescription: 'グアムのイベントを探してチケットを購入し、スマホで入場できます。',
+          titleTemplate: '{{title}}｜{{siteName}}',
+        },
+      }, true, true)
+
+      const { rerender } = render(<HelmetProvider><SEO /></HelmetProvider>)
+      await waitFor(() => expect(document.title).toBe('HåfaPass — グアムのイベントとチケット'))
+      expect(document.head.querySelector('meta[name="description"]')).toHaveAttribute(
+        'content',
+        'グアムのイベントを探してチケットを購入し、スマホで入場できます。',
+      )
+      expect(document.head.querySelector('meta[property="og:title"]')).toHaveAttribute(
+        'content',
+        'HåfaPass — グアムのイベントとチケット',
+      )
+
+      rerender(<HelmetProvider><SEO title="イベント一覧" /></HelmetProvider>)
+      await waitFor(() => expect(document.title).toBe('イベント一覧｜HåfaPass'))
+    })
   })
 })

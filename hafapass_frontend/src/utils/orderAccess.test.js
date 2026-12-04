@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { bindOrderAccessOwner, saveOrderAccess, CheckoutAttemptConflict, checkoutDefinitelyRejected, prepareCheckoutAttempt, getCheckoutAttempt, clearCheckoutAttempt, recordCheckoutOutcome, saveActiveCheckout, getActiveCheckout, clearActiveCheckout, getOrderAccess, getBuyerRefundAttempt, prepareBuyerRefundAttempt, recordBuyerRefundOutcome } from './orderAccess'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import i18next from 'i18next'
+import { configureEnabledLanguages, setActiveLanguage } from './locale'
+import { bindOrderAccessOwner, saveOrderAccess, CheckoutAttemptConflict, ORDER_ACCESS_ERROR_CODES, orderAccessErrorMessage, checkoutDefinitelyRejected, prepareCheckoutAttempt, getCheckoutAttempt, clearCheckoutAttempt, recordCheckoutOutcome, saveActiveCheckout, getActiveCheckout, clearActiveCheckout, getOrderAccess, getBuyerRefundAttempt, prepareBuyerRefundAttempt, recordBuyerRefundOutcome } from './orderAccess'
 
 describe('buyer refund request persistence', () => {
   beforeEach(() => { window.sessionStorage.clear(); window.localStorage.clear() })
@@ -157,5 +159,63 @@ describe('buyer refund request persistence', () => {
     { status: 503, data: {} },
   ])('preserves uncertain or contradictory checkout outcome $status $data', response => {
     expect(checkoutDefinitelyRejected({ response })).toBe(false)
+  })
+})
+
+describe('orderAccess error localization', () => {
+  const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
+
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    window.localStorage.clear()
+  })
+
+  afterEach(async () => {
+    i18next.removeResourceBundle('ja', 'translation')
+    i18next.options.supportedLngs = originalSupported
+    i18next.services.languageUtils.supportedLngs = originalSupported
+    i18next.services.languageUtils.resolveHierarchyCache = {}
+    window.history.replaceState({}, '', '/')
+    setActiveLanguage('en')
+    configureEnabledLanguages('en')
+    await i18next.changeLanguage('en')
+  })
+
+  it('exposes a structured error code and resolves CheckoutAttemptConflict through i18next', async () => {
+    const englishError = new CheckoutAttemptConflict()
+    expect(englishError.code).toBe(ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT)
+    expect(englishError.messageKey).toBe('orderAccess.errors.checkoutAttemptConflict')
+    expect(englishError.message).toBe('An earlier checkout is still unconfirmed. Recover it before changing your order.')
+
+    configureEnabledLanguages('en,ja')
+    i18next.options.supportedLngs = ['en', 'ja', 'cimode']
+    i18next.services.languageUtils.supportedLngs = ['en', 'ja', 'cimode']
+    i18next.services.languageUtils.resolveHierarchyCache = {}
+    await i18next.changeLanguage('ja')
+    i18next.addResourceBundle('ja', 'translation', {
+      orderAccess: {
+        errors: {
+          checkoutAttemptConflict: '前のチェックアウトが未確定です。注文内容を変更する前に復元してください。',
+        },
+      },
+    }, true, true)
+    setActiveLanguage('ja')
+
+    prepareCheckoutAttempt('event', { buyer_email: 'buyer@example.invalid' })
+    let caught
+    try {
+      prepareCheckoutAttempt('event', { buyer_email: 'changed@example.invalid' })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(CheckoutAttemptConflict)
+    expect(caught.code).toBe('checkout_attempt_conflict')
+    expect(caught.message).toBe('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
+    expect(orderAccessErrorMessage('checkout_attempt_conflict', { locale: 'en-US' })).toBe(
+      'An earlier checkout is still unconfirmed. Recover it before changing your order.',
+    )
+
+    // Unknown error codes fall back to the default conflict message without crashing
+    expect(orderAccessErrorMessage('unknown_code')).toBe('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
   })
 })
