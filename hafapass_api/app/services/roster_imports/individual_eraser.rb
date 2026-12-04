@@ -5,8 +5,9 @@ require "time"
 
 module RosterImports
   # Removes exact verified staged rows across an event's previews using a real,
-  # verified deletion PrivacyRequest bound to the exact official subject
-  # reference (Member ID or source-scoped Registration Number).
+  # verified deletion PrivacyRequest bound to the exact starting official subject
+  # reference (Member ID or source-scoped Registration Number). Includes all rows
+  # connected by an unambiguous group of official alias digests.
   #
   # Subject binding rules:
   # - Never accepts naked row IDs, email/name-only selectors, or request-supplied
@@ -186,7 +187,7 @@ module RosterImports
         validate_privacy_case!(locked_case)
 
         locked_org = Organization.lock("FOR NO KEY UPDATE").find(event.organization_id)
-        locked_event = Event.lock("FOR NO KEY UPDATE").find(event.id)
+        locked_event = Event.lock("FOR NO KEY UPDATE").find_by!(id: event.id, organization_id: locked_org.id)
 
         if locked_case.order_id.present?
           case_order = Order.find_by(id: locked_case.order_id)
@@ -202,42 +203,14 @@ module RosterImports
         effective_scope = reference_type == "registration_number" ? source_scope : nil
         target_digest = compute_target_digest(locked_event.id, effective_scope)
 
-        candidate_scope = if reference_type == "member_id"
-          RosterImportRow.where(event_id: locked_event.id, member_id_digest: target_digest)
-        else
-          RosterImportRow.where(
-            event_id: locked_event.id,
-            source_scope: effective_scope,
-            registration_number_digest: target_digest
-          )
-        end
-
-        candidate_preview_ids = candidate_scope.distinct.order(:roster_import_preview_id).pluck(:roster_import_preview_id)
-        if candidate_preview_ids.empty?
-          raise Error.new(
-            "No staged roster rows matched the verified official reference for this event.",
-            code: "no_matching_rows",
-            status: :not_found
-          )
-        end
-
-        locked_previews = RosterImportPreview.where(id: candidate_preview_ids, event_id: locked_event.id)
-          .order(:id)
-          .lock("FOR UPDATE")
-          .to_a
-
-        target_rows = candidate_scope.where(roster_import_preview_id: locked_previews.map(&:id))
-          .order(:id)
-          .lock("FOR UPDATE")
-          .to_a
-
-        if target_rows.empty?
-          raise Error.new(
-            "No staged roster rows matched the verified official reference for this event.",
-            code: "no_matching_rows",
-            status: :not_found
-          )
-        end
+        preview_scope = RosterImportPreview.where(event: locked_event, organization: locked_org)
+        row_scope = RosterImportRow.where(event: locked_event, roster_import_preview_id: preview_scope.select(:id))
+        locked_previews, target_rows = lock_alias_group!(
+          preview_scope: preview_scope,
+          row_scope: row_scope,
+          starting_slot: effective_scope || :member_id,
+          target_digest: target_digest
+        )
 
         case_emails = case_verified_emails(locked_case)
         matched_emails = target_rows.filter_map { |row| normalize_email(row.email) }.uniq
@@ -256,13 +229,14 @@ module RosterImports
           )
         end
 
-        verify_unambiguous_alias_group!(locked_event: locked_event, target_rows: target_rows)
+        verify_unambiguous_names!(target_rows)
 
         binding_info = verify_subject_binding!(
           locked_case: locked_case,
           locked_event: locked_event,
           effective_scope: effective_scope,
           target_digest: target_digest,
+          row_scope: row_scope,
           target_rows: target_rows,
           case_emails: case_emails,
           matched_emails: matched_emails
@@ -270,11 +244,11 @@ module RosterImports
 
         now = at || Time.current
         target_row_ids = target_rows.map(&:id)
-        erased_count = RosterImportRow.where(event_id: locked_event.id, id: target_row_ids).delete_all
+        erased_count = row_scope.where(id: target_row_ids).delete_all
+        raise_alias_group_changed! unless erased_count == target_row_ids.size
 
-        affected_preview_ids = target_rows.map(&:roster_import_preview_id).uniq.sort
-        affected_previews = locked_previews.select { |p| affected_preview_ids.include?(p.id) }
-        affected_previews.each do |preview|
+        affected_preview_ids = locked_previews.map(&:id)
+        locked_previews.each do |preview|
           preview.status = "invalidated"
           preview.invalidated_at = now
           preview.invalidation_reason = "individual_erasure"
@@ -411,58 +385,87 @@ module RosterImports
       value.to_s.unicode_normalize(:nfc).downcase.gsub(/\s+/, " ").strip.presence
     end
 
-    # Fails closed if matched rows belong to a conflicting alias group, have
-    # disagreeing partner digests (within or across previews in the event), or
-    # present distinct participant names under the same digest.
-    def verify_unambiguous_alias_group!(locked_event:, target_rows:)
-      if target_rows.any? { |row| row.reason_code == "conflicting_aliases" }
+    def lock_alias_group!(preview_scope:, row_scope:, starting_slot:, target_digest:)
+      # The event lock fences preview enrollment while we discover all affected previews.
+      candidates = discover_alias_group!(row_scope, starting_slot, target_digest)
+      if candidates.empty?
         raise Error.new(
-          "Matched staged rows belong to a conflicting alias group; resolve identity conflict before erasure.",
-          code: "conflicting_alias_group",
-          status: :conflict
+          "No staged roster rows matched the verified official reference for this event.",
+          code: "no_matching_rows",
+          status: :not_found
         )
       end
 
-      member_digests = target_rows.filter_map(&:member_id_digest).uniq
-      if member_digests.size > 1
-        raise Error.new(
-          "Matched staged rows disagree on Member ID digest; refusing ambiguous erasure.",
-          code: "conflicting_alias_group",
-          status: :conflict
-        )
+      preview_ids = candidates.values.map(&:first).uniq.sort
+      row_ids = candidates.keys.sort
+      previews = preview_scope.where(id: preview_ids).order(:id).lock("FOR UPDATE").to_a
+      raise_alias_group_changed! unless previews.map(&:id) == preview_ids
+
+      rows = row_scope.where(id: row_ids, roster_import_preview_id: preview_ids).order(:id).lock("FOR UPDATE").to_a
+      unless rows.map(&:id) == row_ids && discover_alias_group!(row_scope, starting_slot, target_digest) == candidates
+        raise_alias_group_changed!
       end
 
-      reg_digests_by_scope = {}
-      target_rows.group_by(&:source_scope).each do |scope, rows|
-        digests = rows.filter_map(&:registration_number_digest).uniq
-        if digests.size > 1
-          raise Error.new(
-            "Matched staged rows disagree on same-source Registration Number digest; refusing ambiguous erasure.",
-            code: "conflicting_alias_group",
-            status: :conflict
-          )
+      [previews, rows]
+    end
+
+    def discover_alias_group!(row_scope, starting_slot, target_digest)
+      digests = { starting_slot => target_digest }
+      pending = [starting_slot]
+      candidates = {}
+
+      # Only one digest is allowed in each slot (member, Gi registration, No-Gi
+      # registration). Query each discovered slot once, using only indexed digests
+      # and opaque row evidence. Sparse rows can complete either end of a link.
+      RosterImportRow.uncached do
+        while (slot = pending.shift)
+          digest = digests.fetch(slot)
+          matching = if slot == :member_id
+            row_scope.where(member_id_digest: digest)
+          else
+            row_scope.where(source_scope: slot, registration_number_digest: digest)
+          end
+
+          matching.pluck(:id, :roster_import_preview_id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code)
+            .each do |id, preview_id, scope, member_digest, registration_digest, reason|
+              next if candidates.key?(id)
+
+              if reason == "conflicting_aliases" || !RosterImportPreview::SOURCE_SCOPES.include?(scope)
+                raise_conflicting_alias_group!
+              end
+
+              { member_id: member_digest, scope => registration_digest }.compact.each do |partner_slot, partner_digest|
+                if digests.key?(partner_slot)
+                  raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
+                else
+                  raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)
+
+                  digests[partner_slot] = partner_digest
+                  pending << partner_slot
+                end
+              end
+              candidates[id] = [preview_id, scope, member_digest, registration_digest, reason]
+            end
         end
-        reg_digests_by_scope[scope] = digests.first if digests.any?
       end
 
-      # Check cross-preview partner-digest conflicts across the event under lock.
-      target_member_digest = member_digests.first
-      if target_member_digest.present?
-        partner_rows = RosterImportRow.where(event_id: locked_event.id, member_id_digest: target_member_digest)
-          .select(:id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code)
-          .to_a
-        assert_consistent_partner_rows!(partner_rows, expected_member_digest: target_member_digest, expected_reg_by_scope: reg_digests_by_scope)
-      end
+      candidates
+    end
 
-      reg_digests_by_scope.each do |scope, reg_digest|
-        partner_rows = RosterImportRow.where(
-          event_id: locked_event.id,
-          source_scope: scope,
-          registration_number_digest: reg_digest
-        ).select(:id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code).to_a
-        assert_consistent_partner_rows!(partner_rows, expected_member_digest: target_member_digest, expected_reg_by_scope: { scope => reg_digest })
-      end
+    def raise_conflicting_alias_group!
+      raise Error.new(
+        "Matched staged rows belong to a conflicting alias group; resolve identity conflict before erasure.",
+        code: "conflicting_alias_group",
+        status: :conflict
+      )
+    end
 
+    def raise_alias_group_changed!
+      raise Error.new("Matched staged rows changed during erasure. Retry the verified request.",
+        code: "alias_group_changed", status: :conflict)
+    end
+
+    def verify_unambiguous_names!(target_rows)
       distinct_names = target_rows.filter_map { |row| normalize_name(row.display_name) }.uniq
       if distinct_names.size > 1
         raise Error.new(
@@ -473,38 +476,8 @@ module RosterImports
       end
     end
 
-    def assert_consistent_partner_rows!(partner_rows, expected_member_digest:, expected_reg_by_scope:)
-      if partner_rows.any? { |row| row.reason_code == "conflicting_aliases" }
-        raise Error.new(
-          "Matched official reference is linked to a conflicting alias group in this event; refusing erasure.",
-          code: "conflicting_alias_group",
-          status: :conflict
-        )
-      end
-
-      partner_members = partner_rows.filter_map(&:member_id_digest).uniq
-      if partner_members.size > 1 || (expected_member_digest.present? && partner_members.any? { |d| d != expected_member_digest })
-        raise Error.new(
-          "Matched official reference conflicts with another Member ID in this event; refusing erasure.",
-          code: "conflicting_alias_group",
-          status: :conflict
-        )
-      end
-
-      partner_rows.group_by(&:source_scope).each do |scope, rows|
-        partner_regs = rows.filter_map(&:registration_number_digest).uniq
-        expected_reg = expected_reg_by_scope[scope]
-        if partner_regs.size > 1 || (expected_reg.present? && partner_regs.any? { |d| d != expected_reg })
-          raise Error.new(
-            "Matched official reference conflicts with another Registration Number in this event; refusing erasure.",
-            code: "conflicting_alias_group",
-            status: :conflict
-          )
-        end
-      end
-    end
-
-    def verify_subject_binding!(locked_case:, locked_event:, effective_scope:, target_digest:, target_rows:, case_emails:, matched_emails:)
+    def verify_subject_binding!(locked_case:, locked_event:, effective_scope:, target_digest:, row_scope:,
+      target_rows:, case_emails:, matched_emails:)
       foreign_emails = matched_emails - case_emails
       if foreign_emails.any?
         raise Error.new(
@@ -540,7 +513,7 @@ module RosterImports
       case_email_set = case_emails.to_set
       shared_address_conflict = false
 
-      RosterImportRow.where(event_id: locked_event.id).where.not(email: nil)
+      row_scope.where.not(email: nil)
         .select(:id, :email)
         .find_each do |row|
           next if target_id_set.include?(row.id)
