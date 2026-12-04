@@ -854,14 +854,18 @@ export async function applySyncResults(eventId, device, results, owner = current
     } else if (result.result === 'rejected') {
       // A refusal supplies no occupancy authority. Retire this command's
       // optimistic state without replacing a newer pending scan.
-      if (state?.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) continue
+      const clearsIdCoverage = state?.id_check_coverage?.action_uuid === result.action_uuid
+      if (state?.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) {
+        if (clearsIdCoverage) await transaction.objectStore('scan_states').put({ ...state, id_check_coverage: null })
+        continue
+      }
       await transaction.objectStore('scan_states').put({
         event_id: key[0],
         ticket_id: key[1],
         status: 'rejected',
         last_id_denial: state?.last_id_denial,
         pending_id_denial: state?.pending_id_denial,
-        id_check_coverage: state?.id_check_coverage?.action_uuid === result.action_uuid ? null : state?.id_check_coverage,
+        id_check_coverage: clearsIdCoverage ? null : state?.id_check_coverage,
         reason_code: result.reason_code,
         action_uuid: result.action_uuid,
         occurred_at: result.occurred_at,

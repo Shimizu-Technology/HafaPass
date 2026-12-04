@@ -9,8 +9,9 @@ import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, 
 import { signedManifest } from '../../test/manifestFixture'
 import { MANIFEST_REFRESH_INTERVAL_MS, MANIFEST_REFRESH_JITTER_MS, MANIFEST_STALE_AFTER_MS } from '../../utils/manifestRefresh'
 import { journalExport, parseJournal } from '../../utils/admissionJournal'
-import { serviceDayString } from '../../utils/reEntryRules'
 import { completeScannerBinding, withdrawScannerBinding } from '../../utils/scannerAccountBinding'
+import * as reEntryRules from '../../utils/reEntryRules'
+import { offlineIdScope } from '../../utils/scannerAgeRules'
 import ScannerPage from './ScannerPage'
 
 const camera = vi.hoisted(() => ({ constraints: [], deviceCalls: [], callbacks: [], failConstraints: null }))
@@ -85,6 +86,20 @@ describe('offline photo ID verification', () => {
   const eventMeta = { id: eventId, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' }
   const ageOptions = { schema_version: 2, age_rule_format: 1, age_rule_revision: 3, event: eventMeta }
 
+  it('uses the signed service day until its boundary and then derives the current day', () => {
+    const dayEndsAt = '2027-04-19T19:00:00.000Z'
+    const payload = { ...ageOptions, generated_at: '2027-04-19T18:59:00.000Z',
+      event: { ...eventMeta, service_day: '2027-04-19', service_day_ends_at: dayEndsAt } }
+    const entry = { credential_hash: 'a'.repeat(64), id_check: { min_age: 18, rule_version: 3 } }
+    const fallback = vi.spyOn(reEntryRules, 'serviceDayString')
+    const boundary = Date.parse(dayEndsAt)
+
+    expect(offlineIdScope(entry, payload, boundary - 1).service_day).toBe('2027-04-19')
+    expect(fallback).not.toHaveBeenCalled()
+    expect(offlineIdScope(entry, payload, boundary).service_day).toBe('2027-04-20')
+    expect(fallback).toHaveBeenCalledWith(boundary, payload.event)
+  })
+
   it('keeps the denial and later admission in the exported journal without marking the denial inside', async () => {
     const entry = await ticket(501, 'synthetic-id-qr', {
       id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
@@ -116,7 +131,7 @@ describe('offline photo ID verification', () => {
     const journal = parseJournal(JSON.stringify(journalExport(eventId, { device_id: device.id }, saved)), eventId)
     expect(journal.actions.map(action => [action.kind, action.id_check_outcome])).toEqual([['id_denied', 'denied'], ['admit', 'ok']])
     expect(journal.actions[0].id_check).toMatchObject({
-      credential_hash: entry.credential_hash, rule_version: 3, min_age: 18, service_day: serviceDayString(Date.now(), eventMeta),
+      credential_hash: entry.credential_hash, rule_version: 3, min_age: 18, service_day: reEntryRules.serviceDayString(Date.now(), eventMeta),
     })
     expect(journal.actions[0].manifest_digest).toEqual(journal.actions[1].manifest_digest)
     expect(await localScanState(eventId, entry.ticket_id)).toMatchObject({ occupancy_state: 'inside', pending_id_denial: denied.pending_id_denial })
@@ -125,7 +140,7 @@ describe('offline photo ID verification', () => {
   it.each([[18, 'Re-entry · check wristband'], [21, 'Re-entry · check ID']])(
     'presents the appropriate re-entry check at age %s with an 18+ prior proof', async (minAge, label) => {
       const entry = await ticket(502, 'synthetic-re-entry-qr', {
-        state: 'admitted', occupancy_state: 'outside', occupancy_day: serviceDayString(Date.now(), eventMeta),
+        state: 'admitted', occupancy_state: 'outside', occupancy_day: reEntryRules.serviceDayString(Date.now(), eventMeta),
         last_entry_at: new Date(Date.now() - 30_000).toISOString(),
         id_check: { min_age: minAge, rule_version: 3, timezone: 'Pacific/Guam' },
         stored_door_check_mode: 'instant', door_check_mode: 'verify',
@@ -520,7 +535,7 @@ describe('connected scanner', () => {
   async function prepareOnlineDenial() {
     const entry = await ticket(601, 'synthetic-peer-denial')
     const scope = { credential_hash: entry.credential_hash, min_age: 18, rule_version: 1,
-      service_day: serviceDayString(Date.now(), { timezone: 'Pacific/Guam' }) }
+      service_day: reEntryRules.serviceDayString(Date.now(), { timezone: 'Pacific/Guam' }) }
     await prepareOnline([entry], { schema_version: 2, age_rule_format: 1, age_rule_revision: 1 })
     const normalPost = apiClient.post.getMockImplementation()
     apiClient.post.mockImplementation((url, ...args) => url.endsWith('/scan')

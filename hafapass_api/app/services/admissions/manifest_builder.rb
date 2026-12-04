@@ -51,13 +51,16 @@ module Admissions
           tickets: tickets
         }
         digest = digest_for(payload)
+        signature = ManifestSigner.sign(digest)
+        raise ManifestError, "The event admission window has ended" if expires_at <= Time.current
+
         manifest = event.admission_manifests.create!(
           organization: event.organization,
           generated_by_user: actor,
           version: version,
           source_digest: source_digest,
           digest: digest,
-          signature: ManifestSigner.sign(digest),
+          signature: signature,
           key_id: ManifestSigner.key_id,
           algorithm: ManifestSigner::ALGORITHM,
           payload: payload,

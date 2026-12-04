@@ -153,7 +153,8 @@ module Admissions
         return Date.iso8601(meta.fetch("single_session_service_day"))
       end
 
-      (at - Event::RE_ENTRY_ROLLOVER_HOUR.hours).in_time_zone(meta.fetch("timezone")).to_date
+      timezone = meta.fetch("timezone").presence || "Pacific/Guam"
+      (at - Event::RE_ENTRY_ROLLOVER_HOUR.hours).in_time_zone(timezone).to_date
     end
   end
 end
