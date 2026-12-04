@@ -1729,6 +1729,55 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
       .toEqual(expect.objectContaining({ promo_code: null, promo_code_id: null, expected_total_cents: 1000 }))
   })
 
+  it('keeps corrected ticket prices after a donation edit or promo removal', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const event = {
+      ...base,
+      catalog_items: [...base.catalog_items, { id: 91, name: 'Event Donation', kind: 'donation', minimum_price_cents: 100 }],
+      ticket_types: base.ticket_types.map(ticket => ticket.id === 77
+        ? { ...ticket, price_cents: 4000, current_price_cents: 4000, all_in_price_cents: 4000 }
+        : ticket),
+    }
+    let orderPosts = 0
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? configResponse : event }))
+    apiClient.post.mockImplementation(url => {
+      if (url === '/promo_codes/validate') return Promise.resolve({
+        data: { valid: true, promo_code_id: 71, code: 'SAVE', kind: 'discount', discount_cents: 500 },
+      })
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      if (orderPosts++ > 0) return Promise.resolve({ data: { id: 1004, status: 'completed' } })
+      return Promise.reject({ response: { status: 409, data: {
+        code: 'price_changed', checkout_recovery_required: false, current_total_cents: 4800,
+        subtotal_cents: 5500, service_fee_cents: 0, discount_cents: 700,
+        items: [{ ticket_type_id: 77, unit_price_cents: 5000, all_in_price_cents: 5000 }],
+      } } })
+    })
+    renderCheckout({
+      event, lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+      catalogSelections: { 91: { quantity: 1, amount_cents: 500 } },
+    })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Quote Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Have a promo code/i }))
+    await user.type(screen.getByRole('textbox', { name: /Promo code/i }), 'SAVE')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await user.click(await screen.findByRole('button', { name: /Place Order.*\$40\.00/i }))
+    await screen.findByRole('button', { name: /Place Order.*\$48\.00/i })
+
+    const donation = screen.getByRole('spinbutton', { name: 'Event Donation amount' })
+    await user.clear(donation)
+    await user.type(donation, '15')
+    expect(screen.getByRole('button', { name: /Place Order.*\$58\.00/i })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove promo code' }))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$65\.00/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')[1][1])
+      .toEqual(expect.objectContaining({ expected_total_cents: 6500, promo_code: null }))
+  })
+
   it('discards a conflict quote for a donation changed while the order POST is pending', async () => {
     const user = userEvent.setup()
     const base = buildMixedPassEvent()

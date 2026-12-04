@@ -184,14 +184,17 @@ function waiverGroupsRequirementSignature(groups) {
 }
 
 function computeCheckoutTotals(targetEvent, targetLineItems, targetCatalogSelections, { orderData, refreshedQuote, promoData, waitlistOffer, selectedSeats }) {
-  const quote = refreshedQuote?.catalogSelections === targetCatalogSelections && refreshedQuote?.promoData === promoData
+  // Ticket prices are scoped to the visit's ticket selection. The quote's
+  // cart subtotal and total also depend on the posted catalog and promo.
+  const samePromo = refreshedQuote?.promoData === promoData
+  const matchingCartQuote = samePromo && refreshedQuote?.catalogSelections === targetCatalogSelections
     ? refreshedQuote
     : null
   const orderLines = orderData ? (orderData.order_items || []).map(item => ({
     ...item, price_cents: item.unit_price_cents, lineTotal: item.subtotal_cents, feeCents: item.fee_cents || 0,
   })) : (targetLineItems || []).map(item => {
     const line = estimateCheckoutLine(targetEvent, item, { waitlistOffer, seats: selectedSeats })
-    const fresh = quote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
+    const fresh = refreshedQuote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
     return line && fresh ? {
       ...line, lineTotal: fresh.unit_price_cents * item.quantity,
       feeCents: (fresh.all_in_price_cents - fresh.unit_price_cents) * item.quantity,
@@ -205,12 +208,12 @@ function computeCheckoutTotals(targetEvent, targetLineItems, targetCatalogSelect
     return sum + (item.kind === 'donation' ? (selection.amount_cents || 0) : item.price_cents) * selection.quantity
   }, 0)
   const serviceFeeCents = orderData ? 0 : orderLines.reduce((sum, line) => sum + line.feeCents, 0)
-  const discountCents = (quote?.discount_cents ?? promoData?.discount_cents) || 0
+  const discountCents = (samePromo ? refreshedQuote?.discount_cents : undefined) ?? promoData?.discount_cents ?? 0
   const totalCents = Math.max(subtotalCents + catalogSubtotalCents + serviceFeeCents - discountCents, 0)
-  const displayedSubtotal = orderData?.subtotal_cents ?? quote?.subtotal_cents ?? (subtotalCents + catalogSubtotalCents)
+  const displayedSubtotal = orderData?.subtotal_cents ?? matchingCartQuote?.subtotal_cents ?? (subtotalCents + catalogSubtotalCents)
   const displayedFee = orderData?.service_fee_cents ?? serviceFeeCents
   const displayedDiscount = orderData?.discount_cents ?? discountCents
-  const displayedTotal = orderData?.total_cents ?? quote?.current_total_cents ?? totalCents
+  const displayedTotal = orderData?.total_cents ?? matchingCartQuote?.current_total_cents ?? totalCents
   return {
     orderLines,
     feeDataMissing,
