@@ -118,6 +118,32 @@ RSpec.describe MessageDeliveryJob do
     expect(delivery.reload.attempts).to eq(0)
   end
 
+  it "clears uncertainty when the first attempt fails before entering transport" do
+    job = described_class.new
+    allow(job).to receive(:evaluate_dispatch_gate).and_raise(IOError, "Gate recheck failed")
+
+    expect { job.perform(delivery.id) }.to raise_error(IOError, "Gate recheck failed")
+
+    expect(Resend::Emails).not_to have_received(:send)
+    expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: false,
+      send_lease_token: nil, send_lease_expires_at: nil)
+    expect(delivery).not_to be_unconfirmed_provider_result
+  end
+
+  it "preserves an older ambiguous attempt when a retry fails before entering transport" do
+    allow(Resend::Emails).to receive(:send).and_raise(IOError, "Response lost")
+    expect { described_class.new.perform(delivery.id) }.to raise_error(IOError, "Response lost")
+    first_attempted_at = delivery.reload.provider_attempted_at
+    job = described_class.new
+    allow(job).to receive(:evaluate_dispatch_gate).and_raise(IOError, "Gate recheck failed")
+
+    expect { job.perform(delivery.id) }.to raise_error(IOError, "Gate recheck failed")
+
+    expect(Resend::Emails).to have_received(:send).once
+    expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: true,
+      provider_attempted_at: first_attempted_at)
+  end
+
   it "bounds stalled requests and keeps their acceptance unknown" do
     stub_const("MessageDeliveryJob::PROVIDER_TIMEOUT", 0.01)
     allow(Timeout).to receive(:timeout).and_call_original

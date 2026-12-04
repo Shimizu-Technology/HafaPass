@@ -136,7 +136,25 @@ RSpec.describe "Encrypted delivery compatibility migrations (p1.03)" do
         encrypted_outbound_payload: wire, encrypted_outbound_wire_body: wire, wire_body_digest: digest)
       migration = DropLegacyWireDigestConstraint.new
       expect(migration).not_to receive(:add_check_constraint)
-      expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /encrypted wire/)
+      expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /encrypted or replay-blocked/)
+    end
+
+    it "refuses to restore the legacy check when only an encrypted simulated payload exists" do
+      create(:message_delivery, order: order, provider: "simulated", outbound_payload: {},
+        encrypted_outbound_payload: wire)
+      migration = DropLegacyWireDigestConstraint.new
+
+      expect(migration).not_to receive(:add_check_constraint)
+      expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /encrypted or replay-blocked/)
+    end
+
+    it "refuses to restore the legacy check when a plaintext delivery is replay-blocked" do
+      create(:message_delivery, order: order, status: :cancelled,
+        content_replay_blocked_at: Time.current, content_replay_block_reason: "privacy_redacted")
+      migration = DropLegacyWireDigestConstraint.new
+
+      expect(migration).not_to receive(:add_check_constraint)
+      expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /encrypted or replay-blocked/)
     end
 
     it "allows DropLegacyWireDigestConstraint#down when only legacy rows exist" do

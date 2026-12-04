@@ -151,6 +151,7 @@ class MessageDeliveryJob < ApplicationJob
       raise ArgumentError, "Email provider deadline must be shorter than the send lease"
     end
     delivery = MessageDelivery.find(delivery_id)
+    delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
     EmailRateSlot.dispatch! { nil } if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
     lease_token = SecureRandom.uuid
@@ -427,7 +428,6 @@ class MessageDeliveryJob < ApplicationJob
     @current_lease_token = lease_token
     delivery.dispatch_previously_unknown = previously_unknown
     delivery.dispatch_expected_attempts = delivery.attempts
-    delivery.dispatch_provider_io_started = nil
     # Lease, payload and unknown marker are durable before any network activity.
     # This works with transaction-pooled PostgreSQL, without session affinity.
     response = dispatch_with_campaign_authorization(delivery, previously_unknown) do
