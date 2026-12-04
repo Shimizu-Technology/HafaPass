@@ -156,6 +156,7 @@ export default function usePartnerRefValidation({
       previousSlugs: target.previousSlugs ?? null,
       redirectedFrom: target.redirectedFrom ?? null,
       carried: incomingCarried ?? null,
+      handoff: incomingHandoff ?? null,
       apiClient,
       onValidated: outcome => {
         created.settled = true

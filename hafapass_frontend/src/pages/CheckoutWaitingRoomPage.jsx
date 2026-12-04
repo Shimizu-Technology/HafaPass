@@ -180,7 +180,7 @@ export default function CheckoutWaitingRoomPage() {
             location.search,
             destinationTarget,
             latestRefValidation,
-            { eventId: destinationEventId, carried: selection?.partnerRefCarry },
+            { eventId: destinationEventId, carried: selection?.partnerRefCarry, handoff: selection?.partnerRefHandoff },
           )
           const nextHandoff = !nextCarry && !dropInvalidRef && carryRef
             ? getActiveRefHandoff(destinationTarget, carryRef)
@@ -353,7 +353,7 @@ export default function CheckoutWaitingRoomPage() {
               redirectedFrom: resolvedRedirectedFrom,
             },
             activeValidation,
-            { eventId: resolvedEventId, carried: selection?.partnerRefCarry },
+            { eventId: resolvedEventId, carried: selection?.partnerRefCarry, handoff: selection?.partnerRefHandoff },
           )
           const backHandoff = !backOutcome.carry && !backOutcome.dropInvalidRef && backOutcome.ref
             ? activeRefHandoff

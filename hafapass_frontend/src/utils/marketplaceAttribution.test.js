@@ -206,6 +206,28 @@ describe('partner link referral attribution', () => {
     expect(resolvePromoterRef('?ref=OLD', 'copa', 9, stale)).toBeNull()
   })
 
+  it('does not renew an internal referral when the page reloads without its in-memory operation', async () => {
+    const operation = registerPartnerRefOperation({
+      ref: 'OLD',
+      eventId: 9,
+      eventSlug: 'copa',
+      promise: Promise.resolve({ eventId: 9, status: 'valid', ref: 'OLD', code: 'OLD' }),
+    })
+    const handoff = createPartnerRefHandoff({ id: operation.id, ref: 'OLD', eventId: 9, slug: 'copa' })
+    resetMemoryAttribution()
+    const apiClient = { post: vi.fn().mockResolvedValue({ data: { valid: true, event_id: 9 } }) }
+    const search = '?code=VIP&ref=OLD'
+    const target = { eventId: 9, slug: 'copa' }
+
+    expect(resolvePartnerNavigation(search, { slug: 'copa' }, null, { handoff }))
+      .toEqual({ ref: null, dropInvalidRef: true, carry: null })
+    const outcome = await capturePromoterRef(search, 'copa', { eventId: 9, apiClient, handoff })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(resolvePromoterRef(search, target, null, outcome)).toBeNull()
+    await capturePromoterRef(search, 'copa', { eventId: 9, apiClient })
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores malformed refs and builds empty search cleanly', async () => {
     const apiClient = { post: vi.fn() }
     await capturePromoterRef('?ref=%3Cscript%3E', 'copa-2027', { eventId: 9, apiClient })

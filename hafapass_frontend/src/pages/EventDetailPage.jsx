@@ -364,7 +364,7 @@ function EventDetailContent() {
       location.search,
       target,
       getLatestRefValidation(),
-      { eventId: publicEventId, carried: location.state?.partnerRefCarry },
+      { eventId: publicEventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
     )
     const handoff = !nav.carry && !nav.dropInvalidRef && nav.ref
       ? getActiveRefHandoff(target, nav.ref)

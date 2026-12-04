@@ -258,7 +258,7 @@ function CheckoutContent({ buyerId }) {
       location.search,
       target,
       getLatestRefValidation(),
-      { eventId: target.eventId, carried: location.state?.partnerRefCarry },
+      { eventId: target.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
     )
     const nextHandoff = !carry && !dropInvalidRef && ref
       ? getActiveRefHandoff(target, ref)
@@ -281,7 +281,7 @@ function CheckoutContent({ buyerId }) {
     location.search,
     checkoutPartnerTarget,
     activeRefValidation,
-    { eventId: checkoutPartnerTarget.eventId, carried: location.state?.partnerRefCarry },
+    { eventId: checkoutPartnerTarget.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
   )
   const eventPathHandoff = !eventPathCarry && !eventPathDropInvalidRef && eventPathRef
     ? activeRefHandoff
@@ -937,7 +937,7 @@ function CheckoutContent({ buyerId }) {
           location.search,
           resyncTarget,
           getLatestRefValidation(),
-          { eventId: activeConfirmed.eventId, carried: location.state?.partnerRefCarry },
+          { eventId: activeConfirmed.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
         )
         const resyncHandoff = !resyncNav.carry && !resyncNav.dropInvalidRef && resyncNav.ref
           ? getActiveRefHandoff(resyncTarget, resyncNav.ref)

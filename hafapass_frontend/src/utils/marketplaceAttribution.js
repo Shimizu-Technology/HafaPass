@@ -388,6 +388,13 @@ export function resolvePartnerRefHandoff(handoff, eventSlugOrTarget, urlRef, eve
   return target.aliases.some(alias => record.aliases.includes(alias)) ? record : null
 }
 
+function isLostPartnerRefHandoff(handoff, target, urlRef) {
+  if (typeof handoff?.id !== 'string' || !handoff.id || partnerRefHandoffOperations.has(handoff.id)) return false
+  if (normalizePromoterRef(handoff.ref) !== urlRef) return false
+  if (target.eventId != null && handoff.eventId != null) return String(target.eventId) === String(handoff.eventId)
+  return target.aliases.includes(handoff.slug)
+}
+
 function carryMatchesTarget(carry, target) {
   if (target.eventId != null && carry.eventId != null) {
     return String(carry.eventId) === String(target.eventId)
@@ -554,6 +561,7 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
     previousSlugs = null,
     redirectedFrom = null,
     carried = null,
+    handoff = null,
     apiClient = null,
     onValidated = null,
   } = options || {}
@@ -564,6 +572,20 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
 
   if (!urlRef) {
     const outcome = { status: 'none', ref: null, code: null, eventId, eventSlug: eventSlug || null, requestedSlug: eventSlug || null }
+    onValidated?.(outcome)
+    return Promise.resolve(outcome)
+  }
+
+  const target = { slug: eventSlug, eventId, previousSlugs, redirectedFrom }
+  if (!carried && isLostPartnerRefHandoff(handoff, normalizePromoterTarget(target), urlRef)) {
+    const outcome = {
+      status: 'carried_unresolved',
+      ref: urlRef,
+      code: null,
+      eventId,
+      eventSlug: eventSlug || null,
+      requestedSlug: eventSlug || null,
+    }
     onValidated?.(outcome)
     return Promise.resolve(outcome)
   }
@@ -958,11 +980,15 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
 // Passive prior attribution is NEVER synthesized into URL ?ref= parameters, so
 // expiry, missing router state, or browser Back/Forward can never promote a
 // passive stored referral into a fresh tagged landing.
-export function resolvePartnerNavigation(search, eventSlugOrTarget, validation = null, { eventId = null, carried = null } = {}) {
+export function resolvePartnerNavigation(search, eventSlugOrTarget, validation = null, { eventId = null, carried = null, handoff = null } = {}) {
   const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
   const urlRef = parsePromoterRef(search)
   if (!urlRef) {
     return { ref: null, dropInvalidRef: false, carry: null }
+  }
+  // A reload or registry eviction must not turn an internal visit into a new landing.
+  if (!carried && isLostPartnerRefHandoff(handoff, target, urlRef)) {
+    return { ref: null, dropInvalidRef: true, carry: null }
   }
 
   if (validationMatchesTarget(validation, target, urlRef)) {
