@@ -296,6 +296,11 @@ Rails.application.routes.draw do
               post :redeem
             end
           end
+          resources :roster_import_previews, only: [:index, :show, :create, :destroy], format: false do
+            member do
+              patch :resolve_no_email
+            end
+          end
           # Waitlist management
           resources :waitlist, only: [:index, :destroy], controller: "waitlist" do
             get :export, on: :collection
@@ -418,6 +423,7 @@ Rails.application.routes.draw do
         end
         get "events/:event_id/event_day_rehearsal", to: "event_day_rehearsal_reviews#show"
         post "events/:event_id/event_day_rehearsal_reviews", to: "event_day_rehearsal_reviews#create"
+        post "events/:event_id/roster_import_erasures", to: "roster_import_erasures#create", format: false
         resources :event_day_rehearsal_reviews, only: [] do
           member do
             post :approve

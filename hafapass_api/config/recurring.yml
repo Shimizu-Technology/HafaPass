@@ -41,6 +41,12 @@ default: &default
   admission_manifest_retention:
     class: PruneAdmissionManifestsJob
     schedule: every day at 17:30 UTC
+  roster_import_temp_reaper:
+    class: ReapRosterImportTempFilesJob
+    schedule: every hour
+  roster_import_purge:
+    class: PurgeRosterImportsJob
+    schedule: every day at 02:30 UTC
   sales_export_orphan_sweep:
     class: OrganizerSalesExportOrphanSweepJob
     schedule: every day at 01:00 UTC

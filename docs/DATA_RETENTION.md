@@ -18,6 +18,7 @@
 | User uploads in S3 | Account or event lifecycle | No automatic account deletion | Delete on an eligible verified deletion request | An upload may be a live event asset. Counsel should set a post-event period. |
 | Scanner and device evidence, operational review records | Creation or event activity as configured | 7 years where audit evidence; otherwise event lifecycle | Keep or anonymize as configured | Scanner admission evidence can matter in refunds or disputes. Device local storage also needs an operator policy. |
 | Superseded door admission manifests (`admission_manifests`) | Event effective end (`effective_ends_at`), with a 48-hour floor past manifest `expires_at` (`JournalRecovery::MAX_AGE`) | 7 days after event end | Delete superseded unreferenced rows in bounded batches; keep final manifest per event and all evidenced rows | Operational storage hygiene for high-frequency door rebuilds (gated by `ADMISSION_MANIFEST_PRUNING_ENABLED=true`, default off). Keeps the latest manifest per event, manifests referenced by registered scanner devices or overlapping an active device lease, manifests referenced by `admission_actions` or `event_day_rehearsal_reviews`, manifests tied to active or completed `JournalRecovery` audit evidence, and events under active legal holds. Retained manifests still follow the 7-year `payload` anonymization rule. |
+| Private participant CSV import staging (`roster_import_previews`, `roster_import_rows`) | Preview creation (draft staging) and event effective end (event roster deadline) | **Proposed defaults pending owner approval:** 72 hours capped at event end for draft staging; 1 hour for orphan request temp spool directories; 14 days after event end for final roster-owned row purge | Delete staged rows on draft expiry; delete remaining import-owned rows and previews at event roster deadline; exact verified individual staged erasure deletes only targeted `roster_import_rows` by exact row ID and invalidates affected previews | Separate independent production toggles (both default OFF): `ROSTER_IMPORT_INTAKE_ENABLED=true` for intake and `ROSTER_IMPORT_PURGE_ENABLED=true` for destructive purge (dry-run by default). Completely independent of `DataRetention.destructive_enabled?` and never calls `PrivacyRequestProcessor#execute_deletion!`. Honors organization/event legal holds (deferring with opaque IDs, reason code, and next check). |
 
 The `keep` action means the financial or audit row remains after its seven-year review point. It does **not** mean all personal details remain: the order, payout, tax, audit, delivery and admission anonymizers remove the fields named in the configuration. Some event or account records remain active until a separate closure decision; the proposed period needs counsel review. The schedule is deliberately conservative where a row participates in payment, audit, admission, or event integrity.
 
@@ -54,3 +55,20 @@ original record and recipient counts, and records who performed the redaction.
 The worker skips future attempts to send a redacted update. Previously sent
 copies are outside the app’s control. Frozen transport evidence retains its
 existing delivery-record retention and privacy rules.
+
+### Private participant CSV import lifecycle, key custody, and restore preflight
+
+- **Independent defaults (both OFF in production/staging):**
+  - `ROSTER_IMPORT_INTAKE_ENABLED` controls private CSV upload/preview intake (defaults OFF in production/staging; requires explicit approval before live intake).
+  - `ROSTER_IMPORT_PURGE_ENABLED` controls destructive execution of `PurgeRosterImportsJob` / `RosterImports::Purger` (defaults OFF everywhere; runs dry-run counts until explicitly enabled separately from intake and completely independently of `DataRetention.destructive_enabled?`).
+- **Keyed alias secret custody (`ROSTER_ALIAS_HMAC_SECRET`):**
+  - External Member IDs and source-scoped Registration Numbers are never stored in plaintext. They are hashed with purpose-scoped, event-scoped HMAC-SHA256 (`RosterImports::AliasDigest`) using `ROSTER_ALIAS_HMAC_SECRET` (minimum 32 bytes in production/staging).
+  - Not required at boot when `ROSTER_IMPORT_INTAKE_ENABLED` is off, so staging and rollouts without roster intake boot cleanly. Fails closed if intake is enabled without a valid secret or without Active Record Encryption keys.
+  - Keep `ROSTER_ALIAS_HMAC_SECRET` stable across deploys and restores for the life of an event's roster window (same custody discipline as `ACTIVE_RECORD_ENCRYPTION_*` and `WAIVER_LINK_SECRET` in `docs/OPERATIONS_RUNBOOK.md`); rotating it mid-event breaks alias matching.
+- **Proposed clocks pending approval:**
+  - Request-scoped temp spool: unlinked on every exit; `ReapRosterImportTempFilesJob` reaps synthetic/process-death orphans older than 1 hour.
+  - Draft/preview staging: 72 hours from creation, capped at event end when sooner.
+  - Event roster deadline: 14 days after event end (e.g., Feb 13 ChST for Jan 30 Copa).
+- **Backup aging and restore-before-resume preflight (required before live private intake):**
+  - Confirm actual live Neon PITR and snapshot maximum retention and final aging-out dates (7-day minimum floor in `docs/OPERATIONS_RUNBOOK.md`).
+  - Any restored database copy must start with `ROSTER_IMPORT_INTAKE_ENABLED=false` (and issuance/delivery disabled). Reapply `PurgeRosterImportsJob` (with `ROSTER_IMPORT_PURGE_ENABLED=true` against the restored target) and any verified `RosterImports::IndividualEraser` erasures before opening private reads or resuming jobs, and delete temporary restore copies on schedule.

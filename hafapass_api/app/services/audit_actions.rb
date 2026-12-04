@@ -1042,6 +1042,22 @@ class AuditActions
         "organization.fee_terms_activated" => "Activated fee terms for the organization."
       }
 
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
+      metadata: %w[source_scope total_rows ready_count repeated_count excluded_count review_count invalid_count
+        choice updated_count revision without_contact_count cleared_row_count], actions: {
+        "roster_import.preview_created" => "Previewed a private participant CSV.",
+        "roster_import.no_email_resolved" => "Updated no-email resolution choices on a roster preview.",
+        "roster_import.preview_discarded" => "Discarded a roster import preview."
+      }
+
+    define registry, area: "privacy", audience: %w[admin_only],
+      tenant: true, event_required: true,
+      metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count invalidated_preview_count], actions: {
+        "roster_import.retention_purged" => "Purged expired roster import staging records.",
+        "roster_import.staged_rows_erased" => "Erased verified staged roster import rows for an individual privacy request."
+      }
+
     deep_freeze(registry)
   end
 end

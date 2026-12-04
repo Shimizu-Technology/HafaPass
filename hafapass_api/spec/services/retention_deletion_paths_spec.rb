@@ -78,6 +78,19 @@ RSpec.describe "Deletion path inventory" do
       [/statement\("TRUNCATE"/, 1, "exempt: explicit pre-launch synthetic-only reset"],
       [/User\.where.*\.delete_all/, 1, "exempt: explicit pre-launch synthetic-only reset"],
       [/connection\.delete\(/, 2, "exempt: explicit pre-launch synthetic-only reset"]
+    ],
+    "services/roster_imports/temp_spool.rb" => [
+      [/tf\.unlink\b/, 1, "exempt: removes request-owned Rack upload tempfile in ensure block"]
+    ],
+    "services/roster_imports/purger.rb" => [
+      [/RosterImportRow\.where.*\.delete_all/, 2, "guarded by ROSTER_IMPORT_PURGE_ENABLED, LegalHold.with_retention_lock, org/event locks, and legal hold check"],
+      [/RosterImportPreview\.where.*\.delete_all/, 1, "guarded by ROSTER_IMPORT_PURGE_ENABLED, LegalHold.with_retention_lock, org/event locks, and event deadline check"]
+    ],
+    "services/roster_imports/individual_eraser.rb" => [
+      [/RosterImportRow\.where.*\.delete_all/, 1, "guarded by exact verified row_ids, LegalHold.with_retention_lock, org/event locks, and legal hold check"]
+    ],
+    "services/roster_imports/preview_discarder.rb" => [
+      [/locked_preview\.rows\.delete_all/, 1, "exempt: organizer-initiated discard of own unissued staging preview under org/event/preview locks"]
     ]
   }.freeze
 
