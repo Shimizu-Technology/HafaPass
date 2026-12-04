@@ -263,11 +263,11 @@ module Api
       end
 
       def age_disclosure_cache_state
-        @age_disclosure_cache_state ||= AgeRestrictions::Resolver.public_cache_state
+        @age_disclosure_cache_state ||= AgeRestrictions::Resolver.public_cache_state(policy_approval: age_policy_approval)
       end
 
       def age_policy_approval
-        @age_policy_approval ||= PolicyRegistry::ProductionApproval.new
+        @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
       end
 
       # Store the cache version inside the value instead of the key so version
@@ -911,7 +911,8 @@ module Api
             event,
             ticket_types: sorted_ticket_types,
             locale: request_locale,
-            policy_approval: age_policy_approval
+            policy_approval: age_policy_approval,
+            public_only: true
           ),
           max_capacity: event.max_capacity,
           is_featured: event.is_featured,
@@ -1003,7 +1004,8 @@ module Api
                 event: event,
                 ticket_type: tt,
                 locale: request_locale,
-                policy_approval: age_policy_approval
+                policy_approval: age_policy_approval,
+                public_only: true
               )
             }
             if active_tier

@@ -1,4 +1,5 @@
 import { ShieldAlert } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../../utils/eventTime'
 import { ageCheckboxLabel } from '../../utils/ageDisclosure'
 
@@ -11,6 +12,7 @@ export default function AgeDisclosureSection({
   disabled = false,
   refreshNotice = null,
 }) {
+  const { t } = useTranslation()
   if (!disclosure || !Array.isArray(entries) || entries.length === 0) return null
 
   const copy = disclosure.copy || {}
@@ -28,7 +30,7 @@ export default function AgeDisclosureSection({
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
         <div className="min-w-0 flex-1">
           <h3 id="age-disclosure-heading" className="font-semibold text-amber-950">
-            {copy.heading || 'Age requirement & photo ID'}
+            {copy.heading || t('ageDisclosure.heading')}
           </h3>
           {refreshNotice && (
             <p role="status" className="mt-1.5 rounded-lg border border-amber-400 bg-white px-3 py-2 text-xs font-medium text-amber-950">
@@ -64,7 +66,7 @@ export default function AgeDisclosureSection({
           </ul>
           {hasPassNights && (
             <p className="mt-2 text-xs text-amber-900">
-              Age and photo ID checks apply on each restricted night listed above.
+              {t('ageDisclosure.passNightsApplyNotice')}
             </p>
           )}
           {copy.photo_id_notice && (
@@ -88,6 +90,7 @@ export default function AgeDisclosureSection({
             type="checkbox"
             checked={checked}
             disabled={disabled}
+            aria-required="true"
             aria-invalid={Boolean(error)}
             aria-describedby={error ? 'age-acknowledgement-error' : undefined}
             onChange={(event) => onChange(event.target.checked)}

@@ -105,6 +105,7 @@ function waiverSlotsFor(event, lineItems) {
 
 const BUYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MINIMUM_CARD_CHARGE_CENTS = 50
+const EMPTY_SEATS = []
 
 function hasCatalogSelection(event, catalogSelections) {
   if (!catalogSelections || typeof catalogSelections !== 'object') return false
@@ -122,10 +123,30 @@ function selectionMatchesEvent(event, lineItems, slug, catalogSelections) {
   return lineItems.length > 0 || hasCatalogSelection(event, catalogSelections)
 }
 
+function isEventResponse(data) {
+  return Boolean(data && typeof data === 'object' && typeof data.slug === 'string' && Array.isArray(data.ticket_types))
+}
+
+function snapshotMissingFeeData(event, lineItems, { waitlistOffer, seats } = {}) {
+  if (!event || !Array.isArray(lineItems) || lineItems.length === 0) return false
+  return lineItems.some(item => {
+    const line = estimateCheckoutLine(event, item, { waitlistOffer, seats })
+    return line && line.feeCents === null
+  })
+}
+
 // The event request for checkout: live-money proof events, or the public page
 // plus any hidden types the link's code unlocked.
 function eventRequestParams(liveMoneyProof, code) {
   return { ...(liveMoneyProof ? { live_money_proof: true } : {}), ...(code ? { code } : {}) }
+}
+
+function eventRequestUrl(slug, liveMoneyProof, code) {
+  const params = new URLSearchParams()
+  if (liveMoneyProof) params.set('live_money_proof', 'true')
+  if (code) params.set('code', code)
+  const query = params.toString()
+  return `/events/${slug}${query ? `?${query}` : ''}`
 }
 
 function checkoutPricingConflict(error) {
@@ -193,7 +214,7 @@ function CheckoutContent({ buyerId }) {
   const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
   const seatHoldToken = location.state?.seatHoldToken || null
   const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
-  const selectedSeats = location.state?.selectedSeats || []
+  const selectedSeats = location.state?.selectedSeats || EMPTY_SEATS
   const liveMoneyProof = location.state?.liveMoneyProof === true
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
@@ -201,6 +222,15 @@ function CheckoutContent({ buyerId }) {
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
   const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
+  const reselectPath = waitlistOfferToken
+    ? `${eventPath}${eventPath.includes('?') ? '&' : '?'}waitlist_offer=${encodeURIComponent(waitlistOfferToken)}`
+    : eventPath
+  const seededEventId = useRef(navigationMatches ? location.state?.event?.id ?? null : null)
+  const arrivalDisclosureRef = useRef({ verified: false, promise: null })
+  const eventRef = useRef(event)
+  eventRef.current = event
+  const orderDataRef = useRef(null)
+  const stepRef = useRef('info')
   const autoCode = useRef(carriedCode)
   const validateCode = useRef(null)
   validateCode.current = null
@@ -253,6 +283,7 @@ function CheckoutContent({ buyerId }) {
   const [recovering, setRecovering] = useState(false)
   const [orderId, setOrderId] = useState(null)
   const [orderData, setOrderData] = useState(null)
+  orderDataRef.current = orderData
   const refreshEventUrl = `/events/${slug}${liveMoneyProof ? '?live_money_proof=true' : carriedCode ? `?code=${encodeURIComponent(carriedCode)}` : ''}`
   const pricingConflictLatestRef = useRef(null)
   pricingConflictLatestRef.current = pricingConflict
@@ -285,7 +316,39 @@ function CheckoutContent({ buyerId }) {
 
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
   const [step, setStep] = useState('info')
+  stepRef.current = step
   const [secondsRemaining, setSecondsRemaining] = useState(null)
+
+  const reconcileArrivalEvent = useCallback((freshEvent, context) => {
+    if (!contextCurrent(context) || getActiveCheckout(slug) || getCheckoutAttempt(slug)
+      || orderDataRef.current || stepRef.current !== 'info') {
+      return { status: 'ignored' }
+    }
+    if (!isEventResponse(freshEvent)) {
+      arrivalDisclosureRef.current.verified = true
+      return { status: 'unchanged', event: eventRef.current, entries: selectedAgeEntries(eventRef.current, lineItems) }
+    }
+    const idConflict = seededEventId.current != null && freshEvent.id != null
+      && String(freshEvent.id) !== String(seededEventId.current)
+    const catalogOnly = lineItems?.length === 0 && hasInitialCatalogSelection
+    const selectionValid = catalogOnly
+      ? hasCatalogSelection(freshEvent, catalogSelections)
+      : selectionMatchesEvent(freshEvent, lineItems, slug, catalogSelections)
+    if (freshEvent.slug !== slug || idConflict || !selectionValid) {
+      navigate(reselectPath, { replace: true })
+      return { status: 'conflict' }
+    }
+    const prevScopeKey = ageScopeKey(selectedAgeEntries(eventRef.current, lineItems))
+    const nextEntries = selectedAgeEntries(freshEvent, lineItems)
+    const nextScopeKey = ageScopeKey(nextEntries)
+    seededEventId.current = freshEvent.id ?? seededEventId.current
+    arrivalDisclosureRef.current.verified = true
+    handleScheduleRefresh(freshEvent)
+    if (!prevScopeKey && nextScopeKey) {
+      setAgeRefreshNotice(translation.current('ageDisclosure.newlyRequiredRefreshNotice'))
+    }
+    return { status: 'ok', event: freshEvent, entries: nextEntries, scopeKey: nextScopeKey }
+  }, [slug, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, reselectPath, contextCurrent, handleScheduleRefresh])
 
   useEffect(() => {
     capturePromoterRef(location.search, slug)
@@ -430,7 +493,7 @@ function CheckoutContent({ buyerId }) {
   }
 
   useEffect(() => {
-    if (!location.pathname.startsWith('/checkout/')) return
+    if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return
     // Recovery owns any earlier outcome, even a legacy attempt created with a
     // mismatched navigation snapshot. Never replace its original payload/key.
     if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
@@ -452,18 +515,54 @@ function CheckoutContent({ buyerId }) {
       apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
         .then(res => {
           if (!current()) return
-          if (!selectionMatchesEvent(res.data, lineItems, slug, catalogSelections)) {
-            navigate(eventPath, { replace: true })
+          const idConflict = seededEventId.current != null && res.data?.id != null
+            && String(res.data.id) !== String(seededEventId.current)
+          if (idConflict || !selectionMatchesEvent(res.data, lineItems, slug, catalogSelections)) {
+            navigate(reselectPath, { replace: true })
             return
           }
+          seededEventId.current = res.data.id ?? seededEventId.current
+          arrivalDisclosureRef.current.verified = true
           setEvent(res.data)
           setLoading(false)
         })
         .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
       return () => { active = false }
     }
-  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
-    canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent])
+  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, recoveryVersion,
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent])
+
+  // Seeded direct and waiting-room carts recheck current server disclosure once on arrival.
+  useEffect(() => {
+    if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return undefined
+    if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
+      || canStartNewCheckout || checkoutNeedsRecovery || orderDataRef.current || stepRef.current !== 'info') return undefined
+    const seeded = eventRef.current
+    if (!seeded || !lineItems?.length || arrivalDisclosureRef.current.verified || arrivalDisclosureRef.current.promise) return undefined
+    if (snapshotMissingFeeData(seeded, lineItems, { waitlistOffer, seats: selectedSeats })) return undefined
+    let active = true
+    const context = captureContext()
+    const arrivalState = arrivalDisclosureRef.current
+    const request = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode))
+      .then(res => {
+        if (!active) return { status: 'ignored' }
+        return reconcileArrivalEvent(res.data, context)
+      })
+      .catch(() => ({ status: 'error' }))
+      .finally(() => {
+        if (arrivalState.promise === request) {
+          arrivalState.promise = null
+        }
+      })
+    arrivalState.promise = request
+    return () => {
+      active = false
+      if (arrivalState.promise === request) {
+        arrivalState.promise = null
+      }
+    }
+  }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, recoveryVersion,
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, reconcileArrivalEvent])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -534,23 +633,29 @@ function CheckoutContent({ buyerId }) {
     clearPromo()
   }
 
-  const [ageAcknowledged, setAgeAcknowledged] = useState(false)
+  const [acknowledgedAgeScopeKey, setAcknowledgedAgeScopeKey] = useState(null)
   const [ageRefreshNotice, setAgeRefreshNotice] = useState(null)
   const activeAgeEntries = selectedAgeEntries(event, lineItems)
   const activeAgeScopeKey = ageScopeKey(activeAgeEntries)
-  const previousAgeScopeKey = useRef(activeAgeScopeKey)
+  const ageAcknowledged = Boolean(activeAgeScopeKey) && acknowledgedAgeScopeKey === activeAgeScopeKey
+  const lastNonEmptyAgeScopeKey = useRef(activeAgeScopeKey)
+  const acknowledgedAgeScopeKeyRef = useRef(acknowledgedAgeScopeKey)
+  acknowledgedAgeScopeKeyRef.current = acknowledgedAgeScopeKey
   useEffect(() => {
-    const previous = previousAgeScopeKey.current
-    if (previous !== activeAgeScopeKey) {
-      if (previous && activeAgeScopeKey) {
-        setAgeAcknowledged(false)
-        setAgeRefreshNotice('Age requirements were updated. Please review and confirm again.')
-      } else if (!activeAgeScopeKey && event) {
-        setAgeAcknowledged(false)
-        setAgeRefreshNotice(null)
+    if (!event) return
+    const previousNonEmpty = lastNonEmptyAgeScopeKey.current
+    if (activeAgeScopeKey) {
+      if (previousNonEmpty && previousNonEmpty !== activeAgeScopeKey) {
+        setAcknowledgedAgeScopeKey(null)
+        setAgeRefreshNotice(translation.current('ageDisclosure.updatedRefreshNotice'))
+        setFormErrors(prev => (prev.age ? { ...prev, age: null } : prev))
       }
+      lastNonEmptyAgeScopeKey.current = activeAgeScopeKey
+    } else {
+      setAcknowledgedAgeScopeKey(null)
+      setAgeRefreshNotice(null)
       setFormErrors(prev => (prev.age ? { ...prev, age: null } : prev))
-      previousAgeScopeKey.current = activeAgeScopeKey
+      lastNonEmptyAgeScopeKey.current = ''
     }
   }, [activeAgeScopeKey, event])
 
@@ -630,7 +735,7 @@ function CheckoutContent({ buyerId }) {
     if (field.startsWith('waiver_')) return event.waivers?.find(waiver => String(waiver.id) === field.slice(7))?.title
     if (field.startsWith('catalog_')) return event.catalog_items?.find(item => String(item.id) === field.slice(8))?.name
     if (field === 'catalog') return t('buyer.Checkout.extrasAndSupport')
-    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), age: event?.age_disclosure?.copy?.heading || 'Age requirement & photo ID', terms: t('buyer.Checkout.termsLabel') }[field]
+    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), age: event?.age_disclosure?.copy?.heading || t('ageDisclosure.heading'), terms: t('buyer.Checkout.termsLabel') }[field]
   }
   const updateAttendee = (slot, changes, part) => {
     setAttendees(previous => {
@@ -655,7 +760,7 @@ function CheckoutContent({ buyerId }) {
     if (!buyerName.trim()) errors.name = t('buyer.Checkout.nameIsRequired')
     if (!buyerEmail.trim()) errors.email = t('buyer.Checkout.emailIsRequired')
     else if (!BUYER_EMAIL_PATTERN.test(buyerEmail.trim())) errors.email = t('buyer.Checkout.pleaseEnterAValidEmail')
-    if (activeAgeEntries.length > 0 && !ageAcknowledged) errors.age = 'Confirm the age and photo ID requirement to continue'
+    if (activeAgeEntries.length > 0 && !ageAcknowledged) errors.age = t('ageDisclosure.confirmRequired')
     if (!termsAccepted) errors.terms = t('buyer.Checkout.youMustAcceptTheBuyerTermsToContinue')
     attendeeSlots.forEach(slot => {
       const details = attendees[slot.valueKey] || {}
@@ -776,10 +881,46 @@ function CheckoutContent({ buyerId }) {
     const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
-      trackFunnel(apiClient, event.id, 'checkout_started')
+      let effectiveEvent = event
+      let effectiveAgeEntries = activeAgeEntries
+      let effectiveAgeAcknowledged = ageAcknowledged
+      if (lineItems.length > 0 && !getCheckoutAttempt(slug) && !arrivalDisclosureRef.current.verified) {
+        let arrivalResult
+        if (arrivalDisclosureRef.current.promise) {
+          arrivalResult = await arrivalDisclosureRef.current.promise
+        }
+        if (!current()) return
+        if (!arrivalDisclosureRef.current.verified && arrivalResult?.status !== 'conflict') {
+          let freshResponse
+          try {
+            freshResponse = await apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode))
+          } catch (refreshErr) {
+            if (current()) {
+              setSubmitError(apiErrorMessage(refreshErr, t('ageDisclosure.refreshCheckFailed')))
+            }
+            return
+          }
+          if (!current()) return
+          arrivalResult = reconcileArrivalEvent(freshResponse.data, context)
+        }
+        if (!current() || arrivalResult?.status === 'conflict' || arrivalResult?.status === 'ignored') return
+        if (arrivalResult?.event) {
+          effectiveEvent = arrivalResult.event
+          effectiveAgeEntries = arrivalResult.entries || selectedAgeEntries(effectiveEvent, lineItems)
+        }
+        const effectiveScopeKey = ageScopeKey(effectiveAgeEntries)
+        effectiveAgeAcknowledged = Boolean(effectiveScopeKey) && acknowledgedAgeScopeKeyRef.current === effectiveScopeKey
+        if (effectiveAgeEntries.length > 0 && !effectiveAgeAcknowledged) {
+          setAgeRefreshNotice(activeAgeScopeKey ? t('ageDisclosure.updatedRefreshNotice') : t('ageDisclosure.newlyRequiredRefreshNotice'))
+          setFormErrors(previous => ({ ...previous, age: t('ageDisclosure.confirmRequired') }))
+          requestAnimationFrame(() => document.getElementById('ageAcknowledged')?.focus())
+          return
+        }
+      }
+      trackFunnel(apiClient, effectiveEvent.id, 'checkout_started')
       const storedAttribution = currentAttribution()
       const payload = {
-        event_id: event.id,
+        event_id: effectiveEvent.id,
         buyer_name: buyerName.trim(),
         buyer_email: buyerEmail.trim(),
         marketing_opt_in: marketingOptIn,
@@ -858,8 +999,8 @@ function CheckoutContent({ buyerId }) {
         seat_hold_token: seatHoldToken,
         terms_accepted: termsAccepted,
         terms_version: config.buyer_terms_version,
-        ...(activeAgeEntries.length > 0 && ageAcknowledged
-          ? { age_acknowledgement: buildAgeAcknowledgementPayload(activeAgeEntries) }
+        ...(effectiveAgeEntries.length > 0 && effectiveAgeAcknowledged
+          ? { age_acknowledgement: buildAgeAcknowledgementPayload(effectiveAgeEntries) }
           : {}),
         live_money_proof: liveMoneyProof,
       }
@@ -901,7 +1042,7 @@ function CheckoutContent({ buyerId }) {
         }
         if (err.response?.data?.code === 'age_confirmation_refresh_required') {
           const message = err.response.data.error || 'Please refresh to confirm age'
-          setAgeAcknowledged(false)
+          setAcknowledgedAgeScopeKey(null)
           setAgeRefreshNotice(message)
           setEvent(null)
           setSubmitError(message)
@@ -1668,7 +1809,7 @@ function CheckoutContent({ buyerId }) {
                     entries={activeAgeEntries}
                     checked={ageAcknowledged}
                     onChange={(checked) => {
-                      setAgeAcknowledged(checked)
+                      setAcknowledgedAgeScopeKey(checked && activeAgeScopeKey ? activeAgeScopeKey : null)
                       if (checked) setAgeRefreshNotice(null)
                       setFormErrors(previous => ({ ...previous, age: null }))
                     }}

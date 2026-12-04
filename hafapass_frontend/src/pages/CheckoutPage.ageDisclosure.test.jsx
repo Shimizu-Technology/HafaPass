@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
 import CheckoutPage from './CheckoutPage'
+import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
 import apiClient from '../api/client'
 import { getCheckoutAttempt } from '../utils/orderAccess'
 
@@ -177,6 +178,7 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     expect(disclosure).toHaveTextContent('21+ · photo ID required')
     expect(disclosure).not.toHaveTextContent('Night 1: Family Opening')
     expect(screen.queryByTestId('checkout-age-no-refund-notice')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/21\+ age rule/i)).toHaveAttribute('aria-required', 'true')
 
     await user.type(screen.getByLabelText(/Full Name/i), 'Ana Cruz')
     await user.type(screen.getByLabelText(/Email Address/i), 'ana@example.invalid')
@@ -212,9 +214,13 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     const initialEvent = buildMixedPassEvent({ minAge: 18, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
     const updatedEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
 
+    let eventGetCalls = 0
     apiClient.get.mockImplementation((url) => {
       if (url === '/config') return Promise.resolve({ data: configResponse })
-      if (url === `/events/${initialEvent.slug}`) return Promise.resolve({ data: updatedEvent })
+      if (url === `/events/${initialEvent.slug}`) {
+        eventGetCalls += 1
+        return Promise.resolve({ data: eventGetCalls === 1 ? initialEvent : updatedEvent })
+      }
       return Promise.resolve({ data: updatedEvent })
     })
     let orderPostAttempts = 0
@@ -323,5 +329,324 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.any(Object)))
     const [, posted] = apiClient.post.mock.calls.find(([url]) => url === '/orders')
     expect(posted).not.toHaveProperty('age_acknowledgement')
+  })
+
+  it('checks current server disclosure on direct checkout arrival from stale all-ages state and requires a fresh check before posting', async () => {
+    const user = userEvent.setup()
+    const staleAllAges = {
+      ...buildMixedPassEvent(),
+      age_disclosure: {
+        disclosure_version: 'age-photo-id-v1',
+        no_refund_disclosed: false,
+        event_rule: null,
+        copy: buildMixedPassEvent().age_disclosure.copy,
+        entries: [],
+      },
+    }
+    const newlyRestricted = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    let resolveArrival
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${staleAllAges.slug}`) {
+        return new Promise((resolve) => { resolveArrival = () => resolve({ data: newlyRestricted }) })
+      }
+      return Promise.resolve({ data: newlyRestricted })
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 910, status: 'completed' } })
+
+    renderCheckout({
+      event: staleAllAges,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+      search: '?ref=STALEBAR',
+    })
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Ana Cruz')
+    await user.type(screen.getByLabelText(/Email Address/i), 'ana@example.invalid')
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    expect(screen.queryByTestId('checkout-age-disclosure')).not.toBeInTheDocument()
+
+    // Submit while arrival refresh is still in flight; resolve with newly restricted 21+ disclosure.
+    const submitClick = user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    await waitFor(() => expect(resolveArrival).toBeTypeOf('function'))
+    resolveArrival()
+    await submitClick
+
+    // Must NOT post /orders without a fresh buyer check; age disclosure appears and blocks submission.
+    await screen.findByTestId('checkout-age-disclosure')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(screen.getByLabelText(/21\+ age rule/i)).not.toBeChecked()
+
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
+    const [, posted] = apiClient.post.mock.calls.find(([url]) => url === '/orders')
+    expect(posted.referral_code).toBe('STALEBAR')
+    expect(posted.age_acknowledgement.scope[0]).toEqual({
+      selling_ticket_type_id: 77,
+      admission_event_id: 52,
+      min_age: 21,
+      rule_version: 2,
+      disclosure_version: 'age-photo-id-v1',
+    })
+  })
+
+  it('checks current server disclosure after waiting-room admission from stale all-ages state and preserves waiting_room_token and ref', async () => {
+    const user = userEvent.setup()
+    const staleAllAges = {
+      ...buildMixedPassEvent(),
+      checkout_waiting_room_enabled: true,
+      age_disclosure: {
+        disclosure_version: 'age-photo-id-v1',
+        no_refund_disclosed: false,
+        event_rule: null,
+        copy: buildMixedPassEvent().age_disclosure.copy,
+        entries: [],
+      },
+    }
+    const freshRestricted = {
+      ...buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true }),
+      checkout_waiting_room_enabled: true,
+    }
+    apiClient.get.mockImplementation((url) => {
+      if (url === `/events/${staleAllAges.slug}/waiting_room`) {
+        return Promise.resolve({
+          data: { status: 'admitted', slug: staleAllAges.slug, admission_token: 'wr-admit-token', expires_at: new Date(Date.now() + 300000).toISOString() },
+        })
+      }
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${staleAllAges.slug}`) return Promise.resolve({ data: freshRestricted })
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 911, status: 'completed' } })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: `/events/${staleAllAges.slug}/waiting-room`,
+              search: '?ref=WRBAR',
+              state: { event: staleAllAges, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+            },
+          ]}
+        >
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            <Route path="/orders/:id/confirmation" element={<div>Confirmed</div>} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>
+    )
+
+    // Admitted from waiting room -> CheckoutPage checks live server disclosure and renders 21+ no-refund copy.
+    await screen.findByTestId('checkout-age-no-refund-notice')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Maria Santos')
+    await user.type(screen.getByLabelText(/Email Address/i), 'maria@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
+    const [, posted] = apiClient.post.mock.calls.find(([url]) => url === '/orders')
+    expect(posted.waiting_room_token).toBe('wr-admit-token')
+    expect(posted.referral_code).toBe('WRBAR')
+    expect(posted.age_acknowledgement.scope[0]).toEqual({
+      selling_ticket_type_id: 77,
+      admission_event_id: 52,
+      min_age: 21,
+      rule_version: 2,
+      disclosure_version: 'age-no-refund-v1',
+    })
+  })
+
+  it('asks for safe reselection preserving code, ref, and waitlist_offer when arrival check sees an event identity conflict', async () => {
+    const seededEvent = buildMixedPassEvent()
+    const conflictingEvent = { ...buildMixedPassEvent(), id: 999 }
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url.startsWith(`/events/${seededEvent.slug}`)) return Promise.resolve({ data: conflictingEvent })
+      return Promise.resolve({ data: {} })
+    })
+    function ReselectDestination() {
+      const loc = useLocation()
+      return <div data-testid="reselect-dest">{`${loc.pathname}${loc.search}`}</div>
+    }
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: `/checkout/${seededEvent.slug}`,
+              search: '?code=VIPCODE&ref=BAR1',
+              state: { event: seededEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }], waitlistOfferToken: 'wl-tok-1' },
+            },
+          ]}
+        >
+          <Routes>
+            <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            <Route path="/events/:slug" element={<ReselectDestination />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>
+    )
+
+    const dest = await screen.findByTestId('reselect-dest')
+    expect(dest.textContent).toContain(`/events/${seededEvent.slug}`)
+    expect(dest.textContent).toContain('code=VIPCODE')
+    expect(dest.textContent).toContain('ref=BAR1')
+    expect(dest.textContent).toContain('waitlist_offer=wl-tok-1')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+  })
+
+  it('stays backward compatible with older API responses that omit age_disclosure', async () => {
+    const user = userEvent.setup()
+    const legacyEvent = { ...buildMixedPassEvent() }
+    delete legacyEvent.age_disclosure
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      return Promise.resolve({ data: legacyEvent })
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 912, status: 'completed' } })
+
+    renderCheckout({
+      event: legacyEvent,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Legacy Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'legacy@example.invalid')
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    expect(screen.queryByTestId('checkout-age-disclosure')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
+    const [, posted] = apiClient.post.mock.calls.find(([url]) => url === '/orders')
+    expect(posted).not.toHaveProperty('age_acknowledgement')
+  })
+
+  it('requires a new check after attendee_grouping_changed reloads a changed age scope, and retains consent when the reloaded scope is unchanged', async () => {
+    const user = userEvent.setup()
+    const initial18 = buildMixedPassEvent({ minAge: 18, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    const changed21 = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
+
+    let eventGetCalls = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      eventGetCalls += 1
+      return Promise.resolve({ data: eventGetCalls === 1 ? initial18 : changed21 })
+    })
+    let orderPosts = 0
+    apiClient.post.mockImplementation((url) => {
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      orderPosts += 1
+      if (orderPosts === 1) {
+        return Promise.reject({
+          response: {
+            status: 422,
+            data: { code: 'attendee_grouping_changed', error: 'Attendee details updated', checkout_recovery_required: false },
+          },
+        })
+      }
+      return Promise.resolve({ data: { id: 913, status: 'completed' } })
+    })
+
+    const { unmount } = renderCheckout({
+      event: initial18,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+
+    await screen.findByTestId('checkout-age-disclosure')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Ana Cruz')
+    await user.type(screen.getByLabelText(/Email Address/i), 'ana@example.invalid')
+    await user.click(screen.getByLabelText(/18\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    // Changed scope after attendee_grouping_changed -> checkbox MUST be unchecked.
+    await screen.findByTestId('checkout-age-no-refund-notice')
+    expect(screen.getByLabelText(/21\+ age rule/i)).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
+    unmount()
+
+    // Same-scope reload after attendee_grouping_changed retains consent.
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      return Promise.resolve({ data: initial18 })
+    })
+    let sameScopePosts = 0
+    apiClient.post.mockImplementation((url) => {
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      sameScopePosts += 1
+      if (sameScopePosts === 1) {
+        return Promise.reject({
+          response: {
+            status: 422,
+            data: { code: 'attendee_grouping_changed', error: 'Attendee details updated', checkout_recovery_required: false },
+          },
+        })
+      }
+      return Promise.resolve({ data: { id: 914, status: 'completed' } })
+    })
+
+    renderCheckout({
+      event: initial18,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+    await screen.findByTestId('checkout-age-disclosure')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Ana Cruz')
+    await user.type(screen.getByLabelText(/Email Address/i), 'ana@example.invalid')
+    await user.click(screen.getByLabelText(/18\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => expect(screen.getByText('Attendee details updated')).toBeInTheDocument())
+    expect(screen.getByLabelText(/18\+ age rule/i)).toBeChecked()
+  })
+
+  it('replays an uncertain older unchecked CheckoutAttempt with the exact original payload and key without injecting age_acknowledgement', async () => {
+    const event = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
+    const originalPayload = {
+      event_id: event.id,
+      checkout_key: 'c'.repeat(64),
+      buyer_name: 'Earlier Buyer',
+      buyer_email: 'earlier@example.invalid',
+      line_items: [{ ticket_type_id: 77, quantity: 1 }],
+      terms_accepted: true,
+      terms_version: '2026-10-24',
+    }
+    window.sessionStorage.setItem(
+      `hafapass:checkout-attempt:${event.slug}`,
+      JSON.stringify({ payload: originalPayload, expiresAt: Date.now() + 300000 })
+    )
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      return Promise.resolve({ data: event })
+    })
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/orders') return Promise.resolve({ data: { id: 915, status: 'completed' } })
+      if (url === '/orders/915/payment_resume') return Promise.resolve({ data: { id: 915, status: 'completed', client_secret: null } })
+      return Promise.resolve({ data: {} })
+    })
+
+    renderCheckout({
+      event,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+
+    await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
+    const orderPosts = apiClient.post.mock.calls.filter(([url]) => url === '/orders')
+    expect(orderPosts).toHaveLength(1)
+    expect(orderPosts[0][1]).toEqual(originalPayload)
+    expect(orderPosts[0][1]).not.toHaveProperty('age_acknowledgement')
   })
 })

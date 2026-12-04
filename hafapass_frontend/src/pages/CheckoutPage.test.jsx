@@ -115,7 +115,7 @@ describe('checkout navigation', () => {
     const event = { id: 40, slug: 'paid-event', title: 'Paid Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 8, name: 'Admission', price_cents: 2500, service_fee_cents: 0, all_in_price_cents: 2500 }] }
     apiClient.get.mockImplementation(url => url === '/config'
       ? Promise.resolve({ data: { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '0', service_fee_flat_cents: 0, processing_fee_bearer: 'platform' } })
-      : new Promise(() => {}))
+      : url === '/events/paid-event' ? Promise.resolve({ data: event }) : new Promise(() => {}))
     apiClient.post.mockRejectedValue({ response: { status: 422, data: { error: 'Paid ticket sales open soon' } } })
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 8, quantity: 1 }] } }]}>
@@ -340,7 +340,7 @@ describe('checkout navigation', () => {
       ticket_types: [{ id: 8, name: 'Admission', price_cents: 2500, all_in_price_cents: 2725, service_fee_cents: 225 }] }
     apiClient.get.mockImplementation(url => url === '/config'
       ? Promise.resolve({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '5.0', service_fee_flat_cents: 100, processing_fee_bearer: 'platform' } })
-      : new Promise(() => {}))
+      : url === '/events/paid-event' ? Promise.resolve({ data: event }) : new Promise(() => {}))
     apiClient.post.mockImplementation(url => url === '/promo_codes/validate'
       ? Promise.resolve({ data: { valid: true, promo_code_id: 41, code: 'ISLAND', discount_cents: 250, description: '10% off' } })
       : Promise.reject({ response: { status: 422, data: { error: 'Stop here', checkout_recovery_required: false } } }))
@@ -387,7 +387,7 @@ describe('checkout navigation', () => {
       ticket_types: [{ id: 8, name: 'Admission', price_cents: 2500, all_in_price_cents: 2725, service_fee_cents: 225 }] }
     apiClient.get.mockImplementation(url => url === '/config'
       ? Promise.resolve({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '5.0', service_fee_flat_cents: 100, processing_fee_bearer: 'platform' } })
-      : new Promise(() => {}))
+      : url === '/events/paid-event' ? Promise.resolve({ data: event }) : new Promise(() => {}))
     apiClient.post.mockRejectedValue({ response: { status: 422, data: { error: 'Ticket price changed. Review the updated total before paying.',
       code: 'price_changed', checkout_recovery_required: false } } })
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 8, quantity: 1 }] } }]}>
@@ -1015,8 +1015,9 @@ describe('per-ticket attendee details and scoped questions', () => {
     const oldEvent = { ...event, ticket_types: [family], registration_questions: [] }
     const refreshedEvent = { ...oldEvent, ticket_types: [{ ...family, admissions_per_night: 2 }] }
     const getConfig = apiClient.get.getMockImplementation()
+    let alumniCalls = 0
     apiClient.get.mockImplementation((url, ...args) => url === '/events/alumni'
-      ? Promise.resolve({ data: refreshedEvent }) : getConfig(url, ...args))
+      ? Promise.resolve({ data: (++alumniCalls === 1 ? oldEvent : refreshedEvent) }) : getConfig(url, ...args))
     apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: {
       code: 'attendee_grouping_changed', checkout_recovery_required: false,
       error: 'Pass details changed. Review your attendees and try again.',

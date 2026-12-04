@@ -303,8 +303,12 @@ module Api
             admissions_per_night: tt.admissions_for_pass,
             pass_transfer_cap: tt.pass_transfer_cap,
             included_event_ids: tt.ticket_type_included_events.map(&:included_event_id),
-            included_events: tt.ticket_type_included_events.includes(:included_event).filter_map { |link|
-              link.included_event && Passes::TicketPayload.included_event_json(link.included_event)
+            included_events: (tt.association(:ticket_type_included_events).loaded? ? tt.ticket_type_included_events : tt.ticket_type_included_events.includes(:included_event)).filter_map { |link|
+              link.included_event && Passes::TicketPayload.included_event_json(
+                link.included_event,
+                ticket_type: tt,
+                policy_approval: age_policy_approval
+              )
             },
             pricing_tiers: tt.pricing_tiers.ordered.map { |t|
               {
@@ -323,6 +327,9 @@ module Api
             created_at: tt.created_at,
             updated_at: tt.updated_at
           }
+        end
+        def age_policy_approval
+          @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
         end
       end
     end

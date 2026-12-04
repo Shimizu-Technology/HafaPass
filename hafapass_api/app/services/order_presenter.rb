@@ -10,7 +10,7 @@ class OrderPresenter
     @include_tickets = include_tickets
     @guest_access_token = guest_access_token
     @include_event_update = include_event_update
-    @policy_approval = PolicyRegistry::ProductionApproval.new
+    @policy_approval = AgeRestrictions::Resolver.read_only_policy_approval
   end
 
   def call
@@ -213,6 +213,7 @@ class OrderPresenter
         age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
           ticket,
           children: children,
+          order: order,
           policy_approval: @policy_approval
         ),
         child_tickets: children.map { |child|
@@ -226,7 +227,7 @@ class OrderPresenter
         }
       )
     else
-      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: @policy_approval)
+      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, order: order, policy_approval: @policy_approval)
     end
 
     json

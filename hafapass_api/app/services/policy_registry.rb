@@ -24,10 +24,27 @@ class PolicyRegistry
   # Share one lazy decision within a response. Each request or standalone
   # evaluation gets a fresh check so approval expiry and revocation take effect.
   class ProductionApproval
+    def initialize(at: nil, read_only: false)
+      @at = at
+      @read_only = read_only
+    end
+
+    def active_approval
+      return @active_approval if defined?(@active_approval)
+
+      @active_approval = if PlatformCapabilities.configured?("policy_register")
+        PlatformCapabilities.active_approval("policy_register", at: @at || Time.current, read_only: @read_only)
+      end
+    end
+
     def approved?
       return @approved if defined?(@approved)
 
-      @approved = PolicyRegistry.production_approved?
+      @approved = if @read_only || !@at.nil?
+        active_approval.present?
+      else
+        PolicyRegistry.production_approved?
+      end
     end
   end
 
@@ -92,8 +109,8 @@ class PolicyRegistry
     end
 
     # Only the settings that change what organizers and buyers agree to.
-    def material_terms
-      settings = SiteSetting.instance
+    def material_terms(read_only: false)
+      settings = read_only ? SiteSetting.read_only_instance : SiteSetting.instance
       {
         "service_fee_percent" => settings.service_fee_percent.to_d.to_s,
         "service_fee_flat_cents" => settings.service_fee_flat_cents.to_i,
@@ -102,12 +119,13 @@ class PolicyRegistry
       }
     end
 
-    def material_terms_digest
-      Digest::SHA256.hexdigest(JSON.generate(material_terms))
+    def material_terms_digest(read_only: false)
+      Digest::SHA256.hexdigest(JSON.generate(material_terms(read_only: read_only)))
     end
 
-    def registry_digest(material_terms: self.material_terms)
-      ordered_terms = MATERIAL_SETTINGS.to_h { |key| [key, material_terms.fetch(key)] }
+    def registry_digest(material_terms: nil, read_only: false)
+      terms = material_terms || self.material_terms(read_only: read_only)
+      ordered_terms = MATERIAL_SETTINGS.to_h { |key| [key, terms.fetch(key)] }
       # Publication fields are included so a status or effective-date change
       # also requires a fresh approval.
       snapshot = { "version" => version, "effective_date" => effective_date.to_s,
@@ -120,8 +138,8 @@ class PolicyRegistry
       Digest::SHA256.hexdigest(JSON.generate(snapshot))
     end
 
-    def production_approved?
-      PlatformCapabilities.enabled?("policy_register")
+    def production_approved?(at: Time.current, read_only: false)
+      PlatformCapabilities.enabled?("policy_register", at: at, read_only: read_only)
     end
 
     def buyer_terms

@@ -882,7 +882,7 @@ class EmailService
               email: transfer.recipient_email, expires_at: format_local_datetime(transfer.expires_at, event.timezone))}</p>)
           end
         end
-        age_notice = age_disclosure_lines_html(AgeRestrictions::Presenter.for_ticket(transfer.ticket))
+        age_notice = age_disclosure_lines_html(AgeRestrictions::Presenter.for_ticket(transfer.ticket, locale: I18n.locale))
         body = email_wrapper(t("transfer.title")) do
           <<~HTML
             <h2 style="color:#1f2937">#{ht('transfer.heading')}</h2>
@@ -1236,12 +1236,22 @@ class EmailService
       catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id) if catalog_items.nil?
       catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty? if catalog_only.nil?
       guest_order_url = order_access_url(order) if order.user_id.nil?
-      policy_approval = PolicyRegistry::ProductionApproval.new
-      age_disclosure = catalog_only ? nil : AgeRestrictions::Presenter.for_order(order, tickets: tickets, policy_approval: policy_approval)
+      policy_approval = AgeRestrictions::Resolver.read_only_policy_approval
+      age_disclosure = catalog_only ? nil : AgeRestrictions::Presenter.for_order(
+        order,
+        tickets: tickets,
+        locale: I18n.locale,
+        policy_approval: policy_approval
+      )
       age_section = order_age_disclosure_html(age_disclosure)
       ticket_rows = tickets.map do |ticket|
         row_label = [ticket_type_name(ticket.ticket_type), ticket.pass_child? ? event_title(ticket.event) : nil, ticket.seat_label].compact.join(" — ")
-        ticket_age = ticket.pass_parent? ? nil : AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: policy_approval)
+        ticket_age = ticket.pass_parent? ? nil : AgeRestrictions::Presenter.for_ticket(
+          ticket,
+          order: order,
+          locale: I18n.locale,
+          policy_approval: policy_approval
+        )
         age_line = ticket_age ? %(<br><span style="color: #9a3412; font-size: 12px; font-weight: 600;">#{h(ticket_age[:badge])}</span>) : ""
         <<~HTML
           <tr>
@@ -1378,7 +1388,7 @@ class EmailService
     end
 
     def build_ticket_email_html(ticket, event, ticket_type, pdfs: nil)
-      age_notice = age_disclosure_lines_html(AgeRestrictions::Presenter.for_ticket(ticket))
+      age_notice = age_disclosure_lines_html(AgeRestrictions::Presenter.for_ticket(ticket, locale: I18n.locale))
       email_wrapper(t("ticket.heading")) do
         <<~HTML
           <div style="text-align: center;">
@@ -1707,7 +1717,7 @@ class EmailService
 
     def build_guest_list_html(guest_entry, event)
       age_notice = age_disclosure_lines_html(
-        AgeRestrictions::Presenter.for_ticket_type(event: event, ticket_type: guest_entry.ticket_type)
+        AgeRestrictions::Presenter.for_ticket_type(event: event, ticket_type: guest_entry.ticket_type, public_only: true)
       )
       email_wrapper("Guest List") do
         <<~HTML
@@ -1863,22 +1873,45 @@ class EmailService
 
     def order_age_disclosure_html(disclosure)
       entries = Array(disclosure&.dig(:entries))
-      return "" if entries.empty?
+      if entries.any?
+        items_html = entries.map do |entry|
+          %(<li style="margin: 0 0 4px;">#{h(AgeRestrictions::Presenter.entry_label(entry, locale: I18n.locale))}</li>)
+        end.join
+        no_refund_html = if disclosure[:no_refund_disclosed] && disclosure[:no_refund_notice].present?
+          %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:no_refund_notice])}</p>)
+        else
+          ""
+        end
+        return <<~HTML
+          <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
+            <p style="color: #9a3412; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{ht('age_disclosure.heading')}</p>
+            <ul style="color: #7c2d12; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
+            <p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:photo_id_notice])}</p>
+            #{no_refund_html}
+          </div>
+        HTML
+      end
 
-      items_html = entries.map do |entry|
-        %(<li style="margin: 0 0 4px;">#{h(AgeRestrictions::Presenter.entry_label(entry))}</li>)
+      historical = disclosure&.dig(:historical_acknowledgement)
+      historical_entries = Array(historical&.dig(:entries))
+      return "" if historical_entries.empty?
+
+      items_html = historical_entries.filter_map do |entry|
+        label = AgeRestrictions::Presenter.historical_entry_label(entry)
+        %(<li style="margin: 0 0 4px;">#{h(label)}</li>) if label
       end.join
-      no_refund_html = if disclosure[:no_refund_disclosed] && disclosure[:no_refund_notice].present?
-        %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:no_refund_notice])}</p>)
+      historical_note_html = if historical[:no_refund_disclosed] && historical[:no_refund_notice].present?
+        %(<p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{ht('age_disclosure.historical_no_refund_prefix', notice: historical[:no_refund_notice])}</p>)
+      elsif historical[:photo_id_notice].present?
+        %(<p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{ht('age_disclosure.historical_photo_id_prefix', notice: historical[:photo_id_notice])}</p>)
       else
         ""
       end
       <<~HTML
-        <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
-          <p style="color: #9a3412; font-weight: 700; margin: 0 0 8px; font-size: 14px;">Age requirement &amp; photo ID</p>
-          <ul style="color: #7c2d12; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
-          <p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:photo_id_notice])}</p>
-          #{no_refund_html}
+        <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
+          <p style="color: #374151; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{ht('age_disclosure.historical_heading')}</p>
+          <ul style="color: #4b5563; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
+          #{historical_note_html}
         </div>
       HTML
     end

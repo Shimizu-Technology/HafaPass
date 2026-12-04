@@ -18,7 +18,7 @@ module Passes
       nil
     end
 
-    def child_json(child, expose_credential:, transferred_away: false, policy_approval: PolicyRegistry::ProductionApproval.new)
+    def child_json(child, expose_credential:, transferred_away: false, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
       display_cred = expose_credential && !transferred_away ? child.display_credential : nil
       event = child.event
       admission = child_admission_json(child)
@@ -67,7 +67,7 @@ module Passes
       }
     end
 
-    def included_event_json(event, title: event.title, ticket_type: nil, policy_approval: PolicyRegistry::ProductionApproval.new)
+    def included_event_json(event, title: event.title, ticket_type: nil, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
       {
         id: event.id,
         title: title,

@@ -38,7 +38,11 @@ module AgeRestrictions
         [event_age, override_age].compact.max
       end
 
-      def disclosure_for(event:, organization_id: nil, policy_approval: PolicyRegistry::ProductionApproval.new)
+      def read_only_policy_approval(at: nil)
+        PolicyRegistry::ProductionApproval.new(at: at, read_only: true)
+      end
+
+      def disclosure_for(event:, organization_id: nil, policy_approval: read_only_policy_approval)
         effective_org_id = organization_id || event&.organization_id
         no_refund = effective_org_id.present? && LaunchCapabilities.enabled?(
           :age_no_refund_disclosure,
@@ -58,13 +62,14 @@ module AgeRestrictions
         }
       end
 
-      def public_cache_state(at: Time.current)
+      def public_cache_state(at: Time.current, policy_approval: nil)
         revision = ENV["HAFAPASS_POLICY_REVISION_AGE_NO_REFUND_DISCLOSURE"].to_s
         allowlist = ENV["HAFAPASS_ALLOWLIST_AGE_NO_REFUND_DISCLOSURE"].to_s
         if revision.empty?
           { key: ["off", allowlist], expires_at: nil }
         else
-          approval = PlatformCapabilities.active_approval("policy_register", at: at)
+          approval_source = policy_approval || read_only_policy_approval(at: at)
+          approval = approval_source.active_approval
           {
             key: [revision, allowlist, approval&.id, PolicyRegistry.version, PolicyRegistry.status],
             expires_at: approval&.expires_at
@@ -86,7 +91,7 @@ module AgeRestrictions
         end
       end
 
-      def resolve_scope(event:, ticket_types:, events_by_id: {}, policy_approval: PolicyRegistry::ProductionApproval.new)
+      def resolve_scope(event:, ticket_types:, events_by_id: {}, policy_approval: read_only_policy_approval)
         pairs = {}
         Array(ticket_types).compact.uniq(&:id).each do |ticket_type|
           admission_events_for(event: event, ticket_type: ticket_type, events_by_id: events_by_id).each do |admission_event|

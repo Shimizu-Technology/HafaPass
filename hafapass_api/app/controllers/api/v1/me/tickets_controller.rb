@@ -56,7 +56,7 @@ class Api::V1::Me::TicketsController < ApplicationController
     end
 
     pagy, paginated_tickets = paginate(tickets)
-    policy_approval = PolicyRegistry::ProductionApproval.new
+    policy_approval = AgeRestrictions::Resolver.read_only_policy_approval
 
     render json: {
       tickets: paginated_tickets.map { |ticket| ticket_json(ticket, now: now, policy_approval: policy_approval) },
@@ -66,7 +66,7 @@ class Api::V1::Me::TicketsController < ApplicationController
 
   private
 
-  def ticket_json(ticket, now: Time.current, policy_approval: PolicyRegistry::ProductionApproval.new)
+  def ticket_json(ticket, now: Time.current, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
     anchored_ends_at = effective_ends_at_for(ticket)
     json = {
       id: ticket.id,

@@ -81,7 +81,7 @@ class Api::V1::TicketsController < ApplicationController
   end
 
   def ticket_json(ticket)
-    policy_approval = PolicyRegistry::ProductionApproval.new
+    policy_approval = @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
     json = {
       id: ticket.id,
       scan_credential: downloadable?(ticket) && admission_access?(ticket) ? ticket.scan_credential : nil,

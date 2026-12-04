@@ -22,7 +22,11 @@ class TicketPdfGenerator
     @labels = I18n.t("ticket_documents.pdf", locale: :en).merge(I18n.t("ticket_documents.pdf", locale: @locale))
     @seller_line = I18n.t("ticket_documents.pdf.seller_line", locale: @locale,
       seller: @seller.seller_name, service: @seller.ticketing_service)
-    @age_lines = AgeRestrictions::Presenter.plain_lines_for_ticket(AgeRestrictions::Presenter.for_ticket(ticket))
+    @age_lines = AgeRestrictions::Presenter.plain_lines_for_ticket(
+      AgeRestrictions::Presenter.for_ticket(ticket, locale: @locale),
+      locale: @locale,
+      pdf: true
+    )
   end
 
   def generate
