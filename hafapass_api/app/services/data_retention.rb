@@ -384,7 +384,11 @@ class DataRetention
         end
 
         now = Time.current
-        preserved_metadata = delivery.metadata.is_a?(Hash) ? delivery.metadata.slice("provider_address_invalid") : {}
+        preserved_metadata = delivery.metadata.is_a?(Hash) ?
+          delivery.metadata.slice("provider_address_invalid", "bounce_classification") : {}
+        if delivery.bounced? && preserved_metadata["bounce_classification"].blank?
+          preserved_metadata["bounce_classification"] = WaitlistDelivery.transient_bounce?(delivery) ? "transient" : "definitive"
+        end
         attrs = {
           metadata: preserved_metadata,
           outbound_payload: {},
@@ -420,6 +424,20 @@ class DataRetention
       end
     end
     written
+  end
+
+  def self.preserve_bounce_classification_for_receipt!(event)
+    return unless event.is_a?(MessageProviderEvent) && event.event_type == "email.bounced"
+
+    delivery = event.message_delivery
+    return unless delivery&.bounced?
+    return if delivery.metadata.is_a?(Hash) && delivery.metadata["bounce_classification"].present?
+
+    classification = WaitlistDelivery.transient_bounce?(delivery) ? "transient" : "definitive"
+    delivery.update_columns(
+      metadata: (delivery.metadata.is_a?(Hash) ? delivery.metadata : {}).merge("bounce_classification" => classification),
+      updated_at: Time.current
+    )
   end
 
   def self.unresolved_money?(order)
@@ -520,6 +538,14 @@ class DataRetention
         retention_anonymized_at: Time.current, updated_at: Time.current })
     when MessageDelivery
       anonymize_message_delivery!(record, clear_digests: true)
+    when MessageProviderEvent
+      preserve_bounce_classification_for_receipt!(record)
+      MessageProviderEvent.where(id: record.id).update_all(
+        payload: {},
+        processing_error: nil,
+        retention_anonymized_at: Time.current,
+        updated_at: Time.current
+      )
     when WaiverSigningLink
       WaiverSigningLink.where(id: record.id).update_all(
         recipient_email: "deleted+waiver-link-#{record.id}@privacy.invalid",

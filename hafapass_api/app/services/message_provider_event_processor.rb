@@ -39,12 +39,73 @@ class MessageProviderEventProcessor
     rescue InvalidMessageId
       next
     rescue StandardError => e
-      unless delivery.reload.privacy_redacted?
-        receipt.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
-      end
+      record_processing_error!(receipt: receipt, delivery: delivery, error: e)
       Sentry.capture_exception(e, extra: { provider: delivery.provider, provider_event_id: receipt.provider_event_id })
     end
   end
+
+  # Compatible lock order (docs/LOCKING.md): delivery -> receipt. Rereads
+  # persisted state under both locks so diagnostics are never applied after
+  # concurrent privacy redaction, retention anonymization, or settlement.
+  def self.record_processing_error!(receipt:, delivery:, error:)
+    return unless receipt&.id
+
+    message = "#{error.class}: #{error.message}".first(1000)
+    resolved_delivery_id = delivery&.id || receipt.message_delivery_id ||
+      (receipt.provider_message_id.present? ? MessageDelivery.where(provider: receipt.provider, provider_id: receipt.provider_message_id).pick(:id) : nil)
+
+    if resolved_delivery_id
+      apply_processing_error_with_delivery_lock!(delivery_id: resolved_delivery_id, receipt_id: receipt.id, message: message)
+    else
+      discovered_delivery_id = nil
+      MessageProviderEvent.transaction do
+        locked_receipt = MessageProviderEvent.lock.find_by(id: receipt.id)
+        next unless locked_receipt
+        next if locked_receipt.processed_at.present? || locked_receipt.retention_anonymized_at.present?
+
+        if locked_receipt.message_delivery_id.present?
+          discovered_delivery_id = locked_receipt.message_delivery_id
+          next
+        end
+        MessageProviderEvent.where(id: locked_receipt.id).update_all(
+          processing_error: message,
+          updated_at: Time.current
+        )
+      end
+      if discovered_delivery_id
+        apply_processing_error_with_delivery_lock!(delivery_id: discovered_delivery_id, receipt_id: receipt.id, message: message)
+      end
+    end
+  rescue StandardError => tracking_error
+    Rails.logger.error("[MessageProviderEvent] Unable to record processing error receipt=#{receipt.id}: #{tracking_error.class}")
+  end
+
+  def self.apply_processing_error_with_delivery_lock!(delivery_id:, receipt_id:, message:)
+    MessageDelivery.transaction do
+      locked_delivery = MessageDelivery.lock.find_by(id: delivery_id)
+      locked_receipt = MessageProviderEvent.lock.find_by(id: receipt_id)
+      next unless locked_receipt
+
+      if locked_delivery&.privacy_redacted?
+        if (locked_receipt.payload != {} || locked_receipt.processing_error.present?) &&
+            !RetentionGuard.protected?(locked_receipt)
+          MessageProviderEvent.where(id: locked_receipt.id).update_all(
+            payload: {},
+            processing_error: nil,
+            updated_at: Time.current
+          )
+        end
+        next
+      end
+      next if locked_receipt.processed_at.present? || locked_receipt.retention_anonymized_at.present?
+
+      MessageProviderEvent.where(id: locked_receipt.id).update_all(
+        processing_error: message,
+        updated_at: Time.current
+      )
+    end
+  end
+  private_class_method :apply_processing_error_with_delivery_lock!
 
   def initialize(provider_event_id:, event:)
     @provider_event_id = provider_event_id
@@ -55,25 +116,18 @@ class MessageProviderEventProcessor
     message_id = provider_message_id
     delivery = MessageDelivery.find_by(provider: "resend", provider_id: message_id)
     raw_payload = safe_payload
-    redacted_delivery = delivery&.privacy_redacted?
-    receipt = MessageProviderEvent.find_or_create_by!(provider: "resend", provider_event_id: provider_event_id) do |record|
-      record.assign_attributes(
-        message_delivery: delivery, provider_message_id: message_id, event_type: event_type,
-        occurred_at: occurred_at, received_at: Time.current,
-        payload: redacted_delivery ? {} : raw_payload
-      )
-    end
+    receipt = find_or_create_receipt!(delivery: delivery, message_id: message_id, raw_payload: raw_payload)
     validate_receipt_identity!(receipt, provider: "resend", message_id: message_id)
     return receipt if receipt.processed_at.present?
+
+    delivery ||= MessageDelivery.find_by(provider: "resend", provider_id: message_id)
     return receipt unless delivery
 
     process_receipt!(receipt, delivery, raw_payload: raw_payload)
   rescue InvalidMessageId
     raise
   rescue StandardError => e
-    if receipt && !(delivery&.privacy_redacted?)
-      receipt.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
-    end
+    self.class.record_processing_error!(receipt: receipt, delivery: delivery, error: e) if receipt
     Sentry.capture_exception(e, extra: { provider: "resend", provider_event_id: provider_event_id })
     raise
   end
@@ -104,6 +158,33 @@ class MessageProviderEventProcessor
   private
 
   attr_reader :provider_event_id, :event
+
+  # Lock the known delivery around initial receipt insertion so concurrent
+  # redaction either completes first (and the new receipt stores `{}`) or
+  # observes the inserted receipt under its own delivery -> receipt lock.
+  def find_or_create_receipt!(delivery:, message_id:, raw_payload:)
+    if delivery
+      MessageDelivery.transaction do
+        locked_delivery = MessageDelivery.lock.find_by(id: delivery.id)
+        redacted_delivery = locked_delivery&.privacy_redacted?
+        MessageProviderEvent.find_or_create_by!(provider: "resend", provider_event_id: provider_event_id) do |record|
+          record.assign_attributes(
+            message_delivery: locked_delivery, provider_message_id: message_id, event_type: event_type,
+            occurred_at: occurred_at, received_at: Time.current,
+            payload: redacted_delivery ? {} : raw_payload
+          )
+        end
+      end
+    else
+      MessageProviderEvent.find_or_create_by!(provider: "resend", provider_event_id: provider_event_id) do |record|
+        record.assign_attributes(
+          message_delivery: nil, provider_message_id: message_id, event_type: event_type,
+          occurred_at: occurred_at, received_at: Time.current,
+          payload: raw_payload
+        )
+      end
+    end
+  end
 
   def event_type
     event.fetch("type")
@@ -173,7 +254,14 @@ class MessageProviderEventProcessor
 
     attributes = { status: status, last_event_at: receipt.occurred_at,
       last_error: redacted ? nil : failure_message(receipt), reconciled_at: nil }
-    attributes[:metadata] = delivery.metadata.merge("provider_address_invalid" => true) if invalid_address
+    metadata = delivery.metadata.is_a?(Hash) ? delivery.metadata.dup : {}
+    metadata["provider_address_invalid"] = true if invalid_address
+    if status == :bounced
+      metadata["bounce_classification"] = definitive ? "definitive" : "transient"
+    else
+      metadata = metadata.except("bounce_classification")
+    end
+    attributes[:metadata] = metadata if metadata != delivery.metadata
     attributes[timestamp_column(status)] = receipt.occurred_at if timestamp_column(status)
     delivery.update!(attributes)
     if !redacted && %w[bounced complained].include?(delivery.status) &&

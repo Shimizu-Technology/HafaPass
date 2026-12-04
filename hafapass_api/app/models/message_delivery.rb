@@ -371,7 +371,26 @@ class MessageDelivery < ApplicationRecord
         )
       SQL
       .select(:message_delivery_id)
-    hard_bounces = history.where(status: :bounced).where.not(id: transient_bounces)
+    classified_transient = history.where(status: :bounced)
+      .where("metadata ->> 'bounce_classification' = 'transient'")
+      .where(<<~SQL.squish)
+        NOT EXISTS (
+          SELECT 1 FROM message_provider_events hard_bounce
+          WHERE hard_bounce.message_delivery_id = message_deliveries.id
+            AND hard_bounce.event_type = 'email.bounced'
+            AND hard_bounce.occurred_at = message_deliveries.last_event_at
+            AND hard_bounce.payload ? 'bounce'
+            AND COALESCE(hard_bounce.payload #>> '{bounce,type}', '') != 'Transient'
+        )
+      SQL
+      .select(:id)
+    legacy_transient = history.where(status: :bounced)
+      .where("metadata ->> 'bounce_classification' IS NULL")
+      .where(id: transient_bounces)
+      .select(:id)
+    hard_bounces = history.where(status: :bounced)
+      .where.not(id: classified_transient)
+      .where.not(id: legacy_transient)
     provider_suppressions = history.where(status: :suppressed).where.not(provider_id: [nil, ""])
       .or(history.where("metadata ->> 'provider_address_invalid' = 'true'"))
     [hard_bounces.or(provider_suppressions), history.where(status: :complained)]

@@ -51,9 +51,17 @@ class WaitlistDelivery
   end
 
   def self.transient_bounce?(delivery)
+    classification = delivery.metadata.is_a?(Hash) ? delivery.metadata["bounce_classification"] : nil
     bounces = MessageProviderEvent.where(message_delivery: delivery, event_type: "email.bounced",
       occurred_at: delivery.last_event_at)
-    bounces.exists? && !bounces.where("COALESCE(payload #>> '{bounce,type}', '') != 'Transient'").exists?
+    case classification
+    when "transient"
+      !bounces.where("payload ? 'bounce' AND COALESCE(payload #>> '{bounce,type}', '') != 'Transient'").exists?
+    when "definitive"
+      false
+    else
+      bounces.exists? && !bounces.where("COALESCE(payload #>> '{bounce,type}', '') != 'Transient'").exists?
+    end
   end
 
   def self.failure_reason(delivery)

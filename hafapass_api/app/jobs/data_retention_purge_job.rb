@@ -126,6 +126,8 @@ class DataRetentionPurgeJob < ApplicationJob
       record.organization.with_lock do
         record.event.with_lock { record.with_lock(&block) }
       end
+    elsif record.is_a?(MessageProviderEvent) && record.message_delivery
+      record.message_delivery.with_lock { record.with_lock(&block) }
     else
       record.with_lock(&block)
     end
