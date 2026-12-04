@@ -25,6 +25,7 @@ class InventoryAllocationManager
       type.lock!
       @allocation.lock! if @allocation.persisted?
       @allocation.assign_attributes(attributes)
+      require_unlinked!
       if @allocation.will_save_change_to_sales_location? && @allocation.sales_location.present? &&
           (location = @event.find_box_office_location(@allocation.sales_location))
         @allocation.sales_location = location.fetch("name")
@@ -54,6 +55,10 @@ class InventoryAllocationManager
     self.class.with_event_lock(@event, [@allocation.ticket_type_id]) do |events|
       @allocation.ticket_type.lock!
       @allocation.lock!
+      if due_at && @allocation.sponsor_package_id
+        next @allocation.sponsor_package_id
+      end
+      require_unlinked!
       next if due_at && (!@allocation.auto_release_at || @allocation.auto_release_at > due_at)
 
       remaining = due_at ? @allocation.remaining_quantity(at: due_at) : @allocation.raw_remaining_quantity
@@ -65,6 +70,7 @@ class InventoryAllocationManager
 
       @allocation.update!(released_quantity: @allocation.released_quantity + count)
       notify_waitlists_after_commit(events)
+      nil
     end
   end
 
@@ -72,6 +78,7 @@ class InventoryAllocationManager
     self.class.with_event_lock(@event, [@allocation.ticket_type_id]) do |events|
       @allocation.ticket_type.lock!
       @allocation.lock!
+      require_unlinked!
       restores_inventory = @allocation.remaining_quantity.positive?
       unless @allocation.destroy
         raise Invalid, @allocation.errors.full_messages.to_sentence
@@ -82,6 +89,10 @@ class InventoryAllocationManager
   end
 
   private
+
+  def require_unlinked!
+    raise Invalid, InventoryAllocation::LINKED_WRITE_ERROR if @allocation.sponsor_package_id_in_database || @allocation.sponsor_package_id
+  end
 
   def notify_waitlists_after_commit(events)
     ActiveRecord.after_all_transactions_commit do

@@ -4,7 +4,10 @@ class ReleaseInventoryAllocationsJob < ApplicationJob
   def perform
     at = Time.current
     InventoryAllocation.due_for_release(at: at, cutoff: at).find_each do |allocation|
-      InventoryAllocationManager.new(allocation).release!(due_at: at)
+      package_id = allocation.sponsor_package_id ||
+        InventoryAllocationManager.new(allocation).release!(due_at: at)
+      # A hold linked after selection is redispatched after generic locks commit.
+      Sponsors::PackageManager.release_due!(allocation.id, package_id: package_id, due_at: at) if package_id
     rescue ActiveRecord::RecordNotFound
       # An organizer deleted the hold after the sweep selected it.
       next

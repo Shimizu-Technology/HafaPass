@@ -1,0 +1,147 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Organizer
+      class SponsorPackagesController < BaseController
+        before_action -> { authorize_organization!(:manage_inventory) }
+        before_action :set_package, except: :create
+
+        rescue_from Sponsors::PackageManager::Invalid, ActiveRecord::RecordInvalid, EventTimeParser::ParseError do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        rescue_from Sponsors::PackageManager::Forbidden do |error|
+          render json: { error: error.message }, status: :forbidden
+        end
+
+        rescue_from ActiveRecord::RecordNotFound do
+          render json: { error: "Package, sponsor, selling scope, hold or guest assignment not found." }, status: :not_found
+        end
+
+        def show
+          report = manager.read_stock do |lines, allocations|
+            @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at per_claim_cap])
+              .merge(timezone: @package.event&.timezone || "Pacific/Guam", accepts_assignments: @package.accepts_assignments?, cutoff: @package.cutoff?,
+                linking_enabled: linking_enabled?, eligible_holds: eligible_holds,
+                lines: lines.map { |line| line_json(line, allocations.fetch(line.inventory_allocation_id)) })
+          end
+          response.headers["Cache-Control"] = "no-store"
+          render json: report
+        end
+
+        def create
+          scope = {}
+          scope[:event] = current_organization.events.find(params[:event_id]) if params[:event_id].present?
+          scope[:event_series] = current_organization.event_series.find(params[:event_series_id]) if params[:event_series_id].present?
+          if scope[:event] && !authorize_organization!(:manage_inventory, event: scope[:event])
+            return
+          end
+          package = current_organization.sponsor_packages.create!(params.permit(:name, :per_claim_cap).to_h.merge(scope,
+            sponsor: current_organization.sponsors.find(params[:sponsor_id]),
+            claim_deadline_at: EventTimeParser.call(params[:claim_deadline_at], timezone: scope[:event]&.timezone || "Pacific/Guam")))
+          render json: { id: package.id }, status: :created
+        end
+
+        def link
+          manager.link!(allocation, per_type_cap: params[:per_type_cap])
+          head :no_content
+        end
+
+        def unlink
+          manager.unlink!(allocation)
+          head :no_content
+        end
+
+        def open
+          manager.open!
+          head :no_content
+        end
+
+        def close
+          manager.close!
+          head :no_content
+        end
+
+        def extend
+          manager.extend!(EventTimeParser.call(params[:claim_deadline_at], timezone: @package.event&.timezone || "Pacific/Guam"))
+          head :no_content
+        end
+
+        def release
+          manager.release!(allocation, quantity: params[:quantity])
+          head :no_content
+        end
+
+        def assign
+          manager.assign!(allocation, assignment_attributes)
+          head :created
+        end
+
+        def update_assignment
+          manager.update_assignment!(assignment, allocation, assignment_attributes)
+          head :no_content
+        end
+
+        def cancel_assignment
+          manager.cancel_assignment!(assignment, allocation)
+          head :no_content
+        end
+
+        private
+
+        def set_package
+          @package = current_organization.sponsor_packages.find(params[:id])
+        end
+
+        def manager
+          Sponsors::PackageManager.new(@package, actor: current_user)
+        end
+
+        def allocation
+          @allocation ||= InventoryAllocation.joins(:ticket_type)
+            .where(ticket_types: { event_id: @package.selling_events.select(:id) })
+            .find(params[:allocation_id])
+        end
+
+        def assignment
+          allocation.guest_list_entries.find(params[:entry_id])
+        end
+
+        def assignment_attributes
+          params.permit(:guest_name, :guest_email, :guest_phone, :notes, :quantity).to_h.symbolize_keys
+        end
+
+        def linking_enabled?
+          Sponsors::PackageManager.linking_enabled? && !@package.cutoff?
+        end
+
+        def eligible_holds
+          return [] unless linking_enabled?
+
+          Sponsors::PackageManager.eligible_holds(@package).includes(ticket_type: :event)
+            .where.not(ticket_type_id: @package.lines.select(:ticket_type_id))
+            .order(:id).map do |hold|
+              { id: hold.id, name: hold.name, event_name: hold.event.title, ticket_type_name: hold.ticket_type.name }
+            end
+        end
+
+        def line_json(line, hold)
+          stock = hold.report.slice(:id, :name, :quantity, :issued_quantity, :returned_quantity, :net_issued_quantity,
+            :released_quantity, :pending_quantity, :guest_quantity, :remaining_quantity, :auto_release_at)
+          data = stock.merge(event_id: line.event_id, event_name: line.event.title, ticket_type_name: line.ticket_type.name,
+            per_type_cap: line.per_type_cap, can_manage_assignments: allowed?(:manage_attendees, line.event))
+          if allowed?(:view_attendees, line.event)
+            data[:assignments] = hold.guest_list_entries.order(:id)
+              .as_json(only: %i[id guest_name guest_email guest_phone notes quantity redeemed])
+          end
+          data
+        end
+
+        def allowed?(permission, event)
+          OrganizationAuthorization.allowed?(user: current_user, organization: current_organization, permission: permission, event: event)
+        end
+      end
+    end
+  end
+end
