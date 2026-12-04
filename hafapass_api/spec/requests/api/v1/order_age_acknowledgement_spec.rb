@@ -242,6 +242,43 @@ RSpec.describe "Order age acknowledgement compatibility (p1.01)", type: :request
     end
   end
 
+  it "requires a refresh after the last ticket is removed from a cart with extras" do
+    item = create(:catalog_item, event: event, price_cents: 500, active: true)
+    catalog_payload = base_checkout_payload(
+      line_items: [],
+      catalog_items: [{ catalog_item_id: item.id, quantity: 1 }]
+    )
+    previous_acknowledgement = {
+      confirmed: true,
+      scope: [{
+        selling_ticket_type_id: ticket_type.id,
+        admission_event_id: event.id,
+        min_age: 18,
+        rule_version: 1,
+        disclosure_version: "age-photo-id-v1"
+      }]
+    }
+
+    expect {
+      post "/api/v1/orders",
+        params: catalog_payload.merge(age_acknowledgement: previous_acknowledgement),
+        as: :json
+    }.not_to change { [Order.count, InventoryHold.count, CatalogItemHold.count, Payment.count] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include(
+      "code" => "age_confirmation_refresh_required",
+      "error" => "Please refresh to confirm age"
+    )
+
+    with_env("HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT" => "true") do
+      post "/api/v1/orders", params: catalog_payload.merge(checkout_key: "e" * 64), as: :json
+      expect(response).to have_http_status(:created)
+      order = Order.find(response.parsed_body.fetch("id"))
+      expect(order.age_acknowledgement_status).to be_nil
+      expect(order.age_acknowledgement_scope).to eq([])
+    end
+  end
+
   it "rejects conflicting duplicate scope pairs before claiming a checkout attempt" do
     conflicting_ack = {
       confirmed: true,

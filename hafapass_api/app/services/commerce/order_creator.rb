@@ -472,8 +472,6 @@ module Commerce
     end
 
     def resolve_age_acknowledgement!(selections, at:)
-      return { status: nil, acknowledged_at: nil, scope: [] } if selections.empty?
-
       snapshot_types_by_id = @sales_snapshot&.ticket_types&.index_by(&:id) || {}
       resolved_types = selections.map do |selection|
         ticket_type = selection[:ticket_type]
