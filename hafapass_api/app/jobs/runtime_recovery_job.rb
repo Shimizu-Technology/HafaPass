@@ -36,16 +36,20 @@ class RuntimeRecoveryJob < ApplicationJob
         "AND arguments::jsonb -> 'arguments' = #{arguments_sql})"
     end
 
-    def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil, require_no_pending_deliveries: false)
+    def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil,
+      require_no_pending_deliveries: false, current_active_job_id: nil, current_provider_job_id: nil)
       new.enqueue_privacy_confirmation_cleanup!(
         privacy_request_id,
         wait_until: wait_until,
-        require_no_pending_deliveries: require_no_pending_deliveries
+        require_no_pending_deliveries: require_no_pending_deliveries,
+        current_active_job_id: current_active_job_id,
+        current_provider_job_id: current_provider_job_id
       )
     end
   end
 
-  def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil, require_no_pending_deliveries: false)
+  def enqueue_privacy_confirmation_cleanup!(privacy_request_id, wait_until: nil,
+    require_no_pending_deliveries: false, current_active_job_id: nil, current_provider_job_id: nil)
     return nil if DataRetention.dry_run?
 
     unless solid_queue_privacy_cleanup_adapter?
@@ -76,12 +80,17 @@ class RuntimeRecoveryJob < ApplicationJob
 
       request_jobs = SolidQueue::Job.where(class_name: PRIVACY_CLEANUP_JOB_CLASS, finished_at: nil)
         .where("arguments::jsonb -> 'arguments' = ?::jsonb", [locked_request.id].to_json)
-      next nil if request_jobs.where.not(id: SolidQueue::FailedExecution.select(:job_id)).exists?
-      next nil if SolidQueue::FailedExecution.where(job_id: request_jobs.select(:id))
+      effective_jobs = exclude_current_claimed_job(
+        request_jobs,
+        current_active_job_id: current_active_job_id,
+        current_provider_job_id: current_provider_job_id
+      )
+      next nil if effective_jobs.where.not(id: SolidQueue::FailedExecution.select(:job_id)).exists?
+      next nil if SolidQueue::FailedExecution.where(job_id: effective_jobs.select(:id))
         .where.not(old_worker_cleanup_failure_sql).exists?
 
       old_worker_failure = SolidQueue::FailedExecution
-        .where(job_id: request_jobs.select(:id))
+        .where(job_id: effective_jobs.select(:id))
         .where(old_worker_cleanup_failure_sql)
         .order(created_at: :desc, id: :desc)
         .first
@@ -90,7 +99,7 @@ class RuntimeRecoveryJob < ApplicationJob
           old_worker_failure.retry
         end
         old_worker_failure.job
-      elsif !request_jobs.exists?
+      elsif !effective_jobs.exists?
         enqueue_privacy_cleanup_in_transaction!(locked_request.id, wait_until: wait_until)
       end
     end
@@ -288,10 +297,26 @@ class RuntimeRecoveryJob < ApplicationJob
       privacy_request.result["confirmation_cleanup_pending"] == true
     handoff_recoverable = privacy_handoff_recoverable?(privacy_request.result, now: now)
     return false unless cleanup_pending || handoff_recoverable
+
+    if RetentionGuard.protected?(privacy_request)
+      return false if AuditLog.where(action: "privacy_request.executed", auditable: privacy_request).exists?
+    end
     return true unless require_no_pending_deliveries
 
     !pending_confirmation_deliveries_scope(now: now)
       .where(privacy_request_id: privacy_request.id).exists?
+  end
+
+  # Only exclude the exact currently claimed execution of this job/arguments so
+  # a claimed cleanup job can schedule its own delayed successor without
+  # suppressing itself or duplicating any other pending/claimed/scheduled job.
+  def exclude_current_claimed_job(scope, current_active_job_id:, current_provider_job_id:)
+    return scope if current_active_job_id.blank? && current_provider_job_id.blank?
+
+    claimed_scope = scope.where(id: SolidQueue::ClaimedExecution.select(:job_id))
+    claimed_scope = claimed_scope.where(id: current_provider_job_id) if current_provider_job_id.present?
+    claimed_scope = claimed_scope.where(active_job_id: current_active_job_id) if current_active_job_id.present?
+    scope.where.not(id: claimed_scope.select(:id))
   end
 
   def solid_queue_privacy_cleanup_adapter?

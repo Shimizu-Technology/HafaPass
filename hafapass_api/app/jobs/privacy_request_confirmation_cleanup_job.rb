@@ -9,6 +9,10 @@ class PrivacyRequestConfirmationCleanupJob < ApplicationJob
     privacy_request = PrivacyRequest.find_by(id: privacy_request_id)
     return unless privacy_request
 
-    PrivacyRequestProcessor.finish_confirmation_cleanup!(privacy_request)
+    PrivacyRequestProcessor.finish_confirmation_cleanup!(
+      privacy_request,
+      current_active_job_id: job_id,
+      current_provider_job_id: provider_job_id
+    )
   end
 end

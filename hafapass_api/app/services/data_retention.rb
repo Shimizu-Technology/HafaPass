@@ -428,13 +428,19 @@ class DataRetention
     written
   end
 
-  # Keep only the non-diagnostic transient bounce token while a receipt has not
-  # been applied yet so normal reconciliation can still distinguish a transient
-  # bounce from a definitive failure; once processed, clear payload completely.
+  # Keep only minimal non-diagnostic semantic tokens while a receipt has not
+  # been applied yet so normal reconciliation produces the same classification
+  # as uninterrupted processing (transient bounce vs definitive bounce, and
+  # invalid-address email.failed suppression); once processed, clear payload.
   def self.redacted_receipt_payload(event_type:, payload:, processed:)
     return {} if processed
-    return {} unless event_type == "email.bounced" && payload.is_a?(Hash)
-    return { "bounce" => { "type" => "Transient" } } if payload.dig("bounce", "type") == "Transient"
+    return {} unless payload.is_a?(Hash)
+
+    if event_type == "email.bounced"
+      return { "bounce" => { "type" => "Transient" } } if payload.dig("bounce", "type") == "Transient"
+    elsif event_type == "email.failed"
+      return { "error" => { "code" => "invalid_recipient" } } if MessageAddressFailure.payload?(payload)
+    end
 
     {}
   end

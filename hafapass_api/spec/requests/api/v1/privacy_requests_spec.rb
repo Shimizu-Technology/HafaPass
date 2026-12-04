@@ -197,6 +197,31 @@ RSpec.describe "Privacy requests and holds", type: :request do
     expect(response).to have_http_status(:too_many_requests)
   end
 
+  it "returns only the serialized request on destructive deletion and access POST execute" do
+    allow(EmailService).to receive(:configured?).and_return(false)
+    allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+    allow(S3Service).to receive(:delete_upload!)
+    past_order = create(:order, user: buyer, buyer_email: buyer.email, event: create(:event, :past))
+    deletion = PrivacyRequest.create!(kind: "deletion", user: buyer, requester_email: buyer.email,
+      status: "verified", verified_at: Time.current, verified_by: admin)
+
+    post "/api/v1/admin/privacy_requests/#{deletion.id}/execute", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.keys).to eq(["request"])
+    expect(response.parsed_body["dry_run"]).to be_nil
+    expect(response.parsed_body["preview"]).to be_nil
+    expect(response.parsed_body.dig("request", "status")).to eq("completed")
+    expect(past_order.reload.buyer_email).to end_with("@privacy.invalid")
+
+    other_buyer = create(:user)
+    access = PrivacyRequest.create!(kind: "access", user: other_buyer, requester_email: other_buyer.email,
+      status: "verified", verified_at: Time.current, verified_by: admin)
+    post "/api/v1/admin/privacy_requests/#{access.id}/execute", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.keys).to eq(["request"])
+    expect(response.parsed_body.dig("request", "status")).to eq("completed")
+  end
+
   it "does not let a buyer place or release a hold" do
     post "/api/v1/admin/legal_holds", params: { scope_type: "order", scope_value: order.id,
       reason: "Preserve for the legal case" }, headers: auth_headers(buyer)
