@@ -9,6 +9,6 @@ class ValidateAgeAcknowledgementAndRuleVersionConstraints < ActiveRecord::Migrat
   end
 
   def down
-    # Validation adds no schema objects. The preceding migration removes the checks.
+    # Validation adds no schema objects. The preceding migrations remove the checks.
   end
 end
