@@ -30,6 +30,8 @@ Supply these variables from the deployment's secret/configuration store:
 | `HAFAPASS_LAUNCH_SCOPE` | Omit or set `general_admission` |
 | `HAFAPASS_LAUNCH_CAPABILITIES` | Optional comma list of capabilities enabled on top of the scope, such as `ticket_transfers`; unknown names stop boot. See [Enabling single capabilities](LAUNCH_TESTING_CANDIDATE.md#enabling-single-capabilities) |
 | `SECRET_KEY_BASE` | A separate random staging secret longer than 64 characters; retain it across restarts and deploys |
+| `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | Required at boot. Use a dedicated staging key set shared by staging web and workers and retain it across deploys and rollbacks |
+| `HAFAPASS_ENCRYPTED_DELIVERY_WRITES` | Leave unset for the first dual-format deploy. Enable only for the controlled staging rehearsal after verifying key usability on web and workers |
 | `RENDER_GIT_COMMIT` | Exact deployed commit supplied by Render; `GIT_SHA`/`COMMIT_REF` remain non-Render fallbacks |
 | `ADMISSION_MANIFEST_PRIVATE_KEY_PEM` | A required RSA private staging signing key of at least 2048 bits; retain the same key across web/worker restarts and deploys |
 
@@ -66,6 +68,8 @@ For later extraction, use `HAFAPASS_RUNTIME=solid_queue` on web and worker, disa
 The explicit legacy alternative is `HAFAPASS_RUNTIME=sidekiq`, with a separately supervised Sidekiq worker and `script/commerce_clock.rb`. It requires isolated Redis and a deliberate queue migration/drain; do not strand SQL jobs or run both scheduling authorities.
 
 Readiness requires recent actual job-worker/dispatcher/scheduler heartbeats from the current release, successful expiry/recovery/fee ticks, and bounded overdue or stalled work. `/up` remains a boot-only probe. See [Single-service runtime](SINGLE_SERVICE_RUNTIME.md) for recovery, memory/latency limits and the later-worker transition.
+
+Run `bundle exec rails runner 'abort "Encryption readiness failed" unless StageSafety.active_record_encryption?(runtime: true)'` with the staging environment of the web service and each worker before enabling encrypted writes. After the first ciphertext write, keep web and workers on a dual-format build during any code rollback and keep the same keys available to both.
 
 Configure the TLS reverse proxy and trusted network path so Rails receives the correct HTTPS scheme. The API accepts only its configured hostname. Keep private testing access limited to the selected testers at the hosting layer; application authentication and organization permissions remain enforced.
 
