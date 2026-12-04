@@ -150,19 +150,51 @@ class RuntimeRecoveryJob < ApplicationJob
     end
   end
 
+  PRIVACY_CLEANUP_JOB_CLASS = "PrivacyRequestConfirmationCleanupJob"
+
   def recover_privacy_confirmation_cleanups
     return if DataRetention.dry_run?
 
-    PrivacyRequest.where(kind: "deletion", status: "partially_completed")
-      .where("result ? 'pending_confirmation_redaction_delivery_ids'")
-      .where(no_pending_job_sql("PrivacyRequestConfirmationCleanupJob", "jsonb_build_array(privacy_requests.id)"))
-      .order(:id).limit(BATCH_SIZE).each do |privacy_request|
-        active_lease = MessageDelivery.where(privacy_request_id: privacy_request.id)
-          .where("send_lease_expires_at > ?", Time.current).exists?
-        next if active_lease
+    now = Time.current
+    cleanup_jobs = SolidQueue::Job.where(class_name: PRIVACY_CLEANUP_JOB_CLASS)
+    matching_jobs = cleanup_jobs
+      .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(privacy_requests.id)")
+    active_jobs = matching_jobs.where(finished_at: nil)
+      .where.not(id: SolidQueue::FailedExecution.select(:job_id))
+    non_old_worker_failures = matching_jobs.where(finished_at: nil)
+      .where(id: SolidQueue::FailedExecution.where.not(old_worker_cleanup_failure_sql).select(:job_id))
+    active_leases = MessageDelivery.where("message_deliveries.privacy_request_id = privacy_requests.id")
+      .where("message_deliveries.send_lease_expires_at > ?", now)
 
-        enqueue_unless_pending(PrivacyRequestConfirmationCleanupJob, privacy_request.id)
+    PrivacyRequest.where(kind: "deletion")
+      .where.not(executed_at: nil)
+      .where("(result ? 'pending_confirmation_redaction_delivery_ids') OR (result ->> 'confirmation_cleanup_pending' = 'true')")
+      .where("NOT EXISTS (?)", active_jobs.select(1))
+      .where("NOT EXISTS (?)", non_old_worker_failures.select(1))
+      .where("NOT EXISTS (?)", active_leases.select(1))
+      .order(:id).limit(BATCH_SIZE).each do |privacy_request|
+        request_jobs = cleanup_jobs.where(finished_at: nil)
+          .where("arguments::jsonb -> 'arguments' = ?::jsonb", [privacy_request.id].to_json)
+        next if request_jobs.where.not(id: SolidQueue::FailedExecution.select(:job_id)).exists?
+
+        old_worker_failure = SolidQueue::FailedExecution
+          .where(job_id: request_jobs.select(:id))
+          .where(old_worker_cleanup_failure_sql)
+          .order(created_at: :desc, id: :desc)
+          .first
+        if old_worker_failure
+          old_worker_failure.retry
+        elsif !request_jobs.exists?
+          PrivacyRequestConfirmationCleanupJob.perform_later(privacy_request.id)
+        end
       end
+  end
+
+  def old_worker_cleanup_failure_sql
+    <<~SQL.squish
+      solid_queue_failed_executions.error::jsonb ->> 'exception_class' = 'ActiveJob::UnknownJobClassError'
+      AND solid_queue_failed_executions.error::jsonb ->> 'message' LIKE '%#{PRIVACY_CLEANUP_JOB_CLASS}%'
+    SQL
   end
 
   def enqueue_unless_pending(job_class, *arguments)

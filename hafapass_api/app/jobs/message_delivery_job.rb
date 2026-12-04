@@ -13,6 +13,15 @@ class MessageDeliveryJob < ApplicationJob
 
   SEND_LEASE = 5.minutes
   PROVIDER_TIMEOUT = 30.seconds
+  GUEST_ORDER_LINK_TEMPLATES = %w[
+    order_confirmation
+    fulfillment_resend
+    order_recovery
+    event_change
+    pass_event_change
+    event_reminder
+  ].freeze
+  GUEST_ORDER_URL_PATTERN = %r{/orders/(\d+)/confirmation#guest_token=([^"&'\s<>]+)}
 
   class << self
     def template_eligibility_predicates
@@ -64,6 +73,59 @@ class MessageDeliveryJob < ApplicationJob
       end
     end
 
+    # Shared short authorization boundary for campaign deliveries (job and direct
+    # dispatch). Takes a short organization lock to recheck manage_marketing and
+    # lease ownership, releasing it before delivery locks or provider HTTP I/O.
+    def authorize_campaign_dispatch!(delivery, lease_token:, previously_unknown:, expected_attempts: nil)
+      return :authorized unless delivery.template == "communication_campaign"
+
+      organization = delivery.event&.organization
+      lease_lost = false
+      replay_blocked_reason = nil
+      authorized = organization&.with_lock do
+        delivery.reload
+        if delivery.content_replay_blocked?
+          replay_blocked_reason = delivery.content_replay_block_reason
+          next false
+        end
+        if lease_token.present? &&
+            (delivery.send_lease_token != lease_token || !delivery.active_send_lease? ||
+              terminal?(delivery) || (expected_attempts.present? && delivery.attempts != expected_attempts))
+          lease_lost = true
+          next false
+        end
+        sender = delivery.requested_by
+        sender && OrganizationAuthorization.allowed?(user: sender, organization: organization,
+          permission: :manage_marketing, event: delivery.event)
+      end
+      if replay_blocked_reason.present?
+        raise MessageWirePayload::Unavailable,
+          "Prepared email content cannot be replayed after #{replay_blocked_reason}"
+      end
+      if lease_lost
+        raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+      end
+      return :authorized if authorized
+
+      delivery.with_lock do
+        if lease_token.present? &&
+            (delivery.send_lease_token != lease_token ||
+              (expected_attempts.present? && delivery.attempts != expected_attempts))
+          raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+        end
+        next if terminal?(delivery)
+
+        effective_unknown = previously_unknown.nil? ? delivery.unconfirmed_provider_result? : (previously_unknown == true)
+        delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
+          provider_outcome_unknown: effective_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+      end
+      delivery.communication_campaign&.with_lock do
+        campaign = delivery.communication_campaign
+        campaign.fail_authorization!(preserve_state: campaign.draft? || campaign.scheduled? || campaign.cancelled?)
+      end
+      :authorization_cancelled
+    end
+
     private
 
     def normalize_template_eligibility(result)
@@ -93,6 +155,8 @@ class MessageDeliveryJob < ApplicationJob
     EmailRateSlot.dispatch! { nil } if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
     lease_token = SecureRandom.uuid
     previously_unknown = nil
+    lease_claimed = false
+    expected_attempts = nil
     outcome = with_delivery_lock(delivery) do
       if terminal?(delivery)
         mark_reminder_sent!(delivery) if delivery.sent? || delivery.delivered?
@@ -149,6 +213,11 @@ class MessageDeliveryJob < ApplicationJob
       end
       if obsolete_order_recovery?(delivery)
         block_delivery!(delivery, status: :cancelled, reason: "Guest order recovery link is no longer active",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if obsolete_guest_order_link?(delivery)
+        block_delivery!(delivery, status: :cancelled, reason: "Guest order confirmation link is no longer active",
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -310,6 +379,8 @@ class MessageDeliveryJob < ApplicationJob
         send_lease_token: lease_token,
         send_lease_expires_at: SEND_LEASE.from_now
       )
+      lease_claimed = true
+      expected_attempts = delivery.attempts
       :send
     end
     unless outcome == :send
@@ -354,6 +425,9 @@ class MessageDeliveryJob < ApplicationJob
     end
 
     @current_lease_token = lease_token
+    delivery.dispatch_previously_unknown = previously_unknown
+    delivery.dispatch_expected_attempts = delivery.attempts
+    delivery.dispatch_provider_io_started = nil
     # Lease, payload and unknown marker are durable before any network activity.
     # This works with transaction-pooled PostgreSQL, without session affinity.
     response = dispatch_with_campaign_authorization(delivery, previously_unknown) do
@@ -382,11 +456,18 @@ class MessageDeliveryJob < ApplicationJob
   rescue StandardError => error
     EmailRateSlot.backoff! if delivery&.bulk_marketing? && error.is_a?(Resend::Error::RateLimitExceededError)
     with_delivery_lock(delivery) do
-      if !terminal?(delivery) && (delivery.send_lease_token.nil? || delivery.send_lease_token == lease_token)
-        # A definite rejection can clear uncertainty only if no older attempt
-        # was already unknown. Never reinterpret an earlier lost response.
+      owns_attempt = if lease_claimed
+        delivery.send_lease_token == lease_token &&
+          (expected_attempts.nil? || delivery.attempts == expected_attempts)
+      else
+        delivery.send_lease_token.nil? || delivery.send_lease_token == lease_token
+      end
+      if !terminal?(delivery) && owns_attempt
+        # A definite rejection or pre-I/O abort can clear uncertainty only if no
+        # older attempt was already unknown. Never reinterpret an earlier lost response.
         unknown = delivery.unconfirmed_provider_result? || previously_unknown == true
-        unknown = false if !previously_unknown && known_rejection?(error)
+        no_provider_io = lease_claimed && delivery.send_lease_token == lease_token && delivery.dispatch_provider_io_started == false
+        unknown = false if !previously_unknown && (known_rejection?(error) || no_provider_io)
         invalid_recipient = MessageAddressFailure.synchronous?(error)
         delivery.update!(status: invalid_recipient ? :suppressed : :failed,
           failed_at: invalid_recipient ? nil : Time.current,
@@ -400,6 +481,12 @@ class MessageDeliveryJob < ApplicationJob
     WaitlistDelivery.reconcile_failure!(delivery) if delivery
     Sentry.capture_exception(error, extra: { message_delivery_id: delivery_id })
     raise
+  ensure
+    if delivery
+      delivery.dispatch_previously_unknown = nil
+      delivery.dispatch_expected_attempts = nil
+      delivery.dispatch_provider_io_started = nil
+    end
   end
 
   private
@@ -445,6 +532,9 @@ class MessageDeliveryJob < ApplicationJob
     end
     if obsolete_order_recovery?(delivery)
       return { status: :cancelled, reason: "Guest order recovery link is no longer active" }
+    end
+    if obsolete_guest_order_link?(delivery)
+      return { status: :cancelled, reason: "Guest order confirmation link is no longer active" }
     end
     if obsolete_privacy_request_confirmation?(delivery)
       return { status: :cancelled, reason: "Privacy export link is no longer active" }
@@ -495,41 +585,15 @@ class MessageDeliveryJob < ApplicationJob
   # an organizer lock across HTTP; the durable lease/key govern retries (PR #233
   # B3/N1 door check-in lock isolation).
   def dispatch_with_campaign_authorization(delivery, previously_unknown)
-    return yield unless delivery.template == "communication_campaign"
+    result = self.class.authorize_campaign_dispatch!(
+      delivery,
+      lease_token: @current_lease_token,
+      previously_unknown: previously_unknown,
+      expected_attempts: delivery.dispatch_expected_attempts
+    )
+    return :authorization_cancelled if result == :authorization_cancelled
 
-    organization = delivery.event&.organization
-    lease_lost = false
-    authorized = organization&.with_lock do
-      delivery.reload
-      if @current_lease_token.present? &&
-          (delivery.send_lease_token != @current_lease_token || !delivery.active_send_lease? ||
-            terminal?(delivery) || delivery.content_replay_blocked?)
-        lease_lost = true
-        next false
-      end
-      sender = delivery.requested_by
-      sender && OrganizationAuthorization.allowed?(user: sender, organization: organization,
-        permission: :manage_marketing, event: delivery.event)
-    end
-    if lease_lost
-      raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
-    end
-    return yield if authorized
-
-    delivery.with_lock do
-      if @current_lease_token.present? && delivery.send_lease_token != @current_lease_token
-        raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
-      end
-      next if terminal?(delivery)
-
-      delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
-        provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
-    end
-    delivery.communication_campaign&.with_lock do
-      campaign = delivery.communication_campaign
-      campaign.fail_authorization!(preserve_state: campaign.draft? || campaign.scheduled? || campaign.cancelled?)
-    end
-    :authorization_cancelled
+    yield
   end
 
   def with_delivery_lock(delivery, &block)
@@ -703,6 +767,29 @@ class MessageDeliveryJob < ApplicationJob
     return false if tokens.empty?
 
     tokens.any? { |token| GuestOrderAccess.find(token).nil? }
+  end
+
+  # Frozen emails carrying a signed guest order confirmation URL must stop
+  # replaying once the order is claimed or its guest credential changes.
+  # Valid guest links and account-only confirmations (no #guest_token=) proceed.
+  def obsolete_guest_order_link?(delivery)
+    return false unless GUEST_ORDER_LINK_TEMPLATES.include?(delivery.template)
+    return false unless delivery.prepared_payload_present?
+
+    html = delivery.effective_outbound_payload["html"].to_s
+    return false if html.blank?
+
+    matches = html.scan(GUEST_ORDER_URL_PATTERN).uniq
+    return false if matches.empty?
+
+    matches.any? do |order_id_str, raw_token|
+      found = GuestOrderAccess.find(CGI.unescape(raw_token))
+      found.nil? ||
+        found.id != order_id_str.to_i ||
+        (delivery.template != "order_recovery" && delivery.order_id.present? && found.id != delivery.order_id)
+    end
+  rescue MessageWirePayload::Unavailable
+    false
   end
 
   def obsolete_privacy_request_confirmation?(delivery)

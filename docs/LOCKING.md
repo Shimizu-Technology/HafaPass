@@ -231,6 +231,8 @@ Do not update a target user's derived member label while owning organization or 
 
 Provider receipts are always recorded in `message_provider_events`, including contradictory receipts. Only the transitions in `MessageProviderEventProcessor::ALLOWED_TRANSITIONS` may mutate a delivery; a newer timestamp alone never overrides a terminal failure. A receipt for a known message ID is marked processed even when its status transition is rejected. `last_event_at` describes the receipt that set the delivery status, not necessarily the last receipt received.
 
+Receipt settlement (`MessageProviderEventProcessor#process_receipt!`), privacy redaction (`PrivacyRequestProcessor`), and retention (`DataRetention`) share the same lock order: `MessageDelivery` (via `WaitlistLocks.for_delivery` or `delivery.with_lock`) before `MessageProviderEvent` (in ascending `id` order). When a delivery has been privacy-redacted, late webhooks and duplicate settlements still preserve receipt identity and provider outcome without storing or reintroducing redacted diagnostics (`payload`, `processing_error`, or `delivery.last_error`).
+
 | Current status | Allowed next provider statuses | Additional rule |
 | --- | --- | --- |
 | queued | sent, delivered, delayed, failed, bounced, complained, suppressed | — |
@@ -281,12 +283,18 @@ share the organization lock. Event-staff mutations recheck `manage_staff` after
 waiting. Derived user-label refreshes follow the commit boundary above.
 
 A campaign delivery commits its prepared payload and lease before network activity.
-After pacing, it takes a short organization lock to recheck `requested_by` and
-lease ownership. It releases that lock before the final persisted lease and
-prepared-content checks. The bounded provider call runs outside organization and
-delivery locks so door check-ins can proceed during the call. Every retry rechecks
-authorization. Unauthorized deliveries are cancelled and any prior unknown-provider
-outcome is preserved for reconciliation. See [campaign lock isolation](https://github.com/Shimizu-Technology/HafaPass/pull/233).
+After pacing, both `MessageDeliveryJob` and direct `EmailService` campaign dispatch
+share the same short organization lock boundary (`MessageDeliveryJob.authorize_campaign_dispatch!`)
+to recheck `requested_by` (`manage_marketing`) and lease ownership. It releases that
+lock before the final persisted lease and prepared-content checks. After wire and
+staging recipient validation, a final short delivery lock rechecks persisted lease
+ownership, terminal/replay-block state, and remaining lease time, capping the bounded
+provider HTTP deadline by the remaining lease. The bounded provider call runs outside
+organization and delivery locks so door check-ins can proceed during the call. Every
+retry rechecks authorization. Unauthorized deliveries are cancelled and any prior
+unknown-provider outcome is preserved for reconciliation (while a first attempt
+blocked with zero provider I/O clears its own provisional unknown marker). See
+[campaign lock isolation](https://github.com/Shimizu-Technology/HafaPass/pull/233).
 
 Bulk event cloning creates every new event and its ticket types before linking
 passes within the same transaction. The destination events are uncommitted

@@ -1008,6 +1008,8 @@ class EmailService
     end
 
     def send_communication_campaign(delivery)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       organization = delivery.event.organization
       token = MarketingUnsubscribe.token(organization: organization, email: delivery.recipient)
       unsubscribe_url = "#{frontend_url}/unsubscribe/#{ERB::Util.url_encode(token)}"
@@ -1209,16 +1211,39 @@ class EmailService
     end
 
     # Unified pre-transport verification for both MessageDeliveryJob and direct
-    # EmailService dispatch. Reloads the persisted delivery under its canonical
-    # lock, verifies exact active lease ownership, terminal/replay-block state,
-    # live gates, transport context, and frozen wire bytes, then releases the
-    # lock before the bounded provider HTTP call.
+    # EmailService dispatch. Runs the shared short campaign authorization
+    # boundary when applicable, verifies live gates and exact active lease
+    # ownership under canonical locks, validates frozen wire bytes and staging
+    # recipients outside locks, then rechecks persisted lease/owner/terminal
+    # state at the final boundary and caps the provider deadline by remaining lease.
     def dispatch_prepared_delivery(delivery)
       unless delivery.persisted? && !delivery.has_changes_to_save?
         raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
       end
 
+      delivery.dispatch_provider_io_started = false
       expected_lease_token = delivery.send_lease_token
+      caller_previously_unknown = delivery.dispatch_previously_unknown
+      caller_expected_attempts = delivery.dispatch_expected_attempts
+
+      if delivery.template == "communication_campaign" && delivery.provider == "resend" && configured?
+        if expected_lease_token.blank?
+          raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+        end
+
+        auth = MessageDeliveryJob.authorize_campaign_dispatch!(
+          delivery,
+          lease_token: expected_lease_token,
+          previously_unknown: caller_previously_unknown,
+          expected_attempts: caller_expected_attempts
+        )
+        if auth == :authorization_cancelled
+          WaitlistDelivery.reconcile_failure!(delivery)
+          MessageProviderEventProcessor.reconcile_for!(delivery)
+          raise DispatchBlocked, CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR
+        end
+      end
+
       prepared = WaitlistLocks.for_delivery(delivery) do
         if delivery.provider == "simulated"
           raise ProviderDisabled, "Production email cannot simulate a delivery" if Rails.env.production?
@@ -1240,17 +1265,22 @@ class EmailService
             delivery.provider_outcome_unknown? &&
             expected_lease_token.present? &&
             delivery.send_lease_token == expected_lease_token &&
-            delivery.active_send_lease?
+            delivery.active_send_lease? &&
+            (caller_expected_attempts.nil? || delivery.attempts == caller_expected_attempts)
           raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
         end
         if delivery.provider_replay_expired?
           raise MessageDeliveryJob::ReplayExpired, "Provider result requires reconciliation before replay"
         end
+
+        effective_previously_unknown = caller_previously_unknown.nil? ?
+          delivery.unconfirmed_provider_result? : (caller_previously_unknown == true)
+
         if delivery.undeliverable_recipient?
           MessageDeliveryJob.apply_blocked_dispatch!(
             delivery,
             { status: :cancelled, reason: "Recipient address is a reserved placeholder" },
-            previously_unknown: delivery.unconfirmed_provider_result?,
+            previously_unknown: effective_previously_unknown,
             clear_lease: true
           )
           next { blocked_reason: "Recipient address is a reserved placeholder" }
@@ -1260,18 +1290,13 @@ class EmailService
           MessageDeliveryJob.apply_blocked_dispatch!(
             delivery,
             blocked,
-            previously_unknown: delivery.unconfirmed_provider_result?,
+            previously_unknown: effective_previously_unknown,
             clear_lease: true
           )
           next { blocked_reason: blocked[:reason] }
         end
 
-        sdk_payload = MessageWirePayload.for_delivery(delivery)
-        if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(sdk_payload)
-          raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
-        end
-
-        { sdk_payload: sdk_payload, idempotency_key: delivery.idempotency_key }
+        { idempotency_key: delivery.idempotency_key }
       end
       return { simulated: true } if prepared == :simulated
       if prepared[:blocked_reason].present?
@@ -1280,8 +1305,35 @@ class EmailService
         raise DispatchBlocked, prepared[:blocked_reason]
       end
 
-      Timeout.timeout(MessageDeliveryJob::PROVIDER_TIMEOUT) do
-        Resend::Emails.send(prepared.fetch(:sdk_payload), options: { idempotency_key: prepared.fetch(:idempotency_key) })
+      sdk_payload = MessageWirePayload.for_delivery(delivery)
+      if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(sdk_payload)
+        raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
+      end
+
+      provider_deadline = delivery.with_lock do
+        if delivery.content_replay_blocked?
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+        end
+        if MessageDeliveryJob.terminal?(delivery)
+          raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
+        end
+        unless delivery.send_lease_token == expected_lease_token &&
+            (caller_expected_attempts.nil? || delivery.attempts == caller_expected_attempts)
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+        end
+
+        remaining_lease = delivery.send_lease_expires_at ? (delivery.send_lease_expires_at - Time.current) : 0.0
+        unless remaining_lease.positive?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease expired before transport"
+        end
+
+        [MessageDeliveryJob::PROVIDER_TIMEOUT.to_f, remaining_lease.to_f].min
+      end
+
+      delivery.dispatch_provider_io_started = true
+      Timeout.timeout(provider_deadline) do
+        Resend::Emails.send(sdk_payload, options: { idempotency_key: prepared.fetch(:idempotency_key) })
       end
     end
 

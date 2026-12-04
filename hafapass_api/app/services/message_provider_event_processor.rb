@@ -34,12 +34,14 @@ class MessageProviderEventProcessor
     return unless delivery.provider_id.is_a?(String) && delivery.provider_id.present?
 
     MessageProviderEvent.where(provider: delivery.provider, provider_message_id: delivery.provider_id,
-      processed_at: nil).find_each do |receipt|
+      processed_at: nil).order(:id).find_each do |receipt|
       new(provider_event_id: receipt.provider_event_id, event: nil).process_receipt!(receipt, delivery)
     rescue InvalidMessageId
       next
     rescue StandardError => e
-      receipt.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
+      unless delivery.reload.privacy_redacted?
+        receipt.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
+      end
       Sentry.capture_exception(e, extra: { provider: delivery.provider, provider_event_id: receipt.provider_event_id })
     end
   end
@@ -52,34 +54,50 @@ class MessageProviderEventProcessor
   def call
     message_id = provider_message_id
     delivery = MessageDelivery.find_by(provider: "resend", provider_id: message_id)
+    raw_payload = safe_payload
+    redacted_delivery = delivery&.privacy_redacted?
     receipt = MessageProviderEvent.find_or_create_by!(provider: "resend", provider_event_id: provider_event_id) do |record|
       record.assign_attributes(
         message_delivery: delivery, provider_message_id: message_id, event_type: event_type,
-        occurred_at: occurred_at, received_at: Time.current, payload: safe_payload
+        occurred_at: occurred_at, received_at: Time.current,
+        payload: redacted_delivery ? {} : raw_payload
       )
     end
     validate_receipt_identity!(receipt, provider: "resend", message_id: message_id)
     return receipt if receipt.processed_at.present?
     return receipt unless delivery
 
-    process_receipt!(receipt, delivery)
+    process_receipt!(receipt, delivery, raw_payload: raw_payload)
   rescue InvalidMessageId
     raise
   rescue StandardError => e
-    receipt&.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
+    if receipt && !(delivery&.privacy_redacted?)
+      receipt.update_columns(processing_error: "#{e.class}: #{e.message}".first(1000), updated_at: Time.current)
+    end
     Sentry.capture_exception(e, extra: { provider: "resend", provider_event_id: provider_event_id })
     raise
   end
 
-  def process_receipt!(receipt, delivery)
+  # Compatible lock order (docs/LOCKING.md): EmailPreferences -> delivery
+  # (via WaitlistLocks.for_delivery) -> receipt. This matches privacy redaction
+  # and retention paths so concurrent receipt settlement and cleanup never deadlock.
+  def process_receipt!(receipt, delivery, raw_payload: nil)
     EmailPreferences.with_platform_locks(delivery.recipient, create_preference: false) do
-      receipt.lock!
-      validate_receipt_identity!(receipt, provider: delivery.provider, message_id: delivery.provider_id)
-      return receipt if receipt.processed_at.present?
+      WaitlistLocks.for_delivery(delivery) do
+        receipt.lock!
+        validate_receipt_identity!(receipt, provider: delivery.provider, message_id: delivery.provider_id)
+        return receipt if receipt.processed_at.present?
 
-      apply_to_delivery!(delivery, receipt)
-      receipt.update!(message_delivery: delivery, processed_at: Time.current, processing_error: nil)
-      receipt
+        redacted = delivery.privacy_redacted?
+        classification_payload = raw_payload || receipt.payload
+        apply_to_delivery_locked!(delivery, receipt, classification_payload: classification_payload, redacted: redacted)
+        receipt.update!(message_delivery: delivery, processed_at: Time.current, processing_error: nil)
+        if redacted && (receipt.payload != {} || receipt.processing_error.present?) && !RetentionGuard.protected?(receipt)
+          MessageProviderEvent.where(id: receipt.id).update_all(payload: {}, processing_error: nil, updated_at: Time.current)
+          receipt.reload
+        end
+        receipt
+      end
     end
   end
 
@@ -136,35 +154,34 @@ class MessageProviderEventProcessor
     { "category" => category } if category.is_a?(String) && category.match?(/\A[a-z0-9_-]{1,64}\z/)
   end
 
-  def apply_to_delivery!(delivery, receipt)
+  def apply_to_delivery_locked!(delivery, receipt, classification_payload: receipt.payload, redacted: false)
     status = STATUS_BY_EVENT[receipt.event_type]
     return unless status
 
-    WaitlistLocks.for_delivery(delivery) do
-      invalid_address = %i[failed bounced].include?(status) && MessageAddressFailure.receipt?(receipt)
-      status = :suppressed if status == :failed && invalid_address
-      terminal_failure = delivery.complained? || delivery.suppressed? ||
-        (delivery.bounced? && !WaitlistDelivery.transient_bounce?(delivery)) ||
-        delivery.metadata["provider_address_invalid"] == true
-      return if terminal_failure || !ALLOWED_TRANSITIONS.fetch(delivery.status).include?(status)
-      return if delivery.delivered? && status == :failed && !invalid_address
-      # A definitive failure wins even when its webhook arrives after a newer
-      # success receipt. Nonterminal provider updates still follow event time.
-      definitive = %i[complained suppressed].include?(status) ||
-        (status == :bounced && receipt.payload.dig("bounce", "type") != "Transient")
-      return if !definitive && delivery.last_event_at.present? && receipt.occurred_at < delivery.last_event_at
+    invalid_address = %i[failed bounced].include?(status) && MessageAddressFailure.payload?(classification_payload)
+    status = :suppressed if status == :failed && invalid_address
+    terminal_failure = delivery.complained? || delivery.suppressed? ||
+      (delivery.bounced? && !WaitlistDelivery.transient_bounce?(delivery)) ||
+      delivery.metadata["provider_address_invalid"] == true
+    return if terminal_failure || !ALLOWED_TRANSITIONS.fetch(delivery.status).include?(status)
+    return if delivery.delivered? && status == :failed && !invalid_address
+    # A definitive failure wins even when its webhook arrives after a newer
+    # success receipt. Nonterminal provider updates still follow event time.
+    definitive = %i[complained suppressed].include?(status) ||
+      (status == :bounced && classification_payload.dig("bounce", "type") != "Transient")
+    return if !definitive && delivery.last_event_at.present? && receipt.occurred_at < delivery.last_event_at
 
-      attributes = { status: status, last_event_at: receipt.occurred_at, last_error: failure_message(receipt),
-        reconciled_at: nil }
-      attributes[:metadata] = delivery.metadata.merge("provider_address_invalid" => true) if invalid_address
-      attributes[timestamp_column(status)] = receipt.occurred_at if timestamp_column(status)
-      delivery.update!(attributes)
-      if %w[bounced complained].include?(delivery.status) && (delivery.complained? || receipt.payload.dig("bounce", "type") != "Transient")
-        PlatformSubscriber.where(email: delivery.recipient.to_s.strip.downcase).update_all(status: delivery.status, updated_at: Time.current)
-      end
-      WaitlistDelivery.reconcile_success_locked!(delivery) if status == :delivered
-      WaitlistDelivery.reconcile_failure!(delivery) if %i[failed bounced complained suppressed].include?(status)
+    attributes = { status: status, last_event_at: receipt.occurred_at,
+      last_error: redacted ? nil : failure_message(receipt), reconciled_at: nil }
+    attributes[:metadata] = delivery.metadata.merge("provider_address_invalid" => true) if invalid_address
+    attributes[timestamp_column(status)] = receipt.occurred_at if timestamp_column(status)
+    delivery.update!(attributes)
+    if !redacted && %w[bounced complained].include?(delivery.status) &&
+        (delivery.complained? || classification_payload.dig("bounce", "type") != "Transient")
+      PlatformSubscriber.where(email: delivery.recipient.to_s.strip.downcase).update_all(status: delivery.status, updated_at: Time.current)
     end
+    WaitlistDelivery.reconcile_success_locked!(delivery) if status == :delivered
+    WaitlistDelivery.reconcile_failure!(delivery) if %i[failed bounced complained suppressed].include?(status)
   end
 
   def timestamp_column(status)

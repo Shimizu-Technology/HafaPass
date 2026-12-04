@@ -48,7 +48,8 @@ class MessageDelivery < ApplicationRecord
   validate :immutable_provider_request
   validate :consistent_wire_body
 
-  attr_accessor :preparing_outbound_payload
+  attr_accessor :preparing_outbound_payload, :dispatch_previously_unknown, :dispatch_expected_attempts,
+    :dispatch_provider_io_started
 
   TICKET_EMAIL_TEMPLATES = %w[order_confirmation fulfillment_resend].freeze
   # Keep this classification in sync with docs/EMAIL_COMPLIANCE.md.
@@ -164,6 +165,12 @@ class MessageDelivery < ApplicationRecord
 
   def content_replay_blocked?
     content_replay_blocked_at.present? || content_replay_block_reason.present?
+  end
+
+  def privacy_redacted?
+    content_replay_block_reason == "privacy_redacted" ||
+      recipient.to_s.strip.downcase.end_with?("@privacy.invalid") ||
+      retention_anonymized_at.present?
   end
 
   def active_send_lease?(now = Time.current)

@@ -178,9 +178,9 @@ class DataRetention
     deliveries = MessageDelivery.where(order_id: order.id, ticket_id: [nil, *ticket_ids])
       .or(MessageDelivery.where(ticket_id: ticket_ids))
     deliveries = deliveries.where("lower(recipient) IN (?)", privacy_emails) if privacy_emails
-    update_unheld(MessageProviderEvent.where(message_delivery_id: deliveries.select(:id)), payload: {},
-      processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
     anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?)
+    update_unheld(MessageProviderEvent.where(message_delivery_id: deliveries.select(:id)).order(:id), payload: {},
+      processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
     update_unheld(Payment.where(order_id: order.id), provider_payload: {}, failure_message: nil, stripe_checkout_url: nil, updated_at: Time.current)
     refunds = Refund.where(order_id: order.id)
     refunds = refunds.where(requested_by_id: [nil, privacy_user_id]) if privacy_user_id
@@ -247,7 +247,7 @@ class DataRetention
       anonymized = anonymize_message_delivery!(delivery, preserve_recipient: true, cancel_pending: false)
       next unless anonymized
 
-      update_unheld(MessageProviderEvent.where(message_delivery_id: delivery.id), payload: {},
+      update_unheld(MessageProviderEvent.where(message_delivery_id: delivery.id).order(:id), payload: {},
         processing_error: nil, retention_anonymized_at: Time.current, updated_at: Time.current)
     end
     raise Protected if RetentionGuard.protected?(order)
