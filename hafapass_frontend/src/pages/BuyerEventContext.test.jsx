@@ -93,8 +93,9 @@ describe('buyer event selection across the real reduced-motion layout', () => {
     await user.type(screen.getByLabelText("Email address"), 'buyer@example.invalid')
     await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
     await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order/ }))
-    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.anything()))
+    expect(apiClient.post).not.toHaveBeenCalledWith('/orders', expect.anything())
     await act(async () => finishB())
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.anything()))
     expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
       event_id: b.id, line_items: [{ ticket_type_id: 222, quantity: 1 }],
     })
