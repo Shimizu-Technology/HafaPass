@@ -1,0 +1,301 @@
+// @vitest-environment node
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { parse as parseYaml } from 'yaml'
+import {
+  compareCatalog,
+  flattenLeafStrings,
+  jsonProblems,
+  translationTargets,
+  yamlProblems,
+} from '../../scripts/translate-safe-lib.mjs'
+
+const localesDir = dirname(fileURLToPath(import.meta.url))
+const frontendRoot = resolve(localesDir, '../..')
+
+// Bootstrap transition: starts empty while Japanese is disabled during T5a-T7c so
+// English-only source additions are not rejected before T8 generates and reviews ja.
+// T8 promotes 'ja' into this list, after which every ja-enabled source change must
+// ship with validated frontend JSON and Rails email YAML in the same commit.
+export const RELEASE_GATE_LOCALES = []
+
+function resolveReleaseGateLocales(env = process.env) {
+  const rollout = String(env.HAFAPASS_PARITY_ROLLOUT_LOCALES || '')
+    .split(',')
+    .map(code => code.trim())
+    .filter(Boolean)
+  return [...new Set([...RELEASE_GATE_LOCALES, ...rollout])]
+}
+
+function flattenMetadataContexts(value, prefix = '', out = {}) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value)
+    if (keys.includes('context') && keys.every(key => ['context', 'd', 'description', 'c'].includes(key))) {
+      out[prefix] = value.context
+      return out
+    }
+    for (const [key, child] of Object.entries(value)) {
+      flattenMetadataContexts(child, prefix ? `${prefix}.${key}` : key, out)
+    }
+  }
+  return out
+}
+
+function validateReleaseLocaleTargets({ targets, locale, intentionalIdentical }) {
+  const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+  const allowlist = intentionalIdentical[locale] || {}
+  const problems = []
+  const combinedEnglish = {}
+  const combinedTranslated = {}
+
+  for (const target of localeTargets) {
+    if (!existsSync(target.path)) {
+      problems.push(`${target.path}: missing`)
+      continue
+    }
+    const englishRaw = readFileSync(target.sourcePath, 'utf-8')
+    const translatedRaw = readFileSync(target.path, 'utf-8')
+    const englishParsed = target.kind === 'json' ? JSON.parse(englishRaw) : parseYaml(englishRaw, { uniqueKeys: true })
+    const fileProblems = target.kind === 'json'
+      ? jsonProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
+      : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
+    problems.push(...fileProblems)
+
+    Object.assign(combinedEnglish, flattenLeafStrings(englishParsed))
+    try {
+      const translatedParsed = target.kind === 'json' ? JSON.parse(translatedRaw) : parseYaml(translatedRaw, { uniqueKeys: true })
+      Object.assign(combinedTranslated, flattenLeafStrings(translatedParsed))
+    } catch {
+      // Parse errors are already reported in fileProblems above.
+    }
+  }
+
+  for (const [key, reason] of Object.entries(allowlist)) {
+    if (typeof reason !== 'string' || reason.trim().length < 15) {
+      problems.push(`${locale}: intentional-identical reason for ${key} must be at least 15 characters`)
+    }
+    if (!(key in combinedEnglish)) {
+      problems.push(`${locale}: stale intentional-identical key ${key} does not exist in English source`)
+    } else if (combinedTranslated[key] !== combinedEnglish[key]) {
+      problems.push(`${locale}: stale intentional-identical key ${key} is no longer identical to English`)
+    }
+  }
+
+  return problems
+}
+
+const targets = translationTargets(frontendRoot)
+const englishJson = JSON.parse(readFileSync(resolve(localesDir, 'en.json'), 'utf-8'))
+const englishYaml = parseYaml(readFileSync(resolve(frontendRoot, '../hafapass_api/config/email_locales/en.yml'), 'utf-8'), { uniqueKeys: true })
+const englishLeaves = {
+  ...flattenLeafStrings(englishJson),
+  ...flattenLeafStrings(englishYaml),
+}
+const intentionalIdentical = JSON.parse(readFileSync(resolve(localesDir, 'intentional-identical.json'), 'utf-8'))
+const effectiveReleaseLocales = resolveReleaseGateLocales()
+
+describe('catalog configuration, metadata hygiene, and intentional-identical registry', () => {
+  it('manages pt in gt.config.json alongside frontend JSON and rootless email YAML includes', () => {
+    expect(targets.defaultLocale).toBe('en')
+    expect(targets.locales).toEqual(expect.arrayContaining(['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']))
+    expect(targets.english.jsonFiles).toContain(resolve(frontendRoot, 'src/locales/en.json'))
+    expect(targets.english.yamlFiles).toContain(resolve(frontendRoot, '../hafapass_api/config/email_locales/en.yml'))
+  })
+
+  it('keeps en.metadata.json free of orphan keys and repeated boilerplate paragraphs', () => {
+    const metadata = JSON.parse(readFileSync(resolve(localesDir, 'en.metadata.json'), 'utf-8'))
+    const contexts = flattenMetadataContexts(metadata)
+    const englishJsonLeaves = flattenLeafStrings(englishJson)
+
+    const orphans = Object.keys(contexts).filter(key => !(key in englishJsonLeaves))
+    expect(orphans).toEqual([])
+
+    const boilerplate = Object.entries(contexts).filter(([, ctx]) => (
+      /Buyer-facing .+ (?:interface|page|copy) on HåfaPass/.test(ctx)
+      || /HåfaPass sells tickets to local events on Guam:/.test(ctx)
+      || /Buyer-facing HåfaPass interface\. State only what is known\./.test(ctx)
+      || /Public HåfaPass .+ page on Guam\. Events are local gatherings/.test(ctx)
+    ))
+    expect(boilerplate).toEqual([])
+  })
+
+  it('documents intentional English-identical strings with explicit reasons for valid source keys', () => {
+    for (const locale of targets.locales) {
+      expect(intentionalIdentical).toHaveProperty(locale)
+      const entries = intentionalIdentical[locale]
+      expect(entries && typeof entries === 'object' && !Array.isArray(entries)).toBe(true)
+      for (const [key, reason] of Object.entries(entries)) {
+        expect(englishLeaves, `${locale} allowlist key ${key} missing from English source`).toHaveProperty(key)
+        expect(typeof reason).toBe('string')
+        expect(reason.trim().length, `${locale} allowlist reason for ${key} too short`).toBeGreaterThanOrEqual(15)
+      }
+    }
+  })
+
+  it('keeps release-gate locales empty during bootstrap unless explicitly configured for a rollout check', () => {
+    expect(RELEASE_GATE_LOCALES).toEqual([])
+  })
+})
+
+describe('committed catalog parity', () => {
+  for (const locale of effectiveReleaseLocales) {
+    it(`enforces full release-gate parity for ${locale} across JSON and email YAML`, () => {
+      expect(validateReleaseLocaleTargets({ targets, locale, intentionalIdentical })).toEqual([])
+    })
+  }
+
+  for (const locale of targets.locales.filter(code => !effectiveReleaseLocales.includes(code))) {
+    it(`validates parse integrity and shared-key compatibility for disabled secondary locale ${locale}`, () => {
+      const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+      for (const target of localeTargets) {
+        expect(existsSync(target.path), `missing ${target.path}`).toBe(true)
+        const englishRaw = readFileSync(target.sourcePath, 'utf-8')
+        const translatedRaw = readFileSync(target.path, 'utf-8')
+        const problems = target.kind === 'json'
+          ? jsonProblems(JSON.parse(englishRaw), translatedRaw, target.path, { locale, strictKeys: false })
+          : yamlProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false })
+        expect(problems, target.path).toEqual([])
+      }
+    })
+  }
+})
+
+describe('release-gate parity rules (enforced once a locale is promoted)', () => {
+  it('enforces exact key sets, matching value types, and nonblank strings', () => {
+    const source = { title: 'Events', countLabel: 'Tickets', nested: { cta: 'Buy now' } }
+    expect(compareCatalog(source, { title: 'イベント', nested: { cta: '購入' } }, { file: 'ja.json', locale: 'ja' }))
+      .toContain('ja.json: missing key countLabel')
+    expect(compareCatalog(source, { title: 'イベント', countLabel: 'チケット', extra: '余分', nested: { cta: '購入' } }, { file: 'ja.json', locale: 'ja' }))
+      .toContain('ja.json: extra key extra')
+    expect(compareCatalog(source, { title: 123, countLabel: 'チケット', nested: { cta: '購入' } }, { file: 'ja.json', locale: 'ja' }))
+      .toContain('ja.json: title type mismatch (expected string, got number)')
+    expect(compareCatalog(source, { title: '   ', countLabel: 'チケット', nested: { cta: '購入' } }, { file: 'ja.json', locale: 'ja' }))
+      .toContain('ja.json: title must not be blank')
+  })
+
+  it('enforces array shape, element count, and element type parity', () => {
+    const enYaml = 'emails:\n  formats:\n    month_names:\n      - January\n      - February\n      - March\n'
+    const shortYaml = 'emails:\n  formats:\n    month_names:\n      - 1月\n      - 2月\n'
+    const badElemYaml = 'emails:\n  formats:\n    month_names:\n      - 1月\n      - 2\n      - "   "\n'
+    const okYaml = 'emails:\n  formats:\n    month_names:\n      - 1月\n      - 2月\n      - 3月\n'
+
+    expect(yamlProblems(enYaml, okYaml, 'ja.yml', { locale: 'ja' })).toEqual([])
+    expect(yamlProblems(enYaml, shortYaml, 'ja.yml', { locale: 'ja' }))
+      .toContain('ja.yml: emails.formats.month_names array length mismatch (expected 3, got 2)')
+    const elemProblems = yamlProblems(enYaml, badElemYaml, 'ja.yml', { locale: 'ja' })
+    expect(elemProblems).toContain('ja.yml: emails.formats.month_names[1] type mismatch (expected string, got number)')
+    expect(elemProblems).toContain('ja.yml: emails.formats.month_names[2] must not be blank')
+  })
+
+  it('enforces per-message placeholder names and multiplicity for {{var}} and %{var}', () => {
+    const enJson = { a: 'Hi {{name}} and {{name}}', b: 'Order {{code}}' }
+    expect(jsonProblems(enJson, JSON.stringify({ a: '{{name}}さん、こんにちは', b: '注文 {{code}}' }), 'ja.json', { locale: 'ja' }))
+      .toContain('ja.json: a changed its {{placeholders}}')
+    expect(jsonProblems(enJson, JSON.stringify({ a: '{{code}}さん、{{name}}さん', b: '注文 {{name}}' }), 'ja.json', { locale: 'ja' }))
+      .toEqual([
+        'ja.json: a changed its {{placeholders}}',
+        'ja.json: b changed its {{placeholders}}',
+      ])
+
+    const enYaml = 'emails:\n  first: "Hi %{name}"\n  second: "Event %{event}"\n'
+    const swappedYaml = 'emails:\n  first: "こんにちは %{event}"\n  second: "イベント %{name}"\n'
+    expect(yamlProblems(enYaml, swappedYaml, 'ja.yml', { locale: 'ja' })).toEqual([
+      'ja.yml: emails.first changed its %{placeholders}',
+      'ja.yml: emails.second changed its %{placeholders}',
+    ])
+  })
+
+  it('preserves safe markup tags and link URLs while rejecting unsafe markup or altered links', () => {
+    const enJson = {
+      terms: 'I agree to the <buyerTerms>Buyer Terms</buyerTerms> and <privacyPolicy>Privacy Policy</privacyPolicy>.',
+      help: 'Read [the guide](https://hafapass.com/help) for details.',
+      plain: 'Plain text only',
+    }
+    const valid = {
+      terms: '<buyerTerms>購入者規約</buyerTerms>および<privacyPolicy>プライバシーポリシー</privacyPolicy>に同意します。',
+      help: '詳細は[ガイド](https://hafapass.com/help)をご確認ください。',
+      plain: 'テキストのみ',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(valid), 'ja.json', { locale: 'ja' })).toEqual([])
+
+    const brokenMarkup = {
+      terms: '<buyerTerms>購入者規約</buyerTerms>に同意します。',
+      help: '詳細は[ガイド](https://evil.example/phish)をご確認ください。',
+      plain: '<script>alert(1)</script>テキスト',
+    }
+    const problems = jsonProblems(enJson, JSON.stringify(brokenMarkup), 'ja.json', { locale: 'ja' })
+    expect(problems).toEqual(expect.arrayContaining([
+      expect.stringContaining('terms changed markup tags'),
+      expect.stringContaining('help changed link URLs'),
+      expect.stringContaining('plain contains disallowed markup tag <script>'),
+    ]))
+
+    const unsafeHref = {
+      terms: '<buyerTerms href="javascript:alert(1)">購入者規約</buyerTerms><privacyPolicy>プライバシーポリシー</privacyPolicy>',
+      help: '詳細は[ガイド](https://hafapass.com/help)をご確認ください。',
+      plain: 'テキストのみ',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(unsafeHref), 'ja.json', { locale: 'ja' }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('disallowed URL scheme')]))
+  })
+
+  it('validates ICU argument names, required other branch, and locale-specific plural/select categories', () => {
+    const enJson = {
+      tickets: '{count, plural, =0 {No tickets} one {# ticket} other {# tickets}}',
+      role: '{role, select, organizer {Organizer} buyer {Buyer} other {Guest}}',
+    }
+
+    // Valid Japanese: exact =0 + other (Japanese cardinal CLDR category is only 'other').
+    const validJa = {
+      tickets: '{count, plural, =0 {チケットなし} other {#枚のチケット}}',
+      role: '{role, select, organizer {主催者} buyer {購入者} other {ゲスト}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(validJa), 'ja.json', { locale: 'ja' })).toEqual([])
+
+    // Invalid Japanese: 'one' is not a valid CLDR cardinal category for ja; select renamed key.
+    const invalidJa = {
+      tickets: '{count, plural, one {1枚のチケット} other {#枚のチケット}}',
+      role: '{role, select, host {主催者} buyer {購入者} other {ゲスト}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(invalidJa), 'ja.json', { locale: 'ja' })).toEqual([
+      "ja.json: tickets ICU plural 'count' has invalid category 'one' for locale 'ja'",
+      "ja.json: role ICU select 'role' branches mismatch (expected [buyer, organizer, other], got [buyer, host, other])",
+    ])
+
+    // Missing 'other' branch in both plural and select must fail.
+    const missingOther = {
+      tickets: '{count, plural, =0 {チケットなし}}',
+      role: '{role, select, organizer {主催者} buyer {購入者}}',
+    }
+    const missingProblems = jsonProblems(enJson, JSON.stringify(missingOther), 'ja.json', { locale: 'ja' })
+    expect(missingProblems).toContain("ja.json: tickets ICU plural 'count' is missing required 'other' branch")
+    expect(missingProblems).toContain("ja.json: role ICU select 'role' is missing required 'other' branch")
+
+    // Valid Portuguese allows 'one', 'many', and 'other'.
+    const validPt = {
+      tickets: '{count, plural, one {# ingresso} many {# de ingressos} other {# ingressos}}',
+      role: '{role, select, organizer {Organizador} buyer {Comprador} other {Convidado}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(validPt), 'pt.json', { locale: 'pt' })).toEqual([])
+  })
+
+  it('requires documented reasons for strings identical to English in release-gate locales', () => {
+    const source = { brand: 'HåfaPass', greeting: 'Welcome' }
+    const target = { brand: 'HåfaPass', greeting: 'ようこそ' }
+
+    expect(compareCatalog(source, target, {
+      file: 'ja.json',
+      locale: 'ja',
+      intentionalIdentical: {},
+    })).toContain('ja.json: brand is identical to English without a documented reason in intentional-identical.json')
+
+    expect(compareCatalog(source, target, {
+      file: 'ja.json',
+      locale: 'ja',
+      intentionalIdentical: { brand: 'HåfaPass product name is retained in Latin script across locales.' },
+    })).toEqual([])
+  })
+})
