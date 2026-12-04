@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 class CreateSponsorPackages < ActiveRecord::Migration[8.1]
-  def change
+  def up
+    lock_referenced_tables!("SHARE ROW EXCLUSIVE")
+
     create_table :sponsors do |t|
       t.references :organization, null: false, foreign_key: true
       t.string :name, limit: 160, null: false
@@ -43,10 +45,23 @@ class CreateSponsorPackages < ActiveRecord::Migration[8.1]
       t.index [:sponsor_package_id, :ticket_type_id], unique: true
       t.check_constraint "per_type_cap > 0", name: "sponsor_package_lines_positive_type_cap"
     end
+  end
 
-    reversible do |direction|
-      direction.up { add_reference :inventory_allocations, :sponsor_package, index: false, foreign_key: { validate: false } }
-      direction.down { remove_reference :inventory_allocations, :sponsor_package, index: false, foreign_key: true }
+  def down
+    lock_referenced_tables!("ACCESS EXCLUSIVE")
+
+    drop_table :sponsor_package_lines
+    drop_table :sponsor_packages
+    drop_table :sponsors
+  end
+
+  private
+
+  def lock_referenced_tables!(mode)
+    # These are the locks PostgreSQL needs to add or drop the FKs. Fail before
+    # the DDL if a lock is unavailable, so checkout can finish and we can retry.
+    safety_assured do
+      execute "LOCK TABLE organizations, events, event_series, ticket_types, inventory_allocations IN #{mode} MODE NOWAIT"
     end
   end
 end
