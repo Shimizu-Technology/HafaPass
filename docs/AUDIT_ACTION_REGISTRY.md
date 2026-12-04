@@ -434,12 +434,12 @@ entries are described above and defined in the registry's audience variants.
 | `site_settings.payment_mode_changed` | yes | platform | A | no | no | — | — | Changed the platform payment mode. |
 | `site_settings.retention_purge_changed` | yes | platform | A | no | no | — | — | Changed platform retention purge settings. |
 | `site_settings.updated` | yes | platform | A | no | no | — | — | Updated platform settings. |
-| `sponsor.created` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | — | Created a sponsor. |
-| `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | — | Deleted a sponsor. |
-| `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | — | Updated a sponsor. |
-| `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | — | Created a sponsor package. |
-| `sponsor_package.deleted` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | — | Deleted a sponsor package. |
-| `sponsor_package.updated` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | — | Updated a sponsor package. |
+| `sponsor.created` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Created a sponsor. |
+| `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Deleted a sponsor. |
+| `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Updated a sponsor. |
+| `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Created a sponsor package. |
+| `sponsor_package.deleted` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Deleted a sponsor package. |
+| `sponsor_package.updated` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Updated a sponsor package. |
 | `sponsor_package_line.created` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Linked a sponsor hold. |
 | `sponsor_package_line.deleted` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Unlinked a sponsor hold. |
 | `sponsor_package_line.updated` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Updated a sponsor hold link. |
