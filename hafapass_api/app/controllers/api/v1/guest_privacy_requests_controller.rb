@@ -18,11 +18,11 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     # audit together BEFORE provider I/O so no ranked DB locks or transactions
     # remain open across synchronous Resend calls.
     #
-    # The challenge digest stays nil until provider delivery succeeds: if the
-    # send fails, times out, or the process crashes mid-call, any code that
-    # reached the inbox can never verify anything, the request is durably marked
-    # blocked, the delivery attempt stays non-replayable, and a retry starts a
-    # fresh request with a fresh code. Each HTTP phase is bounded by the
+    # Activate the challenge only after the provider call returns. A send
+    # failure or a crash before activation leaves no usable challenge digest.
+    # An observed send failure marks the request blocked. The delivery attempt
+    # stays non-replayable, and a buyer retry starts a fresh request with a
+    # fresh code. Each HTTP phase is bounded by the
     # 10-second timeouts in config/initializers/resend.rb, and the whole
     # provider call by EmailService::GUEST_CHALLENGE_SEND_DEADLINE, so a
     # slowly trickling response still ends in the retryable 503 below.
