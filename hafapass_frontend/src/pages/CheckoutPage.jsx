@@ -570,7 +570,10 @@ function CheckoutContent({ buyerId }) {
       ? hasCatalogSelection(freshEvent, activeCatalogSelections)
       : selectionMatchesEvent(freshEvent, lineItems, slug, activeCatalogSelections)
     if (freshEvent.slug !== slug || idConflict || !selectionValid) {
-      if (!allowConflictRedirect) return { status: 'needs_reselection' }
+      if (!allowConflictRedirect) {
+        recordEventRequestFailure(requestToken)
+        return { status: 'needs_reselection' }
+      }
       navigate(reselectPath, { replace: true })
       return { status: 'conflict' }
     }
@@ -625,11 +628,13 @@ function CheckoutContent({ buyerId }) {
   }, [applyValidatedEventResponse, beginEventRequest, captureContext])
   const endPricingRefresh = useCallback((requestToken, outcome) => {
     if (!requestToken || requestToken.settled) return
-    if (outcome === 'error' || outcome === 'mismatched' || outcome === 'aborted') {
+    if (outcome === 'aborted') {
+      cancelEventRequest(requestToken)
+    } else if (outcome === 'error' || outcome === 'mismatched') {
       recordEventRequestFailure(requestToken)
     }
     requestToken.settle?.({ status: outcome })
-  }, [recordEventRequestFailure])
+  }, [cancelEventRequest, recordEventRequestFailure])
   usePricingScheduleRefresh(
     event,
     !orderData && !postingOrder && !recovering ? refreshEventUrl : null,

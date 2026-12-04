@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -126,8 +127,8 @@ const configResponse = {
   processing_fee_bearer: 'organizer',
 }
 
-function renderCheckout({ event, lineItems, catalogSelections, search = '' }) {
-  return render(
+function renderCheckout({ event, lineItems, catalogSelections, search = '', strict = false }) {
+  const checkout = (
     <HelmetProvider>
       <MemoryRouter
         initialEntries={[
@@ -146,6 +147,7 @@ function renderCheckout({ event, lineItems, catalogSelections, search = '' }) {
       </MemoryRouter>
     </HelmetProvider>
   )
+  return render(strict ? <StrictMode>{checkout}</StrictMode> : checkout)
 }
 
 describe('CheckoutPage age disclosure (p1.05)', () => {
@@ -1606,6 +1608,65 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
 
     expect(await screen.findByText('Confirmed')).toBeInTheDocument()
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(1)
+  })
+
+  it('rechecks a catalog-only cart when pricing detects a conflict before submit', async () => {
+    const user = userEvent.setup()
+    const base = buildMixedPassEvent()
+    const now = Date.now()
+    const event = {
+      ...base,
+      server_now: new Date(now).toISOString(),
+      ticket_types: base.ticket_types.map(ticket => ({
+        ...ticket, pricing_schedule: { next_tier: { starts_at: new Date(now + 60000).toISOString() } },
+      })),
+    }
+    const eventResponses = []
+    apiClient.get.mockImplementation(url => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { eventResponses.push(resolve) }))
+    apiClient.post.mockResolvedValue({ data: { id: 1005, status: 'completed' } })
+    renderCheckout({ event, lineItems: [], catalogSelections: { 90: { quantity: 1 } } })
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Catalog Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(eventResponses).toHaveLength(1))
+    const unavailable = { ...event, catalog_items: [] }
+    await act(async () => { eventResponses[0]({ data: unavailable }) })
+
+    await user.click(screen.getByRole('button', { name: /Place Order/i }))
+    await waitFor(() => expect(eventResponses).toHaveLength(2))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    await act(async () => { eventResponses[1]({ data: unavailable }) })
+    expect(await screen.findByText('Event Page')).toBeInTheDocument()
+  })
+
+  it('restarts an eligible scheduled refresh immediately after Strict Mode aborts the first request', async () => {
+    const base = buildMixedPassEvent()
+    const event = {
+      ...base,
+      server_now: '2000-01-01T00:00:00Z',
+      ticket_types: base.ticket_types.map(ticket => ({
+        ...ticket, pricing_schedule: { next_tier: { starts_at: '2000-01-01T00:01:00Z' } },
+      })),
+    }
+    const requests = []
+    apiClient.get.mockImplementation((url, options) => url === '/config'
+      ? Promise.resolve({ data: configResponse })
+      : new Promise(resolve => { requests.push({ signal: options?.signal, resolve }) }))
+    renderCheckout({ event, lineItems: [], catalogSelections: { 90: { quantity: 1 } }, strict: true })
+
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[0].signal.aborted).toBe(true)
+    expect(requests[1].signal.aborted).toBe(false)
+    await act(async () => { requests[1].resolve({
+      data: {
+        ...event,
+        catalog_items: [{ ...event.catalog_items[0], price_cents: 3000 }],
+      },
+    }) })
+    expect(await screen.findByRole('button', { name: /Place Order.*\$30\.00/i })).toBeInTheDocument()
   })
 
   it('returns to ticket selection when a pricing refresh invalidates the cart during submit', async () => {
