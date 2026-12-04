@@ -4,6 +4,7 @@ require "uri"
 require "base64"
 require "openssl"
 require_relative "provider_rehearsal"
+require_relative "policy_registry"
 require_relative "launch_capabilities"
 
 # Staging runs the production runtime against separate data, with real test

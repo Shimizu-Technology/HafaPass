@@ -53,6 +53,10 @@ class PolicyRegistry
       status != "approved"
     end
 
+    def policy_switch_revisions
+      registry.fetch("policy_switch_revisions", {}).deep_dup
+    end
+
     # Legal-review items kept out of the public text, per document and section.
     def review_notes
       titles = templates.transform_values { |document| document.fetch("title") }
@@ -96,9 +100,14 @@ class PolicyRegistry
       ordered_terms = MATERIAL_SETTINGS.to_h { |key| [key, material_terms.fetch(key)] }
       # Publication fields are included so a status or effective-date change
       # also requires a fresh approval.
-      Digest::SHA256.hexdigest(JSON.generate({ "version" => version, "effective_date" => effective_date.to_s,
+      snapshot = { "version" => version, "effective_date" => effective_date.to_s,
         "status" => status, "documents" => templates,
-        "material_terms_digest" => Digest::SHA256.hexdigest(JSON.generate(ordered_terms)) }))
+        "material_terms_digest" => Digest::SHA256.hexdigest(JSON.generate(ordered_terms)) }
+      if registry.key?("policy_switch_revisions")
+        revisions = policy_switch_revisions
+        snapshot["policy_switch_revisions"] = revisions.is_a?(Hash) ? revisions.sort_by { |name, _| name.to_s }.to_h : revisions
+      end
+      Digest::SHA256.hexdigest(JSON.generate(snapshot))
     end
 
     def production_approved?

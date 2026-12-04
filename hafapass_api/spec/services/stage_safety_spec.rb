@@ -68,7 +68,11 @@ RSpec.describe StageSafety do
       expect { described_class.validate! }.to raise_error(described_class::ConfigurationError, /launch_scope/)
 
       ENV["HAFAPASS_ALLOWLIST_#{name.upcase}"] = "101"
-      ENV["HAFAPASS_POLICY_REVISION_#{name.upcase}"] = PolicyRegistry.version
+      registry = YAML.safe_load_file(PolicyRegistry::DOCUMENT_PATH)
+      allow(PolicyRegistry).to receive(:registry).and_return(
+        registry.merge("policy_switch_revisions" => { name => "fixture-policy-revision" })
+      )
+      ENV["HAFAPASS_POLICY_REVISION_#{name.upcase}"] = "fixture-policy-revision"
       expect { described_class.validate! }.to raise_error(described_class::ConfigurationError, /launch_scope/)
     end
   end

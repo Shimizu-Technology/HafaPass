@@ -64,16 +64,21 @@ class LaunchCapabilities
   def self.policy_enabled?(feature, organization_id)
     revision = ENV["HAFAPASS_POLICY_REVISION_#{feature.upcase}"].to_s
     allowlist = policy_allowlist("HAFAPASS_ALLOWLIST_#{feature.upcase}")
-    return false unless allowlist && valid_policy_revision?(revision, allow_activation: !Rails.env.staging?)
+    return false unless allowlist && valid_policy_revision?(feature, revision, allow_activation: !Rails.env.staging?)
+    return true if allowlist.include?(organization_id)
 
-    !revision.empty? || allowlist.include?(organization_id)
+    !revision.empty? && PolicyRegistry.production_approved?
   end
 
   def self.policy_configuration_error(allow_activation:)
+    unless valid_policy_switch_revisions?(PolicyRegistry.policy_switch_revisions)
+      return "policy_switch_revisions must map known policy switches to valid revision identifiers"
+    end
+
     POLICY_SWITCHES.each do |feature|
       revision_key = "HAFAPASS_POLICY_REVISION_#{feature.upcase}"
-      unless valid_policy_revision?(ENV[revision_key].to_s, allow_activation: allow_activation)
-        return "#{revision_key} must be unset or match the deployed approved policy revision where activation is allowed"
+      unless valid_policy_revision?(feature, ENV[revision_key].to_s, allow_activation: allow_activation)
+        return "#{revision_key} must be unset or match the deployed approved revision for #{feature} where activation is allowed"
       end
 
       allowlist_key = "HAFAPASS_ALLOWLIST_#{feature.upcase}"
@@ -82,8 +87,18 @@ class LaunchCapabilities
     nil
   end
 
-  def self.valid_policy_revision?(revision, allow_activation:)
-    revision.empty? || (allow_activation && !PolicyRegistry.draft? && revision == PolicyRegistry.version)
+  def self.valid_policy_revision?(feature, revision, allow_activation:)
+    return true if revision.empty?
+    return false unless allow_activation && !PolicyRegistry.draft?
+
+    revisions = PolicyRegistry.policy_switch_revisions
+    valid_policy_switch_revisions?(revisions) && revisions[feature] == revision
+  end
+
+  def self.valid_policy_switch_revisions?(revisions)
+    revisions.is_a?(Hash) && revisions.all? do |name, revision|
+      POLICY_SWITCHES.include?(name) && revision.is_a?(String) && revision.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
+    end
   end
 
   def self.policy_allowlist(key)
@@ -98,7 +113,7 @@ class LaunchCapabilities
     end
   end
 
-  private_class_method :policy_enabled?, :policy_configuration_error, :valid_policy_revision?, :policy_allowlist
+  private_class_method :policy_enabled?, :policy_configuration_error, :valid_policy_revision?, :valid_policy_switch_revisions?, :policy_allowlist
 
   def self.event_supported?(event)
     return false if !enabled?(:assigned_seating) && event.event_seating_configuration.present?
