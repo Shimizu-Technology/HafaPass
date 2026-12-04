@@ -105,10 +105,14 @@ function normalizePromoterRef(value) {
   return ref.toUpperCase()
 }
 
+function isFreshTimestamp(timestamp) {
+  const capturedMs = Date.parse(timestamp)
+  return Number.isFinite(capturedMs) && Date.now() - capturedMs <= PROMOTER_REF_MAX_AGE_MS
+}
+
 const freshPromoterRef = entry => {
   if (!entry || typeof entry !== 'object' || !PROMOTER_REF_FORMAT.test(entry.code || '')) return false
-  const capturedMs = Date.parse(entry.captured_at)
-  return Number.isFinite(capturedMs) && Date.now() - capturedMs <= PROMOTER_REF_MAX_AGE_MS
+  return isFreshTimestamp(entry.captured_at)
 }
 
 export function parsePromoterRef(search) {
@@ -169,12 +173,17 @@ function storedPromoterRefs() {
   }
 }
 
+export function rememberEventPartnerSlugs({ eventId = null, slug = null, previousSlugs = null, redirectedFrom = null } = {}) {
+  const key = promoterEventKey(eventId)
+  const aliases = collectAliasSlugs(slug, redirectedFrom, previousSlugs)
+  if (key && aliases.length > 0) recordEventSlugs(key, aliases)
+}
+
 export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = null, validated = true } = {}) {
   const normalizedRef = normalizePromoterRef(ref)
   if (!normalizedRef || eventId == null || !validated) return null
   const timestamp = capturedAt || new Date().toISOString()
-  const capturedMs = Date.parse(timestamp)
-  if (!Number.isFinite(capturedMs) || Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS) return null
+  if (!isFreshTimestamp(timestamp)) return null
   return {
     eventId,
     slug: slug || null,
@@ -184,14 +193,24 @@ export function createPartnerRefCarry({ eventId, slug = null, ref, capturedAt = 
   }
 }
 
-export function isValidPartnerRefCarry(carry, { eventId = null, ref = null } = {}) {
-  if (!carry || typeof carry !== 'object' || carry.validated !== true) return false
-  const normalizedRef = normalizePromoterRef(ref)
-  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return false
-  if (eventId == null || carry.eventId == null || String(carry.eventId) !== String(eventId)) return false
-  const capturedMs = Date.parse(carry.capturedAt)
-  if (!Number.isFinite(capturedMs) || Date.now() - capturedMs > PROMOTER_REF_MAX_AGE_MS) return false
-  return true
+function resolveTrustedPartnerRefCarry(carry, eventSlugOrTarget, urlRef, eventId = null) {
+  if (!carry || typeof carry !== 'object' || carry.validated !== true) return null
+  const normalizedRef = normalizePromoterRef(urlRef)
+  if (!normalizedRef || normalizePromoterRef(carry.ref) !== normalizedRef) return null
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  if (target.eventId == null || carry.eventId == null || String(carry.eventId) !== String(target.eventId)) return null
+  if (carry.capturedAt != null && !isFreshTimestamp(carry.capturedAt)) return null
+
+  // History/router state is navigation context only: skipping validation or
+  // accepting passive credit requires matching fresh stored or session-memory
+  // credit for this exact event and candidate.
+  const trusted = promoterRefEntryFor(target)
+  if (!trusted || trusted.code !== normalizedRef || !isFreshTimestamp(trusted.captured_at)) return null
+  return trusted
+}
+
+export function isValidPartnerRefCarry(carry, { eventId = null, slug = null, previousSlugs = null, redirectedFrom = null, ref = null } = {}) {
+  return Boolean(resolveTrustedPartnerRefCarry(carry, { slug, eventId, previousSlugs, redirectedFrom }, ref))
 }
 
 export function validationMatchesTarget(validation, eventSlugOrTarget, urlRef, eventId = null) {
@@ -279,17 +298,23 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
   }
 
   // Passive carry across event -> waiting room -> checkout creates zero new
-  // visits and never refreshes the original attribution timestamp.
-  if (isValidPartnerRefCarry(carried, { eventId, ref: urlRef })) {
+  // visits and never refreshes the original attribution timestamp, but only
+  // when backed by actual fresh stored or session-memory credit for this event.
+  const trustedCarry = resolveTrustedPartnerRefCarry(
+    carried,
+    { slug: eventSlug, eventId, previousSlugs, redirectedFrom },
+    urlRef,
+  )
+  if (trustedCarry) {
     const outcome = {
       status: 'valid',
       carried: true,
       ref: urlRef,
-      code: urlRef,
+      code: trustedCarry.code,
       eventId,
       eventSlug: eventSlug || null,
       requestedSlug: eventSlug || null,
-      capturedAt: carried.capturedAt,
+      capturedAt: trustedCarry.captured_at,
     }
     onValidated?.(outcome)
     return Promise.resolve(outcome)
@@ -392,13 +417,28 @@ export function capturePromoterRef(search, eventSlug, options = {}) {
       return outcome
     })
     .catch(error => {
-      const isExplicitInvalid = error?.response?.data?.valid === false
+      const data = error?.response?.data
+      const isExplicitInvalid = data?.valid === false
+      const resolvedEventId = data?.event_id ?? eventId
+      const resolvedSlug = data?.event_slug || eventSlug || null
+      if (eventId != null && data?.event_id != null && String(data.event_id) !== String(eventId)) {
+        const outcome = {
+          status: 'unavailable',
+          ref: urlRef,
+          code: null,
+          eventId,
+          eventSlug: eventSlug || null,
+          requestedSlug: eventSlug || null,
+        }
+        onValidated?.(outcome)
+        return outcome
+      }
       const outcome = {
         status: isExplicitInvalid ? 'invalid' : 'unavailable',
         ref: urlRef,
         code: null,
-        eventId,
-        eventSlug: eventSlug || null,
+        eventId: resolvedEventId,
+        eventSlug: resolvedSlug,
         requestedSlug: eventSlug || null,
       }
       onValidated?.(outcome)
@@ -460,7 +500,10 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
 
   if (urlRef) {
     if (validationMatchesTarget(validation, target, urlRef)) {
-      if (validation.status === 'valid') return validation.code || urlRef
+      if (validation.status === 'valid') {
+        if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) return priorRef
+        return validation.code || urlRef
+      }
       if (validation.status === 'invalid') return priorRef
       if (validation.status === 'unavailable') return urlRef
       return priorRef || urlRef
@@ -470,6 +513,79 @@ export function resolvePromoterRef(search, eventSlugOrTarget, eventId = null, va
     return priorRef || urlRef
   }
   return priorRef
+}
+
+// Resolves URL ?ref= carry and internal navigation context for transitions
+// between EventDetailPage, CheckoutWaitingRoomPage, and CheckoutPage.
+// Passive prior attribution is NEVER synthesized into URL ?ref= parameters, so
+// expiry, missing router state, or browser Back/Forward can never promote a
+// passive stored referral into a fresh tagged landing.
+export function resolvePartnerNavigation(search, eventSlugOrTarget, validation = null, { eventId = null, carried = null } = {}) {
+  const target = normalizePromoterTarget(eventSlugOrTarget, eventId)
+  const urlRef = parsePromoterRef(search)
+  if (!urlRef) {
+    return { ref: null, dropInvalidRef: false, carry: null }
+  }
+
+  if (validationMatchesTarget(validation, target, urlRef)) {
+    if (validation.status === 'valid') {
+      const code = validation.code || urlRef
+      if (validation.capturedAt && !isFreshTimestamp(validation.capturedAt)) {
+        return { ref: null, dropInvalidRef: true, carry: null }
+      }
+      if (validation.carried) {
+        const trusted = promoterRefEntryFor(target)
+        if (!trusted || trusted.code !== code || !isFreshTimestamp(trusted.captured_at)) {
+          return { ref: null, dropInvalidRef: true, carry: null }
+        }
+        return {
+          ref: code,
+          dropInvalidRef: false,
+          carry: createPartnerRefCarry({
+            eventId: target.eventId ?? validation.eventId,
+            slug: target.slug,
+            ref: code,
+            capturedAt: trusted.captured_at,
+            validated: true,
+          }),
+        }
+      }
+      return {
+        ref: code,
+        dropInvalidRef: false,
+        carry: createPartnerRefCarry({
+          eventId: target.eventId ?? validation.eventId,
+          slug: target.slug,
+          ref: code,
+          capturedAt: validation.capturedAt,
+          validated: true,
+        }),
+      }
+    }
+    if (validation.status === 'invalid') {
+      return { ref: null, dropInvalidRef: true, carry: null }
+    }
+    if (validation.status === 'unavailable') {
+      return { ref: urlRef, dropInvalidRef: false, carry: null }
+    }
+  }
+
+  const trustedCarry = resolveTrustedPartnerRefCarry(carried, target, urlRef)
+  if (trustedCarry) {
+    return {
+      ref: trustedCarry.code,
+      dropInvalidRef: false,
+      carry: createPartnerRefCarry({
+        eventId: target.eventId,
+        slug: target.slug,
+        ref: trustedCarry.code,
+        capturedAt: trustedCarry.captured_at,
+        validated: true,
+      }),
+    }
+  }
+
+  return { ref: urlRef, dropInvalidRef: false, carry: null }
 }
 
 // New codes are at most 40 characters, but codes made before that limit can

@@ -400,7 +400,218 @@ describe('CheckoutWaitingRoomPage', () => {
       data: { status: 'disabled', event_id: 9, slug: 'copa' },
     })
     fireEvent(window, new Event('focus'))
-    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP&ref=PRIOR_PARTNER#tickets')
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP#tickets')
+    expect(screen.getByTestId('dest').textContent).not.toContain('INVALID')
+    expect(promoterRefFor('copa', 9)).toBe('PRIOR_PARTNER')
+  })
+
+  it('keeps one in-flight /partner_landings request attached across waiting-room poll event_id resolution and drops INVALID before admission', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+
+    let rejectLanding
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return new Promise((_res, rej) => { rejectLanding = rej })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', event_id: 9, title: 'Copa', slug: 'copa', position: 2, poll_after: 15 },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/copa/waiting-room?code=VIP&ref=INVALID']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    // First poll learns event_id=9 while /partner_landings is still pending
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    // Explicit valid:false arrives AFTER poll 1 resolved event_id and BEFORE admission
+    await act(async () => {
+      rejectLanding({ response: { status: 422, data: { valid: false } } })
+      await Promise.resolve()
+    })
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-1', expires_at: '2099-01-01T00:00:00Z' },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP#tickets')
+    expect(promoterRefFor('copa', 9)).toBe('PRIOR')
+  })
+
+  it.each([
+    ['old-API 404', { response: { status: 404, data: { error: 'Not Found' } } }],
+    ['bare 422 without valid:false', { response: { status: 422, data: { error: 'Unprocessable' } } }],
+    ['network error', new Error('Network Error')],
+  ])('preserves explicit original ref across waiting-room admission on %s', async (_label, failure) => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+
+    let rejectLanding
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return new Promise((_res, rej) => { rejectLanding = rej })
+      }
+      return Promise.resolve({ data: {} })
+    })
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'waiting', event_id: 9, title: 'Copa', slug: 'copa', position: 2, poll_after: 15 },
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/copa/waiting-room?code=VIP&ref=EXPLICIT_REF']}>
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    await act(async () => {
+      rejectLanding(failure)
+      await Promise.resolve()
+    })
+
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-1', expires_at: '2099-01-01T00:00:00Z' },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/copa?code=VIP&ref=EXPLICIT_REF#tickets')
+  })
+
+  it('drops an expired passive carry on waiting-room admission instead of promoting it to a fresh tagged visit', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    let nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      const capturedAt = new Date(nowMs - (30 * 24 * 60 * 60 * 1000 - 10_000)).toISOString()
+      localStorage.setItem('hafapass_promoter_ref', JSON.stringify({ copa: { code: 'ORIGINAL', captured_at: capturedAt } }))
+      const carry = createPartnerRefCarry({ eventId: 9, slug: 'copa', ref: 'ORIGINAL', capturedAt, validated: true })
+
+      let destState = null
+      const LocationProbe = () => {
+        const loc = useLocation()
+        destState = loc.state
+        return <p data-testid="dest">{loc.pathname}{loc.search}</p>
+      }
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa', position: 2, poll_after: 60 },
+      })
+
+      render(
+        <HelmetProvider>
+          <MemoryRouter initialEntries={[{
+            pathname: '/events/copa/waiting-room',
+            search: '?code=VIP&ref=ORIGINAL',
+            state: { event: { id: 9, slug: 'copa', title: 'Copa' }, lineItems: [{ ticket_type_id: 1, quantity: 1 }], partnerRefCarry: carry },
+          }]}>
+            <Routes>
+              <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+              <Route path="/checkout/:slug" element={<LocationProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </HelmetProvider>,
+      )
+
+      expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+      // 11s pass: attribution is now 1s past 30-day expiry
+      nowMs += 11_000
+      apiClient.get.mockResolvedValueOnce({
+        data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'wr-token', expires_at: '2099-01-01T00:00:00Z' },
+      })
+      fireEvent(window, new Event('focus'))
+
+      expect(await screen.findByTestId('dest')).toHaveTextContent('/checkout/copa?code=VIP')
+      expect(screen.getByTestId('dest').textContent).not.toContain('ORIGINAL')
+      expect(destState?.partnerRefCarry).toBeUndefined()
+      expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+      expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref')).copa.captured_at).toBe(capturedAt)
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('isolates stale in-flight validation responses when navigating to another waiting room event', async () => {
+    localStorage.clear()
+    resetMemoryAttribution()
+    let rejectEventA
+    let navigateFn
+    const Switcher = () => {
+      navigateFn = useNavigate()
+      return null
+    }
+    const LocationProbe = () => {
+      const loc = useLocation()
+      return <p data-testid="dest">{loc.pathname}{loc.search}{loc.hash}</p>
+    }
+    const { useNavigate } = await import('react-router-dom')
+    apiClient.post.mockImplementation((_url, body) => {
+      if (body.event_slug === 'event-a' || body.event_id === 1) {
+        return new Promise((_res, rej) => { rejectEventA = rej })
+      }
+      return Promise.resolve({ data: { valid: true, event_id: 2, event_slug: 'event-b', referral_code: 'SAME_REF' } })
+    })
+    apiClient.get.mockImplementation(url => {
+      if (url === '/events/event-a/waiting_room') {
+        return Promise.resolve({ data: { status: 'waiting', event_id: 1, slug: 'event-a', title: 'Event A', position: 3, poll_after: 60 } })
+      }
+      return Promise.resolve({ data: { status: 'waiting', event_id: 2, slug: 'event-b', title: 'Event B', position: 4, poll_after: 60 } })
+    })
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={['/events/event-a/waiting-room?ref=SAME_REF']}>
+          <Switcher />
+          <Routes>
+            <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
+            <Route path="/events/:slug" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>,
+    )
+
+    expect(await screen.findByText('You’re number 3 in line.')).toBeInTheDocument()
+    await act(async () => {
+      navigateFn('/events/event-b/waiting-room?ref=SAME_REF')
+    })
+    expect(await screen.findByText('You’re number 4 in line.')).toBeInTheDocument()
+
+    // Late invalid response from event-a must NOT overwrite event-b's valid outcome
+    await act(async () => {
+      rejectEventA({ response: { status: 422, data: { valid: false } } })
+      await Promise.resolve()
+    })
+
+    apiClient.get.mockResolvedValueOnce({
+      data: { status: 'admitted', event_id: 2, slug: 'event-b', admission_token: 'adm-b', expires_at: '2099-01-01T00:00:00Z' },
+    })
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByTestId('dest')).toHaveTextContent('/events/event-b?ref=SAME_REF#tickets')
   })
 
   it('posts zero new partner landings and preserves original timestamp on passive carry through waiting room', async () => {

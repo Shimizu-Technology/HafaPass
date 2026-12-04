@@ -1,12 +1,15 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { HelmetProvider } from 'react-helmet-async'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Layout from '../components/Layout'
 import EventDetailPage from './EventDetailPage'
+import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
 import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
-import { resetMemoryAttribution } from '../utils/marketplaceAttribution'
+import { clearWaitingRoomAdmission, clearWaitingRoomBestPosition } from '../utils/checkoutWaitingRoom'
+import { resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
 
@@ -40,13 +43,15 @@ function RouteProbe() {
   const location = useLocation()
   return <p data-testid="route">{location.pathname}{location.search}</p>
 }
-function view(entry) {
-  return <MemoryRouter initialEntries={[entry]}><RouteProbe />
+function view(entry, extra = null) {
+  return <HelmetProvider><MemoryRouter initialEntries={[entry]}><RouteProbe />{extra}
     <Routes><Route element={<Layout />}>
       <Route path="/events/:slug" element={<EventDetailPage />} />
+      <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
       <Route path="/checkout/:slug" element={<CheckoutPage />} />
+      <Route path="/orders/:id/confirmation" element={<h1>Order confirmed</h1>} />
     </Route></Routes>
-  </MemoryRouter>
+  </MemoryRouter></HelmetProvider>
 }
 
 describe('code links from the event page to checkout', () => {
@@ -56,6 +61,8 @@ describe('code links from the event page to checkout', () => {
     window.sessionStorage.clear()
     window.localStorage.clear()
     resetMemoryAttribution()
+    clearWaitingRoomAdmission('copa')
+    clearWaitingRoomBestPosition('copa')
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
@@ -256,13 +263,14 @@ describe('code links from the event page to checkout', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'WRONG' })))
     second.unmount()
 
-    // 3. Untagged URL-only code visit preserves TUMON10 and carries both code and ref independently to checkout
+    // 3. Untagged URL-only code visit preserves TUMON10 without synthesizing ?ref= into the URL
     const user = userEvent.setup()
     render(view('/events/copa?code=VIP'))
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+    expect(screen.getByTestId('route').textContent).not.toContain('ref=')
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -289,11 +297,12 @@ describe('code links from the event page to checkout', () => {
     const user = userEvent.setup()
     render(view('/events/copa-old'))
 
-    // Redirects to canonical slug and preserves legacy attribution without posting /partner_landings
+    // Redirects to canonical slug and preserves legacy attribution without synthesizing ?ref= or posting /partner_landings
     await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/events/copa'))
     await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?ref=LEGACY_FLYER')
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa')
+    expect(screen.getByTestId('route').textContent).not.toContain('ref=')
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -333,5 +342,288 @@ describe('code links from the event page to checkout', () => {
     })))
     // Passive carry to checkout avoids a duplicate /partner_landings post
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+  })
+
+  it('reconciles in-flight waiting-room invalid ref after poll event_id resolution through redirect and /orders preserving PRIOR and VIP', async () => {
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+    const landing = deferred()
+    let roomState = { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa de Marianas', position: 2, poll_after: 60 }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      if (url === '/events/copa?code=VIP') return Promise.resolve({ data: unlocked })
+      return Promise.resolve({ data: base })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') return landing.promise
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 890, status: 'completed', guest_access_token: 'tok-890' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    render(view('/events/copa/waiting-room?code=VIP&ref=INVALID'))
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    // Explicit valid:false arrives after poll 1 learned event_id=9, before admission
+    await act(async () => {
+      landing.reject({ response: { status: 422, data: { valid: false } } })
+      await Promise.resolve()
+    })
+
+    roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-vip', expires_at: '2099-01-01T00:00:00Z' }
+    fireEvent(window, new Event('focus'))
+
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(screen.getByTestId('route')).toHaveTextContent('/events/copa?code=VIP')
+    expect(screen.getByTestId('route').textContent).not.toContain('INVALID')
+
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+      promo_code: 'VIP', referral_code: 'PRIOR',
+    })
+  })
+
+  it('preserves explicit original ref through waiting-room redirect and /orders on old-API 404 or bare 422 without valid:false', async () => {
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+    let roomState = { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa de Marianas', position: 2, poll_after: 60 }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      if (url === '/events/copa?code=VIP') return Promise.resolve({ data: unlocked })
+      return Promise.resolve({ data: base })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') return Promise.reject({ response: { status: 422, data: { error: 'Unprocessable' } } })
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 891, status: 'completed', guest_access_token: 'tok-891' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    render(view('/events/copa/waiting-room?code=VIP&ref=LEGACY_EXPLICIT'))
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    await act(async () => { await Promise.resolve() })
+
+    roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-old', expires_at: '2099-01-01T00:00:00Z' }
+    fireEvent(window, new Event('focus'))
+
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(screen.getByTestId('route')).toHaveTextContent('/events/copa?code=VIP&ref=LEGACY_EXPLICIT')
+
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=LEGACY_EXPLICIT')
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+      promo_code: 'VIP', referral_code: 'LEGACY_EXPLICIT',
+    })
+  })
+
+  it('expires an untagged passive referral across waiting room, subsequent checkout, and browser navigation without reposting partner_landings', async () => {
+    let nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const capturedAt = new Date(nowMs - (30 * 24 * 60 * 60 * 1000 - 10_000)).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'PRIOR', event_id: 9, captured_at: capturedAt },
+    }))
+    const wrEvent = { ...base, checkout_waiting_room_enabled: true }
+    let roomState = { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa de Marianas', position: 2, poll_after: 60 }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      return Promise.resolve({ data: wrEvent })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'PRIOR' } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 892, status: 'completed', guest_access_token: 'tok-892' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    // 1. Expires while in waiting room (10s before expiry -> admitted 11s later)
+    const user = userEvent.setup()
+    let nav
+    const NavGrabber = () => { nav = useNavigate(); return null }
+    const first = render(view('/events/copa', <NavGrabber />))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    expect(await screen.findByText('You’re number 2 in line.')).toBeInTheDocument()
+    expect(screen.getByTestId('route')).toHaveTextContent('/events/copa/waiting-room')
+    expect(screen.getByTestId('route').textContent).not.toContain('PRIOR')
+
+    nowMs += 11_000
+    roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-exp1', expires_at: '2099-01-01T00:00:00Z' }
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
+    // Browser Back/Forward after expiry must never synthesize or repost a tagged landing
+    await act(async () => { nav(-1) })
+    expect(await screen.findByTestId('route')).toHaveTextContent('/events/copa')
+    expect(screen.getByTestId('route').textContent).not.toContain('PRIOR')
+    await act(async () => { nav(1) })
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].referral_code).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9'].captured_at).toBe(capturedAt)
+    first.unmount()
+
+    // 2. Admitted while still fresh (5s before expiry), then expires 6s later on CheckoutPage before /orders
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+    clearWaitingRoomAdmission('copa')
+    clearWaitingRoomBestPosition('copa')
+    resetMemoryAttribution()
+    nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'PRIOR', event_id: 9, captured_at: capturedAt },
+    }))
+    roomState = { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-exp2', expires_at: '2099-01-01T00:00:00Z' }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      return Promise.resolve({ data: wrEvent })
+    })
+    apiClient.post.mockImplementation(url => (url === '/orders'
+      ? Promise.resolve({ data: { id: 893, status: 'completed', guest_access_token: 'tok-893' } })
+      : Promise.resolve({ data: {} })))
+
+    const second = render(view('/events/copa'))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    nowMs += 11_000
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].referral_code).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9'].captured_at).toBe(capturedAt)
+    second.unmount()
+
+    // 3. Passive fresh carry through waiting room and checkout succeeds with zero landing POSTs and unchanged captured_at
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+    clearWaitingRoomAdmission('copa')
+    clearWaitingRoomBestPosition('copa')
+    resetMemoryAttribution()
+    nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+    const day29 = new Date(nowMs - 29 * 24 * 60 * 60 * 1000).toISOString()
+    window.localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 'PRIOR', event_id: 9, captured_at: day29 },
+    }))
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') return Promise.resolve({ data: roomState })
+      return Promise.resolve({ data: wrEvent })
+    })
+    apiClient.post.mockImplementation(url => (url === '/orders'
+      ? Promise.resolve({ data: { id: 894, status: 'completed', guest_access_token: 'tok-894' } })
+      : Promise.resolve({ data: {} })))
+
+    render(view('/events/copa'))
+    await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1].referral_code).toBe('PRIOR')
+    expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:9'].captured_at).toBe(day29)
+  })
+
+  it('retains validated carry through waiting room and checkout without localStorage while keeping code and ref independent', async () => {
+    const originalGetItem = Storage.prototype.getItem
+    const originalSetItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+      return originalGetItem.call(this, key)
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (this === window.localStorage) throw new DOMException('Blocked', 'QuotaExceededError')
+      return originalSetItem.call(this, key, value)
+    })
+
+    const wrBase = { ...base, checkout_waiting_room_enabled: true }
+    const wrUnlocked = { ...unlocked, checkout_waiting_room_enabled: true }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/events/copa/waiting_room') {
+        return Promise.resolve({ data: { status: 'admitted', event_id: 9, slug: 'copa', admission_token: 'adm-mem', expires_at: '2099-01-01T00:00:00Z' } })
+      }
+      if (url === '/events/copa?code=VIP') return Promise.resolve({ data: wrUnlocked })
+      return Promise.resolve({ data: wrBase })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') {
+        return Promise.resolve({ data: { valid: true, event_id: 9, event_slug: 'copa', referral_code: 'TUMON10', recorded: true } })
+      }
+      if (url === '/promo_codes/validate') {
+        return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
+      }
+      if (url === '/orders') {
+        return Promise.resolve({ data: { id: 895, status: 'completed', guest_access_token: 'tok-895' } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    render(view('/events/copa?ref=TUMON10'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 9, referral_code: 'TUMON10' })))
+
+    // Applying a code updates ?code= independently without re-posting /partner_landings
+    await user.click(await screen.findByRole('button', { name: 'Have a code?' }))
+    await user.type(screen.getByLabelText('Ticket code'), 'vip')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
+    await user.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order|Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
+    expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
+      promo_code: 'VIP', referral_code: 'TUMON10',
+    })
   })
 })

@@ -23,16 +23,15 @@ import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, c
 import {
   MAX_LOOKUP_CODE_LENGTH,
   anonymousId,
-  capturePromoterRef,
   checkoutCarrySearch,
-  createPartnerRefCarry,
   currentAttribution,
   parsePromoterRef,
-  promoterRefEntryFor,
+  resolvePartnerNavigation,
   resolvePromoterRef,
   trackFunnel,
-  validationMatchesTarget,
+  waitingRoomCarrySearch,
 } from '../utils/marketplaceAttribution'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -193,67 +192,62 @@ function CheckoutContent({ buyerId }) {
   const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
   const [catalogSelections, setCatalogSelections] = useState(() => navigationMatches ? location.state?.catalogSelections || {} : {})
   const [hasInitialCatalogSelection] = useState(() => Boolean(navigationMatches && location.state?.catalogSelections && Object.values(location.state.catalogSelections).some(v => v?.quantity > 0)))
-  const returnToWaitingRoom = useCallback(selection => {
-    clearWaitingRoomAdmission(slug)
-    navigate(`${waitingRoomPath(slug)}${location.search}`, {
-      replace: true, state: { ...location.state, lineItems: selection, catalogSelections },
-    })
-  }, [slug, location.search, location.state, navigate, catalogSelections])
   const waitlistOfferToken = location.state?.waitlistOfferToken || null
   const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
   const seatHoldToken = location.state?.seatHoldToken || null
   const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
   const selectedSeats = location.state?.selectedSeats || []
   const liveMoneyProof = location.state?.liveMoneyProof === true
-  const [refValidation, setRefValidation] = useState(null)
-  const refValidationRef = useRef(null)
-  const pendingRefValidationRef = useRef(null)
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
   // keeps the selection. A partner's ?ref= rides along independently.
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
-  const rawUrlRef = parsePromoterRef(location.search)
   const checkoutPartnerTarget = {
     slug: event?.slug || slug,
     eventId: event?.id ?? null,
     previousSlugs: event?.previous_slugs,
     redirectedFrom: event?.redirected_from,
   }
-  const activeRefValidation = validationMatchesTarget(refValidation, checkoutPartnerTarget, rawUrlRef) ? refValidation : null
-  refValidationRef.current = activeRefValidation
-  const priorPartnerEntry = promoterRefEntryFor(checkoutPartnerTarget)
-  const eventPathRef = rawUrlRef
-    ? (activeRefValidation?.status === 'invalid' ? (priorPartnerEntry?.code || null)
-      : activeRefValidation?.status === 'valid' ? (activeRefValidation.code || rawUrlRef)
-        : rawUrlRef)
-    : (priorPartnerEntry?.code || null)
-  const eventPathCarry = rawUrlRef
-    ? (activeRefValidation?.status === 'valid'
-      ? createPartnerRefCarry({
-        eventId: event?.id ?? null,
-        slug: event?.slug || slug,
-        ref: activeRefValidation.code || rawUrlRef,
-        capturedAt: activeRefValidation.capturedAt || priorPartnerEntry?.captured_at,
-        validated: true,
-      })
-      : activeRefValidation?.status === 'invalid' && priorPartnerEntry
-        ? createPartnerRefCarry({
-          eventId: event?.id ?? null,
-          slug: event?.slug || slug,
-          ref: priorPartnerEntry.code,
-          capturedAt: priorPartnerEntry.captured_at,
-          validated: true,
-        })
-        : null)
-    : (priorPartnerEntry
-      ? createPartnerRefCarry({
-        eventId: event?.id ?? null,
-        slug: event?.slug || slug,
-        ref: priorPartnerEntry.code,
-        capturedAt: priorPartnerEntry.captured_at,
-        validated: true,
-      })
-      : null)
+  const checkoutPartnerTargetRef = useRef(checkoutPartnerTarget)
+  checkoutPartnerTargetRef.current = checkoutPartnerTarget
+  const {
+    validation: activeRefValidation,
+    getLatestValidation: getLatestRefValidation,
+    awaitPendingValidation: awaitPendingRefValidation,
+  } = usePartnerRefValidation({
+    search: location.search,
+    routeSlug: slug,
+    eventSlug: event?.slug || slug,
+    eventId: event?.id ?? null,
+    previousSlugs: event?.previous_slugs,
+    redirectedFrom: event?.redirected_from,
+    carried: location.state?.partnerRefCarry,
+    enabled: Boolean(event?.id),
+    apiClient,
+  })
+  const returnToWaitingRoom = useCallback(selection => {
+    clearWaitingRoomAdmission(slug)
+    const target = checkoutPartnerTargetRef.current
+    const { ref, dropInvalidRef, carry } = resolvePartnerNavigation(
+      location.search,
+      target,
+      getLatestRefValidation(),
+      { eventId: target.eventId, carried: location.state?.partnerRefCarry },
+    )
+    const nextSearch = waitingRoomCarrySearch(location.search, { ref, dropInvalidRef })
+    const nextState = { ...location.state, lineItems: selection, catalogSelections }
+    if (carry) nextState.partnerRefCarry = carry
+    else delete nextState.partnerRefCarry
+    navigate(`${waitingRoomPath(slug)}${nextSearch}`, {
+      replace: true, state: nextState,
+    })
+  }, [slug, location.search, location.state, navigate, catalogSelections, getLatestRefValidation])
+  const { ref: eventPathRef, carry: eventPathCarry } = resolvePartnerNavigation(
+    location.search,
+    checkoutPartnerTarget,
+    activeRefValidation,
+    { eventId: event?.id ?? null, carried: location.state?.partnerRefCarry },
+  )
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: eventPathRef })}`
   const eventPathState = {
     ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
@@ -348,43 +342,6 @@ function CheckoutContent({ buyerId }) {
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
   const [step, setStep] = useState('info')
   const [secondsRemaining, setSecondsRemaining] = useState(null)
-
-  useEffect(() => {
-    setRefValidation(null)
-    refValidationRef.current = null
-    pendingRefValidationRef.current = null
-    const urlRef = parsePromoterRef(location.search)
-    if (!event?.id || !urlRef) return undefined
-    let active = true
-    let settled = false
-    const pendingEntry = { promise: null, eventId: event.id, ref: urlRef }
-    const promise = capturePromoterRef(location.search, event.slug || slug, {
-      eventId: event.id,
-      previousSlugs: event.previous_slugs,
-      redirectedFrom: event.redirected_from,
-      carried: location.state?.partnerRefCarry,
-      apiClient,
-      onValidated: outcome => {
-        settled = true
-        if (!active) return
-        if (pendingRefValidationRef.current === pendingEntry) {
-          pendingRefValidationRef.current = null
-        }
-        refValidationRef.current = outcome
-        setRefValidation(outcome)
-      },
-    })
-    if (!settled) {
-      pendingEntry.promise = promise
-      pendingRefValidationRef.current = pendingEntry
-    }
-    return () => {
-      active = false
-      if (pendingRefValidationRef.current === pendingEntry) {
-        pendingRefValidationRef.current = null
-      }
-    }
-  }, [location.search, location.state?.partnerRefCarry, slug, event?.id, event?.slug, event?.previous_slugs, event?.redirected_from])
 
   useEffect(() => {
     if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return
@@ -850,14 +807,19 @@ function CheckoutContent({ buyerId }) {
     const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
-      let latestRefValidation = refValidationRef.current
-      const pendingValidation = pendingRefValidationRef.current
       const currentUrlRef = parsePromoterRef(location.search)
-      if (pendingValidation && currentUrlRef && String(pendingValidation.eventId) === String(event.id) && pendingValidation.ref === currentUrlRef) {
-        const settled = await pendingValidation.promise
-        if (!current()) return
-        latestRefValidation = settled
-      }
+      const latestRefValidation = currentUrlRef
+        ? await awaitPendingRefValidation(
+          {
+            slug: event.slug || slug,
+            eventId: event.id,
+            previousSlugs: event.previous_slugs,
+            redirectedFrom: event.redirected_from,
+          },
+          currentUrlRef,
+        )
+        : null
+      if (!current()) return
       const effectiveReferralCode = resolvePromoterRef(
         location.search,
         {

@@ -2,6 +2,22 @@ const accessKey = (orderId) => `hafapass:order-access:${orderId}`
 const activeCheckoutKey = (slug) => `hafapass:active-checkout:${slug}`
 const activeCheckoutBuyerKey = slug => `hafapass:active-checkout-buyer:${slug}`
 const accessOwnerKey = 'hafapass:order-access-owner'
+const UNREADABLE_BUYER_OWNER = '{"unreadable":true}'
+
+function isReadableBuyerIdentity(owner) {
+  return owner === null || typeof owner === 'string'
+}
+
+function serializeBuyerOwner(owner) {
+  return isReadableBuyerIdentity(owner) ? JSON.stringify(owner) : UNREADABLE_BUYER_OWNER
+}
+
+function sameAttemptBuyer(storedBuyerId, identity) {
+  if (isReadableBuyerIdentity(identity)) {
+    return storedBuyerId === identity
+  }
+  return Boolean(storedBuyerId && typeof storedBuyerId === 'object' && storedBuyerId.unreadable === true)
+}
 
 export function withdrawSavedOrderAccess() {
   const keys = Object.keys(window.sessionStorage).filter(key => key.startsWith('hafapass:order-access:'))
@@ -11,11 +27,11 @@ export function withdrawSavedOrderAccess() {
 // Session storage survives Clerk sign-out and is copied when a tab is
 // duplicated. Keep guest capabilities within this tab's confirmed identity.
 export function bindOrderAccessOwner(owner, { withdraw = false } = {}) {
-  const identity = JSON.stringify(owner)
+  const identity = serializeBuyerOwner(owner)
   const previous = window.sessionStorage.getItem(accessOwnerKey)
   if (previous === identity && !withdraw) return
-  // Legacy unbound links remain available to a guest, but cannot silently
-  // grant access to the next signed-in account on a shared browser.
+  // Legacy unbound links remain available to a verified guest, but cannot silently
+  // grant access to a signed-in account or an unreadable identity on a shared browser.
   if (withdraw || previous !== null || owner !== null) {
     withdrawSavedOrderAccess()
   }
@@ -24,7 +40,13 @@ export function bindOrderAccessOwner(owner, { withdraw = false } = {}) {
 
 export function checkoutBuyerIdentity() {
   // Written by ClerkProviderWrapper only after binding the authenticated user.
-  return window.localStorage.getItem('hafapass_scanner_user_id')
+  // If localStorage is blocked, return undefined (never null) so callers never
+  // treat an unreadable authenticated identity as a verified guest.
+  try {
+    return window.localStorage.getItem('hafapass_scanner_user_id')
+  } catch {
+    return undefined
+  }
 }
 
 export function saveOrderAccess(orderId, token) {
@@ -48,13 +70,18 @@ export function orderAccessHeaders(orderId, token = getOrderAccess(orderId)) {
 export function saveActiveCheckout(slug, orderId) {
   if (!slug || !orderId) return
   window.sessionStorage.setItem(activeCheckoutKey(slug), String(orderId))
-  window.sessionStorage.setItem(activeCheckoutBuyerKey(slug), JSON.stringify(checkoutBuyerIdentity()))
+  window.sessionStorage.setItem(activeCheckoutBuyerKey(slug), serializeBuyerOwner(checkoutBuyerIdentity()))
 }
 
 export function getActiveCheckout(slug) {
   if (!slug) return null
+  const identity = checkoutBuyerIdentity()
   const buyer = window.sessionStorage.getItem(activeCheckoutBuyerKey(slug))
-  if (buyer !== null && buyer !== JSON.stringify(checkoutBuyerIdentity())) return null
+  if (buyer !== null) {
+    if (buyer !== serializeBuyerOwner(identity)) return null
+  } else if (!isReadableBuyerIdentity(identity)) {
+    return null
+  }
   return window.sessionStorage.getItem(activeCheckoutKey(slug))
 }
 
@@ -70,8 +97,15 @@ export function clearActiveCheckout(slug, expectedOrderId) {
 }
 
 export function checkoutBuyerMatches(slug) {
+  const identity = checkoutBuyerIdentity()
   const attempt = getCheckoutAttempt(slug)
-  if (attempt && Object.hasOwn(attempt, 'buyerId') && attempt.buyerId !== checkoutBuyerIdentity()) return false
+  if (attempt) {
+    if (Object.hasOwn(attempt, 'buyerId')) {
+      if (!sameAttemptBuyer(attempt.buyerId, identity)) return false
+    } else if (!isReadableBuyerIdentity(identity)) {
+      return false
+    }
+  }
   return !window.sessionStorage.getItem(activeCheckoutKey(slug)) || getActiveCheckout(slug) !== null
 }
 
@@ -160,17 +194,24 @@ export function prepareCheckoutAttempt(slug, payload) {
   }
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   const key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  const attempt = { buyerId: checkoutBuyerIdentity(), payload: { ...payload, checkout_key: key }, expiresAt: Date.now() + 30 * 60 * 1000 }
+  const identity = checkoutBuyerIdentity()
+  const attempt = {
+    buyerId: isReadableBuyerIdentity(identity) ? identity : { unreadable: true },
+    payload: { ...payload, checkout_key: key },
+    expiresAt: Date.now() + 30 * 60 * 1000,
+  }
   // Fail before posting if persistence is unavailable: a lost response must be recoverable.
   window.sessionStorage.setItem(checkoutAttemptKey(slug), JSON.stringify(attempt))
   return attempt
 }
 export function checkoutAttemptCurrent(slug, expectedKey, expectedBuyerId = checkoutBuyerIdentity()) {
-  if (!expectedKey || checkoutBuyerIdentity() !== expectedBuyerId) return false
+  const identity = checkoutBuyerIdentity()
+  if (!expectedKey || identity !== expectedBuyerId) return false
   try {
     const attempt = JSON.parse(window.sessionStorage.getItem(checkoutAttemptKey(slug)) || 'null')
-    return attempt?.payload?.checkout_key === expectedKey
-      && (!Object.hasOwn(attempt, 'buyerId') || attempt.buyerId === expectedBuyerId)
+    if (attempt?.payload?.checkout_key !== expectedKey) return false
+    if (Object.hasOwn(attempt, 'buyerId')) return sameAttemptBuyer(attempt.buyerId, expectedBuyerId)
+    return isReadableBuyerIdentity(expectedBuyerId)
   } catch { return false }
 }
 

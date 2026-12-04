@@ -11,14 +11,10 @@ import {
   waitingRoomVisitorId,
 } from '../utils/checkoutWaitingRoom'
 import {
-  capturePromoterRef,
-  createPartnerRefCarry,
-  isValidPartnerRefCarry,
-  parsePromoterRef,
-  promoterRefEntryFor,
-  validationMatchesTarget,
+  resolvePartnerNavigation,
   waitingRoomCarrySearch,
 } from '../utils/marketplaceAttribution'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 
 function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
   if (!band || !Number.isFinite(rate) || rate <= 0) return null
@@ -38,61 +34,6 @@ function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
   return t(`checkoutWaitingRoom.estimatedWaitAbout${suffix}`, { count: 1 })
 }
 
-function resolveWaitingRoomCarryOutcome(search, target, validation) {
-  const incomingRef = parsePromoterRef(search)
-  const priorEntry = promoterRefEntryFor(target)
-  if (incomingRef) {
-    if (validationMatchesTarget(validation, target, incomingRef)) {
-      if (validation.status === 'valid') {
-        const code = validation.code || incomingRef
-        return {
-          ref: code,
-          dropInvalidRef: false,
-          carry: createPartnerRefCarry({
-            eventId: target.eventId,
-            slug: target.slug,
-            ref: code,
-            capturedAt: validation.capturedAt || priorEntry?.captured_at,
-            validated: true,
-          }),
-        }
-      }
-      if (validation.status === 'invalid') {
-        return {
-          ref: priorEntry?.code || null,
-          dropInvalidRef: true,
-          carry: priorEntry
-            ? createPartnerRefCarry({
-              eventId: target.eventId,
-              slug: target.slug,
-              ref: priorEntry.code,
-              capturedAt: priorEntry.captured_at,
-              validated: true,
-            })
-            : null,
-        }
-      }
-      if (validation.status === 'unavailable') {
-        return { ref: incomingRef, dropInvalidRef: false, carry: null }
-      }
-    }
-    return { ref: incomingRef, dropInvalidRef: false, carry: null }
-  }
-  return {
-    ref: priorEntry?.code || null,
-    dropInvalidRef: false,
-    carry: priorEntry
-      ? createPartnerRefCarry({
-        eventId: target.eventId,
-        slug: target.slug,
-        ref: priorEntry.code,
-        capturedAt: priorEntry.captured_at,
-        validated: true,
-      })
-      : null,
-  }
-}
-
 export default function CheckoutWaitingRoomPage() {
   const { slug } = useParams()
   const location = useLocation()
@@ -105,9 +46,6 @@ export default function CheckoutWaitingRoomPage() {
   )
   const [entryState, setEntryState] = useState(null)
   const entry = entryState?.requestedSlug === slug ? entryState.data : null
-  const [refValidation, setRefValidation] = useState(null)
-  const refValidationRef = useRef(null)
-  const lastCaptureKeyRef = useRef(null)
   const [error, setError] = useState(null)
   const [placeLost, setPlaceLost] = useState(false)
   const [retryAt, setRetryAt] = useState(0)
@@ -117,13 +55,19 @@ export default function CheckoutWaitingRoomPage() {
   const resolvedEventId = (selectionMatchesSlug ? selection.event.id : null) ?? entry?.event_id ?? null
   const resolvedPreviousSlugs = entry?.previous_slugs || (selectionMatchesSlug ? selection.event.previous_slugs : null)
   const resolvedRedirectedFrom = entry?.redirected_from || (selectionMatchesSlug ? selection.event.redirected_from : null)
-  const urlRef = parsePromoterRef(location.search)
-  const activeValidation = validationMatchesTarget(
-    refValidation,
-    { slug: entry?.slug || slug, eventId: resolvedEventId, previousSlugs: resolvedPreviousSlugs, redirectedFrom: resolvedRedirectedFrom },
-    urlRef,
-  ) ? refValidation : null
-  refValidationRef.current = activeValidation
+  const {
+    validation: activeValidation,
+    getLatestValidation: getLatestRefValidation,
+  } = usePartnerRefValidation({
+    search: location.search,
+    routeSlug: slug,
+    eventSlug: entry?.slug || slug,
+    eventId: resolvedEventId,
+    previousSlugs: resolvedPreviousSlugs,
+    redirectedFrom: resolvedRedirectedFrom,
+    carried: location.state?.partnerRefCarry,
+    apiClient,
+  })
 
   useEffect(() => {
     setEntryState(null)
@@ -132,36 +76,6 @@ export default function CheckoutWaitingRoomPage() {
     setRetryAt(0)
     setRetrySeconds(0)
   }, [slug])
-
-  useEffect(() => {
-    setRefValidation(null)
-    refValidationRef.current = null
-    lastCaptureKeyRef.current = null
-  }, [slug, urlRef])
-
-  useEffect(() => {
-    if (!urlRef) return undefined
-    const captureKey = `${slug}|${urlRef}`
-    const carried = location.state?.partnerRefCarry
-    const validCarry = isValidPartnerRefCarry(carried, { eventId: resolvedEventId, ref: urlRef })
-    if (lastCaptureKeyRef.current === captureKey && !validCarry) return undefined
-    lastCaptureKeyRef.current = captureKey
-
-    let active = true
-    capturePromoterRef(location.search, slug, {
-      eventId: resolvedEventId,
-      previousSlugs: resolvedPreviousSlugs,
-      redirectedFrom: resolvedRedirectedFrom,
-      carried,
-      apiClient,
-      onValidated: outcome => {
-        if (!active) return
-        refValidationRef.current = outcome
-        setRefValidation(outcome)
-      },
-    })
-    return () => { active = false }
-  }, [location.search, location.state?.partnerRefCarry, slug, urlRef, resolvedEventId, resolvedPreviousSlugs, resolvedRedirectedFrom])
   const salesOpenAt = entry?.sales_open_at && Date.parse(entry.sales_open_at)
   const salesOpenLabel = Number.isFinite(salesOpenAt) && new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -234,7 +148,12 @@ export default function CheckoutWaitingRoomPage() {
           if (data.status === 'admitted') saveWaitingRoomAdmission(destination, data)
           else clearWaitingRoomAdmission(destination)
 
-          const { ref: carryRef, dropInvalidRef, carry: nextCarry } = resolveWaitingRoomCarryOutcome(location.search, destinationTarget, refValidationRef.current)
+          const { ref: carryRef, dropInvalidRef, carry: nextCarry } = resolvePartnerNavigation(
+            location.search,
+            destinationTarget,
+            getLatestRefValidation(),
+            { eventId: destinationEventId, carried: selection?.partnerRefCarry },
+          )
           const carrySearch = waitingRoomCarrySearch(location.search, {
             ref: carryRef,
             dropInvalidRef,
@@ -316,7 +235,7 @@ export default function CheckoutWaitingRoomPage() {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [slug, location.search, selection, selectionMatchesSlug, navigate])
+  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation])
 
   const retryCoolingDown = retrySeconds > 0
   const showAction = placeLost || error === 'pollError'
@@ -383,12 +302,17 @@ export default function CheckoutWaitingRoomPage() {
           </button>
         )}
         {(() => {
-          const backOutcome = resolveWaitingRoomCarryOutcome(location.search, {
-            slug: entry?.slug || slug,
-            eventId: resolvedEventId,
-            previousSlugs: resolvedPreviousSlugs,
-            redirectedFrom: resolvedRedirectedFrom,
-          }, activeValidation)
+          const backOutcome = resolvePartnerNavigation(
+            location.search,
+            {
+              slug: entry?.slug || slug,
+              eventId: resolvedEventId,
+              previousSlugs: resolvedPreviousSlugs,
+              redirectedFrom: resolvedRedirectedFrom,
+            },
+            activeValidation,
+            { eventId: resolvedEventId, carried: selection?.partnerRefCarry },
+          )
           return (
             <Link
               to={`/events/${slug}${waitingRoomCarrySearch(location.search, {

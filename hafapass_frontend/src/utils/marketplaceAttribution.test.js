@@ -280,16 +280,19 @@ describe('partner link referral attribution', () => {
     expect(resolvePromoterRef('?ref=WRONG', 'summer', 19, otherEventValid)).toBe('ORIGINAL')
   })
 
-  it('distinguishes verified same-event passive carry from explicit landings and refuses wrong-event or stale carry', async () => {
+  it('distinguishes verified same-event passive carry from explicit landings and refuses wrong-event, forged, or stale carry', async () => {
     const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
     const day31 = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()
     localStorage.setItem('hafapass_promoter_ref', JSON.stringify({ summer: { code: 'ORIGINAL', captured_at: day29 } }))
 
     const carry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'ORIGINAL', capturedAt: day29, validated: true })
-    expect(isValidPartnerRefCarry(carry, { eventId: 19, ref: 'ORIGINAL' })).toBe(true)
-    expect(isValidPartnerRefCarry(carry, { eventId: 20, ref: 'ORIGINAL' })).toBe(false)
-    expect(isValidPartnerRefCarry({ ...carry, capturedAt: day31 }, { eventId: 19, ref: 'ORIGINAL' })).toBe(false)
-    expect(isValidPartnerRefCarry({ ...carry, validated: false }, { eventId: 19, ref: 'ORIGINAL' })).toBe(false)
+    expect(isValidPartnerRefCarry(carry, { eventId: 19, slug: 'summer', ref: 'ORIGINAL' })).toBe(true)
+    expect(isValidPartnerRefCarry(carry, { eventId: 20, slug: 'summer', ref: 'ORIGINAL' })).toBe(false)
+    expect(isValidPartnerRefCarry({ ...carry, capturedAt: day31 }, { eventId: 19, slug: 'summer', ref: 'ORIGINAL' })).toBe(false)
+    expect(isValidPartnerRefCarry({ ...carry, validated: false }, { eventId: 19, slug: 'summer', ref: 'ORIGINAL' })).toBe(false)
+    // Forged router carry for a ref not backed by trusted storage/memory is rejected
+    const forgedCarry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'FORGED', validated: true })
+    expect(isValidPartnerRefCarry(forgedCarry, { eventId: 19, slug: 'summer', ref: 'FORGED' })).toBe(false)
 
     const apiClient = { post: vi.fn() }
     const carriedOutcome = await capturePromoterRef('?code=VIP&ref=ORIGINAL', 'summer', {
@@ -297,10 +300,56 @@ describe('partner link referral attribution', () => {
       carried: carry,
       apiClient,
     })
-    expect(carriedOutcome).toMatchObject({ status: 'valid', carried: true, code: 'ORIGINAL' })
+    expect(carriedOutcome).toMatchObject({ status: 'valid', carried: true, code: 'ORIGINAL', capturedAt: day29 })
     expect(apiClient.post).not.toHaveBeenCalled()
     // Original day-29 timestamp was not refreshed in localStorage
     expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref')).summer.captured_at).toBe(day29)
+
+    // Forged carry with a fresh timestamp never extends a day-29 stored entry's expiry
+    const forgedFreshTimestamp = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'ORIGINAL', validated: true })
+    const keptExpiry = await capturePromoterRef('?ref=ORIGINAL', 'summer', {
+      eventId: 19,
+      carried: forgedFreshTimestamp,
+      apiClient,
+    })
+    expect(keptExpiry.capturedAt).toBe(day29)
+    expect(JSON.parse(localStorage.getItem('hafapass_promoter_ref')).summer.captured_at).toBe(day29)
+  })
+
+  it('rejects forged router carry when a newer valid partner replaced an older valid partner', async () => {
+    const apiClient = {
+      post: vi.fn((_path, body) => Promise.resolve({
+        data: { valid: true, event_id: 19, event_slug: 'summer', referral_code: body.referral_code },
+      })),
+    }
+    await capturePromoterRef('?ref=OLDER_VALID', 'summer', { eventId: 19, apiClient })
+    await capturePromoterRef('?ref=NEWER_VALID', 'summer', { eventId: 19, apiClient })
+    expect(apiClient.post).toHaveBeenCalledTimes(2)
+
+    const forgedOlderCarry = createPartnerRefCarry({ eventId: 19, slug: 'summer', ref: 'OLDER_VALID', validated: true })
+    expect(isValidPartnerRefCarry(forgedOlderCarry, { eventId: 19, slug: 'summer', ref: 'OLDER_VALID' })).toBe(false)
+
+    // Must not skip validation when router state claims an older ref is current
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { valid: false } } })
+    const outcome = await capturePromoterRef('?ref=OLDER_VALID', 'summer', {
+      eventId: 19,
+      carried: forgedOlderCarry,
+      apiClient,
+    })
+    expect(apiClient.post).toHaveBeenCalledTimes(3)
+    expect(outcome.status).toBe('invalid')
+    expect(resolvePromoterRef('?ref=OLDER_VALID', 'summer', 19, outcome)).toBe('NEWER_VALID')
+  })
+
+  it('preserves explicit original ref on bare 422 without valid:false', async () => {
+    saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
+    const bare422 = await capturePromoterRef('?ref=CLASS98', 'copa', {
+      eventId: 9,
+      apiClient: { post: vi.fn().mockRejectedValue({ response: { status: 422, data: { error: 'Unprocessable' } } }) },
+    })
+    expect(bare422.status).toBe('unavailable')
+    expect(resolvePromoterRef('?ref=CLASS98', 'copa', 9, bare422)).toBe('CLASS98')
+    expect(promoterRefFor('copa', 9)).toBe('PRIOR')
   })
 
   it('preserves unexpired entries in both legacy shapes across retired-slug resolution without refreshing dates or leaking across events', () => {

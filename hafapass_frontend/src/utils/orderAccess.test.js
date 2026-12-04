@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { bindOrderAccessOwner, saveOrderAccess, CheckoutAttemptConflict, checkoutDefinitelyRejected, prepareCheckoutAttempt, getCheckoutAttempt, clearCheckoutAttempt, recordCheckoutOutcome, saveActiveCheckout, getActiveCheckout, clearActiveCheckout, getOrderAccess, getBuyerRefundAttempt, prepareBuyerRefundAttempt, recordBuyerRefundOutcome } from './orderAccess'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { bindOrderAccessOwner, checkoutBuyerIdentity, checkoutBuyerMatches, saveOrderAccess, CheckoutAttemptConflict, checkoutDefinitelyRejected, prepareCheckoutAttempt, getCheckoutAttempt, clearCheckoutAttempt, recordCheckoutOutcome, saveActiveCheckout, getActiveCheckout, clearActiveCheckout, getOrderAccess, getBuyerRefundAttempt, prepareBuyerRefundAttempt, recordBuyerRefundOutcome } from './orderAccess'
 
 describe('buyer refund request persistence', () => {
   beforeEach(() => { window.sessionStorage.clear(); window.localStorage.clear() })
@@ -147,6 +147,8 @@ describe('buyer refund request persistence', () => {
     expect(checkoutDefinitelyRejected({ response: { status, data: { checkout_recovery_required: false } } })).toBe(true)
   })
 
+  afterEach(() => { vi.restoreAllMocks() })
+
   it.each([
     { status: 422, data: {} },
     { status: 422, data: { checkout_recovery_required: true } },
@@ -157,5 +159,69 @@ describe('buyer refund request persistence', () => {
     { status: 503, data: {} },
   ])('preserves uncertain or contradictory checkout outcome $status $data', response => {
     expect(checkoutDefinitelyRejected({ response })).toBe(false)
+  })
+
+  it('returns undefined when localStorage is blocked, never treats unreadable identity as verified guest, and isolates prior buyer state', () => {
+    const originalGetItem = Storage.prototype.getItem
+    // Seed prior authenticated buyer, verified guest, and legacy unbound state in sessionStorage
+    window.localStorage.setItem('hafapass_scanner_user_id', 'buyer-a')
+    const buyerAAttempt = prepareCheckoutAttempt('event-a', { buyer_email: 'a@example.invalid' })
+    saveActiveCheckout('event-a', 101)
+    saveOrderAccess(101, 'buyer-a-token')
+
+    window.localStorage.removeItem('hafapass_scanner_user_id')
+    const guestAttempt = prepareCheckoutAttempt('event-guest', { buyer_email: 'guest@example.invalid' })
+    saveActiveCheckout('event-guest', 102)
+    window.sessionStorage.setItem('hafapass:checkout-attempt:event-legacy', JSON.stringify({
+      payload: { checkout_key: 'c'.repeat(64) }, expiresAt: Date.now() + 300000,
+    }))
+    window.sessionStorage.setItem('hafapass:active-checkout:event-legacy', '103')
+
+    // Now block ALL localStorage reads while sessionStorage stays available
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+      return originalGetItem.call(this, key)
+    })
+
+    expect(checkoutBuyerIdentity()).toBeUndefined()
+    // Prior buyer-a, verified guest, and legacy unbound attempts/checkouts/tokens are never reused
+    expect(checkoutBuyerMatches('event-a')).toBe(false)
+    expect(checkoutBuyerMatches('event-guest')).toBe(false)
+    expect(checkoutBuyerMatches('event-legacy')).toBe(false)
+    expect(getActiveCheckout('event-a')).toBeNull()
+    expect(getActiveCheckout('event-guest')).toBeNull()
+    expect(getActiveCheckout('event-legacy')).toBeNull()
+    expect(getOrderAccess(101)).toBeNull()
+    expect(() => prepareCheckoutAttempt('event-a', { buyer_email: 'a@example.invalid' })).toThrow(CheckoutAttemptConflict)
+    expect(() => prepareCheckoutAttempt('event-guest', { buyer_email: 'guest@example.invalid' })).toThrow(CheckoutAttemptConflict)
+    expect(() => prepareCheckoutAttempt('event-legacy', { buyer_email: 'legacy@example.invalid' })).toThrow(CheckoutAttemptConflict)
+    expect(getCheckoutAttempt('event-a')).toEqual(buyerAAttempt)
+    expect(getCheckoutAttempt('event-guest')).toEqual(guestAttempt)
+
+    // Clean slug allows an isolated attempt in sessionStorage, still failing before post if sessionStorage writes fail
+    const isolated = prepareCheckoutAttempt('event-clean', { buyer_email: 'clean@example.invalid' })
+    expect(isolated.buyerId).toEqual({ unreadable: true })
+    expect(recordCheckoutOutcome('event-clean', isolated.payload.checkout_key, undefined, { id: 104, guest_access_token: 'isolated-token' })).toBe(true)
+    expect(getActiveCheckout('event-clean')).toBe('104')
+    expect(getOrderAccess(104)).toBe('isolated-token')
+
+    // Once localStorage becomes readable as verified guest (null) or buyer-a, isolated unreadable data is not inherited
+    spy.mockRestore()
+    expect(checkoutBuyerIdentity()).toBeNull()
+    expect(getActiveCheckout('event-clean')).toBeNull()
+    expect(getOrderAccess(104)).toBeNull()
+  })
+
+  it('preserves deliberate fail-before-post if sessionStorage cannot save a recoverable attempt while localStorage is blocked', () => {
+    const originalGetItem = Storage.prototype.getItem
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+      return originalGetItem.call(this, key)
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Session storage blocked', 'QuotaExceededError')
+    })
+
+    expect(() => prepareCheckoutAttempt('event-fail', { buyer_email: 'fail@example.invalid' })).toThrow('Session storage blocked')
   })
 })

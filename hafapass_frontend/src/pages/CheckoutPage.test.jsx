@@ -1132,19 +1132,18 @@ it('preserves prior accepted partner attribution when direct checkout receives a
   expect(orderCall[1]).toMatchObject({ referral_code: 'VALID_PARTNER' })
 })
 
-it('carries URL ref and code through direct checkout even when browser localStorage fails', async () => {
+it('carries URL ref and code through direct checkout even when ALL browser localStorage reads and writes fail (sessionStorage available)', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
-  const blockedKeys = new Set(['hafapass_promoter_ref', 'hafapass_anonymous_id', 'hafapass_attribution'])
   const originalGetItem = Storage.prototype.getItem
   const originalSetItem = Storage.prototype.setItem
   const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-    if (this === window.localStorage && blockedKeys.has(key)) {
+    if (this === window.localStorage) {
       throw new DOMException('Blocked', 'SecurityError')
     }
     return originalGetItem.call(this, key)
   })
   const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-    if (this === window.localStorage && blockedKeys.has(key)) {
+    if (this === window.localStorage) {
       throw new DOMException('Blocked', 'QuotaExceededError')
     }
     return originalSetItem.call(this, key, value)
@@ -1180,6 +1179,31 @@ it('carries URL ref and code through direct checkout even when browser localStor
   } finally {
     getItemSpy.mockRestore()
     setItemSpy.mockRestore()
+  }
+})
+
+it('never treats an unreadable localStorage buyer identity as verified guest in AuthenticatedCheckout', () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_fixture')
+  useAuth.mockReturnValue({ isLoaded: true, userId: null })
+  const originalGetItem = Storage.prototype.getItem
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+    if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+    return originalGetItem.call(this, key)
+  })
+  try {
+    render(
+      <MemoryRouter initialEntries={['/checkout/direct-ref-event']}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing your account')
+    expect(apiClient.post).not.toHaveBeenCalled()
+  } finally {
+    getItemSpy.mockRestore()
+    vi.unstubAllEnvs()
   }
 })
 
@@ -1220,34 +1244,52 @@ it('waits for pending URL referral validation before constructing /orders payloa
   expect(orderCall[1]).toMatchObject({ referral_code: 'ORIGINAL_PARTNER' })
 })
 
-it('uses verified same-event passive carry on checkout reload without posting /partner_landings, and refuses wrong-event carry', async () => {
+it('uses session-backed passive carry without reposting /partner_landings even when localStorage is blocked, and rejects forged or wrong-event router state', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
   const day29 = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString()
-  const validCarry = createPartnerRefCarry({ eventId: 39, slug: 'direct-ref-event', ref: 'CARRIED10', capturedAt: day29, validated: true })
+  // Backed in session memory while localStorage is blocked (legitimate retained carry without attribution storage)
+  const originalGetItem = Storage.prototype.getItem
+  const originalSetItem = Storage.prototype.setItem
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+    if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+    return originalGetItem.call(this, key)
+  })
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (this === window.localStorage) throw new DOMException('Blocked', 'QuotaExceededError')
+    return originalSetItem.call(this, key, value)
+  })
+  try {
+    saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'CARRIED10', capturedAt: day29 })
+    const validCarry = createPartnerRefCarry({ eventId: 39, slug: 'direct-ref-event', ref: 'CARRIED10', capturedAt: day29, validated: true })
 
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
-  apiClient.post.mockResolvedValue({ data: { id: 927, status: 'completed', guest_access_token: 'guest-token' } })
+    apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.post.mockResolvedValue({ data: { id: 927, status: 'completed', guest_access_token: 'guest-token' } })
 
-  const first = render(
-    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=CARRIED10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: validCarry } }]}>
-      <Routes>
-        <Route path="/checkout/:slug" element={<CheckoutPage />} />
-        <Route path="/orders/:id/confirmation" element={<h1>Carried order confirmed</h1>} />
-      </Routes>
-    </MemoryRouter>,
-  )
-  await userEvent.type(await screen.findByLabelText('Full name'), 'Carried Buyer')
-  await userEvent.type(screen.getByLabelText('Email address'), 'carried@example.invalid')
-  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
-  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
-  expect(await screen.findByRole('heading', { name: 'Carried order confirmed' })).toBeInTheDocument()
-  expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
-  expect(apiClient.post.mock.calls.find(([path]) => path === '/orders')[1]).toMatchObject({ referral_code: 'CARRIED10' })
-  first.unmount()
+    const first = render(
+      <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=CARRIED10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: validCarry } }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Carried order confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Carried Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'carried@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+    expect(await screen.findByRole('heading', { name: 'Carried order confirmed' })).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([path]) => path === '/partner_landings')).toHaveLength(0)
+    expect(apiClient.post.mock.calls.find(([path]) => path === '/orders')[1]).toMatchObject({ referral_code: 'CARRIED10' })
+    first.unmount()
+  } finally {
+    getItemSpy.mockRestore()
+    setItemSpy.mockRestore()
+  }
 
-  // Wrong-event carry must NOT be trusted and must validate against /partner_landings
-  vi.clearAllMocks()
+  // Forged same-origin router state marked validated paired with explicit invalid must NOT replace PRIOR or skip validation
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  saveValidatedPromoterRef({ eventId: 39, slug: 'direct-ref-event', code: 'PRIOR_OLDER', capturedAt: day29 })
   apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
   apiClient.post.mockImplementation(path => {
     if (path === '/partner_landings') {
@@ -1255,6 +1297,27 @@ it('uses verified same-event passive carry on checkout reload without posting /p
     }
     return Promise.resolve({ data: { id: 928, status: 'completed', guest_access_token: 'guest-token' } })
   })
+  const forgedCarry = createPartnerRefCarry({ eventId: 39, slug: 'direct-ref-event', ref: 'FORGED_REF', validated: true })
+  const second = render(
+    <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=FORGED_REF', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: forgedCarry } }]}>
+      <Routes>
+        <Route path="/checkout/:slug" element={<CheckoutPage />} />
+        <Route path="/orders/:id/confirmation" element={<h1>Forged rejected confirmed</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ event_id: 39, referral_code: 'FORGED_REF' })))
+  await userEvent.type(await screen.findByLabelText('Full name'), 'Forged Buyer')
+  await userEvent.type(screen.getByLabelText('Email address'), 'forged@example.invalid')
+  await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+  await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+  expect(await screen.findByRole('heading', { name: 'Forged rejected confirmed' })).toBeInTheDocument()
+  expect(apiClient.post.mock.calls.find(([path]) => path === '/orders')[1]).toMatchObject({ referral_code: 'PRIOR_OLDER' })
+  expect(JSON.parse(window.localStorage.getItem('hafapass_promoter_ref'))['event:39'].captured_at).toBe(day29)
+  second.unmount()
+
+  // Wrong-event carry must NOT be trusted and must validate against /partner_landings
+  vi.clearAllMocks(); window.sessionStorage.clear()
   const wrongEventCarry = createPartnerRefCarry({ eventId: 999, slug: 'other-event', ref: 'STOLEN10', capturedAt: day29, validated: true })
   render(
     <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=STOLEN10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }], partnerRefCarry: wrongEventCarry } }]}>

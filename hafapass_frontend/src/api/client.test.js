@@ -77,6 +77,25 @@ describe('session-bound API requests', () => {
     expect(adapter.mock.calls[0][0].headers.has('Authorization')).toBe(false)
   })
 
+  it('allows public unbound API requests when localStorage reads are blocked while keeping organization-bound requests fail-closed', async () => {
+    clearBinding = setAuthTokenGetter(null)
+    const originalGetItem = Storage.prototype.getItem
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (this === window.localStorage) throw new DOMException('Blocked', 'SecurityError')
+      return originalGetItem.call(this, key)
+    })
+    try {
+      const adapter = vi.fn(config => Promise.resolve({ config, status: 200, statusText: 'OK', headers: {}, data: { events: [] } }))
+      apiClient.defaults.adapter = adapter
+      expect((await apiClient.get('/events')).data.events).toEqual([])
+      expect(adapter).toHaveBeenCalledTimes(1)
+      await expect(apiClient.put('/organizer_profile', { business_name: 'Alpha' }, { organizationId: '1' })).rejects.toThrow()
+      expect(adapter).toHaveBeenCalledTimes(1)
+    } finally {
+      getSpy.mockRestore()
+    }
+  })
+
   it('rejects a bound organization changed before the request interceptor starts', async () => {
     const getToken = vi.fn().mockResolvedValue('synthetic-owner-token')
     clearBinding = setAuthTokenGetter(getToken, { userId: 'owner-of-both', sessionId: 'owner-session', ready: true })
