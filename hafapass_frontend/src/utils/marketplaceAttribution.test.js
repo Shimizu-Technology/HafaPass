@@ -322,4 +322,18 @@ describe('partner link referral attribution', () => {
       expect(raw.captured_at || raw.summer.captured_at).toBe(day29)
     }
   })
+
+  it('reads historical attribution only for an exact server-provided slug', () => {
+    const capturedAt = new Date().toISOString()
+    const renamed = { slug: 'partner-current', eventId: 19, previousSlugs: ['Partner-Original'] }
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'partner-original': { code: 'OTHER_EVENT', captured_at: capturedAt },
+    }))
+    expect(promoterRefFor(renamed)).toBeNull()
+
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'Partner-Original': { code: 'SAME_EVENT', captured_at: capturedAt },
+    }))
+    expect(promoterRefFor(renamed)).toBe('SAME_EVENT')
+  })
 })

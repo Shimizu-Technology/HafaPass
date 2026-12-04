@@ -122,25 +122,8 @@ function promoterEventKey(eventId) {
 }
 
 function collectAliasSlugs(slug, redirectedFrom = null, previousSlugs = null) {
-  const result = []
-  const seen = new Set()
-  const add = value => {
-    if (typeof value !== 'string') return
-    const trimmed = value.trim()
-    if (!trimmed) return
-    for (const candidate of [trimmed, trimmed.toLowerCase()]) {
-      if (!seen.has(candidate)) {
-        seen.add(candidate)
-        result.push(candidate)
-      }
-    }
-  }
-  add(slug)
-  add(redirectedFrom)
-  if (Array.isArray(previousSlugs)) {
-    for (const prev of previousSlugs) add(prev)
-  }
-  return result
+  const aliases = [slug, redirectedFrom, ...(Array.isArray(previousSlugs) ? previousSlugs : [])]
+  return [...new Set(aliases.filter(value => typeof value === 'string' && value.trim()))]
 }
 
 function recordEventSlugs(eventKey, slugs) {
