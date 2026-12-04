@@ -322,8 +322,23 @@ function RosterImportSession({ eventId, identity }) {
 
   const resolvableInView = rows.filter(r => r.resolvable_for_no_email && r.email_choice !== 'issue_without_email')
 
+  if (loading || loadError) {
+    return (
+      <EventWorkspace eventId={eventId} event={event}>
+        {loading ? (
+          <p role="status">Loading participant import…</p>
+        ) : (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-red-700">{loadError}</p>
+            <button type="button" className="btn-secondary" onClick={fetchInitial}>Retry participant import</button>
+          </div>
+        )}
+      </EventWorkspace>
+    )
+  }
+
   return (
-    <EventWorkspace event={event} loading={loading} error={loadError} title="Participant import">
+    <EventWorkspace eventId={eventId} event={event}>
       <div className="space-y-6">
         <div className="rounded-xl border border-neutral-200 bg-white p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -797,5 +812,7 @@ export default function RosterImportPage() {
   const { id } = useParams()
   const identity = useOrganizerIdentity()
   const visit = useOrganizerPageVisit(`/dashboard/events/${id}/roster-import`)
-  return <RosterImportSession key={`${identity.key}:${id}:${visit}`} eventId={id} identity={identity} />
+  if (!visit.active) return null
+  if (!identity.ready) return <p role="status" className="p-6">Preparing your account…</p>
+  return <RosterImportSession key={`${identity.accountKey}:${identity.organizationId}:${id}:${visit.generation}`} eventId={id} identity={identity} />
 }

@@ -14,7 +14,13 @@ vi.mock('../../api/client', () => ({
   },
 }))
 
-const mockIdentity = { key: 'actor-1:org-1', owner: 'actor-1', organizationId: '1' }
+const mockIdentity = {
+  accountKey: 'actor-1',
+  owner: 'actor-1',
+  organizationId: '1',
+  ready: true,
+  authContext: { ready: true, userId: 'actor-1' },
+}
 const mockCurrent = () => true
 const mockBeginRequest = () => ({
   current: () => true,
@@ -25,21 +31,34 @@ const mockBeginRequest = () => ({
 
 vi.mock('../../hooks/useOrganizerContext', () => ({
   useOrganizerIdentity: () => mockIdentity,
-  useOrganizerPageVisit: () => 1,
+  useOrganizerPageVisit: () => ({ active: true, generation: 0 }),
   useOrganizerRequests: () => ({
     current: mockCurrent,
     beginRequest: mockBeginRequest,
   }),
 }))
 
-vi.mock('../../components/EventWorkspace', () => ({
-  default: ({ children }) => <div data-testid="event-workspace">{children}</div>,
+vi.mock('../../hooks/useLaunchCapabilities', () => ({
+  default: () => ({}),
 }))
+
+function renderRosterImport() {
+  return render(
+    <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
+      <Routes>
+        <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
+      </Routes>
+    </MemoryRouter>
+  )
+}
 
 describe('RosterImportPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/organizations') {
+        return Promise.resolve({ data: [{ id: 1, name: 'Synthetic organizer', role: 'owner' }] })
+      }
       if (url === '/organizer/events/11') {
         return Promise.resolve({
           data: { id: 11, title: 'Copa de Marianas 2027', permissions: { manage_attendees: true } },
@@ -73,6 +92,27 @@ describe('RosterImportPage', () => {
     })
   })
 
+  it('keeps the upload form hidden until the event workspace loads and lets the organizer retry', async () => {
+    const user = userEvent.setup()
+    const get = apiClient.get.getMockImplementation()
+    let failOnce = true
+    apiClient.get.mockImplementation((url, config) => {
+      if (url.endsWith('/roster_import_previews') && failOnce) {
+        failOnce = false
+        return Promise.reject(new Error('Synthetic load error'))
+      }
+      return get(url, config)
+    })
+
+    renderRosterImport()
+
+    expect(screen.getByText('Loading participant import…')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load participant import workspace.')
+    expect(screen.queryByLabelText(/UTF-8 CSV file/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry participant import' }))
+    expect(await screen.findByLabelText(/UTF-8 CSV file/i)).toBeInTheDocument()
+  })
+
   it('auto-suggests Japanese/English headers locally, allows status filtering, submits preview, and resolves no-email without inline email editing', async () => {
     const user = userEvent.setup()
     apiClient.post.mockResolvedValueOnce({
@@ -94,15 +134,10 @@ describe('RosterImportPage', () => {
     })
     apiClient.patch.mockResolvedValueOnce({ data: { preview: { id: 77 } } })
 
-    render(
-      <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
-        <Routes>
-          <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
-        </Routes>
-      </MemoryRouter>
-    )
+    renderRosterImport()
 
-    await waitFor(() => expect(screen.getByText('Copa de Marianas 2027')).toBeInTheDocument())
+    expect(await screen.findByRole('heading', { name: 'Copa de Marianas 2027' })).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Event workspace' })).toBeInTheDocument()
 
     const csvText = '\uFEFF氏名,メールアドレス,会員ID,ステータス\n田中 太郎,taro@example.test,0001,Confirmed\nJosé Cruz,,0002,Confirmed\n'
     const bytes = new TextEncoder().encode(csvText)
