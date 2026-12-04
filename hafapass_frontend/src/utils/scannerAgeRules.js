@@ -30,7 +30,7 @@ export function birthDateCutoff(scope) {
   const birthYear = year - scope.min_age
   const lastDay = new Date(Date.UTC(birthYear, month, 0)).getUTCDate()
   const cutoff = new Date(Date.UTC(birthYear, month - 1, Math.min(day, lastDay)))
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', {
     day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
   }).format(cutoff)
 }
