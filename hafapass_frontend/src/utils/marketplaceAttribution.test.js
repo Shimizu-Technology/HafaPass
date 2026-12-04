@@ -188,6 +188,15 @@ describe('partner link referral attribution', () => {
     expect(waitingRoomCarrySearch('?code=VIP&code=SECOND&ref=%21BAD&ref=SECOND')).toBe('?code=VIP')
   })
 
+  it('ignores non-string referral codes from historical storage', () => {
+    const capturedAt = new Date().toISOString()
+    localStorage.setItem('hafapass_promoter_ref', JSON.stringify({
+      'event:9': { code: 987, captured_at: capturedAt },
+      copa: { code: ['WRONG'], captured_at: capturedAt },
+    }))
+    expect(promoterRefFor('copa', 9)).toBeNull()
+  })
+
   it('ignores malformed refs and builds empty search cleanly', async () => {
     const apiClient = { post: vi.fn() }
     await capturePromoterRef('?ref=%3Cscript%3E', 'copa-2027', { eventId: 9, apiClient })

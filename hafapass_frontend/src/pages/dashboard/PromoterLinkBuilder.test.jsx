@@ -6,6 +6,17 @@ import apiClient, { setAuthTokenGetter } from '../../api/client'
 import SalesToolsPage from './SalesToolsPage'
 import { eventLinkUrl } from '../../utils/eventLink'
 
+const qrValue = vi.hoisted(() => vi.fn())
+vi.mock('qrcode.react', async original => {
+  const actual = await original()
+  const { forwardRef } = await vi.importActual('react')
+  const QRCodeCanvas = forwardRef(function ObservedQr(props, ref) {
+    qrValue(props.value)
+    return <actual.QRCodeCanvas {...props} ref={ref} />
+  })
+  return { ...actual, QRCodeCanvas }
+})
+
 const caps = vi.hoisted(() => ({ advanced_sales_tools: true, assigned_seating: false }))
 vi.mock('../../api/client', async original => ({
   ...(await original()),
@@ -132,6 +143,7 @@ describe('Partner links builder and PNG QR on SalesToolsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Download PNG QR for Maria Cruz' }))
     expect(toDataURL).toHaveBeenCalledWith('image/png')
     expect(anchorClick).toHaveBeenCalledTimes(1)
+    expect(qrValue).toHaveBeenLastCalledWith(baseLink)
     expect(downloadedAnchor.download).toBe('alumni-gala-partner-maria10-qr.png')
     expect(downloadedAnchor.href).toBe('data:image/png;base64,QUFB')
 
@@ -144,6 +156,7 @@ describe('Partner links builder and PNG QR on SalesToolsPage', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(combinedLink))
 
     await user.click(screen.getByRole('button', { name: 'Download PNG QR for Maria Cruz' }))
+    expect(qrValue).toHaveBeenLastCalledWith(combinedLink)
     expect(downloadedAnchor.download).toBe('alumni-gala-partner-maria10-vipdoor-qr.png')
   })
 

@@ -113,7 +113,7 @@ function isFreshTimestamp(timestamp) {
 }
 
 const freshPromoterRef = entry => {
-  if (!entry || typeof entry !== 'object' || !PROMOTER_REF_FORMAT.test(entry.code || '')) return false
+  if (typeof entry?.code !== 'string' || !PROMOTER_REF_FORMAT.test(entry.code)) return false
   return isFreshTimestamp(entry.captured_at)
 }
 

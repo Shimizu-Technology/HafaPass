@@ -37,13 +37,13 @@ RSpec.describe IndexPartnerVisits, :non_transactional do
   end
 
   after do
-    ActiveRecord::Migration.suppress_messages { described_class.new.migrate(:up) }
     if Rails.env.test? && conn.pool.db_config.database.end_with?("_test")
       conn.execute(<<~SQL)
         TRUNCATE TABLE audit_logs, audit_write_failures, organizations, users, organizer_profiles, events, site_settings, webhook_events, checkout_attempts
         RESTART IDENTITY CASCADE
       SQL
     end
+    ActiveRecord::Migration.suppress_messages { described_class.new.migrate(:up) }
   end
 
   it "resumes cleanly when valid indexes exist and repairs an invalid concurrent unique index" do
@@ -169,14 +169,13 @@ RSpec.describe IndexPartnerVisits, :non_transactional do
       migration_thread = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do |c|
           migration_pid = c.select_value("SELECT pg_backend_pid()").to_i
-          c.execute("SET lock_timeout = '5s'")
-          c.execute("SET deadlock_timeout = '500ms'")
-          ActiveRecord::Migration.suppress_messages do
-            AddPartnerCategoryAndVisitFields.new.migrate(direction)
+          c.transaction do
+            c.execute("SET LOCAL lock_timeout = '5s'")
+            c.execute("SET LOCAL deadlock_timeout = '500ms'")
+            ActiveRecord::Migration.suppress_messages do
+              AddPartnerCategoryAndVisitFields.new.migrate(direction)
+            end
           end
-        ensure
-          c.execute("RESET lock_timeout")
-          c.execute("RESET deadlock_timeout")
         end
       rescue StandardError => e
         mutex.synchronize { errors << [:migration, e] }

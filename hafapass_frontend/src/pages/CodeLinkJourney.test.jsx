@@ -399,7 +399,7 @@ describe('code links from the event page to checkout', () => {
     })
   })
 
-  it('preserves explicit original ref through waiting-room redirect and /orders on old-API 404 or bare 422 without valid:false', async () => {
+  it.each([404, 422])('preserves an explicit ref through the waiting room and /orders after an old-API %i', async status => {
     saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR' })
     let roomState = { status: 'waiting', event_id: 9, slug: 'copa', title: 'Copa de Marianas', position: 2, poll_after: 60 }
     apiClient.get.mockImplementation(url => {
@@ -409,7 +409,7 @@ describe('code links from the event page to checkout', () => {
       return Promise.resolve({ data: base })
     })
     apiClient.post.mockImplementation(url => {
-      if (url === '/partner_landings') return Promise.reject({ response: { status: 422, data: { error: 'Unprocessable' } } })
+      if (url === '/partner_landings') return Promise.reject({ response: { status, data: {} } })
       if (url === '/promo_codes/validate') {
         return Promise.resolve({ data: { valid: true, code: 'VIP', kind: 'access', discount_cents: 0, description: null, ticket_type_ids: [2] } })
       }
