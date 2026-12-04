@@ -187,6 +187,127 @@ describe('AgeDisclosureBadge and PassTicketCard mixed-night disclosure', () => {
     expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Valid government-issued photo ID is required at the door.')
   })
 
+  it('renders mixed multi-pair tightening alongside historical purchase evidence with per-pair no-refund scoping only on still-matching pairs', () => {
+    const mixedDisclosure = {
+      no_refund_disclosed: false,
+      photo_id_notice: 'Valid government-issued photo ID is required at the door.',
+      no_refund_notice: null,
+      show_historical_acknowledgement: true,
+      entries: [
+        {
+          selling_ticket_type_id: 77,
+          selling_ticket_type_name: '3-Night Pass',
+          admission_event_id: 52,
+          admission_event_title: 'Night 2: Club',
+          is_pass_night: true,
+          min_age: 21,
+          rule_version: 2,
+          disclosure_version: 'age-photo-id-v1',
+          no_refund_disclosed: false,
+          no_refund_notice: null,
+          badge: '21+ · photo ID required',
+        },
+        {
+          selling_ticket_type_id: 77,
+          selling_ticket_type_name: '3-Night Pass',
+          admission_event_id: 53,
+          admission_event_title: 'Night 3: Lounge',
+          is_pass_night: true,
+          min_age: 21,
+          rule_version: 1,
+          disclosure_version: 'age-no-refund-v1',
+          no_refund_disclosed: true,
+          no_refund_notice: 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.',
+          badge: '21+ · photo ID required',
+        },
+      ],
+      historical_acknowledgement: {
+        acknowledged_at: '2026-12-04T10:00:00Z',
+        disclosure_versions: ['age-no-refund-v1'],
+        no_refund_disclosed: true,
+        photo_id_notice: 'Valid government-issued photo ID is required at the door.',
+        no_refund_notice: 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.',
+        entries: [
+          {
+            selling_ticket_type_id: 77,
+            selling_ticket_type_name: '3-Night Pass',
+            admission_event_id: 52,
+            admission_event_title: 'Night 2: Club',
+            is_pass_night: true,
+            min_age: 18,
+            rule_version: 1,
+            disclosure_version: 'age-no-refund-v1',
+            no_refund_disclosed: true,
+          },
+          {
+            selling_ticket_type_id: 77,
+            selling_ticket_type_name: '3-Night Pass',
+            admission_event_id: 53,
+            admission_event_title: 'Night 3: Lounge',
+            is_pass_night: true,
+            min_age: 21,
+            rule_version: 1,
+            disclosure_version: 'age-no-refund-v1',
+            no_refund_disclosed: true,
+          },
+        ],
+      },
+    }
+
+    const { rerender } = render(<OrderAgeNotice disclosure={mixedDisclosure} />)
+
+    // Current section renders both pairs, NO blanket order no-refund, ONLY Night 3 gets per-entry no-refund.
+    expect(screen.getByTestId('order-age-disclosure')).toBeInTheDocument()
+    expect(screen.queryByTestId('order-age-no-refund-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('order-age-entry-77-52')).not.toHaveTextContent('non-refundable')
+    expect(screen.queryByTestId('order-age-entry-no-refund-77-52')).not.toBeInTheDocument()
+    expect(screen.getByTestId('order-age-entry-no-refund-77-53')).toHaveTextContent('non-refundable')
+
+    // Historical section renders alongside current, clearly marked historical.
+    const historicalBox = screen.getByTestId('order-age-historical-disclosure')
+    expect(historicalBox).toHaveTextContent('Age disclosure recorded at purchase')
+    expect(historicalBox).toHaveTextContent('3-Night Pass — Night 2: Club')
+    expect(historicalBox).toHaveTextContent('18+ · v1 · age-no-refund-v1')
+    expect(historicalBox).toHaveTextContent('3-Night Pass — Night 3: Lounge')
+    expect(screen.getByTestId('order-age-historical-no-refund-notice')).toHaveTextContent('Recorded at purchase for the listed item(s):')
+
+    // Policy revocation: zero current no-refund claims on either pair, historical evidence remains visible.
+    rerender(
+      <OrderAgeNotice
+        disclosure={{
+          ...mixedDisclosure,
+          entries: mixedDisclosure.entries.map(entry => ({
+            ...entry,
+            disclosure_version: 'age-photo-id-v1',
+            no_refund_disclosed: false,
+            no_refund_notice: null,
+          })),
+        }}
+      />
+    )
+    expect(screen.getByTestId('order-age-disclosure')).not.toHaveTextContent('non-refundable')
+    expect(screen.queryByTestId('order-age-entry-no-refund-77-53')).not.toBeInTheDocument()
+    expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Age disclosure recorded at purchase')
+
+    // Partial transfer: former buyer sees only held pair (Night 3) as current and full purchase history as historical.
+    rerender(
+      <OrderAgeNotice
+        disclosure={{
+          ...mixedDisclosure,
+          no_refund_disclosed: true,
+          no_refund_notice: 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.',
+          entries: [mixedDisclosure.entries[1]],
+          show_historical_acknowledgement: true,
+        }}
+      />
+    )
+    expect(screen.getByTestId('order-age-disclosure')).toHaveTextContent('Night 3: Lounge')
+    expect(screen.getByTestId('order-age-disclosure')).not.toHaveTextContent('Night 2: Club')
+    expect(screen.getByTestId('order-age-no-refund-notice')).toHaveTextContent('non-refundable')
+    expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Night 2: Club')
+    expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Night 3: Lounge')
+  })
+
   it('renders nothing for null disclosures', () => {
     const { container } = render(
       <>

@@ -156,7 +156,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
   })
 
   it('resets the old checkout form and inventory on a different checkout route', async () => {
-    apiClient.get.mockResolvedValue({ data: config })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url === '/events/event-a' ? a : b }))
     render(view({ pathname: '/checkout/event-a', state: { event: a, lineItems: [{ ticket_type_id: 111, quantity: 2 }] } }))
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText("Full name"), 'Old A Buyer')
@@ -183,7 +183,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
   it.each([[222, '222'], ['222', 222]])('prices the same selected ticket with event ID %s and selection ID %s', async (typeId, selectedId) => {
     const pricedB = { ...b, buyer_fee_percent: 0,
       ticket_types: [{ ...b.ticket_types[0], id: typeId, price_cents: 2500 }] }
-    apiClient.get.mockResolvedValue({ data: config })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : pricedB }))
     apiClient.post.mockImplementation(url => url === '/promo_codes/validate'
       ? Promise.resolve({ data: { valid: true, code: 'SAVE', discount_cents: 500 } })
       : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))

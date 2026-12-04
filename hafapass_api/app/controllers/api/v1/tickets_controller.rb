@@ -129,6 +129,9 @@ class Api::V1::TicketsController < ApplicationController
     if ticket.pass_parent?
       sorted_children = Passes::TicketPayload.sort_children(ticket.child_tickets)
       expose_via_parent = parent_display_exposes_children?(ticket)
+      visible_children = sorted_children.reject do |child|
+        child.transferred? || (child.transferred_away_from?(ticket.order) && !admission_access?(child))
+      end
       json.merge!(
         is_pass: true,
         pass_parent: true,
@@ -137,7 +140,7 @@ class Api::V1::TicketsController < ApplicationController
         pass_nights_count: sorted_children.map(&:event_id).uniq.size,
         age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
           ticket,
-          children: sorted_children,
+          children: visible_children,
           policy_approval: policy_approval
         ),
         child_tickets: sorted_children.map { |child|

@@ -164,6 +164,10 @@ module Commerce
       prepare_registration_input unless @checkout_attempt&.order_id
       prepare_age_acknowledgement_input unless @checkout_attempt&.order_id
       @code_unlock_ids = prefetch_code_unlocks
+      # Activate any due scheduled fee change before acquiring checkout locks so
+      # age disclosure approval, fee calculation, and checkout totals read the
+      # same SiteSetting state without running fee activation under locks.
+      SiteSetting.instance unless @cash_sale_context_locked
 
       Passes::Locking.with_lock_retry do
         order = nil
@@ -214,7 +218,7 @@ module Commerce
         enforce_event_capacity!(selections, offer: offer, at: at)
         validate_registration!(selections)
         promoter = locked_promoter
-        settings = SiteSetting.instance
+        settings = SiteSetting.read_only_instance
         totals = calculate_totals(selections, catalog_selections, settings: settings)
         # Public catalog-only orders must meet the $0.50 minimum even when
         # payment is simulated or items are $0, preventing zero-dollar email
@@ -618,7 +622,7 @@ module Commerce
       line_count = selections.size + (totals[:service_fee_cents].positive? ? 1 : 0)
       raise CheckoutError, "This cart has too many ticket lines for Stripe Checkout." if line_count > 100
 
-      if event.live_money_proof_candidate? || (Rails.env.production? && !PolicyRegistry.production_approved?)
+      if event.live_money_proof_candidate? || (Rails.env.production? && !PolicyRegistry.production_approved?(read_only: true))
         raise CheckoutError, "Online door card sales are unavailable for this event."
       end
     end

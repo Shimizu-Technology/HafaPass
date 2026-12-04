@@ -309,7 +309,8 @@ RSpec.describe AgeRestrictions::Presenter do
         [night_three.id, true]
       ])
 
-      # Night 1 becomes newly restricted -> must NOT imply all current restricted nights are non-refundable.
+      # Night 1 becomes newly restricted -> must NOT imply all current restricted nights are non-refundable,
+      # keeps still-matching Night 2/3 no-refund terms scoped to those pairs, and keeps historical evidence visible.
       night_one.update!(age_restriction: :eighteen_plus)
       newly_restricted = described_class.for_order(order.reload)
       expect(newly_restricted[:entries].map { |e| e[:admission_event_id] }).to eq([night_one.id, night_two.id, night_three.id])
@@ -318,7 +319,19 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(newly_restricted[:disclosure_version]).to eq("age-photo-id-v1")
       expect(newly_restricted[:photo_id_notice]).to eq(described_class::PHOTO_ID_NOTICE)
       expect(newly_restricted[:recorded_scope]).to eq(recorded_scope)
-      expect(described_class.plain_lines_for_order(newly_restricted).join("\n")).not_to include("non-refundable")
+      expect(newly_restricted[:show_historical_acknowledgement]).to be(true)
+      expect(newly_restricted[:entries].find { |e| e[:admission_event_id] == night_one.id }).to include(
+        no_refund_disclosed: false,
+        no_refund_notice: nil
+      )
+      expect(newly_restricted[:entries].find { |e| e[:admission_event_id] == night_two.id }).to include(
+        no_refund_disclosed: true,
+        no_refund_notice: described_class::NO_REFUND_NOTICE
+      )
+      newly_lines = described_class.plain_lines_for_order(newly_restricted)
+      expect(newly_lines.join("\n")).to include("Age disclosure recorded at purchase:")
+      night_one_idx = newly_lines.index { |line| line.include?("Night 1: Open") }
+      expect(newly_lines[night_one_idx + 1]).not_to include("non-refundable")
 
       # Reset Night 1 back to all_ages, then tighten Night 2 from 18+ v1 -> 21+ v2.
       night_one.update!(age_restriction: :all_ages)
@@ -327,18 +340,44 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(tightened[:no_refund_disclosed]).to be(false)
       expect(tightened[:no_refund_notice]).to be_nil
       expect(tightened[:disclosure_version]).to eq("age-photo-id-v1")
+      expect(tightened[:show_historical_acknowledgement]).to be(true)
       expect(tightened[:entries].find { |e| e[:admission_event_id] == night_two.id }).to include(
         min_age: 21,
         rule_version: 2,
         badge: "21+ · photo ID required",
         no_refund_disclosed: false,
+        no_refund_notice: nil,
         disclosure_version: "age-photo-id-v1"
+      )
+      expect(tightened[:entries].find { |e| e[:admission_event_id] == night_three.id }).to include(
+        min_age: 21,
+        rule_version: 1,
+        no_refund_disclosed: true,
+        no_refund_notice: described_class::NO_REFUND_NOTICE,
+        disclosure_version: "age-no-refund-v1"
       )
       expect(described_class.for_ticket(c2.reload)).to include(
         min_age: 21,
         no_refund_disclosed: false,
+        no_refund_notice: nil,
         disclosure_version: "age-photo-id-v1"
       )
+      tightened_presentation = described_class.order_presentation(tightened)
+      expect(tightened_presentation.dig(:current, :no_refund_notice)).to be_nil
+      expect(tightened_presentation.dig(:current, :entries).find { |e| e[:label].include?("Night 2: Club") }[:no_refund_notice]).to be_nil
+      expect(tightened_presentation.dig(:current, :entries).find { |e| e[:label].include?("Night 3: Lounge") }[:no_refund_notice]).to eq(described_class::NO_REFUND_NOTICE)
+      expect(tightened_presentation.dig(:historical, :heading)).to eq("Age disclosure recorded at purchase")
+
+      # Relax Night 2 to all_ages while Night 3 stays 21+ matching -> historical evidence remains visible alongside Night 3.
+      night_two.update!(age_restriction: :all_ages)
+      one_disappeared = described_class.for_order(order.reload)
+      expect(one_disappeared[:entries].map { |e| e[:admission_event_id] }).to eq([night_three.id])
+      expect(one_disappeared[:no_refund_disclosed]).to be(true)
+      expect(one_disappeared[:show_historical_acknowledgement]).to be(true)
+      disappeared_lines = described_class.plain_lines_for_order(one_disappeared).join("\n")
+      expect(disappeared_lines).to include("Night 3: Lounge (21+ · photo ID required)")
+      expect(disappeared_lines).to include("Age disclosure recorded at purchase:")
+      expect(disappeared_lines).to include("Night 2: Club (18+ · v1 · age-no-refund-v1)")
     end
 
     it "shows current photo-ID rule without blanket no-refund for not_collected, transferred, and revoked-policy orders" do
@@ -369,20 +408,24 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(nc[:disclosure_version]).to eq("age-photo-id-v1")
       expect(nc[:historical_acknowledgement]).to be_nil
 
-      # Transferred ticket shows truthful photo-ID rule without no-refund claim.
+      # Transferred ticket shows truthful photo-ID rule without no-refund claim to recipient;
+      # former buyer's order view excludes transferred Night 2 from current rules, keeps Night 3, and shows purchase history.
       recipient = create(:user)
       c2.update!(holder_user: recipient, holder_email: recipient.email)
       expect(described_class.for_ticket(c2.reload)).to include(
         badge: "18+ · photo ID required",
         no_refund_disclosed: false,
+        no_refund_notice: nil,
         disclosure_version: "age-photo-id-v1"
       )
       transferred_order_view = described_class.for_order(ack_order.reload)
-      expect(transferred_order_view[:no_refund_disclosed]).to be(false)
-      expect(transferred_order_view[:no_refund_notice]).to be_nil
-      expect(transferred_order_view[:disclosure_version]).to eq("age-photo-id-v1")
+      expect(transferred_order_view[:entries].map { |e| e[:admission_event_id] }).to eq([night_three.id])
+      expect(transferred_order_view[:no_refund_disclosed]).to be(true)
+      expect(transferred_order_view[:show_historical_acknowledgement]).to be(true)
+      expect(transferred_order_view.dig(:historical_acknowledgement, :entries).map { |e| e[:admission_event_id] })
+        .to contain_exactly(night_two.id, night_three.id)
 
-      # Restore holder, then revoke policy approval -> no blanket current no-refund, immutable recorded_scope kept.
+      # Restore holder, then revoke policy approval -> zero current no-refund claims, historical evidence stays visible & immutable.
       c2.update!(holder_user: nil, holder_email: ack_order.buyer_email)
       PlatformCapabilityReviews::Manager.revoke!(approval: approval, actor: approval.actor_user, reason: "Revoked")
       revoked_view = described_class.for_order(ack_order.reload)
@@ -391,6 +434,13 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(revoked_view[:disclosure_version]).to eq("age-photo-id-v1")
       expect(revoked_view[:photo_id_notice]).to eq(described_class::PHOTO_ID_NOTICE)
       expect(revoked_view[:recorded_scope]).to eq(recorded_scope)
+      expect(revoked_view[:show_historical_acknowledgement]).to be(true)
+      expect(revoked_view[:entries]).to all(include(no_refund_disclosed: false, no_refund_notice: nil))
+      revoked_presentation = described_class.order_presentation(revoked_view)
+      expect(revoked_presentation.dig(:current, :no_refund_notice)).to be_nil
+      expect(revoked_presentation.dig(:current, :entries).map { |e| e[:no_refund_notice] }).to all(be_nil)
+      expect(revoked_presentation.dig(:historical, :heading)).to eq("Age disclosure recorded at purchase")
+      expect(revoked_presentation.dig(:historical, :note)).to include("Recorded at purchase for the listed item(s):")
     end
 
     it "preserves explicitly historical recorded evidence when live restrictions disappear without synthesizing missing terms" do
@@ -432,7 +482,7 @@ RSpec.describe AgeRestrictions::Presenter do
       expect(baseline_lines).not_to include("non-refundable")
     end
 
-    it "hides policy-held hidden and draft included nights from public_only presentation while keeping full Resolver scope" do
+    it "hides policy-held hidden, draft, archived, and live_money_proof_candidate included nights from public_only presentation while allowing authorized proof context and keeping full Resolver scope" do
       hidden_night = create(
         :event,
         :published,
@@ -452,23 +502,53 @@ RSpec.describe AgeRestrictions::Presenter do
         title: "Secret Draft Night",
         starts_at: 6.days.from_now
       )
+      proof_night = create(
+        :event,
+        :published,
+        organization: organization,
+        age_restriction: :twenty_one_plus,
+        live_money_proof_candidate: true,
+        title: "[LIVE MONEY TEST] Proof Night",
+        max_capacity: 1,
+        starts_at: 7.days.from_now
+      )
+      archived_night = create(
+        :event,
+        organization: organization,
+        status: :archived,
+        age_restriction: :twenty_one_plus,
+        title: "Archived Night",
+        starts_at: 8.days.from_now
+      )
       TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: hidden_night, position: 3)
       TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: draft_night, position: 4)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: proof_night, position: 5)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: archived_night, position: 6)
 
       public_event = described_class.for_event(pass_event, ticket_types: [pass_type], public_only: true)
       public_ids = public_event[:entries].map { |e| e[:admission_event_id] }
       expect(public_ids).to contain_exactly(night_two.id, night_three.id)
-      expect(public_ids).not_to include(hidden_night.id, draft_night.id)
+      expect(public_ids).not_to include(hidden_night.id, draft_night.id, proof_night.id, archived_night.id)
 
       public_tt = described_class.for_ticket_type(event: pass_event, ticket_type: pass_type, public_only: true)
       expect(public_tt[:total_nights_count]).to eq(3)
       expect(public_tt[:restricted_nights_count]).to eq(2)
       expect(public_tt[:entries].map { |e| e[:admission_event_id] }).to contain_exactly(night_two.id, night_three.id)
 
-      # Resolver still preserves the complete checkout pair scope.
+      # Authorized proof context includes proof nights while still excluding hidden, draft, and archived nights.
+      proof_context_event = described_class.for_event(
+        pass_event,
+        ticket_types: [pass_type],
+        public_only: true,
+        allow_live_money_proof: true
+      )
+      expect(proof_context_event[:entries].map { |e| e[:admission_event_id] })
+        .to contain_exactly(night_two.id, night_three.id, proof_night.id)
+
+      # Resolver still preserves the complete eligible checkout pair scope (excluding archived).
       full_scope_ids = AgeRestrictions::Resolver.resolve_scope(event: pass_event, ticket_types: [pass_type])
         .map { |entry| entry.fetch("admission_event_id") }
-      expect(full_scope_ids).to include(night_two.id, night_three.id, hidden_night.id, draft_night.id)
+      expect(full_scope_ids).to contain_exactly(night_two.id, night_three.id, hidden_night.id, draft_night.id, proof_night.id)
     end
   end
 end

@@ -45,11 +45,11 @@ module AgeRestrictions
         end
       end
 
-      def publicly_visible_pass_night?(event)
-        event.present? && !event.draft? && !event.archived? && event.policy_hold_scope != "hidden"
+      def publicly_visible_pass_night?(event, allow_live_money_proof: false)
+        event.present? && event.publicly_showable_pass_night?(allow_live_money_proof: allow_live_money_proof)
       end
 
-      def for_event(event, ticket_types:, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval, public_only: false)
+      def for_event(event, ticket_types:, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval, public_only: false, allow_live_money_proof: false)
         disclosure = Resolver.disclosure_for(event: event, policy_approval: policy_approval)
         event_min_age = Resolver.effective_min_age(event: event)
         event_rule = if event_min_age
@@ -69,7 +69,8 @@ module AgeRestrictions
           ticket_types: ticket_types,
           locale: locale,
           policy_approval: policy_approval,
-          public_only: public_only
+          public_only: public_only,
+          allow_live_money_proof: allow_live_money_proof
         )
 
         {
@@ -81,7 +82,7 @@ module AgeRestrictions
         }
       end
 
-      def for_ticket_type(event:, ticket_type:, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval, public_only: false)
+      def for_ticket_type(event:, ticket_type:, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval, public_only: false, allow_live_money_proof: false)
         return nil unless event && ticket_type
 
         entries = build_entries(
@@ -89,13 +90,18 @@ module AgeRestrictions
           ticket_types: [ticket_type],
           locale: locale,
           policy_approval: policy_approval,
-          public_only: public_only
+          public_only: public_only,
+          allow_live_money_proof: allow_live_money_proof
         )
         return nil if entries.empty?
 
         total_nights_count = if ticket_type.pass?
           admission_events = Resolver.admission_events_for(event: event, ticket_type: ticket_type)
-          admission_events = admission_events.select { |included| publicly_visible_pass_night?(included) } if public_only
+          if public_only
+            admission_events = admission_events.select do |included|
+              publicly_visible_pass_night?(included, allow_live_money_proof: allow_live_money_proof)
+            end
+          end
           admission_events.map(&:id).uniq.size
         else
           1
@@ -117,8 +123,9 @@ module AgeRestrictions
         }
       end
 
-      def for_pass_night(included_event:, ticket_type: nil, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval)
+      def for_pass_night(included_event:, ticket_type: nil, locale: AppLocale::DEFAULT, policy_approval: Resolver.read_only_policy_approval, public_only: false, allow_live_money_proof: false)
         return nil unless included_event
+        return nil if public_only && !publicly_visible_pass_night?(included_event, allow_live_money_proof: allow_live_money_proof)
 
         min_age = Resolver.effective_min_age(event: included_event, ticket_type: ticket_type)
         return nil if min_age.nil?
@@ -169,6 +176,7 @@ module AgeRestrictions
           timezone: ticket.event.timezone,
           disclosure_version: resolved.fetch(:disclosure_version),
           no_refund_disclosed: resolved.fetch(:no_refund_disclosed),
+          no_refund_notice: resolved.fetch(:no_refund_disclosed) ? NO_REFUND_NOTICE : nil,
           badge: badge_for(min_age, locale: locale)
         }
       end
@@ -202,11 +210,13 @@ module AgeRestrictions
           entries = by_pair.keys.sort.map do |key|
             entry = by_pair.fetch(key)
             if transferred_pairs.include?(key) && entry[:no_refund_disclosed]
-              entry.merge(disclosure_version: Resolver::INITIAL_DISCLOSURE_VERSION, no_refund_disclosed: false)
+              entry.merge(disclosure_version: Resolver::INITIAL_DISCLOSURE_VERSION, no_refund_disclosed: false, no_refund_notice: nil)
             else
               entry
             end
           end
+        elsif !children.nil?
+          return nil
         else
           entries = build_entries(
             event: ticket.event,
@@ -271,6 +281,7 @@ module AgeRestrictions
 
         distinct_ages = entries.map { |entry| entry.fetch(:min_age) }.uniq
         summary_badge = entries.any? && !partial_pass && distinct_ages.size == 1 ? badge_for(distinct_ages.first, locale: effective_locale) : nil
+        show_historical = historical_differs_from_current?(historical_acknowledgement, entries)
 
         {
           acknowledgement_status: order.age_acknowledgement_status,
@@ -282,8 +293,78 @@ module AgeRestrictions
           summary_badge: summary_badge,
           entries: entries,
           recorded_scope: stored_scope,
-          historical_acknowledgement: historical_acknowledgement
+          historical_acknowledgement: historical_acknowledgement,
+          show_historical_acknowledgement: show_historical
         }
+      end
+
+      def order_presentation(disclosure, locale: I18n.locale)
+        return nil unless disclosure
+
+        i18n_locale = AppLocale.enabled_i18n_locale(locale)
+        entries = Array(disclosure[:entries])
+        historical = disclosure[:historical_acknowledgement]
+        historical_entries = historical.is_a?(Hash) ? Array(historical[:entries]) : []
+        show_historical = if disclosure.key?(:show_historical_acknowledgement)
+          disclosure[:show_historical_acknowledgement] == true
+        else
+          historical_differs_from_current?(historical, entries)
+        end
+
+        all_current_no_refund = disclosure[:no_refund_disclosed] == true && disclosure[:no_refund_notice].present?
+        current_section = if entries.any?
+          presented_entries = entries.filter_map do |entry|
+            label = entry_label(entry, locale: i18n_locale)
+            next unless label
+
+            entry_no_refund = if !all_current_no_refund && entry[:no_refund_disclosed] == true
+              entry[:no_refund_notice].presence || NO_REFUND_NOTICE
+            end
+            { label: label, no_refund_notice: entry_no_refund }
+          end
+          if presented_entries.any?
+            {
+              heading: I18n.t("emails.age_disclosure.heading", locale: i18n_locale, default: "Age requirement & photo ID"),
+              entries: presented_entries,
+              photo_id_notice: disclosure[:photo_id_notice].presence,
+              no_refund_notice: all_current_no_refund ? disclosure[:no_refund_notice].presence : nil
+            }
+          end
+        end
+
+        historical_section = if show_historical && historical_entries.any?
+          presented_historical = historical_entries.filter_map { |entry| historical_entry_label(entry) }
+          if presented_historical.any?
+            note = if historical[:no_refund_disclosed] && historical[:no_refund_notice].present?
+              I18n.t(
+                "emails.age_disclosure.historical_no_refund_prefix",
+                locale: i18n_locale,
+                notice: historical[:no_refund_notice],
+                default: "Recorded at purchase for the listed item(s): #{historical[:no_refund_notice]}"
+              )
+            elsif historical[:photo_id_notice].present?
+              I18n.t(
+                "emails.age_disclosure.historical_photo_id_prefix",
+                locale: i18n_locale,
+                notice: historical[:photo_id_notice],
+                default: "Recorded at purchase for the listed item(s): #{historical[:photo_id_notice]}"
+              )
+            end
+            {
+              heading: I18n.t(
+                "emails.age_disclosure.historical_heading",
+                locale: i18n_locale,
+                default: "Age disclosure recorded at purchase"
+              ),
+              entries: presented_historical,
+              note: note
+            }
+          end
+        end
+
+        return nil unless current_section || historical_section
+
+        { current: current_section, historical: historical_section }
       end
 
       def entry_label(entry, locale: AppLocale::DEFAULT)
@@ -316,50 +397,28 @@ module AgeRestrictions
       end
 
       def plain_lines_for_order(disclosure, locale: I18n.locale)
-        return [] unless disclosure
+        presentation = order_presentation(disclosure, locale: locale)
+        return [] unless presentation
 
-        i18n_locale = AppLocale.enabled_i18n_locale(locale)
-        entries = Array(disclosure[:entries])
-        if entries.any?
-          heading = I18n.t("emails.age_disclosure.heading", locale: i18n_locale, default: "Age requirement & photo ID")
-          lines = ["#{heading}:"]
-          entries.each do |entry|
-            label = entry_label(entry, locale: i18n_locale)
-            lines << "  #{label}" if label
+        lines = []
+        if (current = presentation[:current])
+          lines << "#{current[:heading]}:"
+          current[:entries].each do |item|
+            lines << "  #{item[:label]}"
+            lines << "    #{item[:no_refund_notice]}" if item[:no_refund_notice].present?
           end
-          lines << "  #{disclosure[:photo_id_notice]}" if disclosure[:photo_id_notice].present?
-          lines << "  #{disclosure[:no_refund_notice]}" if disclosure[:no_refund_disclosed] && disclosure[:no_refund_notice].present?
-          return lines
+          lines << "  #{current[:photo_id_notice]}" if current[:photo_id_notice].present?
+          lines << "  #{current[:no_refund_notice]}" if current[:no_refund_notice].present?
         end
 
-        historical = disclosure[:historical_acknowledgement]
-        return [] unless historical.is_a?(Hash) && Array(historical[:entries]).any?
+        if (historical = presentation[:historical])
+          lines << "#{historical[:heading]}:"
+          historical[:entries].each do |label|
+            lines << "  #{label}"
+          end
+          lines << "  #{historical[:note]}" if historical[:note].present?
+        end
 
-        heading = I18n.t(
-          "emails.age_disclosure.historical_heading",
-          locale: i18n_locale,
-          default: "Age disclosure recorded at purchase"
-        )
-        lines = ["#{heading}:"]
-        historical[:entries].each do |entry|
-          label = historical_entry_label(entry)
-          lines << "  #{label}" if label
-        end
-        if historical[:no_refund_disclosed] && historical[:no_refund_notice].present?
-          lines << "  #{I18n.t(
-            'emails.age_disclosure.historical_no_refund_prefix',
-            locale: i18n_locale,
-            notice: historical[:no_refund_notice],
-            default: "Recorded at purchase for the listed item(s): #{historical[:no_refund_notice]}"
-          )}"
-        elsif historical[:photo_id_notice].present?
-          lines << "  #{I18n.t(
-            'emails.age_disclosure.historical_photo_id_prefix',
-            locale: i18n_locale,
-            notice: historical[:photo_id_notice],
-            default: "Recorded at purchase for the listed item(s): #{historical[:photo_id_notice]}"
-          )}"
-        end
         lines
       end
 
@@ -458,8 +517,41 @@ module AgeRestrictions
         )
         entry.merge(
           disclosure_version: resolved.fetch(:disclosure_version),
-          no_refund_disclosed: resolved.fetch(:no_refund_disclosed)
+          no_refund_disclosed: resolved.fetch(:no_refund_disclosed),
+          no_refund_notice: resolved.fetch(:no_refund_disclosed) ? NO_REFUND_NOTICE : nil
         )
+      end
+
+      def historical_differs_from_current?(historical, entries)
+        return false unless historical.is_a?(Hash)
+
+        historical_entries = Array(historical[:entries])
+        return false if historical_entries.empty?
+        return true if entries.empty?
+
+        current_signatures = entries.map do |entry|
+          [
+            entry[:selling_ticket_type_id].to_i,
+            entry[:admission_event_id].to_i,
+            entry[:min_age].to_i,
+            entry[:rule_version].to_i,
+            entry[:disclosure_version].to_s,
+            entry[:no_refund_disclosed] == true
+          ]
+        end.sort
+
+        historical_signatures = historical_entries.map do |entry|
+          [
+            entry[:selling_ticket_type_id].to_i,
+            entry[:admission_event_id].to_i,
+            entry[:min_age].to_i,
+            entry[:rule_version].to_i,
+            entry[:disclosure_version].to_s,
+            entry[:no_refund_disclosed] == true
+          ]
+        end.sort
+
+        current_signatures != historical_signatures
       end
 
       def build_historical_acknowledgement(order:, tickets:, stored_scope:, locale:)
@@ -468,7 +560,7 @@ module AgeRestrictions
         historical_entries = build_historical_entries(order: order, tickets: tickets, stored_scope: stored_scope, locale: locale)
         return nil if historical_entries.empty?
 
-        historical_no_refund = stored_scope.any? { |record| recorded_no_refund_entry?(record) }
+        historical_no_refund = stored_scope.all? { |record| recorded_no_refund_entry?(record) }
         recorded_versions = stored_scope.filter_map { |record| record["disclosure_version"].presence }.uniq
         {
           acknowledged_at: order.age_acknowledged_at,
@@ -484,12 +576,18 @@ module AgeRestrictions
         types_by_id = {}
         events_by_id = { order.event_id => order.event }
 
-        ticket_source = if tickets.nil?
-          order.association(:tickets).loaded? ? order.tickets.to_a : order.tickets.includes(:event, :ticket_type).to_a
+        # Always include order.tickets alongside any caller-supplied subset so
+        # transferred-away tickets still resolve their original purchased names
+        # consistently across confirmation JSON, email, and receipt PDF.
+        ticket_source = Array(tickets)
+        order_tickets = if order.association(:tickets).loaded?
+          order.tickets.to_a
+        elsif ticket_source.empty? || stored_scope.any? { |record| ticket_source.none? { |t| t.ticket_type_id == record["selling_ticket_type_id"].to_i && t.event_id == record["admission_event_id"].to_i } }
+          order.tickets.includes(:event, :ticket_type).to_a
         else
-          Array(tickets)
+          []
         end
-        ticket_source.each do |ticket|
+        (ticket_source + order_tickets).each do |ticket|
           types_by_id[ticket.ticket_type_id] ||= ticket.ticket_type if ticket.ticket_type
           events_by_id[ticket.event_id] ||= ticket.event if ticket.event
         end
@@ -537,7 +635,7 @@ module AgeRestrictions
         end
       end
 
-      def build_entries(event:, ticket_types:, locale:, policy_approval:, public_only: false, localize_ticket_names: true)
+      def build_entries(event:, ticket_types:, locale:, policy_approval:, public_only: false, localize_ticket_names: true, allow_live_money_proof: false)
         types = Array(ticket_types).compact.uniq(&:id)
         return [] if types.empty?
 
@@ -560,7 +658,10 @@ module AgeRestrictions
           ticket_type = types_by_id[entry.fetch("selling_ticket_type_id")]
           admission_event = events_by_id[entry.fetch("admission_event_id")]
           is_pass_night = ticket_type&.pass? || entry.fetch("admission_event_id") != event.id
-          next if public_only && is_pass_night && !publicly_visible_pass_night?(admission_event)
+          if public_only && is_pass_night &&
+              !publicly_visible_pass_night?(admission_event, allow_live_money_proof: allow_live_money_proof)
+            next
+          end
 
           type_name = localize_ticket_names ? localized_ticket_type_name(ticket_type, locale) : ticket_type&.name
           event_title = localized_event_title(admission_event, locale)
@@ -593,21 +694,26 @@ module AgeRestrictions
         end
 
         if ticket_list.any?
-          by_pair = {}
-          transferred_pairs = Set.new
           pass_parents_with_children = ticket_list.select(&:pass_child?).map(&:parent_ticket_id).compact.to_set
+          held_tickets = ticket_list.reject do |ticket|
+            ticket.transferred_away_from?(order) || ticket.parent_ticket&.transferred_away_from?(order)
+          end
+          return [[], false] if held_tickets.empty?
+
+          by_pair = {}
           pass_child_nights_by_type = Hash.new { |hash, key| hash[key] = Set.new }
           restricted_pass_nights_by_type = Hash.new { |hash, key| hash[key] = Set.new }
           fallback_pass_types = []
 
-          ticket_list.each do |ticket|
+          held_tickets.each do |ticket|
             next unless ticket.event && ticket.ticket_type
 
             if ticket.pass_parent?
-              next if pass_parents_with_children.include?(ticket.id)
+              has_issued_children = pass_parents_with_children.include?(ticket.id) ||
+                (ticket.association(:child_tickets).loaded? ? ticket.child_tickets.any? : ticket.child_tickets.exists?)
+              next if has_issued_children
 
               fallback_pass_types << ticket.ticket_type
-              parent_transferred = ticket.transferred_away_from?(order)
               build_entries(
                 event: order.event,
                 ticket_types: [ticket.ticket_type],
@@ -616,17 +722,13 @@ module AgeRestrictions
                 localize_ticket_names: false
               ).each do |entry|
                 pair_key = [entry[:selling_ticket_type_id], entry[:admission_event_id]]
-                transferred_pairs << pair_key if parent_transferred
-                by_pair[pair_key] ||= reconcile_order_entry(order: order, entry: entry, transferred_away: parent_transferred)
+                by_pair[pair_key] ||= reconcile_order_entry(order: order, entry: entry, transferred_away: false)
               end
               next
             end
 
             pass_child_nights_by_type[ticket.ticket_type_id] << ticket.event_id if ticket.pass_child?
             pair_key = [ticket.ticket_type_id, ticket.event_id]
-            if ticket.transferred_away_from?(order) || ticket.parent_ticket&.transferred_away_from?(order)
-              transferred_pairs << pair_key
-            end
             next if by_pair.key?(pair_key)
 
             entry = for_ticket(ticket, order: order, locale: locale, policy_approval: policy_approval)
@@ -636,14 +738,7 @@ module AgeRestrictions
             end
           end
 
-          entries = by_pair.keys.sort.map do |key|
-            entry = by_pair.fetch(key)
-            if transferred_pairs.include?(key) && entry[:no_refund_disclosed]
-              entry.merge(disclosure_version: Resolver::INITIAL_DISCLOSURE_VERSION, no_refund_disclosed: false)
-            else
-              entry
-            end
-          end
+          entries = by_pair.keys.sort.map { |key| by_pair.fetch(key) }
           partial_pass = pass_child_nights_by_type.any? do |type_id, all_nights|
             restricted = restricted_pass_nights_by_type[type_id]
             restricted.any? && restricted.size < all_nights.size

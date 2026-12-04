@@ -35,7 +35,7 @@ module Passes
         display_credential: display_cred,
         display_token: display_cred,
         ticket_url: display_cred ? "/tickets/#{display_cred}" : nil,
-        age_disclosure: AgeRestrictions::Presenter.for_ticket(child, policy_approval: policy_approval),
+        age_disclosure: transferred_away ? nil : AgeRestrictions::Presenter.for_ticket(child, policy_approval: policy_approval),
         event: {
           id: event.id,
           title: event.title,

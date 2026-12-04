@@ -614,6 +614,15 @@ class Event < ApplicationRecord
       policy_hold_scope != "hidden" && organizer_sales_verified?
   end
 
+  # Shared public-visibility/proof-event gate for pass-night metadata and
+  # public age-disclosure entries. Authorized live-money proof reads opt in
+  # explicitly via allow_live_money_proof: true.
+  def publicly_showable_pass_night?(allow_live_money_proof: false)
+    !draft? && !archived? && policy_hold_scope != "hidden" &&
+      (allow_live_money_proof || !live_money_proof_candidate?) &&
+      organizer_sales_verified?
+  end
+
   def private_preview_eligible?
     published? && !organizer_profile.verification_status_suspended? &&
       policy_hold_scope != "hidden" && !live_money_proof_candidate?

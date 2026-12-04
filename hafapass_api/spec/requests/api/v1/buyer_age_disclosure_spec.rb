@@ -563,7 +563,8 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     guest_token = response.parsed_body.fetch("guest_access_token")
     order.update!(locale: "ko")
 
-    # 1. Night 1 becomes newly restricted -> confirmation JSON, receipt PDF, and mail must NOT assert blanket no-refund.
+    # 1. Night 1 becomes newly restricted -> confirmation JSON, receipt PDF, and mail must NOT assert blanket no-refund,
+    # keep Night 2's still-matching no-refund term scoped to Night 2, and preserve historical evidence.
     night_one.update!(age_restriction: :eighteen_plus)
 
     get "/api/v1/orders/#{order.id}", headers: { "X-Guest-Order-Token" => guest_token }
@@ -571,18 +572,30 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     expect(response.parsed_body.dig("age_disclosure", "no_refund_disclosed")).to be(false)
     expect(response.parsed_body.dig("age_disclosure", "no_refund_notice")).to be_nil
     expect(response.parsed_body.dig("age_disclosure", "disclosure_version")).to eq("age-photo-id-v1")
+    expect(response.parsed_body.dig("age_disclosure", "show_historical_acknowledgement")).to be(true)
+    json_entries = response.parsed_body.dig("age_disclosure", "entries")
+    expect(json_entries.find { |e| e["admission_event_id"] == night_one.id }).to include(
+      "no_refund_disclosed" => false,
+      "no_refund_notice" => nil
+    )
+    expect(json_entries.find { |e| e["admission_event_id"] == night_two.id }).to include(
+      "no_refund_disclosed" => true,
+      "no_refund_notice" => AgeRestrictions::Presenter::NO_REFUND_NOTICE
+    )
 
     get "/api/v1/orders/#{order.id}/receipt", headers: { "X-Guest-Order-Token" => guest_token }
     expect(response).to have_http_status(:ok)
     changed_receipt = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
     expect(changed_receipt).to include("18+ · photo ID required")
     expect(changed_receipt).to include("21+ · photo ID required")
-    expect(changed_receipt).not_to include("non-refundable")
+    expect(changed_receipt).to include("Age disclosure recorded at purchase:")
+    expect(changed_receipt).to include("Recorded at purchase for the listed item(s):")
 
     changed_delivery = create(:message_delivery, order: order, event: pass_event, template: "order_confirmation", recipient: order.buyer_email)
     changed_html = EmailService.prepare_delivery_payload(changed_delivery).fetch("html")
     expect(changed_html).to include("21+ · photo ID required")
-    expect(changed_html).not_to include("non-refundable")
+    expect(changed_html).to include("Age disclosure recorded at purchase")
+    expect(changed_html).to include("Recorded at purchase for the listed item(s):")
 
     # Localized TicketPdfGenerator uses ticket_documents.pdf.age_badge with clean fallback.
     restricted_child = order.tickets.find_by!(event: night_two)
@@ -680,5 +693,439 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
       "disclosure_version" => "age-no-refund-batch2-r1",
       "no_refund_disclosed" => true
     )
+  end
+
+  it "aligns confirmation JSON, confirmation email, and receipt PDF across mixed multi-pair tightening and partial/full transfers while keeping recipient admission rules independent" do
+    ENV["HAFAPASS_ALLOWLIST_AGE_NO_REFUND_DISCLOSURE"] = organization.id.to_s
+    buyer = create(:user, email: "buyer-transfer@example.invalid")
+    recipient = create(:user, email: "recipient-transfer@example.invalid")
+
+    night_three = create(:event, :published, organization: organization, organizer_profile: organizer_profile,
+      title: "Night 3: Afterhours", age_restriction: :eighteen_plus, timezone: "Pacific/Guam",
+      starts_at: 5.days.from_now, ends_at: 5.days.from_now + 3.hours)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_three, position: 2)
+    pass_type.update_columns(translations: {
+      "name" => AppLocale::TRANSLATION_TARGETS.index_with { |loc| "#{loc}:TranslatedPass" }
+        .merge("_digest" => Translatable.digest("2-Night Mixed Pass"))
+    })
+
+    get "/api/v1/events/#{pass_event.slug}"
+    scope_entries = response.parsed_body.dig("age_disclosure", "entries")
+      .map { |e| e.slice("selling_ticket_type_id", "admission_event_id", "min_age", "rule_version", "disclosure_version") }
+    expect(scope_entries.size).to eq(2)
+
+    post "/api/v1/orders", params: {
+      event_id: pass_event.id,
+      checkout_key: "1" * 64,
+      buyer_email: buyer.email,
+      buyer_name: "Original Buyer",
+      line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
+      terms_accepted: true,
+      terms_version: buyer_terms_version,
+      age_acknowledgement: { confirmed: true, scope: scope_entries }
+    }, headers: auth_headers(buyer), as: :json
+    expect(response).to have_http_status(:created)
+    order = Order.find(response.parsed_body.fetch("id"))
+    order.update!(locale: "ko")
+
+    # 1. Mixed multi-pair tightening: Night 3 tightens 18+ v1 -> 21+ v2 while Night 2 remains 21+ v1 matching.
+    night_three.update!(age_restriction: :twenty_one_plus)
+
+    get "/api/v1/orders/#{order.id}", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    tightened_json = response.parsed_body.fetch("age_disclosure")
+    expect(tightened_json["no_refund_disclosed"]).to be(false)
+    expect(tightened_json["no_refund_notice"]).to be_nil
+    expect(tightened_json["show_historical_acknowledgement"]).to be(true)
+    expect(tightened_json["entries"].find { |e| e["admission_event_id"] == night_two.id }).to include(
+      "selling_ticket_type_name" => "2-Night Mixed Pass",
+      "no_refund_disclosed" => true,
+      "no_refund_notice" => AgeRestrictions::Presenter::NO_REFUND_NOTICE
+    )
+    expect(tightened_json["entries"].find { |e| e["admission_event_id"] == night_three.id }).to include(
+      "selling_ticket_type_name" => "2-Night Mixed Pass",
+      "no_refund_disclosed" => false,
+      "no_refund_notice" => nil
+    )
+
+    get "/api/v1/orders/#{order.id}/receipt", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    tightened_pdf = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(tightened_pdf).to include("2-Night Mixed Pass")
+    expect(tightened_pdf).not_to include("ko:TranslatedPass")
+    expect(tightened_pdf).to include("Age disclosure recorded at purchase:")
+    expect(tightened_pdf).to include("18+ · v1 · age-no-refund-v1")
+
+    tightened_delivery = create(:message_delivery, order: order, event: pass_event, template: "order_confirmation", recipient: buyer.email)
+    tightened_html = EmailService.prepare_delivery_payload(tightened_delivery).fetch("html")
+    expect(tightened_html).to include("2-Night Mixed Pass")
+    expect(tightened_html).not_to include("ko:TranslatedPass")
+    expect(tightened_html).to include("Age disclosure recorded at purchase")
+    expect(tightened_html).to include("18+ · v1 · age-no-refund-v1")
+
+    # 2. Partial transfer: transfer Night 3 child to recipient while buyer keeps Night 2 child.
+    child_night_two = order.tickets.find_by!(event: night_two)
+    child_night_three = order.tickets.find_by!(event: night_three)
+    child_night_three.update!(holder_user: recipient, holder_email: recipient.email)
+
+    get "/api/v1/orders/#{order.id}", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    partial_body = response.parsed_body
+    expect(partial_body.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([night_two.id])
+    expect(partial_body.dig("age_disclosure", "no_refund_disclosed")).to be(true)
+    expect(partial_body.dig("age_disclosure", "show_historical_acknowledgement")).to be(true)
+    expect(partial_body.dig("age_disclosure", "historical_acknowledgement", "entries").map { |e| e["admission_event_id"] })
+      .to contain_exactly(night_two.id, night_three.id)
+    parent_json = partial_body.fetch("tickets").sole
+    expect(parent_json.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([night_two.id])
+    transferred_child_json = parent_json.fetch("child_tickets").find { |c| c["id"] == child_night_three.id }
+    expect(transferred_child_json["status"]).to eq("transferred")
+    expect(transferred_child_json["age_disclosure"]).to be_nil
+
+    get "/api/v1/orders/#{order.id}/receipt", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    partial_pdf = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(partial_pdf).to include("Night 2: Late Lounge (21+ · photo ID required)")
+    expect(partial_pdf).not_to include("Night 3: Afterhours (21+ · photo ID required)")
+    expect(partial_pdf).to include("Age disclosure recorded at purchase:")
+    expect(partial_pdf).to include("Night 3: Afterhours (18+ · v1 · age-no-refund-v1)")
+
+    partial_delivery = create(:message_delivery, order: order, event: pass_event, template: "order_confirmation", recipient: buyer.email)
+    partial_html = EmailService.prepare_delivery_payload(partial_delivery).fetch("html")
+    expect(partial_html).to include("Night 2: Late Lounge (21+ · photo ID required)")
+    expect(partial_html).not_to include("Night 3: Afterhours (21+ · photo ID required)")
+    expect(partial_html).to include("Age disclosure recorded at purchase")
+    expect(partial_html).to include("Night 3: Afterhours (18+ · v1 · age-no-refund-v1)")
+
+    # Recipient sees current admission rule on /me/tickets, /tickets/:cred, transfer/ticket email, and PDF without inheriting buyer no-refund acknowledgement.
+    get "/api/v1/me/tickets", headers: auth_headers(recipient)
+    expect(response).to have_http_status(:ok)
+    recipient_ticket = response.parsed_body.fetch("tickets").sole
+    expect(recipient_ticket.fetch("age_disclosure")).to include(
+      "min_age" => 21,
+      "badge" => "21+ · photo ID required",
+      "no_refund_disclosed" => false,
+      "disclosure_version" => "age-photo-id-v1"
+    )
+
+    get "/api/v1/tickets/#{child_night_three.display_credential}", headers: auth_headers(recipient)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("age_disclosure")).to include(
+      "min_age" => 21,
+      "badge" => "21+ · photo ID required",
+      "no_refund_disclosed" => false
+    )
+
+    recipient_ticket_delivery = create(:message_delivery, order: order, ticket: child_night_three, event: night_three, template: "ticket_delivery", recipient: recipient.email)
+    recipient_ticket_html = EmailService.prepare_delivery_payload(recipient_ticket_delivery).fetch("html")
+    expect(recipient_ticket_html).to include("21+ · photo ID required")
+    expect(recipient_ticket_html).not_to include("non-refundable")
+    expect(recipient_ticket_html).not_to include("recorded at purchase")
+
+    recipient_pdf = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(child_night_three.reload).generate)).pages.map(&:text).join("\n")
+    expect(recipient_pdf).to include("21+ · photo ID required")
+    expect(recipient_pdf).not_to include("non-refundable")
+
+    # 3. Full transfer: transfer remaining Night 2 + Night 1 + parent to recipient.
+    order.tickets.update_all(holder_user_id: recipient.id, holder_email: recipient.email)
+
+    get "/api/v1/orders/#{order.id}", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    full_transfer_body = response.parsed_body
+    expect(full_transfer_body.dig("age_disclosure", "entries")).to eq([])
+    expect(full_transfer_body.dig("age_disclosure", "no_refund_disclosed")).to be(false)
+    expect(full_transfer_body.dig("age_disclosure", "no_refund_notice")).to be_nil
+    expect(full_transfer_body.dig("age_disclosure", "show_historical_acknowledgement")).to be(true)
+    expect(full_transfer_body.fetch("tickets").sole["age_disclosure"]).to be_nil
+
+    get "/api/v1/orders/#{order.id}/receipt", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    full_transfer_pdf = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(full_transfer_pdf).not_to include("Age requirement & photo ID:")
+    expect(full_transfer_pdf).to include("Age disclosure recorded at purchase:")
+    expect(full_transfer_pdf).to include("2-Night Mixed Pass — Night 2: Late Lounge (21+ · v1 · age-no-refund-v1)")
+
+    full_transfer_delivery = create(:message_delivery, order: order, event: pass_event, template: "order_confirmation", recipient: buyer.email)
+    full_transfer_html = EmailService.prepare_delivery_payload(full_transfer_delivery).fetch("html")
+    expect(full_transfer_html).not_to include("Age requirement &amp; photo ID")
+    expect(full_transfer_html).to include("Age disclosure recorded at purchase")
+    expect(full_transfer_html).to include("2-Night Mixed Pass — Night 2: Late Lounge (21+ · v1 · age-no-refund-v1)")
+  end
+
+  it "excludes live_money_proof_candidate, hidden, draft, and archived nights from ordinary public metadata while keeping authorized proof context, organizer views, and locked checkout scope intact" do
+    admin = create(:user, :admin)
+    owner = create(:user)
+    create(:organization_membership, organization: organization, user: owner, role: :owner)
+
+    proof_night = create(
+      :event,
+      :published,
+      organization: organization,
+      organizer_profile: organizer_profile,
+      title: "[LIVE MONEY TEST] Proof Restricted Night",
+      age_restriction: :twenty_one_plus,
+      live_money_proof_candidate: true,
+      max_capacity: 1,
+      starts_at: 5.days.from_now,
+      ends_at: 5.days.from_now + 3.hours
+    )
+    draft_night = create(
+      :event,
+      organization: organization,
+      organizer_profile: organizer_profile,
+      status: :draft,
+      title: "Secret Draft Restricted Night",
+      age_restriction: :twenty_one_plus,
+      starts_at: 6.days.from_now,
+      ends_at: 6.days.from_now + 3.hours
+    )
+    archived_night = create(
+      :event,
+      organization: organization,
+      organizer_profile: organizer_profile,
+      status: :archived,
+      title: "Archived Restricted Night",
+      age_restriction: :twenty_one_plus,
+      starts_at: 7.days.from_now,
+      ends_at: 7.days.from_now + 3.hours
+    )
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: proof_night, position: 2)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: draft_night, position: 3)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: archived_night, position: 4)
+
+    # Ordinary public show and index exclude proof, draft, and archived nights from both age_disclosure and included_events.
+    get "/api/v1/events/#{pass_event.slug}"
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include("Proof Restricted Night", "Secret Draft Restricted Night", "Archived Restricted Night")
+    expect(response.parsed_body.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([night_two.id])
+    expect(response.parsed_body.fetch("ticket_types").sole.fetch("included_events").map { |e| e["id"] }).to contain_exactly(night_one.id, night_two.id)
+
+    get "/api/v1/events"
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include("Proof Restricted Night", "Secret Draft Restricted Night", "Archived Restricted Night")
+
+    # Organizer views still preserve full linked nights.
+    get "/api/v1/organizer/events/#{pass_event.id}",
+      headers: auth_headers(owner).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:ok)
+    org_included_ids = response.parsed_body.fetch("ticket_types").sole.fetch("included_events").map { |e| e["id"] }
+    expect(org_included_ids).to include(night_one.id, night_two.id, proof_night.id, draft_night.id, archived_night.id)
+
+    # Explicitly authorized proof context keeps proof pass & proof night operational.
+    proof_pass_event = create(
+      :event,
+      :published,
+      organization: organization,
+      organizer_profile: organizer_profile,
+      title: "[LIVE MONEY TEST] Proof Pass",
+      age_restriction: :all_ages,
+      live_money_proof_candidate: true,
+      max_capacity: 1,
+      starts_at: 4.days.from_now,
+      ends_at: 4.days.from_now + 3.hours
+    )
+    proof_pass_tt = create(:ticket_type, event: proof_pass_event, name: "Proof Pass", price_cents: 0, is_pass: true, quantity_available: 1)
+    TicketTypeIncludedEvent.create!(ticket_type: proof_pass_tt, included_event: proof_night, position: 0)
+
+    get "/api/v1/events/#{proof_pass_event.slug}?live_money_proof=true", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([proof_night.id])
+    expect(response.parsed_body.fetch("ticket_types").sole.fetch("included_events").map { |e| e["id"] }).to eq([proof_night.id])
+
+    # Locked checkout still enforces complete eligible scope (proof + draft restricted nights fail closed with 422 when omitted).
+    post "/api/v1/orders", params: {
+      event_id: pass_event.id,
+      checkout_key: "2" * 64,
+      buyer_email: "partial-proof-draft@example.invalid",
+      buyer_name: "Partial Proof Draft Buyer",
+      line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
+      terms_accepted: true,
+      terms_version: buyer_terms_version,
+      age_acknowledgement: {
+        confirmed: true,
+        scope: [{
+          selling_ticket_type_id: pass_type.id,
+          admission_event_id: night_two.id,
+          min_age: 21,
+          rule_version: 1,
+          disclosure_version: "age-photo-id-v1"
+        }]
+      }
+    }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("code" => "age_confirmation_refresh_required")
+  end
+
+  describe "cold public catalog cache fill with due fee-change activation and checkout lock safety" do
+    let(:memory_cache) { ActiveSupport::Cache::MemoryStore.new }
+    let(:baseline_register) { YAML.safe_load_file(PolicyRegistry::DOCUMENT_PATH) }
+
+    before do
+      allow(Rails).to receive(:cache).and_return(memory_cache)
+    end
+
+    around do |example|
+      original_cache_flag = ENV["HAFAPASS_PUBLIC_EVENT_CACHE"]
+      ENV["HAFAPASS_PUBLIC_EVENT_CACHE"] = "on"
+      memory_cache.clear
+      example.run
+    ensure
+      memory_cache.clear
+      ENV["HAFAPASS_PUBLIC_EVENT_CACHE"] = original_cache_flag
+    end
+
+    it "keeps cold catalog cache fills, approval/digest state, and listing settings on the same post-activation fee-change state, refreshes warm cache on revocation, and never activates due fees under checkout locks" do
+      admin = create(:user, :admin)
+      SiteSetting.instance
+      promoted = baseline_register.merge(
+        "version" => "2026-12-batch2",
+        "policy_switch_revisions" => { "age_no_refund_disclosure" => "batch2-r1" }
+      )
+      allow(PolicyRegistry).to receive(:registry).and_return(promoted)
+      ENV["HAFAPASS_POLICY_REVISION_AGE_NO_REFUND_DISCLOSURE"] = "batch2-r1"
+
+      old_approval = PlatformCapabilityReviews::Manager.quick_approve!(capability: "policy_register", actor: admin)
+      paid_event = create(:event, :published, organization: organization, organizer_profile: organizer_profile,
+        title: "Fee Activation Show", age_restriction: :twenty_one_plus, starts_at: 50.days.from_now,
+        ends_at: 50.days.from_now + 3.hours)
+      paid_tt = create(:ticket_type, event: paid_event, name: "Paid VIP", price_cents: 2500, quantity_available: 20)
+
+      effective_at = 31.days.from_now.change(usec: 0)
+      new_digest = FeeChange.proposed_registry_digest(
+        settings: SiteSetting.instance,
+        attributes: { service_fee_percent: 7, service_fee_flat_cents: 150 }
+      )
+      change = FeeChange.schedule!(
+        settings: SiteSetting.instance,
+        attributes: { service_fee_percent: 7, service_fee_flat_cents: 150 },
+        effective_at: effective_at,
+        actor: admin,
+        future_terms_approved: true,
+        approved_registry_digest: new_digest
+      )
+      # Revoke the old approval before effective_at so pre-activation state has NO active approval,
+      # while post-activation state has change.preapproval active for the new 7% + $1.50 fee terms.
+      PlatformCapabilityReviews::Manager.revoke!(approval: old_approval, actor: admin, reason: "Pre-activation revoke")
+
+      memory_cache.clear
+      second_effective = nil
+      blocked_change = nil
+      travel_to(effective_at + 1.second) do
+        # 1. Cold public catalog cache fill activates the due fee change AND uses post-activation approval/digest state in the same response.
+        get "/api/v1/events/#{paid_event.slug}"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("ticket_types").sole.fetch("all_in_price_cents")).to eq(2825)
+        expect(response.parsed_body.dig("age_disclosure", "disclosure_version")).to eq("age-no-refund-batch2-r1")
+        expect(response.parsed_body.dig("age_disclosure", "no_refund_disclosed")).to be(true)
+        expect(change.reload.activated_at).to be_present
+
+        # 2. Warm hit serves the cached post-activation entry without calling FeeChange.activate_due! or querying events.
+        allow(FeeChange).to receive(:activate_due!).and_call_original
+        queries = []
+        callback = lambda do |_name, _started, _finished, _unique_id, payload|
+          next if payload[:name] == "SCHEMA" || payload[:cached]
+          queries << payload[:sql]
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          get "/api/v1/events/#{paid_event.slug}"
+        end
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("ticket_types").sole.fetch("all_in_price_cents")).to eq(2825)
+        expect(response.parsed_body.dig("age_disclosure", "no_refund_disclosed")).to be(true)
+        expect(queries.grep(/FROM "events"/)).to be_empty
+        expect(queries.grep(/platform_capability_reviews/).size).to be <= 1
+        expect(FeeChange).not_to have_received(:activate_due!)
+
+        # 3. Invalidating the active approval immediately refreshes warm cache to baseline while keeping new fee prices.
+        PlatformCapabilityReviews::Manager.revoke!(approval: change.preapproval, actor: admin, reason: "Post-activation revoke")
+        get "/api/v1/events/#{paid_event.slug}"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("ticket_types").sole.fetch("all_in_price_cents")).to eq(2825)
+        expect(response.parsed_body.dig("age_disclosure", "disclosure_version")).to eq("age-photo-id-v1")
+        expect(response.parsed_body.dig("age_disclosure", "no_refund_disclosed")).to be(false)
+
+        # Schedule a second change whose preapproval is invalidated before its effective date.
+        PlatformCapabilityReviews::Manager.quick_approve!(capability: "policy_register", actor: admin)
+        second_effective = 31.days.from_now.change(usec: 0)
+        paid_event.update_columns(starts_at: 80.days.from_now, ends_at: 80.days.from_now + 3.hours)
+        second_digest = FeeChange.proposed_registry_digest(
+          settings: SiteSetting.instance,
+          attributes: { service_fee_percent: 8, service_fee_flat_cents: 150 }
+        )
+        blocked_change = FeeChange.schedule!(
+          settings: SiteSetting.instance,
+          attributes: { service_fee_percent: 8, service_fee_flat_cents: 150 },
+          effective_at: second_effective,
+          actor: admin,
+          future_terms_approved: true,
+          approved_registry_digest: second_digest
+        )
+        PlatformCapabilityReviews::Manager.revoke!(approval: blocked_change.preapproval, actor: admin, reason: "Invalidated before due")
+      end
+
+      # 4. Scheduled due fee change with invalidated preapproval blocks cleanly on cold fill without split-brain.
+      third_effective = nil
+      checkout_change = nil
+      memory_cache.clear
+      travel_to(second_effective + 1.second) do
+        get "/api/v1/events"
+        expect(response).to have_http_status(:ok)
+        expect(blocked_change.reload.blocked_at).to be_present
+        listed = response.parsed_body.fetch("events").find { |e| e["id"] == paid_event.id }
+        expect(listed.fetch("ticket_types").sole.fetch("all_in_price_cents")).to eq(2825)
+        expect(listed.dig("age_disclosure", "disclosure_version")).to eq("age-no-refund-batch2-r1")
+
+        # Schedule a third change to verify OrderCreator activates it BEFORE acquiring checkout locks.
+        third_effective = 31.days.from_now.change(usec: 0)
+        paid_event.update_columns(starts_at: 80.days.from_now, ends_at: 80.days.from_now + 3.hours)
+        third_digest = FeeChange.proposed_registry_digest(
+          settings: SiteSetting.instance,
+          attributes: { service_fee_percent: 9, service_fee_flat_cents: 100 }
+        )
+        checkout_change = FeeChange.schedule!(
+          settings: SiteSetting.instance,
+          attributes: { service_fee_percent: 9, service_fee_flat_cents: 100 },
+          effective_at: third_effective,
+          actor: admin,
+          future_terms_approved: true,
+          approved_registry_digest: third_digest
+        )
+      end
+
+      # 5. Ordinary due fee activation in OrderCreator runs BEFORE checkout locks, never inside Order.transaction locks.
+      travel_to(third_effective + 1.second) do
+        activation_depths = []
+        allow(FeeChange).to receive(:activate_due!).and_wrap_original do |orig, *args|
+          activation_depths << Order.connection.open_transactions
+          orig.call(*args)
+        end
+        base_tx_depth = Order.connection.open_transactions
+
+        result = Commerce::OrderCreator.call(
+          event: paid_event,
+          line_items: [{ ticket_type_id: paid_tt.id, quantity: 1 }],
+          buyer_email: "lock-safe@example.invalid",
+          buyer_name: "Lock Safe Buyer",
+          payment_required: false,
+          expected_total_cents: 2825,
+          age_acknowledgement: {
+            confirmed: true,
+            scope: [{
+              selling_ticket_type_id: paid_tt.id,
+              admission_event_id: paid_event.id,
+              min_age: 21,
+              rule_version: 1,
+              disclosure_version: "age-no-refund-batch2-r1"
+            }]
+          }
+        )
+        expect(checkout_change.reload.activated_at).to be_present
+        expect(result.order.total_cents).to eq(2825)
+        expect(result.order.age_acknowledgement_status).to eq("acknowledged")
+        # Every activate_due! call happened at the outer transaction depth, NEVER inside OrderCreator's locked Order.transaction.
+        expect(activation_depths).not_to be_empty
+        expect(activation_depths).to all(eq(base_tx_depth))
+      end
+    end
   end
 end

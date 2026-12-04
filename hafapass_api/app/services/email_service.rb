@@ -1872,48 +1872,46 @@ class EmailService
     end
 
     def order_age_disclosure_html(disclosure)
-      entries = Array(disclosure&.dig(:entries))
-      if entries.any?
-        items_html = entries.map do |entry|
-          %(<li style="margin: 0 0 4px;">#{h(AgeRestrictions::Presenter.entry_label(entry, locale: I18n.locale))}</li>)
+      presentation = AgeRestrictions::Presenter.order_presentation(disclosure, locale: I18n.locale)
+      return "" unless presentation
+
+      sections = []
+      if (current = presentation[:current])
+        items_html = current[:entries].map do |item|
+          entry_no_refund_html = if item[:no_refund_notice].present?
+            %(<div style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(item[:no_refund_notice])}</div>)
+          else
+            ""
+          end
+          %(<li style="margin: 0 0 6px;">#{h(item[:label])}#{entry_no_refund_html}</li>)
         end.join
-        no_refund_html = if disclosure[:no_refund_disclosed] && disclosure[:no_refund_notice].present?
-          %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:no_refund_notice])}</p>)
-        else
-          ""
-        end
-        return <<~HTML
+        photo_id_html = current[:photo_id_notice].present? ? %(<p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(current[:photo_id_notice])}</p>) : ""
+        no_refund_html = current[:no_refund_notice].present? ? %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(current[:no_refund_notice])}</p>) : ""
+        sections << <<~HTML
           <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
-            <p style="color: #9a3412; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{ht('age_disclosure.heading')}</p>
+            <p style="color: #9a3412; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{h(current[:heading])}</p>
             <ul style="color: #7c2d12; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
-            <p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(disclosure[:photo_id_notice])}</p>
+            #{photo_id_html}
             #{no_refund_html}
           </div>
         HTML
       end
 
-      historical = disclosure&.dig(:historical_acknowledgement)
-      historical_entries = Array(historical&.dig(:entries))
-      return "" if historical_entries.empty?
-
-      items_html = historical_entries.filter_map do |entry|
-        label = AgeRestrictions::Presenter.historical_entry_label(entry)
-        %(<li style="margin: 0 0 4px;">#{h(label)}</li>) if label
-      end.join
-      historical_note_html = if historical[:no_refund_disclosed] && historical[:no_refund_notice].present?
-        %(<p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{ht('age_disclosure.historical_no_refund_prefix', notice: historical[:no_refund_notice])}</p>)
-      elsif historical[:photo_id_notice].present?
-        %(<p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{ht('age_disclosure.historical_photo_id_prefix', notice: historical[:photo_id_notice])}</p>)
-      else
-        ""
+      if (historical = presentation[:historical])
+        items_html = historical[:entries].map do |label|
+          %(<li style="margin: 0 0 4px;">#{h(label)}</li>)
+        end.join
+        note_html = historical[:note].present? ? %(<p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{h(historical[:note])}</p>) : ""
+        sections << <<~HTML
+          <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
+            <p style="color: #374151; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{h(historical[:heading])}</p>
+            <ul style="color: #4b5563; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
+            #{note_html}
+          </div>
+        HTML
       end
-      <<~HTML
-        <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
-          <p style="color: #374151; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{ht('age_disclosure.historical_heading')}</p>
-          <ul style="color: #4b5563; margin: 0; padding-left: 18px; font-size: 14px;">#{items_html}</ul>
-          #{historical_note_html}
-        </div>
-      HTML
+
+      sections.join
     end
 
     def age_disclosure_lines_html(disclosure)
@@ -1922,7 +1920,7 @@ class EmailService
       lines = if !disclosure[:is_pass] && disclosure[:summary_badge].present?
         [disclosure[:summary_badge]]
       elsif disclosure[:entries].is_a?(Array)
-        disclosure[:entries].filter_map { |entry| AgeRestrictions::Presenter.entry_label(entry) }
+        disclosure[:entries].filter_map { |entry| AgeRestrictions::Presenter.entry_label(entry, locale: I18n.locale) }
       else
         [disclosure[:badge]].compact
       end

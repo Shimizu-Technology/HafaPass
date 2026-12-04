@@ -71,7 +71,8 @@ module Api
 
       def index
         payload = if index_cacheable_request?
-          fetch_with_deadline(index_cache_key) do |caching|
+          fetch_with_deadline(-> { index_cache_key }) do |caching|
+            refresh_listing_fee_state!
             at = Time.current
             [build_index_payload(at: at), caching ? index_cache_deadline(at) : nil]
           end
@@ -95,7 +96,7 @@ module Api
       def show
         if params[:live_money_proof] == "true" && @current_user&.admin?
           event = Event.find_by_public_slug!(params[:slug], scope: Event.where(live_money_proof_candidate: true))
-          render json: prepare_show_json(event).merge(server_now: Time.current.utc.iso8601(3))
+          render json: prepare_show_json(event, allow_live_money_proof: true).merge(server_now: Time.current.utc.iso8601(3))
           return
         end
         # Allow organizers to preview their own draft events
@@ -114,7 +115,8 @@ module Api
         end
 
         payload = if show_cacheable_request?
-          fetch_with_deadline(show_cache_key) do |caching|
+          fetch_with_deadline(-> { show_cache_key }) do |caching|
+            refresh_listing_fee_state!
             event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
             at = Time.current
             [prepare_show_json(event, at: at), caching ? show_cache_deadline(event, at) : nil]
@@ -270,6 +272,24 @@ module Api
         @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
       end
 
+      # Cold cache fills load listing_settings via SiteSetting.instance, which may
+      # activate a due FeeChange. If that changed SiteSetting's timestamp or
+      # material fee terms, re-evaluate approval/digest state and cache version
+      # against the same post-activation state so prices, disclosures, and cache
+      # keys stay consistent.
+      def refresh_listing_fee_state!
+        pre_fill_settings_at = public_cache_version.first
+        settings = listing_settings
+        current_settings_at = settings.updated_at.respond_to?(:iso8601) ? settings.updated_at.utc.iso8601(6) : settings.updated_at.to_s
+        settings_changed = current_settings_at != pre_fill_settings_at ||
+          (settings.saved_changes.keys & PolicyRegistry::MATERIAL_SETTINGS).any?
+        return unless settings_changed
+
+        @age_policy_approval = nil
+        @age_disclosure_cache_state = nil
+        @public_cache_version = nil
+      end
+
       # Store the cache version inside the value instead of the key so version
       # bumps overwrite the existing MemoryStore slot in place rather than
       # leaving dead-generation entries in memory until LRU eviction.
@@ -283,21 +303,23 @@ module Api
       # stopped counting before any live entry was built. A deadline that has
       # already passed by write time skips caching (a non-positive TTL raises
       # ArgumentError in Rails 8).
-      def fetch_with_deadline(cache_key, version: public_cache_version)
-        cached = read_versioned_cache(cache_key, version)
+      def fetch_with_deadline(cache_key_builder)
+        initial_key = cache_key_builder.call
+        initial_version = public_cache_version
+        cached = read_versioned_cache(initial_key, initial_version)
         return cached unless cached.nil?
 
-        stripe = CACHE_FILL_STRIPES[cache_key.hash & (CACHE_FILL_STRIPES.length - 1)]
+        stripe = CACHE_FILL_STRIPES[initial_key.hash & (CACHE_FILL_STRIPES.length - 1)]
         if stripe.try_lock
           begin
-            cached = read_versioned_cache(cache_key, version)
+            cached = read_versioned_cache(initial_key, initial_version)
             return cached unless cached.nil?
 
             started = Time.current
             payload, deadline = yield(true)
-            # The payload's own deadline is measured from its build time, which
-            # can trail `started`; the bound InventoryHold relies on is from `started`.
-            write_versioned_cache(cache_key, version, payload, [deadline, started + PUBLIC_CACHE_TTL].compact.min)
+            final_key = cache_key_builder.call
+            final_version = public_cache_version
+            write_versioned_cache(final_key, final_version, payload, [deadline, started + PUBLIC_CACHE_TTL].compact.min)
             payload
           ensure
             stripe.unlock
@@ -413,6 +435,7 @@ module Api
       end
 
       def build_index_payload(at: Time.current)
+        listing_settings
         events = filtered_events(at: at).preload(*EVENT_SERIALIZATION_PRELOADS).order(starts_at: :asc)
         pagy, paginated_events = paginate(events, items: normalized_per_page_param)
         records = paginated_events.to_a
@@ -433,10 +456,16 @@ module Api
         response.set_header("X-Per-Page", meta[:per_page].to_s)
       end
 
-      def prepare_show_json(event, at: Time.current, unlocked_ticket_type_ids: [])
+      def prepare_show_json(event, at: Time.current, unlocked_ticket_type_ids: [], allow_live_money_proof: false)
+        listing_settings
         ActiveRecord::Associations::Preloader.new(records: [event], associations: EVENT_SERIALIZATION_PRELOADS).call
         preload_event_stats([event], at: at)
-        show_json(event, at: at, unlocked_ticket_type_ids: unlocked_ticket_type_ids)
+        show_json(
+          event,
+          at: at,
+          unlocked_ticket_type_ids: unlocked_ticket_type_ids,
+          allow_live_money_proof: allow_live_money_proof
+        )
       end
 
       # /events/:slug?code=X: the public page plus the hidden ticket types a
@@ -466,9 +495,9 @@ module Api
         json
       end
 
-      def show_json(event, at: Time.current, unlocked_ticket_type_ids: [])
+      def show_json(event, at: Time.current, unlocked_ticket_type_ids: [], allow_live_money_proof: false)
         json = event_json(event, include_ticket_types: true, include_design: true, at: at,
-          unlocked_ticket_type_ids: unlocked_ticket_type_ids)
+          unlocked_ticket_type_ids: unlocked_ticket_type_ids, allow_live_money_proof: allow_live_money_proof)
         json[:accepts_codes] = event.promo_codes.active_codes.exists?
         json[:checkout_waiting_room_enabled] = event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
         json[:pricing_as_of] = at.utc.iso8601(3)
@@ -657,7 +686,7 @@ module Api
         if pass_ticket_types.any?
           ActiveRecord::Associations::Preloader.new(
             records: pass_ticket_types,
-            associations: { ticket_type_included_events: :included_event }
+            associations: { ticket_type_included_events: { included_event: :organizer_profile } }
           ).call
 
           extra_included_events = pass_ticket_types
@@ -791,15 +820,17 @@ module Api
         remaining_values.min&.then { |remaining| remaining.finite? ? remaining / ticket_type.admissions_per_night : remaining }
       end
 
-      def serialized_included_events(ticket_type)
+      def serialized_included_events(ticket_type, allow_live_money_proof: false)
         return [] unless ticket_type.is_pass?
 
         ticket_type.ticket_type_included_events
           .sort_by { |link| [link.position, link.id] }
           .filter_map do |link|
             included = link.included_event
-            next unless included
-            next if included.draft? || included.archived? || included.policy_hold_scope == "hidden"
+            next unless AgeRestrictions::Presenter.publicly_visible_pass_night?(
+              included,
+              allow_live_money_proof: allow_live_money_proof
+            )
 
             Passes::TicketPayload.included_event_json(
               included,
@@ -858,7 +889,7 @@ module Api
       # Hidden ticket types appear only when the request's access code unlocks
       # them; switched-off types never appear. Availability and "sold out"
       # describe only the types this buyer can see.
-      def event_json(event, include_ticket_types: false, include_design: false, at: Time.current, unlocked_ticket_type_ids: [])
+      def event_json(event, include_ticket_types: false, include_design: false, at: Time.current, unlocked_ticket_type_ids: [], allow_live_money_proof: false)
         content = event.content_for(request_locale)
         attendee_count = @active_ticket_counts.fetch(event.id, 0)
         sorted_ticket_types = event.ticket_types
@@ -912,7 +943,8 @@ module Api
             ticket_types: sorted_ticket_types,
             locale: request_locale,
             policy_approval: age_policy_approval,
-            public_only: true
+            public_only: true,
+            allow_live_money_proof: allow_live_money_proof
           ),
           max_capacity: event.max_capacity,
           is_featured: event.is_featured,
@@ -999,13 +1031,14 @@ module Api
               sales_start_at: tt.sales_start_at,
               sales_end_at: tt.sales_end_at,
               is_pass: tt.is_pass?,
-              included_events: serialized_included_events(tt),
+              included_events: serialized_included_events(tt, allow_live_money_proof: allow_live_money_proof),
               age_disclosure: AgeRestrictions::Presenter.for_ticket_type(
                 event: event,
                 ticket_type: tt,
                 locale: request_locale,
                 policy_approval: age_policy_approval,
-                public_only: true
+                public_only: true,
+                allow_live_money_proof: allow_live_money_proof
               )
             }
             if active_tier

@@ -61,32 +61,40 @@ export function OrderAgeNotice({ disclosure, className = '' }) {
   const entries = Array.isArray(disclosure?.entries) ? disclosure.entries : []
   const historical = disclosure?.historical_acknowledgement
   const historicalEntries = Array.isArray(historical?.entries) ? historical.entries : []
+  const showCurrent = entries.length > 0
+  const showHistorical = historicalEntries.length > 0
+    && (!showCurrent || disclosure?.show_historical_acknowledgement === true)
 
-  if (entries.length > 0) {
-    const showNoRefund = disclosure.no_refund_disclosed === true && Boolean(disclosure.no_refund_notice)
+  if (!showCurrent && !showHistorical) return null
 
-    return (
-      <section
-        aria-labelledby="order-age-disclosure-title"
-        data-testid="order-age-disclosure"
-        className={`rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950 ${className}`.trim()}
-      >
-        <div className="flex items-start gap-2.5">
-          <ShieldAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
-          <div className="min-w-0 flex-1">
-            <h2 id="order-age-disclosure-title" className="font-semibold text-amber-950">
-              {t('ageDisclosure.heading')}
-            </h2>
-            <ul className="mt-2 space-y-1.5">
-              {entries.map(entry => {
-                const dateLabel = entry.admission_starts_at
-                  ? formatEventDate(entry.admission_starts_at, entry.timezone || DEFAULT_EVENT_TIME_ZONE, { weekday: 'short', year: undefined })
-                  : null
-                return (
-                  <li
-                    key={`${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
-                    className="flex flex-col items-start gap-1 rounded-lg bg-white/80 px-3 py-2 text-xs sm:flex-row sm:items-baseline sm:justify-between sm:gap-x-2 sm:text-sm"
-                  >
+  const showNoRefund = disclosure.no_refund_disclosed === true && Boolean(disclosure.no_refund_notice)
+  const showHistoricalNoRefund = historical?.no_refund_disclosed === true && Boolean(historical?.no_refund_notice)
+
+  const currentSection = showCurrent ? (
+    <section
+      aria-labelledby="order-age-disclosure-title"
+      data-testid="order-age-disclosure"
+      className={`rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950 ${!showHistorical ? className : ''}`.trim()}
+    >
+      <div className="flex items-start gap-2.5">
+        <ShieldAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
+        <div className="min-w-0 flex-1">
+          <h2 id="order-age-disclosure-title" className="font-semibold text-amber-950">
+            {t('ageDisclosure.heading')}
+          </h2>
+          <ul className="mt-2 space-y-1.5">
+            {entries.map(entry => {
+              const dateLabel = entry.admission_starts_at
+                ? formatEventDate(entry.admission_starts_at, entry.timezone || DEFAULT_EVENT_TIME_ZONE, { weekday: 'short', year: undefined })
+                : null
+              const showEntryNoRefund = !showNoRefund && entry.no_refund_disclosed === true && Boolean(entry.no_refund_notice)
+              return (
+                <li
+                  key={`${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+                  data-testid={`order-age-entry-${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+                  className="rounded-lg bg-white/80 px-3 py-2 text-xs sm:text-sm"
+                >
+                  <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-x-2">
                     <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       <span className="font-semibold text-neutral-950">{entry.selling_ticket_type_name}</span>
                       {entry.is_pass_night && entry.admission_event_title && (
@@ -98,33 +106,37 @@ export function OrderAgeNotice({ disclosure, className = '' }) {
                       )}
                     </span>
                     <span className="shrink-0 font-semibold text-amber-950">{entry.badge}</span>
-                  </li>
-                )
-              })}
-            </ul>
-            {disclosure.photo_id_notice && (
-              <p className="mt-2 text-xs text-amber-900">{disclosure.photo_id_notice}</p>
-            )}
-            {showNoRefund && (
-              <p data-testid="order-age-no-refund-notice" className="mt-1.5 text-xs font-medium text-amber-950">
-                {disclosure.no_refund_notice}
-              </p>
-            )}
-          </div>
+                  </div>
+                  {showEntryNoRefund && (
+                    <p
+                      data-testid={`order-age-entry-no-refund-${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+                      className="mt-1 text-xs font-medium text-amber-950"
+                    >
+                      {entry.no_refund_notice}
+                    </p>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          {disclosure.photo_id_notice && (
+            <p className="mt-2 text-xs text-amber-900">{disclosure.photo_id_notice}</p>
+          )}
+          {showNoRefund && (
+            <p data-testid="order-age-no-refund-notice" className="mt-1.5 text-xs font-medium text-amber-950">
+              {disclosure.no_refund_notice}
+            </p>
+          )}
         </div>
-      </section>
-    )
-  }
+      </div>
+    </section>
+  ) : null
 
-  if (historicalEntries.length === 0) return null
-
-  const showHistoricalNoRefund = historical.no_refund_disclosed === true && Boolean(historical.no_refund_notice)
-
-  return (
+  const historicalSection = showHistorical ? (
     <section
       aria-labelledby="order-age-historical-disclosure-title"
       data-testid="order-age-historical-disclosure"
-      className={`rounded-2xl border border-neutral-200 bg-neutral-50 p-5 text-sm text-neutral-800 ${className}`.trim()}
+      className={`rounded-2xl border border-neutral-200 bg-neutral-50 p-5 text-sm text-neutral-800 ${!showCurrent ? className : ''}`.trim()}
     >
       <div className="flex items-start gap-2.5">
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-neutral-600" />
@@ -165,5 +177,16 @@ export function OrderAgeNotice({ disclosure, className = '' }) {
         </div>
       </div>
     </section>
-  )
+  ) : null
+
+  if (currentSection && historicalSection) {
+    return (
+      <div className={`space-y-3 ${className}`.trim()}>
+        {currentSection}
+        {historicalSection}
+      </div>
+    )
+  }
+
+  return currentSection || historicalSection
 }

@@ -204,15 +204,16 @@ class OrderPresenter
 
     if ticket.pass_parent?
       children = Passes::TicketPayload.sort_children(pass_children_by_parent_id.fetch(ticket.id, []))
+      held_children = transferred_away ? [] : children.reject { |child| child.transferred_away_from?(order) }
       json.merge!(
         is_pass: true,
         pass_parent: true,
         pass_child: false,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: children.map(&:event_id).uniq.size,
-        age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
+        age_disclosure: transferred_away ? nil : AgeRestrictions::Presenter.for_pass_parent(
           ticket,
-          children: children,
+          children: held_children,
           order: order,
           policy_approval: @policy_approval
         ),
@@ -227,7 +228,7 @@ class OrderPresenter
         }
       )
     else
-      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, order: order, policy_approval: @policy_approval)
+      json[:age_disclosure] = transferred_away ? nil : AgeRestrictions::Presenter.for_ticket(ticket, order: order, policy_approval: @policy_approval)
     end
 
     json

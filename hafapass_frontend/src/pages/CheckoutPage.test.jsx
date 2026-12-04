@@ -134,10 +134,10 @@ describe('checkout navigation', () => {
       id: 8, name: 'Admission', price_cents: 50000, current_price_cents: 40000, service_fee_cents: 2016, all_in_price_cents: 42016,
       pricing_schedule: { active_tier: { name: 'Early Bird', ends_at: end } },
     }] }
-    apiClient.get.mockResolvedValue({ data: {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? {
       payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '5.0',
       service_fee_flat_cents: 16, processing_fee_bearer: 'platform',
-    } })
+    } : event }))
     const quote = { current_total_cents: 52016, subtotal_cents: 50000, service_fee_cents: 2016, discount_cents: 0,
       items: [{ ticket_type_id: 8, name: 'Admission', active_tier_name: 'Regular', unit_price_cents: 50000, all_in_price_cents: 52016 }] }
     apiClient.post.mockRejectedValueOnce({ response: { status: 409, data: {
@@ -285,7 +285,7 @@ describe('checkout navigation', () => {
 
   it('keeps a completed free order on its lazy confirmation route and stores recovery access', async () => {
     const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', organizer: { business_name: 'Island Nights Promotions' }, ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockResolvedValue({ data: { id: 922, status: 'completed', guest_access_token: 'guest-token' } })
     let openConfirmation
     const Confirmation = lazy(() => new Promise(resolve => { openConfirmation = () => resolve({ default: () => <h1>Confirmed order 922</h1> }) }))
@@ -314,7 +314,7 @@ describe('checkout navigation', () => {
 
   it.each([[true, false], [false, true]])('keeps platform consent %s separate from organizer consent %s', async (platform, organizer) => {
     const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', organizer: { business_name: 'Island Nights Promotions' }, ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockResolvedValue({ data: { id: 922, status: 'completed', guest_access_token: 'guest-token' } })
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/free-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
       <Route path="/checkout/:slug" element={<CheckoutPage />} />
@@ -536,7 +536,7 @@ describe('checkout navigation', () => {
 
   it('keeps the original selection and buyer form when cancelling a payment created in the current visit', async () => {
     const event = { id: 37, slug: 'paid-event', title: 'Paid event', ticket_types: [{ id: 7, name: 'Admission', price_cents: 1000, service_fee_cents: 30, all_in_price_cents: 1030 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockResolvedValueOnce({ data: { id: 923, client_secret: 'new-secret', stripe_publishable_key: 'pk_test', guest_access_token: 'new-buyer-token' } })
     apiClient.post.mockResolvedValueOnce({ data: { status: 'cancelled' } })
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
@@ -658,7 +658,7 @@ describe('checkout navigation', () => {
 
   it.each(['reject', 'resolve'])('does not let an unmounted initial submission %s replace a newer uncertain attempt', async outcome => {
     const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     let finish
     apiClient.post.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = outcome === 'resolve' ? resolve : reject }))
     const view = render(<MemoryRouter initialEntries={[{ pathname: '/checkout/free-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
@@ -725,7 +725,7 @@ describe('checkout navigation', () => {
 
   it('submits corrected buyer details with a fresh identity after a definitive no-order validation error', async () => {
     const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { error: 'Correct buyer details', checkout_recovery_required: false } } })
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/free-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
       <Route path='/checkout/:slug' element={<CheckoutPage />} />
@@ -751,7 +751,7 @@ describe('checkout navigation', () => {
 
   it('keeps the same-checkout recovery promise when order creation times out', async () => {
     const event = { id: 37, slug: 'paid-event', title: 'Paid Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Admission', price_cents: 1000, service_fee_cents: 30, all_in_price_cents: 1030 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockRejectedValueOnce(Object.assign(new Error('Slow'), { code: 'ECONNABORTED', isTimeout: true }))
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
       <Route path='/checkout/:slug' element={<CheckoutPage />} />
@@ -767,7 +767,7 @@ describe('checkout navigation', () => {
 
   it('shows the server buyer when a paid recovery follows local edits after a lost response', async () => {
     const event = { id: 37, slug: 'paid-event', title: 'Paid Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Admission', price_cents: 1000, service_fee_cents: 30, all_in_price_cents: 1030 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'test', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockRejectedValueOnce(new Error('Response lost'))
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
       <Route path='/checkout/:slug' element={<CheckoutPage />} />
@@ -797,7 +797,7 @@ describe('checkout navigation', () => {
 
   it('preserves buyer edits after a lost response and explicitly recovers the original order', async () => {
     const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
     apiClient.post.mockRejectedValueOnce(new Error('Response lost'))
     render(<MemoryRouter initialEntries={[{ pathname: '/checkout/free-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
       <Route path='/checkout/:slug' element={<CheckoutPage />} />
@@ -829,18 +829,18 @@ describe('checkout navigation', () => {
 
 
 describe('registration error recovery', () => {
-  beforeEach(() => {
-    vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.sessionStorage.clear(); window.localStorage.clear()
-    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
-    vi.stubGlobal('requestAnimationFrame', callback => callback())
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
-    apiClient.post.mockRejectedValue({ response: { status: 503, data: { checkout_recovery_required: true, error: 'Synthetic outcome unknown' } } })
-  })
-  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
   const event = { id: 37, slug: 'registration', title: 'Registration', ticket_types: [{ id: 7, name: 'Entry', price_cents: 0 }],
     registration_questions: [{ id: 17, prompt: 'Meal preference', required: true, kind: 'short_text' },
       { id: 18, prompt: 'Will you attend dinner?', required: true, kind: 'checkbox' }],
     waivers: [{ id: 19, title: 'Synthetic participation rules', body: 'Test fixture only.', required: true, version: 'qa-v1' }] }
+  beforeEach(() => {
+    vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.sessionStorage.clear(); window.localStorage.clear()
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
+    vi.stubGlobal('requestAnimationFrame', callback => callback())
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
+    apiClient.post.mockRejectedValue({ response: { status: 503, data: { checkout_recovery_required: true, error: 'Synthetic outcome unknown' } } })
+  })
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
   function mount() { render(<MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>) }
   it('focuses the missing dynamic answer and links its error, then moves to the missing waiver without losing answers', async () => {
     mount(); const user = userEvent.setup()
@@ -884,8 +884,10 @@ describe('registration error recovery', () => {
   })
 
   it('supports 2 participants with sign now for ticket 1 and sign later link for ticket 2', async () => {
+    const waiverOnlyEvent = { ...event, registration_questions: [] }
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : waiverOnlyEvent }))
     render(
-      <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: { ...event, registration_questions: [] }, lineItems: [{ ticket_type_id: 7, quantity: 2 }] } }]}>
+      <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: waiverOnlyEvent, lineItems: [{ ticket_type_id: 7, quantity: 2 }] } }]}>
         <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
       </MemoryRouter>
     )
@@ -907,14 +909,6 @@ describe('registration error recovery', () => {
 })
 
 describe('per-ticket attendee details and scoped questions', () => {
-  beforeEach(() => {
-    vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.sessionStorage.clear(); window.localStorage.clear()
-    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
-    vi.stubGlobal('requestAnimationFrame', callback => callback())
-    apiClient.get.mockResolvedValue({ data: { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '0', service_fee_flat_cents: 0, processing_fee_bearer: 'platform' } })
-    apiClient.post.mockRejectedValue({ response: { status: 503, data: { checkout_recovery_required: true, error: 'Synthetic outcome unknown' } } })
-  })
-  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
   const event = { id: 40, slug: 'alumni', title: 'FD Alumni Night', timezone: 'Pacific/Guam', ticket_types: [
     { id: 1, name: 'Adult GA', price_cents: 1500, service_fee_cents: 0, all_in_price_cents: 1500, attendee_info_mode: 'none' },
     { id: 2, name: 'Free Alumni', price_cents: 0, service_fee_cents: 0, all_in_price_cents: 0, attendee_info_mode: 'name_only' },
@@ -924,7 +918,20 @@ describe('per-ticket attendee details and scoped questions', () => {
     { id: 31, prompt: 'Class Name', kind: 'short_text', required: true, scope: 'order', ticket_type_ids: [3] },
     { id: 32, prompt: 'Shirt sizes', kind: 'multi_select', required: true, scope: 'order', ticket_type_ids: [], options: ['S', 'M', 'L'] },
     { id: 33, prompt: 'Join the mailing list?', kind: 'checkbox', required: false, scope: 'order', ticket_type_ids: [] }] }
-  function mount(lineItems, selectedEvent = event) { render(<MemoryRouter initialEntries={[{ pathname: '/checkout/alumni', state: { event: selectedEvent, lineItems } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>) }
+  let activeEvent = event
+  beforeEach(() => {
+    vi.clearAllMocks(); apiClient.get.mockReset(); apiClient.post.mockReset(); window.sessionStorage.clear(); window.localStorage.clear()
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
+    vi.stubGlobal('requestAnimationFrame', callback => callback())
+    activeEvent = event
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '0', service_fee_flat_cents: 0, processing_fee_bearer: 'platform' } : activeEvent }))
+    apiClient.post.mockRejectedValue({ response: { status: 503, data: { checkout_recovery_required: true, error: 'Synthetic outcome unknown' } } })
+  })
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+  function mount(lineItems, selectedEvent = event) {
+    activeEvent = selectedEvent
+    render(<MemoryRouter initialEntries={[{ pathname: '/checkout/alumni', state: { event: selectedEvent, lineItems } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>)
+  }
   async function fillBuyer(user) {
     await user.type(await screen.findByLabelText('Full name', { selector: '#buyerName' }), 'Pat Buyer')
     await user.type(screen.getByLabelText('Email address', { selector: '#buyerEmail' }), 'pat@example.invalid')
@@ -1059,7 +1066,7 @@ describe('per-ticket attendee details and scoped questions', () => {
 it('offers free tickets in live mode and creates the free order without a payment step', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
   const event = { id: 37, slug: 'free-event', title: 'Free Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 7, name: 'Free admission', price_cents: 0 }] }
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
   apiClient.post.mockResolvedValue({ data: { id: 922, status: 'completed', guest_access_token: 'guest-token' } })
   render(<MemoryRouter initialEntries={[{ pathname: '/checkout/free-event', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes>
     <Route path="/checkout/:slug" element={<CheckoutPage />} /><Route path="/orders/:id/confirmation" element={<h1>Free order confirmed</h1>} />
@@ -1076,7 +1083,7 @@ it('offers free tickets in live mode and creates the free order without a paymen
 it('captures direct checkout ?ref= promoter attribution for the event slug and submits referral_code', async () => {
   vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear()
   const event = { id: 39, slug: 'direct-ref-event', title: 'Direct Ref Event', timezone: 'Pacific/Guam', ticket_types: [{ id: 9, name: 'General', price_cents: 0 }] }
-  apiClient.get.mockResolvedValue({ data: { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } })
+  apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : event }))
   apiClient.post.mockResolvedValue({ data: { id: 923, status: 'completed', guest_access_token: 'guest-token' } })
   render(
     <MemoryRouter initialEntries={[{ pathname: '/checkout/direct-ref-event', search: '?ref=PARTNER10', state: { event, lineItems: [{ ticket_type_id: 9, quantity: 1 }] } }]}>

@@ -11,7 +11,7 @@ function cutoffMilliseconds(value) {
   return millis + Number(/\.\d{3}\d*[1-9]\d*Z$/.test(value))
 }
 
-export default function usePricingScheduleRefresh(event, url, onRefresh) {
+export default function usePricingScheduleRefresh(event, url, onRefresh, { onRequestStart } = {}) {
   const lastAutomaticRefresh = useRef(null)
   useEffect(() => {
     if (!url || !event?.server_now) return
@@ -35,11 +35,13 @@ export default function usePricingScheduleRefresh(event, url, onRefresh) {
     async function refresh(automaticKey = null) {
       if (refreshing || controller.signal.aborted) return
       refreshing = true
+      const requestToken = onRequestStart?.()
       try {
         const { data } = await apiClient.get(url, { signal: controller.signal })
-        if (!controller.signal.aborted && data.slug === event.slug) {
+        if (!controller.signal.aborted && data?.slug === event.slug) {
           if (automaticKey) lastAutomaticRefresh.current = automaticKey
-          onRefresh(data)
+          if (onRequestStart) onRefresh(data, requestToken)
+          else onRefresh(data)
         }
       } catch {
         // Keep the current quote. A focus or visibility change can retry.
@@ -71,5 +73,5 @@ export default function usePricingScheduleRefresh(event, url, onRefresh) {
       window.removeEventListener('focus', refreshWhenVisible)
       document.removeEventListener('visibilitychange', refreshWhenVisible)
     }
-  }, [event, url, onRefresh])
+  }, [event, url, onRefresh, onRequestStart])
 }
