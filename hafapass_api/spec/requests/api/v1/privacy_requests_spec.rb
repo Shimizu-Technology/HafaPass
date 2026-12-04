@@ -100,6 +100,24 @@ RSpec.describe "Privacy requests and holds", type: :request do
       provider_outcome_unknown: true, send_lease_token: nil)
   end
 
+  it "handles an HTTParty transport failure without leaving the guest challenge active" do
+    guest = create(:order)
+    allow(Resend::Emails).to receive(:send).and_raise(HTTParty::NetworkError, "Synthetic transport details")
+
+    post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
+      guest_token: GuestOrderAccess.issue!(guest) }
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers["Retry-After"]).to be_nil
+    expect(response.body).not_to include("Synthetic transport details")
+    item = PrivacyRequest.last
+    expect(item).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+    delivery = MessageDelivery.find_by!(privacy_request: item)
+    expect(delivery).to have_attributes(status: "failed", provider_id: nil, provider_outcome_unknown: true,
+      send_lease_token: nil, send_lease_expires_at: nil, last_error: "HTTParty::NetworkError")
+    expect(RuntimeRecoveryJob.recoverable_deliveries).not_to include(delivery)
+  end
+
   it "returns a sanitized 503 without simulation when deployed email is disabled" do
     guest = create(:order)
     allow(Rails.env).to receive(:production?).and_return(true)

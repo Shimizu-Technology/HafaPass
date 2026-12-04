@@ -12,7 +12,7 @@ class EmailService
   class GuestChallengeIneligible < StandardError; end
 
   GUEST_CHALLENGE_SEND_FAILURES = [ProviderDisabled, MessageWirePayload::Unavailable,
-    MessageDeliveryJob::UnknownProviderResult, Resend::Error, SocketError, EOFError, IOError, SystemCallError,
+    MessageDeliveryJob::UnknownProviderResult, Resend::Error, HTTParty::Error, SocketError, EOFError, IOError, SystemCallError,
     OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError, JSON::ParserError].freeze
   # The guest privacy code is sent synchronously outside the ranked DB
   # transaction. HTTP timeouts bound each read, not the whole exchange, so a
