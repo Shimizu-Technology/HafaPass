@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 class Api::V1::Organizer::OrganizationsController < ApplicationController
+  before_action { response.headers["Cache-Control"] = "private, no-store" }
+
   def index
     memberships = current_user.organization_memberships.effective.includes(:organization).order(:id)
-    organizations = memberships.map { |membership| organization_json(membership.organization, membership.role) }
+    organizations = memberships.map { |membership| organization_json(membership.organization, membership) }
     # An admin who opened another organization from the admin console sees it
     # in their switcher, clearly marked, without becoming a member.
     if current_user.admin? && (requested = admin_requested_organization) &&
@@ -21,7 +23,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
     return render json: { error: "Organization membership required" }, status: :forbidden unless organization
 
     membership = organization.organization_memberships.find_by(user: current_user)
-    render json: organization_json(organization, membership&.role)
+    render json: organization_json(organization, membership)
   end
 
   def update
@@ -55,7 +57,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
       end
     end
     if saved
-      render json: organization_json(organization, organization.organization_memberships.find_by(user: current_user)&.role)
+      render json: organization_json(organization, organization.organization_memberships.find_by(user: current_user))
     else
       render json: { errors: organization.errors.full_messages }, status: :unprocessable_entity
     end
@@ -63,7 +65,9 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
 
   private
 
-  def organization_json(organization, role)
+  def organization_json(organization, membership)
+    role = membership&.role
+    effective_organization_id = organization.id if membership&.effective?
     activity = OrganizationActivityAccess.new(user: current_user, organization: organization)
     permissions = OrganizationAuthorization.permissions_for(user: current_user, organization: organization)
     can_view_marketing = permissions[:manage_marketing] || permissions[:manage_organization]
@@ -76,6 +80,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
       timezone: organization.timezone,
       currency: organization.currency,
       role: role,
+      launch_capabilities: LaunchCapabilities.configuration(organization_id: effective_organization_id),
       activity_access: activity.allowed?,
       activity_scope: activity.fingerprint,
       permissions: permissions,

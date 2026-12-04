@@ -2,14 +2,15 @@
 
 class Api::V1::ConfigController < ApplicationController
   skip_before_action :authenticate_user!
+  before_action :disable_caching
+  before_action :optional_authenticate_user!, if: :requested_organization_id
 
   # GET /api/v1/config
-  # Public endpoint — returns payment mode + publishable key for the frontend.
+  # Global frontend configuration with an optional authorized organization override.
   def show
     settings = SiteSetting.instance
 
-    response.headers["Cache-Control"] = "private, no-store"
-    render json: {
+    config = {
       server_now: Time.current.utc.iso8601(3),
       payment_mode: settings.payment_mode,
       # Production test mode: only platform admins may complete paid checkout.
@@ -33,5 +34,27 @@ class Api::V1::ConfigController < ApplicationController
       policy_status: PolicyRegistry.status,
       event_categories: Event::CATEGORY_LABELS.map { |value, label| { value: value, label: label } }
     }
+    organization_id = requested_organization_id
+    if organization_id && current_user && current_user.organization_memberships.effective.exists?(organization_id: organization_id)
+      config[:organization_capabilities] = {
+        organization_id: organization_id,
+        capabilities: LaunchCapabilities.configuration(organization_id: organization_id)
+      }
+    end
+    render json: config
+  end
+
+  private
+
+  def disable_caching
+    response.headers["Cache-Control"] = "private, no-store"
+  end
+
+  def requested_organization_id
+    value = request.headers["X-Organization-Id"] || params[:organization_id]
+    return unless value.is_a?(String) && value.match?(/\A[1-9][0-9]{0,18}\z/)
+
+    id = value.to_i
+    id if id <= (2**63 - 1)
   end
 end
