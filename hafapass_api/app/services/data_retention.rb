@@ -621,22 +621,16 @@ class DataRetention
         retention_anonymized_at: Time.current,
         updated_at: Time.current
       )
-    when PrivacyRequest
-      PrivacyRequest.where(id: record.id).update_all(
-        requester_email: "deleted+request-#{record.id}@privacy.invalid",
-        guest_challenge_digest: nil,
-        guest_challenge_expires_at: nil,
-        verified_emails: [],
-        result: {},
-        retention_anonymized_at: Time.current,
-        updated_at: Time.current
-      )
     else
       fields = schedule.fetch(record.class.table_name).fetch("pii_columns")
       attrs = fields.to_h do |field|
         column = record.class.columns_hash.fetch(field)
         [field, column.type == :jsonb ? (field == "verified_emails" ? [] : {}) :
           (column.null ? nil : "[redacted]")]
+      end
+      if record.is_a?(PrivacyRequest) && record.guest_order_request? && record.executed_at.nil?
+        attrs["requester_email"] = "deleted+request-#{record.id}@privacy.invalid"
+        attrs["guest_challenge_expires_at"] = nil
       end
       attrs[:retention_anonymized_at] = Time.current if record.has_attribute?(:retention_anonymized_at)
       attrs[:updated_at] = Time.current if record.has_attribute?(:updated_at)

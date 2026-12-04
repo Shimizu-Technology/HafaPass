@@ -35,12 +35,13 @@ RSpec.describe "Phase 1 p1.03 defensive correctness batch", :webmock do
       send_calls = 0
       allow(Resend::Emails).to receive(:send) do
         send_calls += 1
-        raise StandardError, "provider 500"
+        raise Resend::Error.new("synthetic provider diagnostic", 500)
       end
 
-      expect do
-        post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
-      end.to raise_error(StandardError, "provider 500")
+      post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.headers["Retry-After"]).to be_nil
+      expect(response.body).not_to include("synthetic provider diagnostic")
 
       expect(send_calls).to eq(1)
       failed_request = PrivacyRequest.order(:id).last
@@ -56,7 +57,7 @@ RSpec.describe "Phase 1 p1.03 defensive correctness batch", :webmock do
       expect(delivery).to have_attributes(
         status: "failed",
         provider_outcome_unknown: true,
-        last_error: "StandardError",
+        last_error: "Resend::Error",
         send_lease_token: nil,
         send_lease_expires_at: nil
       )
@@ -67,10 +68,11 @@ RSpec.describe "Phase 1 p1.03 defensive correctness batch", :webmock do
       # Calling send_guest_privacy_challenge_now again for the same request never replays Resend::Emails.send
       # and preserves the original recorded failure error.
       expect do
-        EmailService.send_guest_privacy_challenge_now(failed_request, "123456")
-      end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /already attempted/)
+        EmailService.send_guest_privacy_challenge_now(failed_request, "123456",
+          credential: GuestOrderAccess.challenge_credential(token))
+      end.to raise_error(EmailService::GuestChallengeIneligible)
       expect(send_calls).to eq(1)
-      expect(delivery.reload).to have_attributes(status: "failed", last_error: "StandardError")
+      expect(delivery.reload).to have_attributes(status: "failed", last_error: "Resend::Error")
     end
 
     it "fails closed if the guest token is revoked during provider I/O so the emitted code cannot verify" do

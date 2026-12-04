@@ -1,6 +1,8 @@
 require "rails_helper"
 
 RSpec.describe "Privacy requests and holds", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:buyer) { create(:user) }
   let(:admin) { create(:user, :admin) }
   let(:order) { create(:order, user: buyer, buyer_email: buyer.email) }
@@ -9,7 +11,8 @@ RSpec.describe "Privacy requests and holds", type: :request do
     allow(ENV).to receive(:[]).and_call_original
     allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
     SiteSetting.instance.update_columns(retention_purge_enabled: true)
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now)
+    allow(EmailService).to receive(:configured?).and_return(true)
+    allow(Resend::Emails).to receive(:send) { { id: SecureRandom.uuid } }
     allow(ClerkIdentity).to receive(:verified_email_addresses).and_return([buyer.email.downcase])
   end
 
@@ -38,7 +41,7 @@ RSpec.describe "Privacy requests and holds", type: :request do
 
   it "answers a guest promptly with a retryable error when the code email times out" do
     guest = create(:order)
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_raise(Net::ReadTimeout)
+    allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
     post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
       guest_token: GuestOrderAccess.issue!(guest) }
     expect(response).to have_http_status(:service_unavailable)
@@ -46,11 +49,86 @@ RSpec.describe "Privacy requests and holds", type: :request do
     expect(response.parsed_body).to include("retryable" => true, "error" => /couldn't send your code/)
   end
 
+  it "requires durable acceptance before activating a new challenge" do
+    guest = create(:order)
+    allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_return({ id: "unpersisted" })
+
+    post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
+      guest_token: GuestOrderAccess.issue!(guest) }
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(PrivacyRequest.last).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+  end
+
+  it "keeps the original signed link deadline when a longer link exists for the order" do
+    guest = create(:order)
+    short_expiry = 2.minutes.from_now.change(usec: 0)
+    short_token = GuestOrderAccess.issue!(guest, expires_at: short_expiry)
+    GuestOrderAccess.issue!(guest, expires_at: 1.day.from_now)
+    code = nil
+    allow(Resend::Emails).to receive(:send) do |payload, **_options|
+      code = payload["html"][%r{<strong>(\d{6})</strong>}, 1]
+      { id: "short-link-accepted" }
+    end
+
+    post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: short_token }
+
+    expect(response).to have_http_status(:created)
+    item = PrivacyRequest.last
+    expect(item.guest_challenge_expires_at).to eq(short_expiry)
+    travel_to(short_expiry) do
+      expect(GuestOrderAccess.find(GuestOrderAccess.credential_for(guest.reload))).to eq(guest)
+      post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: code }
+      expect(response).to have_http_status(:forbidden)
+    end
+    expect(item.reload.guest_challenge_attempts).to eq(0)
+  end
+
+  it "preserves uncertainty and returns 503 when the provider response has no message ID" do
+    guest = create(:order)
+    allow(Resend::Emails).to receive(:send).and_return("unrecognized synthetic response")
+
+    post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
+      guest_token: GuestOrderAccess.issue!(guest) }
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers["Retry-After"]).to be_nil
+    expect(response.body).not_to include("unrecognized synthetic response")
+    item = PrivacyRequest.last
+    expect(item).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+    expect(MessageDelivery.find_by!(privacy_request: item)).to have_attributes(status: "failed", provider_id: nil,
+      provider_outcome_unknown: true, send_lease_token: nil)
+  end
+
+  it "returns a sanitized 503 without simulation when deployed email is disabled" do
+    guest = create(:order)
+    allow(Rails.env).to receive(:production?).and_return(true)
+    allow(EmailService).to receive(:configured?).and_return(false)
+    expect(Resend::Emails).not_to receive(:send)
+
+    post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
+      guest_token: GuestOrderAccess.issue!(guest) }
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers["Retry-After"]).to be_nil
+    expect(PrivacyRequest.last).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+  end
+
+  it "does not convert a database error to a guest challenge response" do
+    guest = create(:order)
+    allow(MessageDelivery).to receive(:find_or_create_by!).and_raise(ActiveRecord::StatementInvalid)
+    expect(Resend::Emails).not_to receive(:send)
+
+    expect do
+      post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
+        guest_token: GuestOrderAccess.issue!(guest) }
+    end.to raise_error(ActiveRecord::StatementInvalid)
+    expect(PrivacyRequest.last.guest_challenge_digest).to be_nil
+  end
+
   it "durably closes a timed-out code email without activating or replaying it, so a retry starts clean" do
     guest = create(:order)
     token = GuestOrderAccess.issue!(guest)
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_call_original
-    allow(EmailService).to receive(:configured?).and_return(true)
     timed_out_code = nil
     allow(Resend::Emails).to receive(:send) do |payload, **_opts|
       timed_out_code = payload["html"][%r{<strong>(\d{6})</strong>}, 1]
@@ -113,22 +191,23 @@ RSpec.describe "Privacy requests and holds", type: :request do
   it "caps a trickling provider response at a total deadline and leaves no active or replayable challenge" do
     guest = create(:order)
     stub_const("EmailService::GUEST_CHALLENGE_SEND_DEADLINE", 0.3)
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now).and_call_original
-    allow(EmailService).to receive(:configured?).and_return(true)
     # Each chunk arrives well inside a per-read timeout, but the exchange never finishes.
+    transport_elapsed = nil
     allow(Resend::Emails).to receive(:send) do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       200.times { sleep 0.02 }
       { id: "re_too_late" }
+    ensure
+      transport_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
     end
 
-    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     expect do
       post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
         guest_token: GuestOrderAccess.issue!(guest) }
     end.to change(PrivacyRequest, :count).by(1)
       .and change(MessageDelivery, :count).by(1)
       .and change(AuditLog, :count).by(1)
-    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
+    expect(transport_elapsed).to be < 2
     expect(response).to have_http_status(:service_unavailable)
     expect(response.headers["Retry-After"]).to eq("60")
     expect(response.parsed_body).to include("retryable" => true)
@@ -159,14 +238,17 @@ RSpec.describe "Privacy requests and holds", type: :request do
   it "requires the emailed guest challenge and rejects admin-only verification" do
     guest = create(:order)
     code = nil
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now) { |_item, value| code = value }
+    allow(Resend::Emails).to receive(:send) do |payload, **_options|
+      code = payload["html"][/<strong>(\d{6})<\/strong>/, 1]
+      { id: "guest-privacy-verification" }
+    end
     post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id,
       guest_token: GuestOrderAccess.issue!(guest) }
     item = PrivacyRequest.last
     post "/api/v1/admin/privacy_requests/#{item.id}/verify", headers: auth_headers(admin)
     expect(response).to have_http_status(:unprocessable_entity)
     expect(item.reload.verified?).to be(false)
-    post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: "000000" }
+    post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: "invalid" }
     expect(response).to have_http_status(:forbidden)
     post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: code }
     expect(response).to have_http_status(:ok)

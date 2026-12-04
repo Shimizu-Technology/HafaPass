@@ -3,7 +3,8 @@
 class PrivacyRequest < ApplicationRecord
   KINDS = %w[access deletion].freeze
   STATUSES = %w[submitted verified completed partially_completed blocked].freeze
-  GUEST_CHALLENGE_ABANDONED_GRACE = 15.minutes
+  GUEST_CHALLENGE_LIFETIME = 15.minutes
+  GUEST_CHALLENGE_TEMPLATE = "guest_privacy_challenge"
 
   belongs_to :user, optional: true
   belongs_to :order, optional: true
@@ -21,22 +22,70 @@ class PrivacyRequest < ApplicationRecord
 
   def self.valid_guest_email?(email)
     normalized = normalize_guest_email(email)
-    normalized.present? && !normalized.end_with?("@privacy.invalid")
+    normalized.present? && !normalized.end_with?(MessageDelivery::PLACEHOLDER_EMAIL_DOMAIN,
+      "@privacy.invalid", "@boxoffice.local")
   end
 
-  def self.accepted_guest_challenge_delivery?(delivery, privacy_request:, destination:)
-    return false unless delivery.is_a?(MessageDelivery)
-    return false unless delivery.privacy_request_id == privacy_request.id &&
-      delivery.template == "guest_privacy_challenge"
-    return false if delivery.privacy_redacted? || delivery.content_replay_blocked?
+  def self.lock_guest_order(order_id)
+    org_id = Order.where(id: order_id).joins(:event).pick("events.organization_id")
+    Organization.where(id: org_id).lock("FOR KEY SHARE").load if org_id
+    Order.lock("FOR NO KEY UPDATE").find_by(id: order_id)
+  end
 
-    accepted_status = delivery.sent? || delivery.delivered? ||
-      (delivery.delayed? && delivery.provider_id.present?)
-    return false unless accepted_status
+  def guest_order_request?
+    user_id.nil? && order_id.present?
+  end
 
-    normalized_destination = normalize_guest_email(destination)
-    valid_guest_email?(normalized_destination) &&
-      normalize_guest_email(delivery.recipient) == normalized_destination
+  def guest_challenge_pending?
+    guest_order_request? && status == "submitted" && verified_at.nil? && guest_challenge_passed_at.nil? &&
+      executed_at.nil? && retention_anonymized_at.nil?
+  end
+
+  # Deletion owns the retention lock and request before acquiring ranked
+  # parents. Keep that prefix for every existing guest request mutation that
+  # also needs the order. The order lock conflicts with buyer-email updates.
+  def with_guest_challenge_locks
+    LegalHold.with_retention_lock do
+      lock!
+      yield self.class.lock_guest_order(order_id) if guest_challenge_pending?
+    end
+  end
+
+  def guest_challenge_eligible_for?(order, credential:, destination:)
+    guest_challenge_pending? && guest_challenge_digest.blank? && credential.valid_for?(order) &&
+      order.id == order_id && self.class.valid_guest_email?(destination) &&
+      self.class.normalize_guest_email(order.buyer_email) == destination &&
+      self.class.normalize_guest_email(requester_email) == destination
+  end
+
+  def guest_challenge_delivery_key
+    "guest-privacy-challenge/#{id}"
+  end
+
+  def matches_guest_challenge_delivery?(delivery, destination:)
+    delivery.privacy_request_id == id && delivery.channel == "email" && delivery.template == GUEST_CHALLENGE_TEMPLATE &&
+      (delivery.order_id.nil? || delivery.order_id == order_id) &&
+      self.class.normalize_guest_email(delivery.recipient) == destination
+  end
+
+  def accepted_guest_challenge_delivery?(delivery, destination:)
+    return false unless delivery && matches_guest_challenge_delivery?(delivery, destination: destination)
+    return false if delivery.privacy_redacted? || delivery.content_replay_blocked? || delivery.provider_outcome_unknown?
+
+    if delivery.provider == "resend"
+      delivery.provider_id.present? && (delivery.sent? || delivery.delivered? || delivery.delayed?)
+    else
+      Rails.env.local? && delivery.provider == "simulated" && delivery.sent? && delivery.sent_at.present?
+    end
+  end
+
+  def lock_guest_challenge_delivery
+    guest_challenge_deliveries.lock.find_by(idempotency_key: guest_challenge_delivery_key)
+  end
+
+  def live_guest_challenge?(at: Time.current)
+    guest_challenge_pending? && guest_challenge_digest.present? && guest_challenge_attempts < 5 &&
+      guest_challenge_expires_at.present? && guest_challenge_expires_at > [at, Time.current].min
   end
 
   def verified?
@@ -44,64 +93,44 @@ class PrivacyRequest < ApplicationRecord
   end
 
   def abandoned_guest_challenge?(at: Time.current)
-    return false unless user_id.nil? && order_id.present?
+    return false unless guest_order_request?
     return false if verified_at.present? || guest_challenge_passed_at.present? || executed_at.present?
     return false unless %w[submitted blocked].include?(status)
 
-    if MessageDelivery.where(privacy_request_id: id, template: "guest_privacy_challenge")
-        .where("send_lease_expires_at > ? OR send_lease_expires_at > ?", Time.current, at).exists?
-      return false
-    end
+    eligibility_time = [at, Time.current].min
+    return false if guest_challenge_deliveries.where("send_lease_expires_at > ?", eligibility_time).exists?
 
     return true if status == "blocked" && guest_challenge_digest.blank?
+    return !live_guest_challenge?(at: at) if guest_challenge_digest.present?
 
-    if guest_challenge_digest.present?
-      active_challenge = guest_challenge_attempts < 5 &&
-        guest_challenge_expires_at.present? &&
-        guest_challenge_expires_at > at &&
-        guest_challenge_expires_at > Time.current
-      return !active_challenge
-    end
-
-    grace_cutoff = [Time.current, at].min - GUEST_CHALLENGE_ABANDONED_GRACE
-    created_at.present? && created_at <= grace_cutoff
+    created_at <= eligibility_time - GUEST_CHALLENGE_LIFETIME
   end
 
   def self.generate_guest_challenge_code
     SecureRandom.random_number(1_000_000).to_s.rjust(6, "0")
   end
 
-  def issue_guest_challenge!(code: self.class.generate_guest_challenge_code, guest_access_version: nil)
+  def issue_guest_challenge!(code:, credential:)
     raise ArgumentError, "Only guest requests need an email challenge" if user_id.present?
 
-    attrs = {
+    update!(
       guest_challenge_digest: Digest::SHA256.hexdigest(code),
-      guest_challenge_expires_at: 15.minutes.from_now,
-      guest_challenge_attempts: 0
-    }
-    if guest_access_version.present?
-      current_result = result.is_a?(Hash) ? result : {}
-      attrs[:result] = current_result.merge("guest_access_version" => Integer(guest_access_version))
-    end
-    update!(attrs)
-    code
+      guest_challenge_expires_at: [GUEST_CHALLENGE_LIFETIME.from_now, credential.expires_at].min,
+      guest_challenge_attempts: 0,
+      result: challenge_result.merge("guest_access_version" => credential.version,
+        "guest_credential_expiry_bound" => true)
+    )
   end
 
   def verify_guest_challenge!(code)
-    self.class.transaction(requires_new: true) do
-      org_id = Order.where(id: order_id).joins(:event).pick("events.organization_id") if order_id.present?
-      Organization.where(id: org_id).lock("FOR KEY SHARE").load if org_id
-      locked_order = Order.lock("FOR KEY SHARE").find_by(id: order_id) if order_id.present?
-      lock!
-
-      return false unless guest_challenge_verifiable_for?(locked_order)
+    with_guest_challenge_locks do |locked_order|
+      next false unless guest_challenge_verifiable_for?(locked_order)
 
       update!(guest_challenge_attempts: guest_challenge_attempts + 1)
       match = ActiveSupport::SecurityUtils.secure_compare(guest_challenge_digest,
         Digest::SHA256.hexdigest(code.to_s))
       if match
         normalized_email = self.class.normalize_guest_email(requester_email)
-        next_result = result.is_a?(Hash) ? result.except("guest_access_version") : {}
         update!(
           status: "verified",
           verified_at: Time.current,
@@ -109,20 +138,25 @@ class PrivacyRequest < ApplicationRecord
           guest_challenge_expires_at: nil,
           guest_challenge_passed_at: Time.current,
           verified_emails: [normalized_email],
-          result: next_result
+          result: challenge_result.except("guest_access_version", "guest_credential_expiry_bound")
         )
       end
       match
-    end
+    end == true
   end
 
   private
 
+  def challenge_result
+    result.is_a?(Hash) ? result : {}
+  end
+
+  def guest_challenge_deliveries
+    MessageDelivery.where(privacy_request_id: id, template: GUEST_CHALLENGE_TEMPLATE)
+  end
+
   def guest_challenge_verifiable_for?(locked_order)
-    return false if user_id.present? || status != "submitted" || verified_at.present? ||
-      executed_at.present? || retention_anonymized_at.present?
-    return false if guest_challenge_digest.blank? || guest_challenge_expires_at.blank? ||
-      guest_challenge_expires_at.past? || guest_challenge_attempts >= 5
+    return false unless live_guest_challenge?
 
     normalized_requester = self.class.normalize_guest_email(requester_email)
     return false unless self.class.valid_guest_email?(normalized_requester)
@@ -131,23 +165,21 @@ class PrivacyRequest < ApplicationRecord
       locked_order.guest_access_revoked_at.nil?
     return false unless self.class.normalize_guest_email(locked_order.buyer_email) == normalized_requester
 
-    recorded_version = result.is_a?(Hash) ? result["guest_access_version"] : nil
-    if recorded_version.present?
-      return false unless locked_order.guest_access_valid?(version: recorded_version)
-    elsif locked_order.guest_access_expires_at.present? && !locked_order.guest_access_expires_at.future?
-      return false
+    if challenge_result.key?("guest_access_version") || challenge_result.key?("guest_credential_expiry_bound")
+      return false unless challenge_result["guest_credential_expiry_bound"] == true &&
+        locked_order.guest_access_valid?(version: challenge_result["guest_access_version"])
+
+      delivery = lock_guest_challenge_delivery
+      return live_guest_challenge? && locked_order.guest_access_expires_at.future? &&
+        accepted_guest_challenge_delivery?(delivery, destination: normalized_requester)
     end
 
-    challenge_delivery = MessageDelivery.find_by(privacy_request_id: id, template: "guest_privacy_challenge")
-    if challenge_delivery
-      return false unless self.class.accepted_guest_challenge_delivery?(
-        challenge_delivery,
-        privacy_request: self,
-        destination: normalized_requester
-      )
-    end
+    # An unversioned legacy code cannot distinguish any of the rotated links.
+    return false unless locked_order.guest_access_version == GuestOrderAccess::INITIAL_VERSION
 
-    true
+    deliveries = guest_challenge_deliveries.order(:id).limit(2).lock.to_a
+    live_guest_challenge? && (locked_order.guest_access_expires_at.nil? || locked_order.guest_access_expires_at.future?) &&
+      (deliveries.empty? || deliveries.one? && accepted_guest_challenge_delivery?(deliveries.first, destination: normalized_requester))
   end
 
   def subject_present

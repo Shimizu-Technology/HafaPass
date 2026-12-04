@@ -705,7 +705,11 @@ RSpec.describe "Phase 1 p1.03 consistency rework regressions", :webmock do
       token = GuestOrderAccess.issue!(guest)
 
       sent_emails = []
-      allow(EmailService).to receive(:send_guest_privacy_challenge_now) { |item, code| sent_emails << [item.id, code] }
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend::Emails).to receive(:send) do |payload, **_options|
+        sent_emails << payload["html"][%r{<strong>(\d{6})</strong>}, 1]
+        { id: "eligible-guest-challenge" }
+      end
 
       # Interleave GuestOrderAccess.revoke! right between unlocked preflight GuestOrderAccess.find
       # and the locked transaction re-validation.
@@ -752,7 +756,7 @@ RSpec.describe "Phase 1 p1.03 consistency rework regressions", :webmock do
       expect(response).to have_http_status(:created)
       item = PrivacyRequest.find(response.parsed_body["id"])
       expect(sent_emails.size).to eq(1)
-      post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: sent_emails.sole.last }
+      post "/api/v1/guest_privacy_requests/#{item.id}/verify", params: { code: sent_emails.sole }
       expect(response).to have_http_status(:ok)
       expect(item.reload.verified?).to be(true)
     end
@@ -952,7 +956,11 @@ RSpec.describe "Phase 1 p1.03 Finding 4 two-connection serialization proof (Gues
     guest_order = create(:order, user: nil, buyer_email: "concurrent-guest@example.test", event: event)
     token = GuestOrderAccess.issue!(guest_order)
     sent_count = 0
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now) { |_item, _code| sent_count += 1 }
+    allow(EmailService).to receive(:configured?).and_return(true)
+    allow(Resend::Emails).to receive(:send) do
+      sent_count += 1
+      { id: "unexpected-guest-challenge" }
+    end
 
     lock_held = Queue.new
     peer_pid_q = Queue.new
@@ -1047,7 +1055,11 @@ RSpec.describe "Phase 1 p1.03 Finding 4 two-connection serialization proof (Gues
     guest_order = create(:order, user: nil, buyer_email: "concurrent-revoke@example.test", event: event)
     token = GuestOrderAccess.issue!(guest_order)
     sent_count = 0
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now) { |_item, _code| sent_count += 1 }
+    allow(EmailService).to receive(:configured?).and_return(true)
+    allow(Resend::Emails).to receive(:send) do
+      sent_count += 1
+      { id: "unexpected-guest-challenge" }
+    end
 
     lock_held = Queue.new
     peer_pid_q = Queue.new

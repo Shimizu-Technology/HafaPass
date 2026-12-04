@@ -9,6 +9,11 @@ class EmailService
   class ProviderDisabled < StandardError; end
   class TransportContextChanged < StandardError; end
   class DispatchBlocked < MessageWirePayload::Unavailable; end
+  class GuestChallengeIneligible < StandardError; end
+
+  GUEST_CHALLENGE_SEND_FAILURES = [ProviderDisabled, MessageWirePayload::Unavailable,
+    MessageDeliveryJob::UnknownProviderResult, Resend::Error, SocketError, EOFError, IOError, SystemCallError,
+    OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError, JSON::ParserError].freeze
   # The guest privacy code is sent synchronously outside the ranked DB
   # transaction. HTTP timeouts bound each read, not the whole exchange, so a
   # slowly trickling response could otherwise stall the web worker far longer.
@@ -177,13 +182,23 @@ class EmailService
       delivery
     end
 
-    def send_guest_privacy_challenge_now(privacy_request, code)
-      delivery = create_delivery(privacy_request: privacy_request, template: "guest_privacy_challenge",
-        recipient: privacy_request.requester_email,
-        idempotency_key: "guest-privacy-challenge/#{privacy_request.id}")
-      return delivery if delivery.suppressed?
+    def guest_challenge_recipient_suppressed?(destination, delivery)
+      # An earlier check may already be in this request's SQL query cache.
+      MessageDelivery.uncached do
+        PrivacyEmailSuppression.for?(destination) || delivery&.suppressed_recipient?
+      end
+    end
 
-      already_attempted = false
+    def send_guest_privacy_challenge_now(privacy_request, code, credential:)
+      destination = PrivacyRequest.normalize_guest_email(privacy_request.requester_email)
+      delivery = privacy_request.with_guest_challenge_locks do |order|
+        next unless privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+
+        create_delivery(privacy_request: privacy_request, template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
+          recipient: destination, idempotency_key: privacy_request.guest_challenge_delivery_key)
+      end
+      raise GuestChallengeIneligible if delivery.nil? || delivery.suppressed?
+
       lease_token = nil
       lease_claimed = false
       expected_attempts = nil
@@ -191,26 +206,10 @@ class EmailService
       delivery.preparing_outbound_payload = true
       payload = send_guest_privacy_challenge(privacy_request, code: code, delivery: delivery)
       delivery.preparing_outbound_payload = false
-      if configured?
-        if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(payload)
-          raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
-        end
-
+      if delivery.provider == "resend"
         lease_token = SecureRandom.uuid
-        already_terminal = false
         delivery.with_lock do
-          if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
-              delivery.content_replay_blocked? || delivery.undeliverable_recipient?
-            already_terminal = true
-            next
-          end
-          if delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
-              delivery.provider_attempted_at.present? || delivery.send_lease_token.present? ||
-              delivery.active_send_lease?
-            already_attempted = true
-            raise MessageDeliveryJob::UnknownProviderResult,
-              "Guest privacy challenge delivery was already attempted and cannot be replayed"
-          end
+          ensure_guest_challenge_sendable!(delivery)
 
           delivery.update!(
             provider: "resend",
@@ -224,22 +223,19 @@ class EmailService
           lease_claimed = true
           expected_attempts = delivery.attempts
         end
-        return delivery if already_terminal
 
-        provider_deadline = verify_transport_lease_fence!(
-          delivery,
-          expected_lease_token: lease_token,
-          expected_attempts: expected_attempts,
-          max_deadline: GUEST_CHALLENGE_SEND_DEADLINE,
-          check_privacy_redacted: true
-        )
+        provider_deadline = guest_challenge_dispatch_deadline!(privacy_request, delivery, payload,
+          credential: credential, expected_lease_token: lease_token, expected_attempts: expected_attempts)
 
         provider_io_started = true
         response = Timeout.timeout(provider_deadline) do
           Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
         end
-        provider_id = response[:id] || response["id"] if response.respond_to?(:[])
-        raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID" if provider_id.blank?
+        response_data = Hash.try_convert(response) || {}
+        provider_id = response_data[:id] || response_data["id"]
+        unless provider_id.is_a?(String) && provider_id.present?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID"
+        end
 
         delivery.with_lock do
           if delivery.content_replay_blocked? || delivery.privacy_redacted? ||
@@ -264,27 +260,20 @@ class EmailService
           )
         end
       else
-        raise ProviderDisabled, "Production email is disabled" if Rails.env.production?
+        raise ProviderDisabled unless delivery.provider == "simulated" && Rails.env.local? && !Rails.env.production?
 
-        delivery.with_lock do
-          if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
-              delivery.content_replay_blocked? || delivery.undeliverable_recipient?
-            next
+        settled = privacy_request.with_guest_challenge_locks do |order|
+          delivery.with_lock do
+            ensure_guest_challenge_sendable!(delivery)
+            verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+            delivery.update!(attempts: 1, status: :sent, sent_at: Time.current)
           end
-          if delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
-              delivery.provider_attempted_at.present? || delivery.send_lease_token.present? ||
-              delivery.active_send_lease?
-            already_attempted = true
-            raise MessageDeliveryJob::UnknownProviderResult,
-              "Guest privacy challenge delivery was already attempted and cannot be replayed"
-          end
-
-          delivery.update!(provider: "simulated", attempts: 1, status: :sent, sent_at: Time.current)
         end
+        raise GuestChallengeIneligible unless settled
       end
       delivery
-    rescue StandardError => error
-      if !already_attempted && delivery&.persisted? && !delivery.suppressed?
+    rescue GuestChallengeIneligible, Timeout::Error, *GUEST_CHALLENGE_SEND_FAILURES => error
+      if delivery&.persisted? && !delivery.suppressed?
         delivery.with_lock do
           next if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
             delivery.content_replay_blocked?
@@ -318,9 +307,46 @@ class EmailService
       delivery.preparing_outbound_payload = false if delivery
     end
 
+    def ensure_guest_challenge_sendable!(delivery)
+      if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+          delivery.content_replay_blocked? || delivery.undeliverable_recipient? ||
+          delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
+          delivery.provider_attempted_at.present? || delivery.send_lease_token.present? || delivery.active_send_lease?
+        raise MessageDeliveryJob::UnknownProviderResult,
+          "Guest privacy challenge delivery was already attempted or closed"
+      end
+    end
+    private :ensure_guest_challenge_sendable!
+
+    def guest_challenge_dispatch_deadline!(privacy_request, delivery, payload, credential:, expected_lease_token:, expected_attempts:)
+      deadline = privacy_request.with_guest_challenge_locks do |order|
+        verify_transport_lease_fence!(delivery, expected_lease_token: expected_lease_token,
+          expected_attempts: expected_attempts, max_deadline: GUEST_CHALLENGE_SEND_DEADLINE,
+          check_privacy_redacted: true) do
+          unless configured? && (!Rails.env.staging? || ProviderRehearsal.email_payload_allowed?(payload))
+            raise ProviderDisabled
+          end
+
+          verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+        end
+      end
+      deadline || raise(GuestChallengeIneligible)
+    end
+    private :guest_challenge_dispatch_deadline!
+
+    def verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+      destination = PrivacyRequest.normalize_guest_email(payload.fetch("to"))
+      unless privacy_request.matches_guest_challenge_delivery?(delivery, destination: destination) &&
+          !guest_challenge_recipient_suppressed?(destination, delivery) &&
+          privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+        raise GuestChallengeIneligible
+      end
+    end
+    private :verify_guest_challenge_recipient!
+
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)
       html = email_wrapper("Verify your HåfaPass privacy request") do
-        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It expires in 15 minutes.</p>"
+        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It is valid for up to 15 minutes.</p>"
       end
       deliver(to: privacy_request.requester_email, subject: "Verify your HåfaPass privacy request",
         html: html, tag: "privacy_request", delivery: delivery)
@@ -1468,6 +1494,8 @@ class EmailService
           raise MessageDeliveryJob::UnknownProviderResult,
             "Provider request lease changed; reconcile acceptance before replay"
         end
+
+        yield if block_given?
 
         remaining_lease = delivery.send_lease_expires_at ? (delivery.send_lease_expires_at - Time.current) : 0.0
         unless remaining_lease.positive?

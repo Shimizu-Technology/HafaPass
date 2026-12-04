@@ -16,6 +16,12 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
     allow(S3Service).to receive(:delete_upload!)
   end
 
+  def persist_legacy_code(item)
+    code = "135246"
+    item.update!(guest_challenge_digest: Digest::SHA256.hexdigest(code), guest_challenge_expires_at: 15.minutes.from_now)
+    code
+  end
+
   describe "Finding 1: ranked activation binding, subject/destination checks, and verification guards", type: :request do
     it "binds activation to normalized destination and current credential, keeps verified_emails empty until verification, and retains 201/200 semantics" do
       guest = create(:order, user: nil, buyer_email: "  Guest.Mixed@Example.TEST  ", event: create(:event, :past))
@@ -36,7 +42,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       lock_sqls = []
       callback = ->(_name, _started, _finished, _id, payload) do
         sql = payload[:sql].to_s
-        lock_sqls << sql if sql.match?(/FOR (KEY SHARE|UPDATE)/i)
+        lock_sqls << sql if sql.match?(/FOR (KEY SHARE|NO KEY UPDATE|UPDATE)/i)
       end
 
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
@@ -46,14 +52,13 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(response).to have_http_status(:created)
       expect(open_tx_during_io).to eq(baseline_open_tx)
 
-      # Verify ranked lock order Org (KEY SHARE) -> Order (KEY SHARE) -> PrivacyRequest (FOR UPDATE)
-      # during the activation transaction (after the submission transaction).
-      pr_lock_idx = lock_sqls.rindex { |sql| sql.include?('"privacy_requests"') && sql.match?(/FOR UPDATE/i) }
-      expect(pr_lock_idx).not_to be_nil
-      order_lock_idx = lock_sqls[0...pr_lock_idx].rindex { |sql| sql.include?('"orders"') && sql.match?(/FOR KEY SHARE/i) }
-      expect(order_lock_idx).not_to be_nil
-      org_lock_idx = lock_sqls[0...order_lock_idx].rindex { |sql| sql.include?('"organizations"') && sql.match?(/FOR KEY SHARE/i) }
-      expect(org_lock_idx).not_to be_nil
+      # Activation uses the existing-request prefix, then the accepted delivery.
+      expect(lock_sqls.last(4)).to match([
+        /"privacy_requests".*FOR UPDATE/i,
+        /"organizations".*FOR KEY SHARE/i,
+        /"orders".*FOR NO KEY UPDATE/i,
+        /"message_deliveries".*FOR UPDATE/i
+      ])
 
       item = PrivacyRequest.find(response.parsed_body.fetch("id"))
       expect(item.verified_emails).to eq([])
@@ -151,6 +156,82 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(created).to have_attributes(status: "blocked", guest_challenge_digest: nil, verified_emails: [])
     end
 
+    it "rechecks rotation, recipient changes and both suppression sources before dispatch with an owned lease" do
+      allow(EmailService).to receive(:configured?).and_return(true)
+      expect(Resend::Emails).not_to receive(:send)
+
+      changes = [
+        ->(order) { GuestOrderAccess.issue!(order, rotate: true) },
+        ->(order) { order.update!(buyer_email: "changed-destination@example.test") },
+        ->(order) { PrivacyEmailSuppression.suppress!(order.buyer_email) },
+        ->(order) do
+          create(:message_delivery, order: order, provider: "resend", provider_id: "known-bounce",
+            status: :bounced, metadata: { "bounce_classification" => "definitive" })
+        end
+      ]
+      changes.each_with_index do |change, index|
+        guest = create(:order, user: nil, buyer_email: "guest-gate-#{index}@example.test")
+        token = GuestOrderAccess.issue!(guest)
+        allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, *args, **kwargs|
+          change.call(guest)
+          original.call(*args, **kwargs)
+        end
+
+        post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
+
+        expect(response).to have_http_status(:forbidden)
+        item = PrivacyRequest.find_by!(order: guest)
+        expect(item).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+        expect(MessageDelivery.find_by!(privacy_request: item)).to have_attributes(status: "failed", provider_id: nil,
+          provider_outcome_unknown: false, send_lease_token: nil)
+      end
+    end
+
+    it "checks the signed expiry again at dispatch even when the order and send lease remain current" do
+      freeze_time do
+        guest = create(:order, user: nil)
+        token = GuestOrderAccess.issue!(guest, expires_at: 2.seconds.from_now)
+        GuestOrderAccess.issue!(guest)
+        allow(EmailService).to receive(:configured?).and_return(true)
+        expect(Resend::Emails).not_to receive(:send)
+        allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, *args, **kwargs|
+          travel(3.seconds)
+          original.call(*args, **kwargs)
+        end
+
+        post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
+
+        expect(response).to have_http_status(:forbidden)
+        expect(PrivacyRequest.find_by!(order: guest)).to have_attributes(status: "blocked", guest_challenge_digest: nil)
+      end
+    end
+
+    it "rejects versioned challenges without matching persisted acceptance and legacy codes after rotation" do
+      guest = create(:order, user: nil)
+      credential = GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(guest))
+      missing_delivery = PrivacyRequest.create!(kind: "access", order: guest, requester_email: guest.buyer_email)
+      code = "391644"
+      missing_delivery.issue_guest_challenge!(code: code, credential: credential)
+      post "/api/v1/guest_privacy_requests/#{missing_delivery.id}/verify", params: { code: code }
+      expect(response).to have_http_status(:forbidden)
+
+      foreign_order = create(:order)
+      MessageDelivery.create!(channel: "email", template: "guest_privacy_challenge", provider: "resend",
+        privacy_request: missing_delivery, order: foreign_order, recipient: guest.buyer_email, status: :sent,
+        provider_id: "accepted-for-other-order", sent_at: Time.current,
+        idempotency_key: missing_delivery.guest_challenge_delivery_key)
+      post "/api/v1/guest_privacy_requests/#{missing_delivery.id}/verify", params: { code: code }
+      expect(response).to have_http_status(:forbidden)
+      expect(missing_delivery.reload.guest_challenge_attempts).to eq(0)
+
+      legacy = PrivacyRequest.create!(kind: "access", order: guest, requester_email: guest.buyer_email)
+      legacy_code = persist_legacy_code(legacy)
+      GuestOrderAccess.issue!(guest, rotate: true)
+      post "/api/v1/guest_privacy_requests/#{legacy.id}/verify", params: { code: legacy_code }
+      expect(response).to have_http_status(:forbidden)
+      expect(legacy.reload.guest_challenge_attempts).to eq(0)
+    end
+
     it "rejects later verification after revocation, rotation, recipient change, claim, or anonymization" do
       allow(EmailService).to receive(:configured?).and_return(true)
       allow(Resend).to receive(:api_key).and_return("re_f1_verify_guard_key")
@@ -201,7 +282,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
         requester_email: legacy_order.buyer_email,
         verified_emails: [legacy_order.buyer_email.downcase]
       )
-      code = legacy_item.issue_guest_challenge!
+      code = persist_legacy_code(legacy_item)
       expect(legacy_item.result).to eq({})
 
       post "/api/v1/guest_privacy_requests/#{legacy_item.id}/verify", params: { code: code }
@@ -212,6 +293,39 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
   end
 
   describe "Finding 2: bounded, hold-aware anonymization for failed and hard-interrupted guest challenges" do
+    it "keeps a live code and its accepted delivery when a future retention run passes both cutoffs" do
+      order = create(:order, :pending, user: nil, event: create(:event, :past))
+      credential = GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(order))
+      item = PrivacyRequest.create!(kind: "access", order: order, requester_email: order.buyer_email)
+      code = "704813"
+      item.issue_guest_challenge!(code: code, credential: credential)
+      delivery = MessageDelivery.create!(channel: "email", template: "guest_privacy_challenge", provider: "resend",
+        privacy_request: item, recipient: order.buyer_email, status: :sent, provider_id: "live-challenge-acceptance",
+        sent_at: Time.current, idempotency_key: item.guest_challenge_delivery_key)
+
+      DataRetentionPurgeJob.perform_now(at: 10.years.from_now)
+
+      expect(item.reload.retention_anonymized_at).to be_nil
+      expect(delivery.reload.retention_anonymized_at).to be_nil
+      expect(item.verify_guest_challenge!(code)).to be(true)
+    end
+
+    it "preserves unrelated queued deliveries and the existing executed account scrub" do
+      old_time = 8.years.ago
+      delivery = create(:message_delivery, provider: "resend", status: :queued, created_at: old_time,
+        attempts: 1, provider_outcome_unknown: true)
+      user = create(:user)
+      expiry = 1.year.ago
+      item = PrivacyRequest.create!(kind: "access", user: user, requester_email: user.email, created_at: old_time,
+        status: "completed", executed_at: 1.day.ago, result: { "settled" => true }, guest_challenge_expires_at: expiry)
+
+      DataRetentionPurgeJob.perform_now
+
+      expect(delivery.reload).to have_attributes(status: "queued", retention_anonymized_at: nil, provider_outcome_unknown: true)
+      expect(item.reload).to have_attributes(requester_email: "[redacted]", result: {}, verified_emails: [])
+      expect(item.guest_challenge_expires_at).to be_within(1.second).of(expiry)
+    end
+
     it "anonymizes failed, pre-send interrupted, and claimed-send interrupted guest challenges past retention without sending or forging state" do
       old_time = 8.years.ago
 
@@ -409,7 +523,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
         verified_emails: [legacy_order.buyer_email.downcase],
         created_at: old_time
       )
-      legacy_code = legacy_req.issue_guest_challenge!
+      legacy_code = persist_legacy_code(legacy_req)
 
       # Ongoing verified guest request awaiting admin execution
       verified_order = create(:order, user: nil, buyer_email: "verified-pending@example.test", event: create(:event, :past))
@@ -461,13 +575,13 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(Resend::Emails).not_to receive(:send)
       expect(MessageDeliveryJob).not_to receive(:perform_later)
 
-      allow(EmailService).to receive(:verify_transport_lease_fence!).and_wrap_original do |original, delivery, **kwargs|
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
         delivery.update_columns(send_lease_token: "newer-owner-token", send_lease_expires_at: 3.minutes.from_now)
-        original.call(delivery, **kwargs)
+        original.call(request, delivery, payload, **kwargs)
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req, "654321")
+        EmailService.send_guest_privacy_challenge_now(req, "654321", credential: credential_for(req))
       end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /lease changed/)
 
       delivery = MessageDelivery.find_by!(privacy_request: req)
@@ -487,14 +601,14 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       allow(Resend).to receive(:api_key).and_return("re_f3_redact_key")
       expect(Resend::Emails).not_to receive(:send)
 
-      allow(EmailService).to receive(:verify_transport_lease_fence!).and_wrap_original do |original, delivery, **kwargs|
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
         delivery.update_columns(send_lease_expires_at: 1.second.ago)
         DataRetention.anonymize_message_delivery!(delivery)
-        original.call(delivery, **kwargs)
+        original.call(request, delivery, payload, **kwargs)
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req, "777888")
+        EmailService.send_guest_privacy_challenge_now(req, "777888", credential: credential_for(req))
       end.to raise_error(MessageWirePayload::Unavailable, /privacy_redacted/)
 
       delivery = MessageDelivery.find_by!(privacy_request: req)
@@ -516,13 +630,13 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(Resend::Emails).not_to receive(:send)
       expect(MessageDeliveryJob).not_to receive(:perform_later)
 
-      allow(EmailService).to receive(:verify_transport_lease_fence!).and_wrap_original do |original, delivery, **kwargs|
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
         delivery.update_columns(send_lease_expires_at: 1.second.ago)
-        original.call(delivery, **kwargs)
+        original.call(request, delivery, payload, **kwargs)
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req, "555666")
+        EmailService.send_guest_privacy_challenge_now(req, "555666", credential: credential_for(req))
       end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /expired before transport/)
 
       delivery = MessageDelivery.find_by!(privacy_request: req)
@@ -536,9 +650,9 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(delivery.retryable?).to be(false)
       expect(RuntimeRecoveryJob.recoverable_deliveries).not_to include(delivery)
 
-      allow(EmailService).to receive(:verify_transport_lease_fence!).and_call_original
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_call_original
       expect do
-        EmailService.send_guest_privacy_challenge_now(req, "555666")
+        EmailService.send_guest_privacy_challenge_now(req, "555666", credential: credential_for(req))
       end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /already attempted/)
     end
 
@@ -548,20 +662,22 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
 
       allow(EmailService).to receive(:configured?).and_return(true)
       allow(Resend).to receive(:api_key).and_return("re_f3_short_deadline_key")
-      allow(EmailService).to receive(:verify_transport_lease_fence!).and_wrap_original do |original, delivery, **kwargs|
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
         delivery.update_columns(send_lease_expires_at: 0.25.seconds.from_now)
-        original.call(delivery, **kwargs)
+        original.call(request, delivery, payload, **kwargs)
       end
+      transport_elapsed = nil
       allow(Resend::Emails).to receive(:send) do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         200.times { sleep 0.02 }
         { id: "re_too_slow" }
+      ensure
+        transport_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       end
 
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
-      expect(elapsed).to be < 2.0
+      expect(transport_elapsed).to be < 2.0
       expect(response).to have_http_status(:service_unavailable)
       expect(response.headers["Retry-After"]).to eq("60")
       failed_delivery = MessageDelivery.find_by!(privacy_request_id: PrivacyRequest.order(:id).last.id)
@@ -584,7 +700,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req1, "111222")
+        EmailService.send_guest_privacy_challenge_now(req1, "111222", credential: credential_for(req1))
       end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /lease changed/)
       expect(MessageDelivery.find_by!(privacy_request: req1)).to have_attributes(
         status: "queued",
@@ -604,7 +720,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req2, "222333")
+        EmailService.send_guest_privacy_challenge_now(req2, "222333", credential: credential_for(req2))
       end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /state changed/)
       expect(MessageDelivery.find_by!(privacy_request: req2)).to have_attributes(
         status: "cancelled",
@@ -626,7 +742,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req3, "333444")
+        EmailService.send_guest_privacy_challenge_now(req3, "333444", credential: credential_for(req3))
       end.to raise_error(Net::ReadTimeout)
       expect(MessageDelivery.find_by!(privacy_request: req3)).to have_attributes(
         status: "queued",
@@ -642,12 +758,12 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
         d = MessageDelivery.find_by!(privacy_request: req4)
         d.update_columns(send_lease_expires_at: 1.second.ago)
         DataRetention.anonymize_message_delivery!(d)
-        raise StandardError, "provider boom"
+        raise Resend::Error.new("provider diagnostic", 500)
       end
 
       expect do
-        EmailService.send_guest_privacy_challenge_now(req4, "444555")
-      end.to raise_error(StandardError, "provider boom")
+        EmailService.send_guest_privacy_challenge_now(req4, "444555", credential: credential_for(req4))
+      end.to raise_error(Resend::Error)
       expect(MessageDelivery.find_by!(privacy_request: req4)).to have_attributes(
         status: "cancelled",
         recipient: "deleted@privacy.invalid",
@@ -678,7 +794,7 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
         { id: "re_f3_accepted" }
       end
 
-      delivery = EmailService.send_guest_privacy_challenge_now(req, code)
+      delivery = EmailService.send_guest_privacy_challenge_now(req, code, credential: credential_for(req))
       expect(send_calls).to eq(1)
       expect(delivery.reload).to have_attributes(
         status: "sent",
@@ -694,9 +810,15 @@ RSpec.describe "Phase 1 p1.03 guest challenge defensive batch", :webmock do
       expect(logged.join("\n")).not_to include(code)
 
       # Subsequent call never replays Resend::Emails.send
-      again = EmailService.send_guest_privacy_challenge_now(req, "999999")
+      expect do
+        EmailService.send_guest_privacy_challenge_now(req, "999999", credential: credential_for(req))
+      end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /already attempted/)
       expect(send_calls).to eq(1)
-      expect(again.id).to eq(delivery.id)
+      expect(delivery.reload.provider_id).to eq("re_f3_accepted")
+    end
+
+    def credential_for(privacy_request)
+      GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(privacy_request.order))
     end
   end
 end

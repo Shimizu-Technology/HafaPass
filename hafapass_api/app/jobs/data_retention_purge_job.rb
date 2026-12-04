@@ -127,23 +127,15 @@ class DataRetentionPurgeJob < ApplicationJob
   def active_or_pending_delivery?(record, at: Time.current)
     return false unless record.is_a?(MessageDelivery)
     return true if record.delayed?
+    return record.queued? unless record.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+
+    eligibility_time = [at, Time.current].min
+    return true if record.active_send_lease?(eligibility_time) || record.privacy_request&.live_guest_challenge?(at: at)
     return false unless record.queued?
+    return true if record.provider_id.present?
+    return false if record.send_lease_expires_at.present? || record.attempts.positive?
 
-    !expired_non_replayable_queued_delivery?(record, at: at)
-  end
-
-  def expired_non_replayable_queued_delivery?(delivery, at: Time.current)
-    return false unless delivery.queued? && delivery.provider_id.blank?
-    return false if delivery.active_send_lease?(Time.current) || delivery.active_send_lease?(at)
-
-    if delivery.template == "guest_privacy_challenge"
-      return true if delivery.send_lease_expires_at.present? || delivery.attempts.positive?
-
-      grace_cutoff = [Time.current, at].min - PrivacyRequest::GUEST_CHALLENGE_ABANDONED_GRACE
-      return delivery.created_at.present? && delivery.created_at <= grace_cutoff
-    end
-
-    delivery.content_replay_blocked? || delivery.provider_replay_expired?(at)
+    record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
   end
 
   def event_active_at?(event, at)
