@@ -227,6 +227,7 @@ function CheckoutContent({ buyerId }) {
     : eventPath
   const seededEventId = useRef(navigationMatches ? location.state?.event?.id ?? null : null)
   const arrivalDisclosureRef = useRef({ verified: false, promise: null })
+  const [ageRefreshVersion, setAgeRefreshVersion] = useState(0)
   const eventRef = useRef(event)
   eventRef.current = event
   const orderDataRef = useRef(null)
@@ -532,7 +533,7 @@ function CheckoutContent({ buyerId }) {
   }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent])
 
-  // Seeded direct and waiting-room carts recheck current server disclosure once on arrival.
+  // Seeded carts recheck on arrival and after the server rejects stale age evidence.
   useEffect(() => {
     if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return undefined
     if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
@@ -561,7 +562,7 @@ function CheckoutContent({ buyerId }) {
         arrivalState.promise = null
       }
     }
-  }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, recoveryVersion,
+  }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, recoveryVersion, ageRefreshVersion,
     canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, reconcileArrivalEvent])
 
   useEffect(() => {
@@ -1044,7 +1045,8 @@ function CheckoutContent({ buyerId }) {
           const message = err.response.data.error || 'Please refresh to confirm age'
           setAcknowledgedAgeScopeKey(null)
           setAgeRefreshNotice(message)
-          setEvent(null)
+          arrivalDisclosureRef.current.verified = false
+          setAgeRefreshVersion(version => version + 1)
           setSubmitError(message)
           return
         }

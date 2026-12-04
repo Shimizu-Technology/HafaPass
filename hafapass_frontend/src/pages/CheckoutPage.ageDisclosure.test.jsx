@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
@@ -209,10 +209,17 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     })
   })
 
-  it('renders server no-refund copy when enabled and refreshes cleanly on 422 age_confirmation_refresh_required without losing buyer info', async () => {
+  it('renders server no-refund copy when enabled and refreshes cleanly on 422 age_confirmation_refresh_required without losing buyer or attendee details', async () => {
     const user = userEvent.setup()
     const initialEvent = buildMixedPassEvent({ minAge: 18, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
     const updatedEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
+
+    for (const event of [initialEvent, updatedEvent]) {
+      event.ticket_types[0].attendee_info_mode = 'name_and_email'
+      event.registration_questions = [
+        { id: 30, prompt: 'Team name', kind: 'short_text', required: true, scope: 'ticket', ticket_type_ids: [77] },
+      ]
+    }
 
     let eventGetCalls = 0
     apiClient.get.mockImplementation((url) => {
@@ -250,8 +257,12 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     await screen.findByTestId('checkout-age-disclosure')
     expect(screen.getByTestId('checkout-age-disclosure')).toHaveTextContent('18+ · photo ID required')
 
-    await user.type(screen.getByLabelText(/Full Name/i), 'Ana Cruz')
-    await user.type(screen.getByLabelText(/Email Address/i), 'ana@example.invalid')
+    await user.type(screen.getByLabelText(/Full Name/i, { selector: '#buyerName' }), 'Ana Cruz')
+    await user.type(screen.getByLabelText(/Email Address/i, { selector: '#buyerEmail' }), 'ana@example.invalid')
+    const attendee = within(screen.getByRole('region', { name: /2-Night Mixed Pass/ }))
+    await user.type(attendee.getByLabelText(/Full Name/i), 'Emi Cruz')
+    await user.type(attendee.getByLabelText(/Email Address/i), 'emi@example.invalid')
+    await user.type(attendee.getByLabelText(/Team name/i), 'Island Team')
     await user.click(screen.getByLabelText(/18\+ age rule/i))
     await user.click(screen.getByLabelText(/I agree to the/i))
     await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
@@ -261,7 +272,11 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
       expect(screen.getByTestId('checkout-age-no-refund-notice')).toHaveTextContent('non-refundable')
     })
     expect(getCheckoutAttempt(initialEvent.slug)).toBeNull()
-    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Ana Cruz')
+    expect(screen.getByLabelText(/Full Name/i, { selector: '#buyerName' })).toHaveValue('Ana Cruz')
+    const refreshedAttendee = within(screen.getByRole('region', { name: /2-Night Mixed Pass/ }))
+    expect(refreshedAttendee.getByLabelText(/Full Name/i)).toHaveValue('Emi Cruz')
+    expect(refreshedAttendee.getByLabelText(/Email Address/i)).toHaveValue('emi@example.invalid')
+    expect(refreshedAttendee.getByLabelText(/Team name/i)).toHaveValue('Island Team')
     expect(screen.getByLabelText(/21\+ age rule/i)).not.toBeChecked()
 
     await user.click(screen.getByLabelText(/21\+ age rule/i))
@@ -270,6 +285,7 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     await waitFor(() => expect(screen.getByText('Confirmed')).toBeInTheDocument())
     const orderPosts = apiClient.post.mock.calls.filter(([url]) => url === '/orders')
     expect(orderPosts).toHaveLength(2)
+    expect(orderPosts[1][1].attendee_assignments).toEqual(orderPosts[0][1].attendee_assignments)
     expect(orderPosts[1][1].age_acknowledgement.scope[0]).toEqual({
       selling_ticket_type_id: 77,
       admission_event_id: 52,
