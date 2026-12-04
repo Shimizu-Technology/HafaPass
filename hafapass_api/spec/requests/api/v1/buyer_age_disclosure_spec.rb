@@ -1230,11 +1230,11 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
         paid_event.update_columns(starts_at: 80.days.from_now, ends_at: 80.days.from_now + 3.hours)
         third_digest = FeeChange.proposed_registry_digest(
           settings: SiteSetting.instance,
-          attributes: { service_fee_percent: 9, service_fee_flat_cents: 100 }
+          attributes: { service_fee_percent: 9, service_fee_flat_cents: 125 }
         )
         checkout_change = FeeChange.schedule!(
           settings: SiteSetting.instance,
-          attributes: { service_fee_percent: 9, service_fee_flat_cents: 100 },
+          attributes: { service_fee_percent: 9, service_fee_flat_cents: 125 },
           effective_at: third_effective,
           actor: admin,
           future_terms_approved: true,
@@ -1257,7 +1257,7 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
           buyer_email: "lock-safe@example.invalid",
           buyer_name: "Lock Safe Buyer",
           payment_required: false,
-          expected_total_cents: 2825,
+          expected_total_cents: 2850,
           age_acknowledgement: {
             confirmed: true,
             scope: [{
@@ -1270,7 +1270,7 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
           }
         )
         expect(checkout_change.reload.activated_at).to be_present
-        expect(result.order.total_cents).to eq(2825)
+        expect(result.order.total_cents).to eq(2850)
         expect(result.order.age_acknowledgement_status).to eq("acknowledged")
         # Every activate_due! call happened at the outer transaction depth, NEVER inside OrderCreator's locked Order.transaction.
         expect(activation_depths).not_to be_empty
