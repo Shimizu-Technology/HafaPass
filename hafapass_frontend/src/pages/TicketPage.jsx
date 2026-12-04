@@ -24,7 +24,7 @@ import { visibleWallets } from '../utils/walletPlatform'
 import { useSupportContact } from '../utils/supportContact'
 import { revokeObjectUrlLater } from '../utils/download'
 import { isClerkEnabled } from '../utils/demoMode'
-import { AgeBadge } from '../components/AgeDisclosureBadge'
+import { TicketAgeNotice } from '../components/AgeDisclosureBadge'
 
 // Mounted only with an authorized, scannable QR, so the lock follows the QR.
 function ScreenWakeLock() {
@@ -515,7 +515,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
             {ticket.seat && <p className="mt-1 text-lg font-semibold text-brand-800">{ticket.seat.display_label}</p>}
             {ticket.age_disclosure && (
               <div className="mt-2.5 flex justify-center">
-                <AgeBadge disclosure={ticket.age_disclosure} />
+                <TicketAgeNotice disclosure={ticket.age_disclosure} align="center" />
               </div>
             )}
             {showCredential && <p className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-amber-50 px-4 py-3 text-left text-base font-medium text-amber-950">

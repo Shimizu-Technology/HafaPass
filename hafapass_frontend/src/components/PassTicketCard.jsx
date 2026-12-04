@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { childTicketHref, getChildNightStatus, selectSpotlightNight } from '../utils/passTicket'
-import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
+import { PassAgeNotice, TicketAgeNotice } from './AgeDisclosureBadge'
 
 export default function PassTicketCard({
   ticket,
@@ -119,7 +119,7 @@ export default function PassTicketCard({
             </p>
             {spotlight.age_disclosure && (
               <div className="mt-1.5">
-                <AgeBadge disclosure={spotlight.age_disclosure} />
+                <TicketAgeNotice disclosure={spotlight.age_disclosure} />
               </div>
             )}
 
@@ -244,7 +244,7 @@ export default function PassTicketCard({
                       )}
                       {child.age_disclosure && (
                         <div className="mt-1">
-                          <AgeBadge disclosure={child.age_disclosure} />
+                          <TicketAgeNotice disclosure={child.age_disclosure} />
                         </div>
                       )}
                       {child.admission_block_reason && (

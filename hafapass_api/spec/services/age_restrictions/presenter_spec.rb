@@ -549,6 +549,160 @@ RSpec.describe AgeRestrictions::Presenter do
       full_scope_ids = AgeRestrictions::Resolver.resolve_scope(event: pass_event, ticket_types: [pass_type])
         .map { |entry| entry.fetch("admission_event_id") }
       expect(full_scope_ids).to contain_exactly(night_two.id, night_three.id, hidden_night.id, draft_night.id, proof_night.id)
+
+      # Private guest-list redaction keeps all eligible restricted night badges while stripping non-public metadata.
+      redacted_tt = described_class.for_ticket_type(
+        event: pass_event,
+        ticket_type: pass_type,
+        redact_non_public_pass_nights: true
+      )
+      expect(redacted_tt[:entries].map { |e| e[:admission_event_id] })
+        .to contain_exactly(night_two.id, night_three.id, hidden_night.id, draft_night.id, proof_night.id)
+      hidden_entry = redacted_tt[:entries].find { |e| e[:admission_event_id] == hidden_night.id }
+      draft_entry = redacted_tt[:entries].find { |e| e[:admission_event_id] == draft_night.id }
+      proof_entry = redacted_tt[:entries].find { |e| e[:admission_event_id] == proof_night.id }
+      public_entry = redacted_tt[:entries].find { |e| e[:admission_event_id] == night_two.id }
+      expect(hidden_entry).to include(badge: "21+ · photo ID required", admission_event_title: nil, admission_starts_at: nil)
+      expect(draft_entry).to include(badge: "21+ · photo ID required", admission_event_title: nil, admission_starts_at: nil)
+      expect(proof_entry).to include(badge: "21+ · photo ID required", admission_event_title: nil, admission_starts_at: nil)
+      expect(public_entry[:admission_event_title]).to eq("Night 2: Club")
+      expect(redacted_tt[:no_refund_notice]).to be_nil
+    end
+
+    it "renders ticket and pass-parent plain lines with approved no-refund terms only for exact covered records" do
+      allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+      allow(LaunchCapabilities).to receive(:enabled?)
+        .with(:age_no_refund_disclosure, organization_id: organization.id, policy_approval: anything)
+        .and_return(true)
+
+      order = create(
+        :order,
+        event: pass_event,
+        status: :completed,
+        age_acknowledgement_status: "acknowledged",
+        age_acknowledged_at: Time.current,
+        age_acknowledgement_scope: [
+          {
+            "selling_ticket_type_id" => pass_type.id,
+            "admission_event_id" => night_two.id,
+            "min_age" => 18,
+            "rule_version" => 1,
+            "disclosure_version" => "age-no-refund-v1",
+            "no_refund_disclosed" => true
+          },
+          {
+            "selling_ticket_type_id" => pass_type.id,
+            "admission_event_id" => night_three.id,
+            "min_age" => 21,
+            "rule_version" => 1,
+            "disclosure_version" => "age-no-refund-v1",
+            "no_refund_disclosed" => true
+          }
+        ]
+      )
+      parent_ticket = create(:ticket, order: order, event: pass_event, ticket_type: pass_type)
+      child_two = create(:ticket, order: order, event: night_two, ticket_type: pass_type, parent_ticket: parent_ticket)
+      child_three = create(:ticket, order: order, event: night_three, ticket_type: pass_type, parent_ticket: parent_ticket)
+
+      # Both restricted nights covered -> pass parent carries top-level no-refund notice and single ticket carries it.
+      covered_parent = described_class.for_pass_parent(parent_ticket, children: [child_two, child_three], order: order)
+      expect(covered_parent).to include(no_refund_disclosed: true, no_refund_notice: described_class::NO_REFUND_NOTICE)
+      covered_parent_lines = described_class.plain_lines_for_ticket(covered_parent, pdf: true)
+      expect(covered_parent_lines.count(described_class::NO_REFUND_NOTICE)).to eq(1)
+
+      covered_child_lines = described_class.plain_lines_for_ticket(described_class.for_ticket(child_three, order: order), pdf: true)
+      expect(covered_child_lines).to include("21+ · photo ID required", described_class::NO_REFUND_NOTICE)
+
+      # Suppressing order evidence (e.g. unauthenticated viewer or transfer invite) strips no-refund notice.
+      public_child = described_class.for_ticket(child_three, order: order, include_order_evidence: false)
+      expect(public_child).to include(no_refund_disclosed: false, no_refund_notice: nil)
+      expect(described_class.plain_lines_for_ticket(public_child, pdf: true)).to eq(["21+ · photo ID required"])
+
+      # Tightening Night 2 after purchase leaves Night 3 covered without a blanket pass-level no-refund claim.
+      night_two.update!(age_restriction: :twenty_one_plus)
+      partial_parent = described_class.for_pass_parent(parent_ticket, children: [child_two.reload, child_three.reload], order: order)
+      expect(partial_parent).to include(no_refund_disclosed: false, no_refund_notice: nil)
+      partial_lines = described_class.plain_lines_for_ticket(partial_parent, pdf: true)
+      expect(partial_lines).to include("3-Night Pass — Night 2: Club (21+ · photo ID required)")
+      expect(partial_lines).to include("3-Night Pass — Night 3: Lounge (21+ · photo ID required)")
+      expect(partial_lines).to include("  #{described_class::NO_REFUND_NOTICE}")
+      expect(partial_lines).not_to include(described_class::NO_REFUND_NOTICE)
+    end
+
+    it "bounds organizer_profile queries for historical included pass nights when the verification gate is enabled" do
+      verified_profile = pass_event.organizer_profile
+      verified_profile.update_columns(verification_status: OrganizerProfile.verification_statuses.fetch("verified"))
+      extra_nights = 4.times.map do |idx|
+        night = create(
+          :event,
+          :published,
+          organization: organization,
+          organizer_profile: verified_profile,
+          age_restriction: :all_ages,
+          title: "Historical Night #{idx + 4}",
+          starts_at: (idx + 5).days.from_now
+        )
+        TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night, position: idx + 3)
+        night
+      end
+
+      order = create(
+        :order,
+        event: pass_event,
+        status: :completed,
+        age_acknowledgement_status: "acknowledged",
+        age_acknowledged_at: Time.current,
+        age_acknowledgement_scope: extra_nights.map do |night|
+          {
+            "selling_ticket_type_id" => pass_type.id,
+            "admission_event_id" => night.id,
+            "min_age" => 18,
+            "rule_version" => 1,
+            "disclosure_version" => "age-photo-id-v1",
+            "no_refund_disclosed" => false
+          }
+        end
+      )
+      create(:order_item, order: order, ticket_type: pass_type, item_kind: :ticket, quantity: 1, unit_price_cents: 1000, subtotal_cents: 1000)
+
+      allow(OrganizerProfile).to receive(:verification_gate_enabled?).and_return(true)
+
+      # Unpreloaded order: organizer_profile lookups must be bounded (at most 1 query, not N per included night).
+      unpreloaded_order = Order.find(order.id)
+      unpreloaded_queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        unpreloaded_queries << sql if sql.include?("organizer_profiles")
+      end
+
+      result = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.for_order(unpreloaded_order, tickets: [])
+      end
+      expect(unpreloaded_queries.size).to be <= 1
+      expect(result.dig(:historical_acknowledgement, :entries).map { |e| e[:admission_event_title] })
+        .to include(*extra_nights.map(&:title))
+
+      # Already organizer-preloaded order: ZERO organizer_profile queries fired.
+      preloaded_order = Order.includes(
+        :event,
+        order_items: { ticket_type: { ticket_type_included_events: { included_event: :organizer_profile } } }
+      ).find(order.id)
+      preloaded_queries = []
+      preloaded_callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        preloaded_queries << sql if sql.include?("organizer_profiles")
+      end
+
+      preloaded_result = ActiveSupport::Notifications.subscribed(preloaded_callback, "sql.active_record") do
+        described_class.for_order(preloaded_order, tickets: [])
+      end
+      expect(preloaded_queries).to be_empty
+      expect(preloaded_result.dig(:historical_acknowledgement, :entries).map { |e| e[:admission_event_title] })
+        .to include(*extra_nights.map(&:title))
     end
   end
 end

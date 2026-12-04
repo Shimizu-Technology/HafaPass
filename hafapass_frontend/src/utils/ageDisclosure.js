@@ -1,6 +1,61 @@
 // Helpers for rendering and submitting server-derived age disclosures.
 // Never synthesize policy copy or override server disclosure versions client-side.
 
+const VALID_MIN_AGES = new Set([18, 21])
+
+function hasOwn(object, key) {
+  return Boolean(object && Object.prototype.hasOwnProperty.call(object, key))
+}
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+export function isNonEmptyAgeText(value) {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function isValidAgeDisclosureEntry(entry) {
+  if (!isPlainObject(entry)) return false
+  const sellingId = Number(entry.selling_ticket_type_id)
+  const admissionId = Number(entry.admission_event_id)
+  const minAge = Number(entry.min_age)
+  const ruleVersion = Number(entry.rule_version)
+  return Number.isInteger(sellingId) && sellingId > 0
+    && Number.isInteger(admissionId) && admissionId > 0
+    && Number.isInteger(minAge) && VALID_MIN_AGES.has(minAge)
+    && Number.isInteger(ruleVersion) && ruleVersion > 0
+    && isNonEmptyAgeText(entry.disclosure_version)
+    && isNonEmptyAgeText(entry.badge)
+}
+
+export function isValidModernAgeDisclosure(disclosure, entriesToCheck = null) {
+  if (!isPlainObject(disclosure)) return false
+  if (!Array.isArray(disclosure.entries)) return false
+  if (!isNonEmptyAgeText(disclosure.disclosure_version)) return false
+  if (typeof disclosure.no_refund_disclosed !== 'boolean') return false
+  if (!disclosure.entries.every(isValidAgeDisclosureEntry)) return false
+
+  // Public root modern disclosure object with entries: [] for all ages remains valid.
+  if (disclosure.entries.length === 0) return true
+
+  const copy = disclosure.copy
+  if (!isPlainObject(copy)) return false
+  if (hasOwn(copy, 'heading') && copy.heading !== undefined && !isNonEmptyAgeText(copy.heading)) return false
+  if (!isNonEmptyAgeText(copy.photo_id_notice)) return false
+  if (disclosure.no_refund_disclosed === true && !isNonEmptyAgeText(copy.no_refund_notice)) return false
+
+  const entries = Array.isArray(entriesToCheck) && entriesToCheck.length > 0
+    ? entriesToCheck
+    : disclosure.entries
+  const ages = [...new Set(entries.map(entry => Number(entry?.min_age)).filter(age => VALID_MIN_AGES.has(age)))]
+  if (ages.length === 0) return false
+  if (ages.includes(18) && !isNonEmptyAgeText(copy.checkbox_label_18)) return false
+  if (ages.includes(21) && !isNonEmptyAgeText(copy.checkbox_label_21)) return false
+  if (ages.length > 1 && !isNonEmptyAgeText(copy.checkbox_label_mixed)) return false
+  return true
+}
+
 export function selectedAgeEntries(event, lineItems) {
   const entries = event?.age_disclosure?.entries
   if (!Array.isArray(entries) || entries.length === 0) return []
@@ -53,10 +108,15 @@ export function buildAgeAcknowledgementPayload(entries) {
 
 export function ageCheckboxLabel(disclosure, entries) {
   const copy = disclosure?.copy
-  if (!copy || !Array.isArray(entries) || entries.length === 0) return ''
+  if (!isPlainObject(copy) || !Array.isArray(entries) || entries.length === 0) return ''
 
-  const ages = [...new Set(entries.map(entry => Number(entry.min_age)).filter(Boolean))]
-  if (ages.length === 1 && ages[0] === 18) return copy.checkbox_label_18 || copy.checkbox_label_mixed || ''
-  if (ages.length === 1 && ages[0] === 21) return copy.checkbox_label_21 || copy.checkbox_label_mixed || ''
-  return copy.checkbox_label_mixed || copy.checkbox_label_21 || copy.checkbox_label_18 || ''
+  const ages = [...new Set(entries.map(entry => Number(entry?.min_age)).filter(age => VALID_MIN_AGES.has(age)))]
+  if (ages.length === 0) return ''
+  if (ages.length === 1 && ages[0] === 18) {
+    return isNonEmptyAgeText(copy.checkbox_label_18) ? copy.checkbox_label_18.trim() : ''
+  }
+  if (ages.length === 1 && ages[0] === 21) {
+    return isNonEmptyAgeText(copy.checkbox_label_21) ? copy.checkbox_label_21.trim() : ''
+  }
+  return isNonEmptyAgeText(copy.checkbox_label_mixed) ? copy.checkbox_label_mixed.trim() : ''
 }

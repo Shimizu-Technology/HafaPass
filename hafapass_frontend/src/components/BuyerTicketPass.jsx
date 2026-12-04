@@ -6,7 +6,7 @@ import PendingTransfer from './PendingTransfer'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from './MachineTranslationNotice'
 import { eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
-import { AgeBadge } from './AgeDisclosureBadge'
+import { TicketAgeNotice } from './AgeDisclosureBadge'
 
 // `orderId` opens the ticket inside its order, with the previous/next switcher.
 export default function BuyerTicketPass({ event, ticket, isPast, status, canTransfer, onTransfer, onCancelTransfer, onTransferSettled, orderId }) {
@@ -41,7 +41,7 @@ export default function BuyerTicketPass({ event, ticket, isPast, status, canTran
       </Link>
       {ticket.age_disclosure && (
         <div className="mt-2">
-          <AgeBadge disclosure={ticket.age_disclosure} />
+          <TicketAgeNotice disclosure={ticket.age_disclosure} />
         </div>
       )}
     </div>

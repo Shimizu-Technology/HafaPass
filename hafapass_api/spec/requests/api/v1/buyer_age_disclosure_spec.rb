@@ -852,6 +852,156 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     expect(full_transfer_html).to include("2-Night Mixed Pass — Night 2: Late Lounge (21+ · v1 · age-no-refund-v1)")
   end
 
+  it "renders approved no-refund copy on authorized standalone tickets, emails, and PDFs for exact covered records and omits it on unauthenticated, tightened, or transfer paths" do
+    allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+    allow(LaunchCapabilities).to receive(:enabled?)
+      .with(:age_no_refund_disclosure, organization_id: organization.id, policy_approval: anything)
+      .and_return(true)
+
+    buyer = create(:user, email: "covered-buyer@example.invalid")
+    recipient = create(:user, email: "transfer-recipient@example.invalid")
+    night_three = create(:event, :published, organization: organization, age_restriction: :eighteen_plus, title: "Night 3: Covered Club", starts_at: 4.days.from_now)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_three, position: 2)
+
+    post "/api/v1/orders",
+      headers: auth_headers(buyer),
+      params: {
+        event_id: pass_event.id,
+        buyer_name: "Covered Buyer",
+        buyer_email: buyer.email,
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
+        age_acknowledgement: {
+          confirmed: true,
+          scope: [
+            {
+              selling_ticket_type_id: pass_type.id,
+              admission_event_id: night_two.id,
+              min_age: 21,
+              rule_version: 1,
+              disclosure_version: "age-no-refund-v1"
+            },
+            {
+              selling_ticket_type_id: pass_type.id,
+              admission_event_id: night_three.id,
+              min_age: 18,
+              rule_version: 1,
+              disclosure_version: "age-no-refund-v1"
+            }
+          ]
+        }
+      },
+      as: :json
+    expect(response).to have_http_status(:created)
+    order = Order.find(response.parsed_body.fetch("id"))
+    parent_ticket = order.tickets.find(&:pass_parent?)
+    child_two = order.tickets.find { |t| t.event_id == night_two.id }
+    child_three = order.tickets.find { |t| t.event_id == night_three.id }
+
+    # 1. Authorized buyer viewing covered pass child & pass parent gets no-refund notice on JSON, PDF, and ticket email.
+    get "/api/v1/tickets/#{child_two.display_credential}", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("age_disclosure")).to include(
+      "min_age" => 21,
+      "no_refund_disclosed" => true,
+      "no_refund_notice" => AgeRestrictions::Presenter::NO_REFUND_NOTICE
+    )
+
+    get "/api/v1/tickets/#{child_two.display_credential}/download", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    covered_pdf = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(covered_pdf).to include("21+ · photo ID required")
+    expect(covered_pdf).to include("non-refundable")
+
+    covered_email_delivery = create(:message_delivery, order: order, ticket: child_two, event: night_two, template: "ticket_delivery", recipient: buyer.email)
+    covered_email_html = EmailService.prepare_delivery_payload(covered_email_delivery).fetch("html")
+    expect(covered_email_html).to include("21+ · photo ID required")
+    expect(covered_email_html).to include(AgeRestrictions::Presenter::NO_REFUND_NOTICE)
+
+    # 2. Unauthenticated viewer on standalone ticket endpoint sees age/ID badge only (no order evidence).
+    get "/api/v1/tickets/#{child_two.display_credential}"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("age_disclosure")).to include(
+      "min_age" => 21,
+      "badge" => "21+ · photo ID required",
+      "no_refund_disclosed" => false,
+      "no_refund_notice" => nil
+    )
+
+    # 3. Transfer invite email to recipient carries current age/ID rules ONLY (never original buyer's no-refund terms).
+    transfer = create(:ticket_transfer, ticket: child_two, initiated_by_user: buyer, recipient_email: recipient.email)
+    transfer_delivery = create(:message_delivery, order: order, ticket: child_two, event: night_two, template: "ticket_transfer", recipient: recipient.email, metadata: { ticket_transfer_id: transfer.id })
+    transfer_html = EmailService.prepare_delivery_payload(transfer_delivery).fetch("html")
+    expect(transfer_html).to include("21+ · photo ID required")
+    expect(transfer_html).not_to include("non-refundable")
+
+    # 4. Tighten Night 3 (18+ -> 21+): pass parent renders matching entry no-refund ONLY for Night 2 (no blanket claim).
+    night_three.update!(age_restriction: :twenty_one_plus)
+    get "/api/v1/tickets/#{parent_ticket.display_credential}", headers: auth_headers(buyer)
+    expect(response).to have_http_status(:ok)
+    parent_disclosure = response.parsed_body.fetch("age_disclosure")
+    expect(parent_disclosure).to include("no_refund_disclosed" => false, "no_refund_notice" => nil)
+    night_two_entry = parent_disclosure.fetch("entries").find { |e| e["admission_event_id"] == night_two.id }
+    night_three_entry = parent_disclosure.fetch("entries").find { |e| e["admission_event_id"] == night_three.id }
+    expect(night_two_entry).to include("no_refund_disclosed" => true, "no_refund_notice" => AgeRestrictions::Presenter::NO_REFUND_NOTICE)
+    expect(night_three_entry).to include("no_refund_disclosed" => false, "no_refund_notice" => nil)
+
+    parent_email_delivery = create(:message_delivery, order: order, ticket: parent_ticket, event: pass_event, template: "ticket_delivery", recipient: buyer.email)
+    parent_email_html = EmailService.prepare_delivery_payload(parent_email_delivery).fetch("html")
+    expect(parent_email_html).to include("Night 2: Late Lounge (21+ · photo ID required)")
+    expect(parent_email_html).to include("Night 3: Covered Club (21+ · photo ID required)")
+    expect(parent_email_html.scan(AgeRestrictions::Presenter::NO_REFUND_NOTICE).size).to eq(1)
+
+    parent_pdf = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(parent_ticket.reload).generate)).pages.map(&:text).join("\n")
+    expect(parent_pdf).to include("Night 2: Late Lounge (21+ · photo ID required)")
+    expect(parent_pdf).to include("Night 3: Covered Club (21+ · photo ID required)")
+    expect(parent_pdf.scan("non-refundable").size).to eq(1)
+  end
+
+  it "conveys hidden restricted pass-night age/ID requirements in private guest-list invitations without leaking hidden event metadata or no-refund terms" do
+    allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+    allow(LaunchCapabilities).to receive(:enabled?)
+      .with(:age_no_refund_disclosure, organization_id: organization.id, policy_approval: anything)
+      .and_return(true)
+
+    hidden_night = create(
+      :event,
+      :published,
+      organization: organization,
+      age_restriction: :twenty_one_plus,
+      title: "Top Secret Hidden Afterparty",
+      policy_hold_at: Time.current,
+      policy_hold_scope: "hidden",
+      policy_hold_reason: "Hidden guest-list test",
+      starts_at: 5.days.from_now
+    )
+    hidden_pass = create(:ticket_type, :free, event: pass_event, name: "VIP Guest Pass", is_pass: true)
+    TicketTypeIncludedEvent.create!(ticket_type: hidden_pass, included_event: night_one, position: 0)
+    TicketTypeIncludedEvent.create!(ticket_type: hidden_pass, included_event: hidden_night, position: 1)
+
+    owner = create(:user)
+    guest_entry = GuestListEntry.create!(
+      event: pass_event,
+      ticket_type: hidden_pass,
+      guest_name: "VIP Guest",
+      guest_email: "vip-guest@example.invalid",
+      quantity: 1,
+      added_by: owner.email
+    )
+    guest_delivery = create(
+      :message_delivery,
+      event: pass_event,
+      template: "guest_list",
+      recipient: guest_entry.guest_email,
+      metadata: { guest_list_entry_id: guest_entry.id }
+    )
+    guest_html = EmailService.prepare_delivery_payload(guest_delivery).fetch("html")
+    expect(guest_html).to include("21+ · photo ID required")
+    expect(guest_html).not_to include("Top Secret Hidden Afterparty")
+    expect(guest_html).not_to include("non-refundable")
+  end
+
   it "excludes live_money_proof_candidate, hidden, draft, and archived nights from ordinary public metadata while keeping authorized proof context, organizer views, and locked checkout scope intact" do
     admin = create(:user, :admin)
     owner = create(:user)

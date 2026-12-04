@@ -81,24 +81,30 @@ export default function AgeDisclosureSection({
       </div>
 
       <div className="mt-3">
-        <label
-          htmlFor="ageAcknowledged"
-          className={`flex min-h-11 items-start gap-3 rounded-xl border bg-white p-3 text-sm text-neutral-800 ${error ? 'border-danger-600' : 'border-amber-300'}`}
-        >
-          <input
-            id="ageAcknowledged"
-            type="checkbox"
-            checked={checked}
-            disabled={disabled}
-            aria-required="true"
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? 'age-acknowledgement-error' : undefined}
-            onChange={(event) => onChange(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
-          />
-          <span className="min-w-0 break-words">{checkboxLabel}</span>
-        </label>
-        {error && (
+        {checkboxLabel ? (
+          <label
+            htmlFor="ageAcknowledged"
+            className={`flex min-h-11 items-start gap-3 rounded-xl border bg-white p-3 text-sm text-neutral-800 ${error ? 'border-danger-600' : 'border-amber-300'}`}
+          >
+            <input
+              id="ageAcknowledged"
+              type="checkbox"
+              checked={checked}
+              disabled={disabled}
+              aria-required="true"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'age-acknowledgement-error' : undefined}
+              onChange={(event) => onChange(event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-neutral-300 text-brand-600 focus:ring-brand-500"
+            />
+            <span className="min-w-0 break-words">{checkboxLabel}</span>
+          </label>
+        ) : (
+          <p id="age-acknowledgement-error" role="alert" className="rounded-xl border border-danger-300 bg-white p-3 text-sm text-danger-700">
+            {error || t('ageDisclosure.refreshCheckFailed')}
+          </p>
+        )}
+        {checkboxLabel && error && (
           <p id="age-acknowledgement-error" role="alert" className="mt-1 text-sm text-danger-700">
             {error}
           </p>

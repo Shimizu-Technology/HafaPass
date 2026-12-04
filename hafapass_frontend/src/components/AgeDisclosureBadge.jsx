@@ -17,13 +17,51 @@ export function AgeBadge({ disclosure, className = '' }) {
   )
 }
 
+export function TicketAgeNotice({ disclosure, className = '', align = 'left' }) {
+  const badge = disclosure?.badge || disclosure?.summary_badge
+  if (!badge) return null
+  const showNoRefund = disclosure?.no_refund_disclosed === true && Boolean(disclosure?.no_refund_notice)
+
+  if (!showNoRefund) {
+    return <AgeBadge disclosure={disclosure} className={className} />
+  }
+
+  return (
+    <div
+      data-testid="ticket-age-disclosure"
+      className={`flex flex-col gap-1.5 ${align === 'center' ? 'items-center text-center' : 'items-start text-left'} ${className}`.trim()}
+    >
+      <AgeBadge disclosure={disclosure} />
+      <p data-testid="ticket-age-no-refund-notice" className="text-xs font-medium text-amber-950">
+        {disclosure.no_refund_notice}
+      </p>
+    </div>
+  )
+}
+
 export function PassAgeNotice({ disclosure, className = '' }) {
   const { t } = useTranslation()
   if (!disclosure) return null
-  if (disclosure.summary_badge) {
-    return <AgeBadge disclosure={disclosure} className={className} />
-  }
   const entries = Array.isArray(disclosure.entries) ? disclosure.entries : []
+  const showTopNoRefund = disclosure.no_refund_disclosed === true && Boolean(disclosure.no_refund_notice)
+  const hasEntryNoRefund = !showTopNoRefund && entries.some(entry => entry.no_refund_disclosed === true && Boolean(entry.no_refund_notice))
+
+  if (disclosure.summary_badge && !hasEntryNoRefund) {
+    if (!showTopNoRefund) {
+      return <AgeBadge disclosure={disclosure} className={className} />
+    }
+    return (
+      <div
+        data-testid="pass-age-disclosure"
+        className={`rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950 ${className}`.trim()}
+      >
+        <AgeBadge disclosure={disclosure} />
+        <p data-testid="pass-age-no-refund-notice" className="mt-1.5 font-medium text-amber-950">
+          {disclosure.no_refund_notice}
+        </p>
+      </div>
+    )
+  }
   if (entries.length === 0) return null
 
   return (
@@ -35,15 +73,41 @@ export function PassAgeNotice({ disclosure, className = '' }) {
         <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-amber-800" />
         <span>{t('ageDisclosure.restrictedPassNights', { count: entries.length })}</span>
       </p>
-      <ul className="mt-1 space-y-0.5">
-        {entries.map(entry => (
-          <li key={`${entry.selling_ticket_type_id}-${entry.admission_event_id}`} className="break-words [overflow-wrap:anywhere]">
-            <span className="font-medium">{entry.admission_event_title}</span>
-            {' · '}
-            <span className="font-semibold">{entry.badge}</span>
-          </li>
-        ))}
+      <ul className="mt-1 space-y-1">
+        {entries.map(entry => {
+          const showEntryNoRefund = !showTopNoRefund && entry.no_refund_disclosed === true && Boolean(entry.no_refund_notice)
+          return (
+            <li
+              key={`${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+              data-testid={`pass-age-entry-${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+              className="break-words [overflow-wrap:anywhere]"
+            >
+              <div>
+                {entry.admission_event_title && (
+                  <>
+                    <span className="font-medium">{entry.admission_event_title}</span>
+                    {' · '}
+                  </>
+                )}
+                <span className="font-semibold">{entry.badge}</span>
+              </div>
+              {showEntryNoRefund && (
+                <p
+                  data-testid={`pass-age-entry-no-refund-${entry.selling_ticket_type_id}-${entry.admission_event_id}`}
+                  className="mt-0.5 font-medium text-amber-950"
+                >
+                  {entry.no_refund_notice}
+                </p>
+              )}
+            </li>
+          )
+        })}
       </ul>
+      {showTopNoRefund && (
+        <p data-testid="pass-age-no-refund-notice" className="mt-1.5 font-medium text-amber-950">
+          {disclosure.no_refund_notice}
+        </p>
+      )}
     </div>
   )
 }

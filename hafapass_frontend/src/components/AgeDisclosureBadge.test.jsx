@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { AgeBadge, OrderAgeNotice, PassAgeNotice } from './AgeDisclosureBadge'
+import { AgeBadge, OrderAgeNotice, PassAgeNotice, TicketAgeNotice } from './AgeDisclosureBadge'
 import PassTicketCard from './PassTicketCard'
 
 describe('AgeDisclosureBadge and PassTicketCard mixed-night disclosure', () => {
@@ -306,6 +306,76 @@ describe('AgeDisclosureBadge and PassTicketCard mixed-night disclosure', () => {
     expect(screen.getByTestId('order-age-no-refund-notice')).toHaveTextContent('non-refundable')
     expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Night 2: Club')
     expect(screen.getByTestId('order-age-historical-disclosure')).toHaveTextContent('Night 3: Lounge')
+  })
+
+  it('renders ticket and pass no-refund copy only for matching covered entries without blanket claims', () => {
+    const noRefundText = 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.'
+
+    const { rerender } = render(
+      <TicketAgeNotice
+        disclosure={{
+          min_age: 21,
+          badge: '21+ · photo ID required',
+          no_refund_disclosed: true,
+          no_refund_notice: noRefundText,
+        }}
+      />
+    )
+    expect(screen.getByTestId('age-disclosure-badge')).toHaveTextContent('21+ · photo ID required')
+    expect(screen.getByTestId('ticket-age-no-refund-notice')).toHaveTextContent(noRefundText)
+
+    // Transferred / tightened / revoked presenter payload omits no-refund.
+    rerender(
+      <TicketAgeNotice
+        disclosure={{
+          min_age: 21,
+          badge: '21+ · photo ID required',
+          no_refund_disclosed: false,
+          no_refund_notice: null,
+        }}
+      />
+    )
+    expect(screen.getByTestId('age-disclosure-badge')).toHaveTextContent('21+ · photo ID required')
+    expect(screen.queryByTestId('ticket-age-no-refund-notice')).not.toBeInTheDocument()
+
+    // Pass parent where only Night 3 qualifies (even with identical 21+ summary_badge across both nights):
+    // renders per-night list with no-refund ONLY on Night 3 and no blanket pass-level claim.
+    rerender(
+      <PassAgeNotice
+        disclosure={{
+          is_pass: true,
+          total_nights_count: 2,
+          restricted_nights_count: 2,
+          all_nights_restricted: true,
+          summary_badge: '21+ · photo ID required',
+          no_refund_disclosed: false,
+          no_refund_notice: null,
+          entries: [
+            {
+              selling_ticket_type_id: 77,
+              admission_event_id: 52,
+              admission_event_title: 'Night 2: Tightened',
+              min_age: 21,
+              badge: '21+ · photo ID required',
+              no_refund_disclosed: false,
+              no_refund_notice: null,
+            },
+            {
+              selling_ticket_type_id: 77,
+              admission_event_id: 53,
+              admission_event_title: 'Night 3: Covered',
+              min_age: 21,
+              badge: '21+ · photo ID required',
+              no_refund_disclosed: true,
+              no_refund_notice: noRefundText,
+            },
+          ],
+        }}
+      />
+    )
+    expect(screen.queryByTestId('pass-age-no-refund-notice')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pass-age-entry-no-refund-77-52')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pass-age-entry-no-refund-77-53')).toHaveTextContent(noRefundText)
   })
 
   it('renders nothing for null disclosures', () => {

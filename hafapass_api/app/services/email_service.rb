@@ -882,7 +882,9 @@ class EmailService
               email: transfer.recipient_email, expires_at: format_local_datetime(transfer.expires_at, event.timezone))}</p>)
           end
         end
-        age_notice = age_disclosure_lines_html(AgeRestrictions::Presenter.for_ticket(transfer.ticket, locale: I18n.locale))
+        age_notice = age_disclosure_lines_html(
+          AgeRestrictions::Presenter.for_ticket(transfer.ticket, locale: I18n.locale, include_order_evidence: false)
+        )
         body = email_wrapper(t("transfer.title")) do
           <<~HTML
             <h2 style="color:#1f2937">#{ht('transfer.heading')}</h2>
@@ -1717,7 +1719,11 @@ class EmailService
 
     def build_guest_list_html(guest_entry, event)
       age_notice = age_disclosure_lines_html(
-        AgeRestrictions::Presenter.for_ticket_type(event: event, ticket_type: guest_entry.ticket_type, public_only: true)
+        AgeRestrictions::Presenter.for_ticket_type(
+          event: event,
+          ticket_type: guest_entry.ticket_type,
+          redact_non_public_pass_nights: true
+        )
       )
       email_wrapper("Guest List") do
         <<~HTML
@@ -1917,18 +1923,38 @@ class EmailService
     def age_disclosure_lines_html(disclosure)
       return "" unless disclosure
 
-      lines = if !disclosure[:is_pass] && disclosure[:summary_badge].present?
-        [disclosure[:summary_badge]]
+      all_no_refund = disclosure[:no_refund_disclosed] == true && disclosure[:no_refund_notice].present?
+      blocks = if !disclosure[:is_pass] && disclosure[:summary_badge].present?
+        [%(<p style="color: #9a3412; font-weight: 600; margin: 8px 0 0; font-size: 14px;">#{h(disclosure[:summary_badge])}</p>)]
       elsif disclosure[:entries].is_a?(Array)
-        disclosure[:entries].filter_map { |entry| AgeRestrictions::Presenter.entry_label(entry, locale: I18n.locale) }
-      else
-        [disclosure[:badge]].compact
-      end
-      return "" if lines.empty?
+        seen = Set.new
+        disclosure[:entries].filter_map do |entry|
+          label = AgeRestrictions::Presenter.entry_label(entry, locale: I18n.locale)
+          next unless label
 
-      lines.map do |line|
-        %(<p style="color: #9a3412; font-weight: 600; margin: 8px 0 0; font-size: 14px;">#{h(line)}</p>)
-      end.join
+          entry_no_refund = if !all_no_refund && entry[:no_refund_disclosed] == true && entry[:no_refund_notice].present?
+            entry[:no_refund_notice]
+          end
+          key = [label, entry_no_refund]
+          next if seen.include?(key)
+          seen << key
+
+          html = %(<p style="color: #9a3412; font-weight: 600; margin: 8px 0 0; font-size: 14px;">#{h(label)}</p>)
+          if entry_no_refund.present?
+            html += %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(entry_no_refund)}</p>)
+          end
+          html
+        end
+      else
+        badge = disclosure[:badge]
+        badge.present? ? [%(<p style="color: #9a3412; font-weight: 600; margin: 8px 0 0; font-size: 14px;">#{h(badge)}</p>)] : []
+      end
+      return "" if blocks.empty?
+
+      if all_no_refund
+        blocks << %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(disclosure[:no_refund_notice])}</p>)
+      end
+      blocks.join
     end
 
     def h(value)

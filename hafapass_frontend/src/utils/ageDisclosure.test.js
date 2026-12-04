@@ -3,6 +3,7 @@ import {
   ageCheckboxLabel,
   ageScopeKey,
   buildAgeAcknowledgementPayload,
+  isValidModernAgeDisclosure,
   selectedAgeEntries,
 } from './ageDisclosure'
 
@@ -105,5 +106,45 @@ describe('ageDisclosure helpers', () => {
     const key1 = ageScopeKey(single)
     const key2 = ageScopeKey([{ ...single[0], disclosure_version: 'age-no-refund-v1' }])
     expect(key1).not.toBe(key2)
+  })
+
+  it('validates modern age disclosure copy strictly and never falls back on blank or wrong-type checkbox labels', () => {
+    expect(isValidModernAgeDisclosure(event.age_disclosure)).toBe(true)
+    expect(isValidModernAgeDisclosure({
+      disclosure_version: 'age-photo-id-v1',
+      no_refund_disclosed: false,
+      copy: null,
+      entries: [],
+    })).toBe(true)
+
+    expect(isValidModernAgeDisclosure(null)).toBe(false)
+    expect(isValidModernAgeDisclosure({ ...event.age_disclosure, copy: {} })).toBe(false)
+    expect(isValidModernAgeDisclosure({
+      ...event.age_disclosure,
+      copy: { ...event.age_disclosure.copy, checkbox_label_21: '   ' },
+    })).toBe(false)
+    expect(isValidModernAgeDisclosure({
+      ...event.age_disclosure,
+      copy: { ...event.age_disclosure.copy, checkbox_label_18: 42 },
+    })).toBe(false)
+    expect(isValidModernAgeDisclosure({
+      ...event.age_disclosure,
+      copy: { ...event.age_disclosure.copy, checkbox_label_mixed: '' },
+    })).toBe(false)
+    expect(isValidModernAgeDisclosure({
+      ...event.age_disclosure,
+      no_refund_disclosed: true,
+      copy: { ...event.age_disclosure.copy, no_refund_notice: null },
+    })).toBe(false)
+
+    const only21 = selectedAgeEntries(event, [{ ticket_type_id: 20, quantity: 1 }])
+    expect(ageCheckboxLabel({
+      ...event.age_disclosure,
+      copy: { ...event.age_disclosure.copy, checkbox_label_21: '   ' },
+    }, only21)).toBe('')
+    expect(ageCheckboxLabel({
+      ...event.age_disclosure,
+      copy: { ...event.age_disclosure.copy, checkbox_label_21: 123 },
+    }, only21)).toBe('')
   })
 })

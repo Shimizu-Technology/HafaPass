@@ -197,11 +197,22 @@ describe('checkout navigation', () => {
       server_now: newerServerNowIso,
       pricing_as_of: staleCachedPricingIso,
     }
+    const arrivalRefresh = {
+      ...event,
+      server_now: '2026-04-12T19:59:59.000Z',
+      pricing_as_of: '2026-04-12T19:59:59.000Z',
+    }
+    let resolveFocusRefresh
+    let eventGetCount = 0
     apiClient.get.mockImplementation(url => {
       if (url === '/config') {
         return Promise.resolve({ data: { payment_mode: 'simulate', buyer_terms_version: 'buyer-v1', service_fee_percent: '5.0', service_fee_flat_cents: 100, processing_fee_bearer: 'platform' } })
       }
-      if (url === '/events/paid-event') return Promise.resolve({ data: staleCachedRefresh })
+      if (url === '/events/paid-event') {
+        eventGetCount += 1
+        if (eventGetCount === 1) return Promise.resolve({ data: arrivalRefresh })
+        return new Promise(resolve => { resolveFocusRefresh = resolve })
+      }
       return new Promise(() => {})
     })
     apiClient.post.mockRejectedValueOnce({
@@ -230,10 +241,15 @@ describe('checkout navigation', () => {
     await user.click(screen.getByRole('button', { name: /Place order/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Your total is now $520.16. Review and continue.')
 
+    const eventGetsAfterConflict = apiClient.get.mock.calls.filter(([url]) => url === '/events/paid-event').length
     // Trigger a refresh via tab focus/visibility; cached payload has newer server_now
     // but older pricing_as_of, so the authoritative 409 replacement quote must stay active.
     window.dispatchEvent(new Event('focus'))
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/events/paid-event', expect.anything()))
+    await waitFor(() => {
+      expect(apiClient.get.mock.calls.filter(([url]) => url === '/events/paid-event').length).toBeGreaterThan(eventGetsAfterConflict)
+    })
+    resolveFocusRefresh({ data: staleCachedRefresh })
+    await waitFor(() => expect(screen.getByText('Paid Event')).toBeInTheDocument())
     expect(screen.getByRole('alert')).toHaveTextContent('Your total is now $520.16. Review and continue.')
     expect(screen.getByRole('button', { name: /Place order.*520.16/i })).toBeInTheDocument()
   })

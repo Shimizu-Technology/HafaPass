@@ -11,7 +11,7 @@ function cutoffMilliseconds(value) {
   return millis + Number(/\.\d{3}\d*[1-9]\d*Z$/.test(value))
 }
 
-export default function usePricingScheduleRefresh(event, url, onRefresh, { onRequestStart } = {}) {
+export default function usePricingScheduleRefresh(event, url, onRefresh, { onRequestStart, onRequestEnd } = {}) {
   const lastAutomaticRefresh = useRef(null)
   useEffect(() => {
     if (!url || !event?.server_now) return
@@ -31,22 +31,54 @@ export default function usePricingScheduleRefresh(event, url, onRefresh, { onReq
     }))
     let timeout
     let refreshing = false
+    let activeToken = null
+    let settledActiveToken = false
+
+    function settleActive(outcome) {
+      if (!activeToken || settledActiveToken) return
+      settledActiveToken = true
+      const token = activeToken
+      activeToken = null
+      onRequestEnd?.(token, outcome)
+    }
 
     async function refresh(automaticKey = null) {
       if (refreshing || controller.signal.aborted) return
       refreshing = true
       const requestToken = onRequestStart?.()
+      activeToken = requestToken || null
+      settledActiveToken = false
+      let outcome = 'error'
       try {
         const { data } = await apiClient.get(url, { signal: controller.signal })
-        if (!controller.signal.aborted && data?.slug === event.slug) {
-          if (automaticKey) lastAutomaticRefresh.current = automaticKey
-          if (onRequestStart) onRefresh(data, requestToken)
-          else onRefresh(data)
+        if (controller.signal.aborted) {
+          outcome = 'aborted'
+          return
+        }
+        if (data?.slug === event.slug) {
+          if (onRequestStart) {
+            const applied = onRefresh(data, requestToken)
+            const accepted = applied !== false
+            if (accepted) {
+              if (automaticKey) lastAutomaticRefresh.current = automaticKey
+              outcome = 'applied'
+            } else {
+              outcome = 'rejected'
+            }
+          } else {
+            if (automaticKey) lastAutomaticRefresh.current = automaticKey
+            onRefresh(data)
+            outcome = 'applied'
+          }
+        } else {
+          outcome = 'mismatched'
         }
       } catch {
+        outcome = controller.signal.aborted ? 'aborted' : 'error'
         // Keep the current quote. A focus or visibility change can retry.
       } finally {
         refreshing = false
+        settleActive(outcome)
       }
     }
 
@@ -69,9 +101,10 @@ export default function usePricingScheduleRefresh(event, url, onRefresh, { onReq
     scheduleRefresh()
     return () => {
       controller.abort()
+      settleActive('aborted')
       window.clearTimeout(timeout)
       window.removeEventListener('focus', refreshWhenVisible)
       document.removeEventListener('visibilitychange', refreshWhenVisible)
     }
-  }, [event, url, onRefresh, onRequestStart])
+  }, [event, url, onRefresh, onRequestStart, onRequestEnd])
 }

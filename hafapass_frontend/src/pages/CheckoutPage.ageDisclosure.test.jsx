@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
 import i18next from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -1047,5 +1047,505 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     const singleSlot = within(screen.getByRole('region', { name: /2-Night Mixed Pass Ticket #1/i }))
     expect(singleSlot.getByLabelText(/Full Name/i)).toHaveValue('')
     expect(screen.getByLabelText(/Full Name/i, { selector: '#buyerName' })).toHaveValue('Ana Cruz')
+  })
+
+  it('keeps language A->B refresh alive when editing an addon while pending and renders B with the edited selection', async () => {
+    const user = userEvent.setup()
+    configureEnabledLanguages(['en', 'ja'])
+    const localI18n = i18next.createInstance()
+    await localI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      resources: { en: { translation: en }, ja: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+
+    const eventEn = {
+      ...buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false }),
+      title: 'Guam Music Weekend EN',
+      catalog_items: [
+        { id: 301, kind: 'add_on', name: 'Festival Tee', price_cents: 1500, quantity_remaining: 10 },
+      ],
+    }
+    const eventJa = {
+      ...eventEn,
+      title: 'Guam Music Weekend JA',
+    }
+
+    let resolveJa
+    let eventGets = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${eventEn.slug}`) {
+        eventGets += 1
+        if (eventGets === 1) return Promise.resolve({ data: eventEn })
+        return new Promise((resolve) => { resolveJa = resolve })
+      }
+      return new Promise(() => {})
+    })
+
+    render(
+      <HelmetProvider>
+        <I18nextProvider i18n={localI18n}>
+          <MemoryRouter
+            initialEntries={[
+              {
+                pathname: `/checkout/${eventEn.slug}`,
+                state: { event: eventEn, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+              },
+            ]}
+          >
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            </Routes>
+          </MemoryRouter>
+        </I18nextProvider>
+      </HelmetProvider>
+    )
+
+    expect(await screen.findByText('Guam Music Weekend EN')).toBeInTheDocument()
+    await waitFor(() => expect(eventGets).toBe(1))
+
+    // Switch language en -> ja so language B request starts and remains pending.
+    await act(async () => {
+      setActiveLanguage('ja')
+      await localI18n.changeLanguage('ja')
+    })
+    await waitFor(() => expect(eventGets).toBe(2))
+
+    // Edit addon quantity while language B request is pending.
+    const qtyInput = screen.getByLabelText(/Festival Tee/i)
+    await user.clear(qtyInput)
+    await user.type(qtyInput, '2')
+    expect(qtyInput).toHaveValue(2)
+
+    // Language B resolves and renders with the buyer's edited addon selection intact and no extra infinite fetch.
+    await act(async () => {
+      resolveJa({ data: eventJa })
+    })
+    expect(await screen.findByText('Guam Music Weekend JA')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Festival Tee/i)).toHaveValue(2)
+    expect(eventGets).toBe(2)
+  })
+
+  it('invalidates a delayed submit across same-URL new location.key and history return without leaving submitting stuck or injecting old data', async () => {
+    const user = userEvent.setup()
+    const baseEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    let resolveVisit1Refresh
+    let eventGets = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${baseEvent.slug}`) {
+        eventGets += 1
+        if (eventGets === 1) return new Promise((resolve) => { resolveVisit1Refresh = resolve })
+        return Promise.resolve({ data: baseEvent })
+      }
+      return new Promise(() => {})
+    })
+    apiClient.post.mockImplementation((url, body) => {
+      if (url !== '/orders') return Promise.resolve({ data: {} })
+      return Promise.resolve({ data: { id: 991, status: 'completed', buyer_name: body.buyer_name } })
+    })
+
+    let nav
+    function NavHarness() {
+      nav = useNavigate()
+      return null
+    }
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: `/checkout/${baseEvent.slug}`,
+              state: { event: baseEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+            },
+          ]}
+        >
+          <NavHarness />
+          <Routes>
+            <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            <Route path="/orders/:id/confirmation" element={<div data-testid="confirmed-screen">Confirmed</div>} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>
+    )
+
+    await screen.findByTestId('checkout-age-disclosure')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Old Visit Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'old@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    // Start submit while arrival refresh (visit 1) is still pending.
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(screen.getByRole('button', { name: /Placing order|Setting up payment/i })).toBeDisabled()
+
+    // Navigate to same URL with a new location.key, then navigate back via history (-1) before visit 1's promise settles.
+    await act(async () => {
+      nav(`/checkout/${baseEvent.slug}`, {
+        state: { event: baseEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+      })
+    })
+    await act(async () => {
+      nav(-1)
+    })
+
+    // Submitting flag must NOT be stuck after navigation/history return.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i })).toBeEnabled()
+    })
+
+    // Now resolve visit 1's delayed refresh; stale submit must NOT post an order or overwrite state.
+    await act(async () => {
+      resolveVisit1Refresh({ data: baseEvent })
+    })
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+
+    // New valid submission in current visit completes cleanly.
+    const nameInput = screen.getByLabelText(/Full Name/i)
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Fresh Visit Buyer')
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(await screen.findByTestId('confirmed-screen')).toBeInTheDocument()
+    const orderPosts = apiClient.post.mock.calls.filter(([url]) => url === '/orders')
+    expect(orderPosts).toHaveLength(1)
+    expect(orderPosts[0][1].buyer_name).toBe('Fresh Visit Buyer')
+  })
+
+  it('gates submit on a pending newer language refresh after verified arrival, requires acknowledgement when newly restricted, and rejects outdated responses after failure', async () => {
+    const user = userEvent.setup()
+    configureEnabledLanguages(['en', 'ja'])
+    const localI18n = i18next.createInstance()
+    await localI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      resources: { en: { translation: en }, ja: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+
+    const allAgesEvent = {
+      ...buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false }),
+      age_disclosure: {
+        disclosure_version: 'age-photo-id-v1',
+        no_refund_disclosed: false,
+        event_rule: null,
+        copy: buildMixedPassEvent().age_disclosure.copy,
+        entries: [],
+      },
+    }
+    const restrictedEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
+
+    let resolveLangJa
+    let eventGets = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${allAgesEvent.slug}`) {
+        eventGets += 1
+        if (eventGets === 1) return Promise.resolve({ data: allAgesEvent })
+        if (eventGets === 2) return new Promise((resolve) => { resolveLangJa = resolve })
+        return Promise.resolve({ data: restrictedEvent })
+      }
+      return new Promise(() => {})
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 992, status: 'completed' } })
+
+    render(
+      <HelmetProvider>
+        <I18nextProvider i18n={localI18n}>
+          <MemoryRouter
+            initialEntries={[
+              {
+                pathname: `/checkout/${allAgesEvent.slug}`,
+                state: { event: allAgesEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+              },
+            ]}
+          >
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+              <Route path="/orders/:id/confirmation" element={<div data-testid="confirmed-restricted">Confirmed</div>} />
+            </Routes>
+          </MemoryRouter>
+        </I18nextProvider>
+      </HelmetProvider>
+    )
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Pending Gate Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'gate@example.invalid')
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    // Arrival (all-ages) is already verified.
+    await waitFor(() => expect(eventGets).toBe(1))
+
+    // Start a newer language request after arrival already verified.
+    await act(async () => {
+      setActiveLanguage('ja')
+      await localI18n.changeLanguage('ja')
+    })
+    await waitFor(() => expect(eventGets).toBe(2))
+
+    // Submit while newer language request is still pending.
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+
+    // Newer language response makes the cart restricted: must require acknowledgement before any POST.
+    await act(async () => {
+      resolveLangJa({ data: restrictedEvent })
+    })
+    expect(await screen.findByTestId('checkout-age-disclosure')).toBeInTheDocument()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(getCheckoutAttempt(allAgesEvent.slug)).toBeNull()
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Pending Gate Buyer')
+
+    // After checking the new age box, submission succeeds with the reconciled restricted acknowledgement.
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(await screen.findByTestId('confirmed-restricted')).toBeInTheDocument()
+    const orderPosts = apiClient.post.mock.calls.filter(([url]) => url === '/orders')
+    expect(orderPosts).toHaveLength(1)
+    expect(orderPosts[0][1].age_acknowledgement).toEqual({
+      confirmed: true,
+      scope: [{
+        selling_ticket_type_id: 77,
+        admission_event_id: 52,
+        min_age: 21,
+        rule_version: 2,
+        disclosure_version: 'age-no-refund-v1',
+      }],
+    })
+  })
+
+  it('ignores an outdated arrival response after a newer request returns malformed, preserves buyer data, and requires a valid fresh response before POST', async () => {
+    const user = userEvent.setup()
+    configureEnabledLanguages(['en', 'ja'])
+    const localI18n = i18next.createInstance()
+    await localI18n.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      resources: { en: { translation: en }, ja: { translation: en } },
+      interpolation: { escapeValue: false },
+    })
+
+    const baseEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    const malformedCopy = {
+      ...baseEvent,
+      age_disclosure: { ...baseEvent.age_disclosure, copy: {} },
+    }
+    let resolveArrival
+    let resolveLangJa
+    let eventGets = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${baseEvent.slug}`) {
+        eventGets += 1
+        if (eventGets === 1) return new Promise((resolve) => { resolveArrival = resolve })
+        if (eventGets === 2) return new Promise((resolve) => { resolveLangJa = resolve })
+        return Promise.resolve({ data: malformedCopy })
+      }
+      return new Promise(() => {})
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 993, status: 'completed' } })
+
+    render(
+      <HelmetProvider>
+        <I18nextProvider i18n={localI18n}>
+          <MemoryRouter
+            initialEntries={[
+              {
+                pathname: `/checkout/${baseEvent.slug}`,
+                state: { event: baseEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+              },
+            ]}
+          >
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            </Routes>
+          </MemoryRouter>
+        </I18nextProvider>
+      </HelmetProvider>
+    )
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Keep Me Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'keep@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await waitFor(() => expect(eventGets).toBe(1))
+
+    await act(async () => {
+      setActiveLanguage('ja')
+      await localI18n.changeLanguage('ja')
+    })
+    await waitFor(() => expect(eventGets).toBe(2))
+
+    // Newer request returns malformed (copy: {}), THEN outdated arrival resolves.
+    await act(async () => {
+      resolveLangJa({ data: malformedCopy })
+    })
+    await act(async () => {
+      resolveArrival({ data: baseEvent })
+    })
+
+    // Submitting must NOT accept the outdated arrival response; fresh GET also returns malformed -> blocks POST and keeps buyer data.
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/couldn't verify current age requirements/i)).toBeInTheDocument()
+    })
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Keep Me Buyer')
+    expect(screen.getByLabelText(/Email Address/i)).toHaveValue('keep@example.invalid')
+  })
+
+  it.each([
+    ['empty copy object', (base) => ({ ...base, age_disclosure: { ...base.age_disclosure, copy: {} } })],
+    ['blank selected checkbox label', (base) => ({ ...base, age_disclosure: { ...base.age_disclosure, copy: { ...base.age_disclosure.copy, checkbox_label_21: '   ' } } })],
+    ['wrong-type selected checkbox label', (base) => ({ ...base, age_disclosure: { ...base.age_disclosure, copy: { ...base.age_disclosure.copy, checkbox_label_21: 42 } } })],
+    ['missing no-refund copy when no_refund_disclosed is true', (base) => ({ ...base, age_disclosure: { ...base.age_disclosure, no_refund_disclosed: true, copy: { ...base.age_disclosure.copy, no_refund_notice: '' } } })],
+  ])('fails closed with usable feedback and no blank checkbox label on malformed modern copy (%s)', async (_label, buildBad) => {
+    const baseEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    const malformed = buildBad(baseEvent)
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      return Promise.resolve({ data: malformed })
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 994, status: 'completed' } })
+
+    renderCheckout({
+      event: malformed,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+
+    expect(await screen.findByText(/Unable to load event details/i)).toBeInTheDocument()
+    expect(document.getElementById('ageAcknowledged')).toBeNull()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+  })
+
+  it('stops before creating an attempt when submit-time refresh adds a new required registration question, while allowing unchanged submissions', async () => {
+    const user = userEvent.setup()
+    const baseEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    const eventWithNewQuestion = {
+      ...baseEvent,
+      registration_questions: [
+        { id: 88, scope: 'order', field_type: 'text', required: true, prompt: 'Emergency Contact Name', ticket_type_ids: [] },
+      ],
+    }
+
+    let resolveArrival
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${baseEvent.slug}`) {
+        return new Promise((resolve) => { resolveArrival = resolve })
+      }
+      return new Promise(() => {})
+    })
+    apiClient.post.mockResolvedValue({ data: { id: 995, status: 'completed' } })
+
+    renderCheckout({
+      event: baseEvent,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }],
+    })
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Question Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'q@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    // Arrival refresh resolves with a new required registration question.
+    await act(async () => {
+      resolveArrival({ data: eventWithNewQuestion })
+    })
+
+    // Must render the new required field, preserve buyer entries, and NOT create an attempt or POST /orders.
+    const emergencyInput = await screen.findByLabelText(/Emergency Contact Name/i)
+    expect(emergencyInput).toBeInTheDocument()
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Question Buyer')
+    expect(getCheckoutAttempt(baseEvent.slug)).toBeNull()
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toHaveLength(0)
+
+    // Filling the new required question and resubmitting (unchanged requirements) completes cleanly.
+    await user.type(emergencyInput, 'Maria Cruz')
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+    expect(await screen.findByText('Confirmed')).toBeInTheDocument()
+    const orderPosts = apiClient.post.mock.calls.filter(([url]) => url === '/orders')
+    expect(orderPosts).toHaveLength(1)
+    expect(orderPosts[0][1].registration_answers).toEqual({ 88: 'Maria Cruz' })
+  })
+
+  it('preserves exact original saved checkout attempt payload and key across same-URL new location.key', async () => {
+    const user = userEvent.setup()
+    const baseEvent = buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false })
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${baseEvent.slug}`) return Promise.resolve({ data: baseEvent })
+      return new Promise(() => {})
+    })
+    let resolveFirstPost
+    let postCount = 0
+    const postedPayloads = []
+    apiClient.post.mockImplementation((url, body) => {
+      if (url === '/orders') {
+        postCount += 1
+        postedPayloads.push(body)
+        if (postCount === 1) return new Promise((resolve) => { resolveFirstPost = resolve })
+        return Promise.resolve({ data: { id: 996, status: 'completed' } })
+      }
+      if (url === '/orders/996/payment_resume') {
+        return Promise.resolve({ data: { id: 996, status: 'completed', client_secret: null, event: baseEvent } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    let nav
+    function NavHarness() {
+      nav = useNavigate()
+      return null
+    }
+
+    render(
+      <HelmetProvider>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: `/checkout/${baseEvent.slug}`,
+              state: { event: baseEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+            },
+          ]}
+        >
+          <NavHarness />
+          <Routes>
+            <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            <Route path="/orders/:id/confirmation" element={<div data-testid="recovered-confirm">Confirmed</div>} />
+          </Routes>
+        </MemoryRouter>
+      </HelmetProvider>
+    )
+
+    await screen.findByTestId('checkout-age-disclosure')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Attempt Owner')
+    await user.type(screen.getByLabelText(/Email Address/i), 'owner@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => expect(postCount).toBe(1))
+    const savedBeforeNav = getCheckoutAttempt(baseEvent.slug)
+    expect(savedBeforeNav).not.toBeNull()
+
+    // Navigate to same URL with a new location.key while first /orders POST is still in flight.
+    await act(async () => {
+      nav(`/checkout/${baseEvent.slug}`, {
+        state: { event: baseEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+      })
+    })
+
+    // Recovery replays the EXACT saved payload and checkout_key, completing confirmation cleanly.
+    expect(await screen.findByTestId('recovered-confirm')).toBeInTheDocument()
+    expect(postedPayloads.length).toBeGreaterThanOrEqual(2)
+    expect(postedPayloads[1]).toEqual(postedPayloads[0])
+    expect(postedPayloads[1].checkout_key).toBe(savedBeforeNav.payload.checkout_key)
+
+    // Late resolution of the superseded visit's POST must not throw or corrupt state.
+    await act(async () => {
+      resolveFirstPost({ data: { id: 996, status: 'completed' } })
+    })
   })
 })
