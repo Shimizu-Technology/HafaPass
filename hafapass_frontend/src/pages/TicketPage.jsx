@@ -9,7 +9,7 @@ import { useAuth } from '@clerk/clerk-react'
 import { useLocation, useParams, Link } from 'react-router-dom'
 import { Calendar, MapPin, Clock, AlertTriangle, Loader2, Download, Share2, Smartphone, ChevronDown, ChevronUp, Sparkles, Sun } from 'lucide-react'
 import api, { getApiAuthContext, subscribeApiAuthContext } from '../api/client'
-import { apiErrorMessage } from '../api/errors'
+import { apiErrorCodeMessage, buyerApiErrorMessage, isTimeoutError, slowConnectionMessage } from '../api/errors'
 import QRCode from '../components/QRCode'
 import PassTicketCard from '../components/PassTicketCard'
 import TicketSwitcher from '../components/TicketSwitcher'
@@ -220,7 +220,8 @@ function TransferredRefundSupport() {
 
 // `framed`: OrderTickets draws the page frame (and any switcher) around this ticket.
 function TicketContent({ authContext, siblings: orderTickets = [], shown, framed = false }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const offline = useSyncExternalStore(subscribeConnectivity, isOffline, () => false)
   const reducedMotion = usePrefersReducedMotion()
   const { credential } = useParams()
@@ -275,7 +276,13 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         if (err.response?.status === 404) {
           setError(t('buyerAccount.ticketPage.ticketNotFound'))
         } else {
-          setError(apiErrorMessage(err, t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'), t))
+          // TicketPage renders dedicated localized offline guidance (`offlineTicket`)
+          // beneath `error`, so keep the load summary on `failedToLoadTicketPleaseTryAgain`
+          // rather than duplicating generic offline/network copy.
+          setError(
+            apiErrorCodeMessage(err, t)
+            || (isTimeoutError(err) ? slowConnectionMessage(t) : t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain')),
+          )
         }
       } finally {
         if (current()) setLoading(false)
@@ -320,7 +327,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
       const unsupportedText = error.response?.status === 422 && failure?.error_code === 'unsupported_pdf_text'
       setDownloadError(unsupportedText
         ? t('buyerAccount.ticketPage.thePDFCannotDisplaySomeTextOnThis')
-        : apiErrorMessage(error, t('buyerAccount.ticketPage.weCouldnTDownloadThePDFYourTicket'), t))
+        : buyerApiErrorMessage(error, t('buyerAccount.ticketPage.weCouldnTDownloadThePDFYourTicket'), t, { language }))
     } finally {
       downloadLink?.remove()
       if (downloadUrl) revokeObjectUrlLater(downloadUrl)
@@ -370,7 +377,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         window.location.assign(response.data.url)
       }
     } catch (err) {
-      if (current()) setWalletError(apiErrorMessage(err, t('buyerAccount.ticketPage.walletIsUnavailable', { wallet: kind === 'apple' ? 'Apple' : 'Google' }), t))
+      if (current()) setWalletError(buyerApiErrorMessage(err, t('buyerAccount.ticketPage.walletIsUnavailable', { wallet: kind === 'apple' ? 'Apple' : 'Google' }), t, { language }))
     } finally {
       if (walletUrl) revokeObjectUrlLater(walletUrl)
       if (current()) setWalletLoading(null)
