@@ -89,7 +89,10 @@ module Waivers
           entries_by_waiver = {}
           entries.each do |entry|
             waiver_id = Integer((entry[:event_waiver_id] || entry["event_waiver_id"]).to_s, exception: false)
-            raise SigningError, "Waiver not found for this ticket" unless waiver_id && waivers_by_id.key?(waiver_id)
+            unless waiver_id && waivers_by_id.key?(waiver_id)
+              code = obsolete_event_waiver_id?(ticket, waiver_id) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise SigningError.new("Waiver not found for this ticket", code: code)
+            end
             raise SigningError, "Duplicate waiver submission" if entries_by_waiver.key?(waiver_id)
 
             entries_by_waiver[waiver_id] = entry
@@ -100,7 +103,8 @@ module Waivers
 
             entry = entries_by_waiver[waiver.id]
             if waiver.required? && entry.nil?
-              raise SigningError, "You must sign #{waiver.title} before continuing"
+              code = waiver_requirement_changed_since_link?(waiver, link, ticket: ticket) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise SigningError.new("You must sign #{waiver.title} before continuing", code: code)
             end
             next unless entry
 
@@ -295,6 +299,23 @@ module Waivers
             accepted_at: acceptance.accepted_at
           } : nil
         }
+      end
+
+      def obsolete_event_waiver_id?(ticket, waiver_id)
+        return false unless waiver_id&.positive?
+
+        event_ids = Waivers::TicketStatus.event_ids_for_signing_ticket(ticket)
+        EventWaiver.where(id: waiver_id, event_id: event_ids).exists?
+      end
+
+      def waiver_requirement_changed_since_link?(waiver, link, ticket:)
+        return true if waiver.updated_at > link.created_at
+        return false unless ticket.pass_parent? && waiver.event_id != ticket.event_id
+
+        ticket.ticket_type.ticket_type_included_events
+          .where(included_event_id: waiver.event_id)
+          .where("created_at > ?", link.created_at)
+          .exists?
       end
     end
   end

@@ -31,6 +31,12 @@ module Commerce
     @cap_alert_mutex = Mutex.new
     class CheckoutError < StandardError
       attr_accessor :terminal_failure
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        @code = code
+        super(message)
+      end
     end
     class AttendeeGroupingChanged < CheckoutError; end
     class AgeConfirmationRefreshRequired < CheckoutError; end
@@ -1448,9 +1454,19 @@ module Commerce
       now = Time.current
       plans = {}
       expected_keys = []
+      valid_slots = Set.new
+      applicable_by_ticket_type = {}
       selections.each do |selection|
         ticket_type = selection[:ticket_type]
-        applicable = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
+        slot_count = selection[:quantity] * ticket_type.admissions_for_pass
+        slot_count.times { |index| valid_slots << [ticket_type.id, index] }
+        applicable_by_ticket_type[ticket_type.id] = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
+      end
+      applicable_ids_by_ticket_type = applicable_by_ticket_type.transform_values { |waivers| waivers.map(&:id) }
+
+      selections.each do |selection|
+        ticket_type = selection[:ticket_type]
+        applicable = applicable_by_ticket_type.fetch(ticket_type.id)
         next if applicable.empty?
 
         admissions = ticket_type.admissions_for_pass
@@ -1475,7 +1491,8 @@ module Commerce
                 }
               end
 
-              raise CheckoutError, "You must accept the current version of #{waiver.title}"
+              code = stale_waiver_submission?(applicable_ids_by_ticket_type, valid_slots) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: code)
             end
 
             if entry
@@ -1489,11 +1506,36 @@ module Commerce
         end
       end
 
-      if (@ticket_waiver_entries.keys - expected_keys).any?
+      extra_keys = @ticket_waiver_entries.keys - expected_keys
+      if extra_keys.any?
+        if extra_keys.all? { |ticket_type_id, index, waiver_id| valid_slots.include?([ticket_type_id, index]) && obsolete_event_waiver_id?(waiver_id) }
+          raise CheckoutError.new("Waiver details do not match the tickets in this order", code: "waiver_version_mismatch")
+        end
+
         raise CheckoutError, "Waiver details do not match the tickets in this order"
       end
 
       plans
+    end
+
+    def stale_waiver_submission?(applicable_ids_by_ticket_type, valid_slots)
+      @ticket_waiver_entries.each_key.any? do |ticket_type_id, index, waiver_id|
+        valid_slots.include?([ticket_type_id, index]) &&
+          !applicable_ids_by_ticket_type.fetch(ticket_type_id, []).include?(waiver_id) &&
+          obsolete_event_waiver_id?(waiver_id)
+      end || (@order_waiver_entries.keys - applicable_ids_by_ticket_type.values.flatten).any? do |waiver_id|
+        obsolete_event_waiver_id?(waiver_id)
+      end
+    end
+
+    def obsolete_event_waiver_id?(waiver_id)
+      return false unless waiver_id&.positive?
+
+      event_waiver_ids.include?(waiver_id)
+    end
+
+    def event_waiver_ids
+      @event_waiver_ids ||= event.event_waivers.pluck(:id)
     end
 
     def validate_per_ticket_waiver_entry!(waiver, entry, slot_name:, slot_email:, now:)
@@ -1503,7 +1545,7 @@ module Commerce
       if mode == "sign_later"
         supplied_version = param_value(entry, :version)
         if supplied_version.present? && !ActiveSupport::SecurityUtils.secure_compare(waiver.version, supplied_version.to_s)
-          raise CheckoutError, "You must accept the current version of #{waiver.title}"
+          raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: "waiver_version_mismatch")
         end
 
         raw_name = param_value(entry, :participant_name)
@@ -1540,7 +1582,7 @@ module Commerce
         )
       end
     rescue Waivers::SignatureValidator::ValidationError => e
-      raise CheckoutError, e.message
+      raise CheckoutError.new(e.message, code: e.code)
     end
 
     # An old-format order-level entry [{event_waiver_id, version}] counts only
@@ -1550,7 +1592,7 @@ module Commerce
     def validate_legacy_waiver_entry!(waiver, entry, slot_name:, slot_email:)
       version = param_value(entry, :version)
       unless version && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version.to_s)
-        raise CheckoutError, "You must accept the current version of #{waiver.title}"
+        raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: "waiver_version_mismatch")
       end
 
       {

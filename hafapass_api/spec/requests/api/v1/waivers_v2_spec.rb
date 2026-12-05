@@ -143,6 +143,200 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       expect(status.waiver_required?).to be(false)
       expect(status.waiver_signed?).to be(true)
     end
+
+    it "carries waiver_version_mismatch through OrderCreator for sign_now, sign_later, and legacy version mismatches" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+      base_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        ticket_type_id: player_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Elena Cruz",
+        signed_name: "Elena Cruz",
+        is_minor: false
+      }
+
+      [
+        [base_entry.merge(version: "1.0")],
+        [base_entry.slice(:event_waiver_id, :ticket_type_id, :index).merge(mode: "sign_later", version: "1.0", participant_name: "Elena Cruz")],
+        [{ event_waiver_id: waiver.id, version: "1.0" }]
+      ].each do |acceptances|
+        post "/api/v1/orders", params: base_params.merge(checkout_key: SecureRandom.hex(32), waiver_acceptances: acceptances), as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to eq(
+          "error" => "You must accept the current version of #{waiver.title}",
+          "code" => "waiver_version_mismatch",
+          "checkout_recovery_required" => false
+        )
+      end
+    end
+
+    it "carries SignatureValidator minor age, minor DOB, and incomplete-signature codes through OrderCreator" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+      base_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        ticket_type_id: player_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Elena Cruz",
+        signed_name: "Elena Cruz",
+        is_minor: false
+      }
+
+      waiver.update!(collect_minor_age_mode: "age")
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [base_entry.merge(
+          is_minor: true,
+          minor_age: 18,
+          guardian_name: "Elena Cruz",
+          guardian_relationship: "Mother",
+          guardian_signed_name: "Elena Cruz"
+        )]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Enter the minor's age (0 to 17) for #{waiver.title}",
+        "code" => "waiver_minor_age_invalid"
+      )
+
+      waiver.update!(collect_minor_age_mode: "dob")
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [base_entry.merge(
+          is_minor: true,
+          minor_date_of_birth: "2000-01-01",
+          guardian_name: "Elena Cruz",
+          guardian_relationship: "Mother",
+          guardian_signed_name: "Elena Cruz"
+        )]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Date of birth must be under 18 for #{waiver.title}",
+        "code" => "waiver_minor_dob_invalid"
+      )
+      waiver.update!(collect_minor_age_mode: "none")
+
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [base_entry.merge(signed_name: "")]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Type the participant's full name to sign #{waiver.title}",
+        "code" => "waiver_validation_failed"
+      )
+    end
+
+    it "uses waiver_version_mismatch for obsolete checkout waiver IDs and preserves incomplete-form and non-waiver checkout responses" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+      base_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        ticket_type_id: player_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Elena Cruz",
+        signed_name: "Elena Cruz",
+        is_minor: false
+      }
+
+      # Ordinary missing required waiver without obsolete waiver ID preserves waiver_validation_failed
+      post "/api/v1/orders", params: base_params.merge(waiver_acceptances: []), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{waiver.title}",
+        "code" => "waiver_validation_failed"
+      )
+
+      # Non-waiver CheckoutError payload and status remain unchanged (no added code)
+      post "/api/v1/orders", params: base_params.merge(
+        checkout_key: SecureRandom.hex(32),
+        line_items: [{ ticket_type_id: player_type.id, quantity: 0 }],
+        waiver_acceptances: [base_entry]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Quantity must be greater than 0",
+        "checkout_recovery_required" => false
+      )
+      expect(response.parsed_body).not_to have_key("code")
+
+      # Obsolete waiver ID from replaced/deactivated required waiver set returns waiver_version_mismatch
+      replacement = create(:event_waiver,
+        event: event,
+        title: "Updated Player Liability Waiver",
+        version: "3.0",
+        body: "Updated terms.",
+        required: true,
+        active: true,
+        ticket_type_ids: [player_type.id])
+      waiver.update!(active: false)
+
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [base_entry]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{replacement.title}",
+        "code" => "waiver_version_mismatch"
+      )
+
+      # Extra obsolete waiver ID alongside valid current waiver returns waiver_version_mismatch
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [
+          base_entry,
+          base_entry.merge(event_waiver_id: replacement.id, version: replacement.version)
+        ]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Waiver details do not match the tickets in this order",
+        "code" => "waiver_version_mismatch"
+      )
+
+      # Unknown/foreign extra waiver ID keeps uncoded mismatch payload (no disclosure)
+      other_event = create(:event, :published, organizer_profile: profile, organization: organization)
+      other_waiver = create(:event_waiver, event: other_event, title: "Other Event Waiver", version: "1.0", required: true, active: true)
+      post "/api/v1/orders", params: base_params.merge(
+        waiver_acceptances: [
+          base_entry.merge(event_waiver_id: other_waiver.id, version: "1.0"),
+          base_entry.merge(event_waiver_id: replacement.id, version: replacement.version)
+        ]
+      ), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Waiver details do not match the tickets in this order"
+      )
+      expect(response.parsed_body).not_to have_key("code")
+    end
   end
 
   describe "waiver links unavailable" do
@@ -492,6 +686,88 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("waiver_already_signed")
       expect(response.parsed_body["error"]).to be_present
+    end
+
+    it "uses waiver_version_mismatch when structured state establishes obsolete waiver IDs or changed required waiver sets and preserves waiver_validation_failed for ordinary incomplete forms" do
+      valid_entry = {
+        event_waiver_id: waiver.id,
+        version: waiver.version,
+        participant_name: "Alex Borja",
+        signed_name: "Alex Borja",
+        is_minor: false
+      }
+
+      # Pre-existing second required waiver present before link creation: omitting it is an ordinary incomplete form
+      existing_second = create(:event_waiver,
+        event: event,
+        title: "Code of Conduct",
+        version: "2.1",
+        body: "Follow event rules.",
+        required: true,
+        active: true,
+        ticket_type_ids: [player_type.id])
+      incomplete_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Incomplete Player")
+      incomplete_link = Waivers::SigningLinks.issue!(ticket: incomplete_ticket, send_email: false)[:link]
+      existing_second.update_columns(created_at: incomplete_link.created_at - 10.seconds, updated_at: incomplete_link.created_at - 10.seconds)
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: incomplete_link.raw_token,
+        waivers: [valid_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must sign #{existing_second.title} before continuing",
+        "code" => "waiver_validation_failed"
+      )
+
+      # Unknown or cross-event waiver ID preserves waiver_validation_failed without disclosing other events
+      other_event = create(:event, :published, organizer_profile: profile, organization: organization)
+      other_waiver = create(:event_waiver, event: other_event, title: "Other Event Waiver", version: "1.0", required: true, active: true)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: incomplete_link.raw_token,
+        waivers: [valid_entry.merge(event_waiver_id: other_waiver.id)]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Waiver not found for this ticket",
+        "code" => "waiver_validation_failed"
+      )
+
+      # Newly required waiver added after link creation establishes staleness -> waiver_version_mismatch
+      added_after_link = create(:event_waiver,
+        event: event,
+        title: "Medical Release",
+        version: "2.2",
+        body: "Emergency medical consent.",
+        required: true,
+        active: true,
+        ticket_type_ids: [player_type.id])
+      added_after_link.update_columns(updated_at: incomplete_link.created_at + 10.seconds)
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: incomplete_link.raw_token,
+        waivers: [
+          valid_entry,
+          valid_entry.merge(event_waiver_id: existing_second.id, version: existing_second.version)
+        ]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must sign #{added_after_link.title} before continuing",
+        "code" => "waiver_version_mismatch"
+      )
+
+      # Deactivated/obsolete waiver ID belonging to this event establishes staleness -> waiver_version_mismatch
+      waiver.update!(active: false)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: incomplete_link.raw_token,
+        waivers: [valid_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "Waiver not found for this ticket",
+        "code" => "waiver_version_mismatch"
+      )
     end
   end
 

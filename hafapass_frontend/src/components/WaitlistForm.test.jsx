@@ -65,6 +65,81 @@ it('does not claim no saved entries when every saved token is unavailable', asyn
   expect(screen.queryByText(/No waitlist entries/)).not.toBeInTheDocument()
 })
 
+it('distinguishes missing event (event_not_found) from invalid saved credential (waitlist_entry_not_found) on status check while preserving signed credential precedence, alert role, and non-disclosure', async () => {
+  const i18n = i18next.createInstance()
+  await i18n.init({
+    lng: 'ja',
+    fallbackLng: 'en',
+    resources: {
+      en: { translation: en },
+      ja: {
+        translation: {
+          waitlist: { ...en.waitlist, check: '確認' },
+          buyer: {
+            WaitlistForm: {
+              ...en.buyer.WaitlistForm,
+              savedEntriesUnavailable: '保存済みの順番待ち登録の一部は利用できなくなっています。',
+              checkFailed: '保存済みの順番待ち登録を確認できませんでした。',
+            },
+          },
+          buyerErrors: {
+            ...en.buyerErrors,
+            codes: {
+              ...en.buyerErrors.codes,
+              event_not_found: 'このイベントが見つかりませんでした。',
+            },
+          },
+        },
+      },
+    },
+    interpolation: { escapeValue: false },
+  })
+
+  window.localStorage.setItem(
+    'hafapass:waitlist:friday-show:buyer@example.test',
+    JSON.stringify([{ id: 1, token: 'saved-token' }]),
+  )
+  api.get
+    .mockRejectedValueOnce({ response: { status: 404, data: { code: 'event_not_found', error: 'Event not found' } } })
+    .mockRejectedValueOnce({ response: { status: 404, data: { code: 'waitlist_entry_not_found', error: 'Waitlist entry not found' } } })
+
+  const { unmount } = render(
+    <I18nextProvider i18n={i18n}><WaitlistForm event={{ slug: 'friday-show' }} /></I18nextProvider>,
+  )
+  await userEvent.type(screen.getByPlaceholderText('Enter your email'), 'buyer@example.test')
+
+  // Missing/unpublished event -> localized event_not_found, not savedEntriesUnavailable, no "no waitlist entries" claim
+  await userEvent.click(screen.getByRole('button', { name: '確認' }))
+  expect(api.get).toHaveBeenLastCalledWith('/events/friday-show/waitlist/status', { params: { management_token: 'saved-token' } })
+  const missingEventAlert = await screen.findByRole('alert')
+  expect(missingEventAlert).toHaveTextContent('このイベントが見つかりませんでした。')
+  expect(missingEventAlert).not.toHaveTextContent('保存済みの順番待ち登録の一部は利用できなくなっています。')
+  expect(screen.queryByText(/No waitlist entries/)).not.toBeInTheDocument()
+
+  // Invalid saved credential on existing event -> localized savedEntriesUnavailable
+  await userEvent.click(screen.getByRole('button', { name: '確認' }))
+  const invalidCredAlert = await screen.findByRole('alert')
+  expect(invalidCredAlert).toHaveTextContent('保存済みの順番待ち登録の一部は利用できなくなっています。')
+  expect(screen.queryByText(/No waitlist entries/)).not.toBeInTheDocument()
+  unmount()
+
+  // Signed credential precedence: a valid saved entry stays visible even if another token fails with waitlist_entry_not_found
+  window.localStorage.setItem(
+    'hafapass:waitlist:friday-show:buyer@example.test',
+    JSON.stringify([{ id: 1, token: 'stale-token' }, { id: 2, token: 'valid-token' }]),
+  )
+  api.get.mockImplementation((_url, { params }) => params.management_token === 'stale-token'
+    ? Promise.reject({ response: { status: 404, data: { code: 'waitlist_entry_not_found', error: 'Waitlist entry not found' } } })
+    : Promise.resolve({ data: { entries: [{ id: 2, position: 4, status: 'offered' }] } }))
+
+  render(<WaitlistForm event={{ slug: 'friday-show' }} />)
+  await userEvent.type(screen.getByPlaceholderText('Enter your email'), 'buyer@example.test')
+  await userEvent.click(screen.getByRole('button', { name: 'Check' }))
+  expect(await screen.findByText('#4')).toBeInTheDocument()
+  expect(screen.getByRole('alert')).toHaveTextContent('Some saved waitlist entries are no longer available.')
+  expect(screen.queryByText(/No waitlist entries/)).not.toBeInTheDocument()
+})
+
 it('localizes waitlist validation via error codes or localized buyer fallback on non-English locales while preserving English details', async () => {
   api.post.mockRejectedValueOnce({
     response: { status: 422, data: { errors: ['Email is already on the waitlist for this ticket type'] } },

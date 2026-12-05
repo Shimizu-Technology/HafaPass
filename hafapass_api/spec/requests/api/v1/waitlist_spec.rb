@@ -167,6 +167,30 @@ RSpec.describe "Api::V1::Waitlist", type: :request do
         "code" => "waitlist_entry_not_found"
       )
     end
+
+    it "distinguishes missing or unpublished events (event_not_found) from invalid credentials on a published event without disclosing existence" do
+      draft_event = create(:event, status: :draft, organizer_profile: organizer_profile, starts_at: 5.days.from_now)
+      draft_entry = create(:waitlist_entry, event: draft_event, email: "draft-fan@example.com")
+
+      [
+        [draft_event.slug, draft_entry.management_credential],
+        ["nonexistent-event-slug", "invalid-token"]
+      ].each do |slug, token|
+        get "/api/v1/events/#{slug}/waitlist/status", params: { management_token: token }
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq(
+          "error" => "Event not found",
+          "code" => "event_not_found"
+        )
+      end
+
+      get "/api/v1/events/#{event.slug}/waitlist/status", params: { management_token: draft_entry.management_credential }
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "Waitlist entry not found",
+        "code" => "waitlist_entry_not_found"
+      )
+    end
   end
 
   describe "DELETE /api/v1/events/:slug/waitlist" do

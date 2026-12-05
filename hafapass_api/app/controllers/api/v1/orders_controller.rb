@@ -156,7 +156,7 @@ class Api::V1::OrdersController < ApplicationController
   rescue AgeRestrictions::Acknowledgement::InvalidError => e
     render_checkout_rejection(e.message, status: :unprocessable_entity)
   rescue Commerce::OrderCreator::CheckoutError, Commerce::PaymentRecovery::RecoveryError => e
-    render_checkout_rejection(e.message, status: :unprocessable_entity)
+    render_checkout_rejection(e.message, status: :unprocessable_entity, code: (e.code if e.respond_to?(:code)))
   rescue CheckoutAttempt::Conflict => e
     render json: { error: e.message, checkout_recovery_required: e.recovery_required }, status: :unprocessable_entity
   rescue LiveMoneyProofAuthorizations::Manager::AuthorizationError => e

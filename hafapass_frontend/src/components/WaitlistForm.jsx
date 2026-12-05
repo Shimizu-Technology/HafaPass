@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, CheckCircle, XCircle, ClipboardList } from 'lucide-react'
 import apiClient from '../api/client'
-import { apiErrorCodeMessage, buyerApiErrorMessage, isEnglishLanguage } from '../api/errors'
+import { apiErrorCode, apiErrorCodeMessage, buyerApiErrorMessage, isEnglishLanguage } from '../api/errors'
 
 export default function WaitlistForm({ event, ticketTypes = [], showOriginal = false, accent = false, soldOutFirst = false }) {
   const { t, i18n } = useTranslation()
@@ -67,8 +67,18 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       const failures = responses.filter(response => response.status === 'rejected')
       const entries = responses.flatMap(response => response.status === 'fulfilled' ? response.value?.data?.entries || [] : [])
       if (failures.length > 0) {
-        const unavailable = failures.every(response => response.reason?.response?.status === 404)
-        setCheckError(t(unavailable ? 'buyer.WaitlistForm.savedEntriesUnavailable' : 'buyer.WaitlistForm.checkFailed'))
+        const eventNotFound = entries.length === 0
+          && failures.every(response => apiErrorCode(response.reason) === 'event_not_found')
+        const unavailable = failures.every(response => {
+          const code = apiErrorCode(response.reason)
+          return code === 'waitlist_entry_not_found'
+            || (!code && response.reason?.response?.status === 404)
+        })
+        setCheckError(
+          eventNotFound
+            ? (apiErrorCodeMessage(failures[0].reason, t) || t('buyer.WaitlistForm.checkFailed'))
+            : t(unavailable ? 'buyer.WaitlistForm.savedEntriesUnavailable' : 'buyer.WaitlistForm.checkFailed'),
+        )
       }
       // A failed lookup cannot establish that this browser has no saved entries.
       if (entries.length > 0 || failures.length === 0) setExistingEntries(entries)

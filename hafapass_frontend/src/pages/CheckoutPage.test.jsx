@@ -4,8 +4,11 @@ import { useAuth } from '@clerk/clerk-react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useOutlet } from 'react-router-dom'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage from './CheckoutPage'
+import en from '../locales/en.json'
 import apiClient from '../api/client'
 import { promoterRefFor } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
@@ -903,6 +906,90 @@ describe('registration error recovery', () => {
         expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 1, mode: 'sign_later', participant_name: 'Maria Santos', participant_email: 'maria@example.invalid' }),
       ],
     })))
+  })
+
+  it('maps typed checkout waiver error codes to localized copy on non-English locales while preserving start-new-checkout state', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            ...en,
+            waivers: {
+              ...en.waivers,
+              errors: {
+                ...en.waivers.errors,
+                minorAgeInvalid: '0〜17歳の有効な年齢を入力してください。',
+                minorDobInvalid: '18歳未満の有効な生年月日を入力してください。',
+              },
+              signPage: {
+                ...en.waivers.signPage,
+                versionMismatchError: '同意書が更新されました。再読み込みして最新版を確認してください。',
+                submitFallbackError: '署名を保存できませんでした。入力内容を確認してください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    const cases = [
+      {
+        code: 'waiver_version_mismatch',
+        error: 'You must accept the current version of Synthetic participation rules',
+        expected: '同意書が更新されました。再読み込みして最新版を確認してください。',
+      },
+      {
+        code: 'waiver_minor_age_invalid',
+        error: "Enter the minor's age (0 to 17) for Synthetic participation rules",
+        expected: '0〜17歳の有効な年齢を入力してください。',
+      },
+      {
+        code: 'waiver_minor_dob_invalid',
+        error: 'Date of birth must be under 18 for Synthetic participation rules',
+        expected: '18歳未満の有効な生年月日を入力してください。',
+      },
+      {
+        code: 'waiver_validation_failed',
+        error: "Type the participant's full name to sign Synthetic participation rules",
+        expected: '署名を保存できませんでした。入力内容を確認してください。',
+      },
+    ]
+
+    for (const testCase of cases) {
+      apiClient.post.mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: { code: testCase.code, error: testCase.error, checkout_recovery_required: false },
+        },
+      })
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: { ...event, registration_questions: [] }, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}>
+          <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.type(document.getElementById('waiver-19-7-0-signed-name'), 'Juan Cruz')
+
+    for (const testCase of cases) {
+      await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(testCase.expected)
+      expect(alert).not.toHaveTextContent(testCase.error)
+      expect(within(alert).getByRole('button', { name: 'Start a new checkout' })).toBeInTheDocument()
+    }
   })
 })
 
