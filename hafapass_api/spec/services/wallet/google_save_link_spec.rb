@@ -79,7 +79,7 @@ RSpec.describe Wallet::GoogleSaveLink do
 
     expect(event_class.dig("eventName", "defaultValue")).to eq("language" => "en-US", "value" => "Sunset Fiesta")
     expect(event_class.dig("eventName", "translatedValues")).to eq([{ "language" => "ja", "value" => "サンセット・フィエスタ" }])
-    expect(ticket_object.dig("ticketType", "defaultValue")).to eq("language" => "ja", "value" => ticket.ticket_type.name)
+    expect(ticket_object.dig("ticketType", "defaultValue")).to eq("language" => "en-US", "value" => ticket.ticket_type.name)
     expect(ticket_object.dig("textModulesData", 0, "localizedHeader", "defaultValue")).to eq("language" => "ja", "value" => "状態")
     expect(ticket_object.dig("textModulesData", 0, "localizedBody", "defaultValue")).to eq("language" => "ja", "value" => "有効")
     expect(ticket_object.dig("textModulesData", 1, "id")).to eq("language_notice")

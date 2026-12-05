@@ -74,15 +74,16 @@ RSpec.describe Wallet::GoogleTicketObject do
   end
 
   describe "#ticket_object" do
-    it "localizes buyer-facing fields, tags, and English-details notice for enabled Japanese orders without changing QR data" do
+    it "localizes buyer-facing document labels and notice for enabled Japanese orders while tagging organizer ticket/seat as en-US and preserving QR" do
       with_locales_enabled(%w[en ja])
       ticket = wallet_ticket(locale: "ja")
       ticket.ticket_type.update!(name: "VIP Pass")
+      allow(ticket).to receive(:seat_label).and_return("Main floor · Row A · Seat 1")
       wallet_pass = build_pass(ticket)
 
       object = described_class.new(wallet_pass).ticket_object
 
-      expect(object[:ticketType]).to eq(defaultValue: { language: "ja", value: "VIP Pass" })
+      expect(object[:ticketType]).to eq(defaultValue: { language: "en-US", value: "VIP Pass · Main floor · Row A · Seat 1" })
       expect(object[:barcode]).to eq(
         type: "QR_CODE",
         value: ticket.scan_credential,
@@ -136,7 +137,7 @@ RSpec.describe Wallet::GoogleTicketObject do
 
       object = described_class.new(wallet_pass).ticket_object
 
-      expect(object[:ticketType]).to eq(defaultValue: { language: "zh-Hans", value: ticket.ticket_type.name })
+      expect(object[:ticketType]).to eq(defaultValue: { language: "en-US", value: ticket.ticket_type.name })
       expect(object[:textModulesData]).to eq([
         {
           id: "status",
@@ -169,6 +170,24 @@ RSpec.describe Wallet::GoogleTicketObject do
         localizedHeader: { defaultValue: { language: "ja", value: "状態" } },
         localizedBody: { defaultValue: { language: "ja", value: I18n.t("ticket_documents.wallet.replaced", locale: :ja) } }
       )
+    end
+    it "changes content_digest when an enabled localized event title override changes without altering QR data" do
+      with_locales_enabled(%w[en ja])
+      ticket = wallet_ticket(locale: "ja")
+      wallet_pass = build_pass(ticket)
+      before_digest = described_class.new(wallet_pass).content_digest
+
+      ticket.event.update!(
+        supported_locales: %w[en ja],
+        localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } }
+      )
+      refreshed = described_class.new(wallet_pass.reload)
+
+      expect(refreshed.content_digest).not_to eq(before_digest)
+      expect(refreshed.event_class.dig(:eventName, :translatedValues)).to eq([
+        { language: "ja", value: "サンセット・フィエスタ" }
+      ])
+      expect(refreshed.ticket_object.dig(:barcode, :value)).to eq(ticket.scan_credential)
     end
   end
 end

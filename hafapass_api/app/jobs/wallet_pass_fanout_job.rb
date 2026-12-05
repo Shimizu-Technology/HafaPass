@@ -9,11 +9,11 @@ class WalletPassFanoutJob < ApplicationJob
 
   retry_on Wallet::GoogleWalletClient::RetryableError, wait: :polynomially_longer, attempts: 8
 
-  def perform(event_id)
+  def perform(event_id, locales: nil)
     event = Event.find_by(id: event_id)
     return unless event
 
-    passes = WalletPass.joins(:ticket).where(tickets: { event_id: event_id })
+    passes = Wallet::PassSync.wallet_passes_for_event(event_id, locales: locales)
     passes.in_batches(of: BATCH_SIZE) do |batch|
       ActiveJob.perform_all_later(batch.ids.map { |id| WalletPassSyncJob.new(id) })
     end

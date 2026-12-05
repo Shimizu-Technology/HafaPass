@@ -13,10 +13,12 @@ module Wallet
   #   stays English (en-US): venue name and address stay in the organizer's text
   #   so they match maps and signs, while eventName includes enabled non-English
   #   event titles via translatedValues when available.
-  # - EventTicketObject is per-buyer. Buyer-facing localized fields use the
-  #   buyer's persisted enabled order locale with valid BCP 47 language tags,
-  #   falling back to en-US whenever a locale is disabled, unknown, or lacks a
-  #   translated document label. Non-English passes with a translated notice
+  # - EventTicketObject is per-buyer. Buyer-facing translated document labels
+  #   (textModulesData localizedHeader/localizedBody) use the buyer's persisted
+  #   enabled order locale with valid BCP 47 language tags, falling back to
+  #   en-US whenever a locale is disabled, unknown, or lacks a translated
+  #   document label. Organizer-entered ticket type names and English seat
+  #   labels stay tagged as en-US. Non-English passes with a translated notice
   #   include a language_notice text module explaining that shared event, venue,
   #   and ticket fields may appear in English as entered by the organizer.
   class GoogleTicketObject
@@ -106,15 +108,11 @@ module Wallet
       GoogleSaveLink.class_id_for(ticket.event)
     end
 
-    def buyer_language_tag
-      self.class.language_tag(state.locale)
-    end
-
     def ticket_type_value
       return unless state.current_credential?
 
       value = [ticket.ticket_type.name, ticket.seat_label].compact.join(" · ")
-      localized(value, language: buyer_language_tag)
+      localized(value)
     end
 
     def text_modules_data

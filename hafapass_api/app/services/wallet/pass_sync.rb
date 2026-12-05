@@ -18,8 +18,28 @@ module Wallet
 
       # Events can have thousands of saved passes; one job fans them out in
       # batches instead of enqueueing every pass inside the organizer's request.
-      def event_changed(event)
-        WalletPassFanoutJob.perform_later(event.id) if WalletPass.where(ticket_id: event.tickets.select(:id)).exists?
+      # When only localized event titles changed (`locales` present), skip
+      # unaffected Apple passes while still syncing Google's shared event class
+      # and Google passes.
+      def event_changed(event, locales: nil)
+        normalized_locales = locales.nil? ? nil : Array(locales).map(&:to_s).uniq.sort
+        return unless wallet_passes_for_event(event.id, locales: normalized_locales).exists?
+
+        if normalized_locales
+          WalletPassFanoutJob.perform_later(event.id, locales: normalized_locales)
+        else
+          WalletPassFanoutJob.perform_later(event.id)
+        end
+      end
+
+      def wallet_passes_for_event(event_id, locales: nil)
+        return WalletPass.joins(:ticket).where(tickets: { event_id: event_id }) if locales.nil?
+
+        locale_list = Array(locales).map(&:to_s).uniq
+        return WalletPass.none if locale_list.empty?
+
+        scoped = WalletPass.joins(ticket: :order).where(tickets: { event_id: event_id })
+        scoped.where(provider: "google").or(scoped.where(provider: "apple", orders: { locale: locale_list }))
       end
 
       def call(wallet_pass)
