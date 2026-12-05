@@ -130,6 +130,8 @@ function canonicalPayload(value) {
 function checkoutPayloadIdentity(payload) {
   const request = { ...payload }
   delete request.checkout_key
+  // The waiver snapshot only selects recovery copy and does not identify the order.
+  delete request.required_waiver_ids
   return JSON.stringify(canonicalPayload(request))
 }
 

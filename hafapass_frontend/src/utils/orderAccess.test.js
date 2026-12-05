@@ -81,6 +81,16 @@ describe('buyer refund request persistence', () => {
     expect(getBuyerRefundAttempt(12, 'ticket:34').status).toBe(status)
     expect(prepareBuyerRefundAttempt(12, 'ticket:34').key === initial.key).toBe(status === 'succeeded')
   })
+  it('reuses a saved checkout from before waiver snapshots were submitted', () => {
+    const originalPayload = { buyer_email: 'buyer@example.invalid', quantity: 1 }
+    const originalAttempt = prepareCheckoutAttempt('event', originalPayload)
+
+    expect(prepareCheckoutAttempt('event', { ...originalPayload, required_waiver_ids: [] })).toEqual(originalAttempt)
+    expect(prepareCheckoutAttempt('event', { ...originalPayload, required_waiver_ids: [42] })).toEqual(originalAttempt)
+    expect(() => prepareCheckoutAttempt('event', { ...originalPayload, quantity: 2, required_waiver_ids: [] }))
+      .toThrow(CheckoutAttemptConflict)
+  })
+
   it('persists a secret checkout capability before posting and reuses it for an uncertain response', () => {
     const first = prepareCheckoutAttempt('event', { buyer_email: 'buyer@example.invalid' })
     expect(first.payload.checkout_key).toMatch(/^[0-9a-f]{64}$/)
