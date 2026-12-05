@@ -137,7 +137,7 @@ function EventDetailContent() {
   const [catalogDraft, setCatalogDraft] = useState({})
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const resumedAction = useRef(false)
-  const [waitlistOffer, setWaitlistOffer] = useState(null)
+  const [waitlistOfferResult, setWaitlistOfferResult] = useState(null)
   useEffect(() => {
     if (!legacyPreviewToken) return
     const remaining = new URLSearchParams(location.search)
@@ -149,6 +149,7 @@ function EventDetailContent() {
   const pageEnd = useRef(null)
   const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
   const waitlistOfferToken = searchParams.get('waitlist_offer')
+  const waitlistOffer = waitlistOfferResult?.token === waitlistOfferToken ? waitlistOfferResult.offer : null
   const offerSaleUnavailable = waitlistOfferToken && waitlistOffer?.event_slug === slug
     && (isTicketSaleUnavailable(waitlistOffer) || event?.ticket_types?.some(type => (
       type.id === waitlistOffer.ticket_type_id && isTicketSaleUnavailable(type)
@@ -309,13 +310,15 @@ function EventDetailContent() {
     if (!waitlistOfferToken) return undefined
     let active = true
     apiClient.get(`/waitlist_offers/${encodeURIComponent(waitlistOfferToken)}`)
-      .then(res => { if (active && liveRoute.current.slug === slug) setWaitlistOffer(res.data) })
+      .then(res => {
+        if (active && liveRoute.current.slug === slug) setWaitlistOfferResult({ token: waitlistOfferToken, offer: res.data })
+      })
       .catch(error => {
         if (!active || liveRoute.current.slug !== slug) return
         const withdrawn = error.response?.status === 410 && error.response?.data?.code === 'offer_withdrawn' && error.response?.data?.event_slug === slug
-        setWaitlistOffer({ error: withdrawn
+        setWaitlistOfferResult({ token: waitlistOfferToken, offer: { error: withdrawn
           ? "This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available"
-          : translation.current('buyer.EventDetail.offerUnavailable') })
+          : translation.current('buyer.EventDetail.offerUnavailable') } })
       })
     return () => { active = false }
   }, [waitlistOfferToken, slug])
@@ -336,16 +339,15 @@ function EventDetailContent() {
 
   const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${checkoutSearch()}`, { state })
 
-  const handleCheckout = (lineItems) => {
+  const handleCheckout = (lineItems, offer = null) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error && !offerSaleUnavailable ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const state = {
       event,
       lineItems,
       ...(hasCatalog ? { catalogSelections: catalogDraft } : {}),
-      waitlistOfferToken: offerSaleUnavailable ? null : waitlistOfferToken,
+      waitlistOfferToken: offer ? waitlistOfferToken : null,
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
@@ -643,7 +645,7 @@ function EventDetailContent() {
                     {Number.isSafeInteger(waitlistOffer.all_in_price_cents) && waitlistOffer.all_in_price_cents > 0 && (
                       <p className="mt-1 text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.eachFeesIncluded', { price: formatTicketPrice(waitlistOffer.all_in_price_cents) })}</p>
                     )}
-                    <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }])}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
+                    <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }], waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
                   </div>
                 )}
                 {offerSaleUnavailable && <p role="status" className="mb-4 rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</p>}
