@@ -14,9 +14,15 @@ class Api::V1::WaiverSigningLinksController < ApplicationController
   def sign
     response.headers["Cache-Control"] = "private, no-store"
     waivers_payload = params[:waivers].presence || (params[:event_waiver_id].present? ? [params] : [])
+    expected_required_waiver_ids = if request.request_parameters.key?("required_waiver_ids")
+      request.request_parameters["required_waiver_ids"]
+    elsif params.key?(:required_waiver_ids)
+      params[:required_waiver_ids]
+    end
     payload = Waivers::SignViaLink.sign!(
       token: params[:token],
       waivers_payload: waivers_payload,
+      expected_required_waiver_ids: expected_required_waiver_ids,
       ip_address: request.remote_ip,
       user_agent: request.user_agent.to_s.first(500)
     )

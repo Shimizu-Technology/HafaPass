@@ -905,6 +905,7 @@ describe('registration error recovery', () => {
         expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 0, mode: 'sign_now', participant_name: 'Juan Cruz', signed_name: 'Juan Cruz' }),
         expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 1, mode: 'sign_later', participant_name: 'Maria Santos', participant_email: 'maria@example.invalid' }),
       ],
+      required_waiver_ids: [19],
     })))
   })
 
@@ -990,6 +991,76 @@ describe('registration error recovery', () => {
       expect(alert).not.toHaveTextContent(testCase.error)
       expect(within(alert).getByRole('button', { name: 'Start a new checkout' })).toBeInTheDocument()
     }
+  })
+
+  it('localizes uncoded checkout errors and CheckoutAttemptConflict in Japanese while preserving English and same-attempt recovery', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            ...en,
+            buyer: {
+              ...en.buyer,
+              Checkout: {
+                ...en.buyer.Checkout,
+                somethingWentWrongRetryToRecoverTheSame: '問題が発生しました。同じチェックアウトを復元するため再試行してください。',
+                recoverEarlierCheckout: '前のチェックアウトを復元',
+              },
+            },
+            orderAccess: {
+              errors: {
+                checkoutAttemptConflict: '前のチェックアウトが未確定です。注文内容を変更する前に復元してください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    // Uncoded 503 with recovery still required (attempt stays saved) -> localized fallback, no raw English leak
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 503,
+        data: { error: 'Raw English checkout failure', checkout_recovery_required: true },
+      },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: { ...event, registration_questions: [], waivers: [] }, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}>
+          <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      required_waiver_ids: [],
+    })))
+    const firstAlert = await screen.findByRole('alert')
+    expect(firstAlert).toHaveTextContent('問題が発生しました。同じチェックアウトを復元するため再試行してください。')
+    expect(firstAlert).not.toHaveTextContent('Raw English checkout failure')
+    expect(within(firstAlert).getByRole('button', { name: '前のチェックアウトを復元' })).toBeInTheDocument()
+
+    // Editing email while an earlier attempt is unconfirmed triggers CheckoutAttemptConflict -> localized key + recovery button
+    await user.clear(screen.getByLabelText('Email address'))
+    await user.type(screen.getByLabelText('Email address'), 'other@example.invalid')
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+
+    const conflictAlert = await screen.findByRole('alert')
+    expect(conflictAlert).toHaveTextContent('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
+    expect(conflictAlert).not.toHaveTextContent('An earlier checkout is still unconfirmed')
+    expect(within(conflictAlert).getByRole('button', { name: '前のチェックアウトを復元' })).toBeInTheDocument()
   })
 })
 

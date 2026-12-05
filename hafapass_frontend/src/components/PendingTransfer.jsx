@@ -2,14 +2,15 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import Dialog from './Dialog'
-import { apiErrorMessage } from '../api/errors'
+import { buyerApiErrorMessage } from '../api/errors'
 import { formatEventDateTime } from '../utils/eventTime'
 
 // A sent-but-unaccepted transfer on the holder's ticket, with a confirmed
 // cancel. `onCancel` performs the request; `onSettled` refreshes the list
 // whether the cancel succeeded or the transfer had already ended.
 export default function PendingTransfer({ transfer, onCancel, onSettled, portalDialog = false }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -30,7 +31,7 @@ export default function PendingTransfer({ transfer, onCancel, onSettled, portalD
         setConfirming(false)
         onSettled?.({ status: 'ended', message: t('buyerAccount.pendingTransfer.thisTransferAlreadyEndedSoThereWasNothing') })
       } else {
-        setError(apiErrorMessage(err, t('buyerAccount.pendingTransfer.weCouldNotCancelTheTransferCheckYour'), t))
+        setError(buyerApiErrorMessage(err, t('buyerAccount.pendingTransfer.weCouldNotCancelTheTransferCheckYour'), t, { language }))
       }
     } finally {
       setBusy(false)

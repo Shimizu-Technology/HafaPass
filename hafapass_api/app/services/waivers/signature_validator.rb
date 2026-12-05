@@ -13,6 +13,27 @@ module Waivers
 
     MAX_NAME_LENGTH = 120
     MAX_RELATIONSHIP_LENGTH = 80
+    MAX_EXPECTED_WAIVER_IDS = 100
+
+    # Normalizes optional form-load required waiver IDs for advisory stale-form
+    # error classification only. Preserves an explicit empty array ([]) while
+    # ignoring omitted or malformed values (returns nil).
+    def self.normalize_expected_required_waiver_ids(raw)
+      return nil unless raw.is_a?(Array)
+      return nil if raw.length > MAX_EXPECTED_WAIVER_IDS
+
+      ids = raw.map do |value|
+        id = if value.is_a?(Integer)
+          value
+        elsif value.is_a?(String) && value.match?(/\A[1-9]\d*\z/)
+          value.to_i
+        end
+        return nil unless id&.positive?
+
+        id
+      end
+      ids.uniq.sort
+    end
 
     def self.validate!(waiver:, entry:, event:, fallback_participant_name: nil, at: Time.current)
       new(waiver: waiver, entry: entry, event: event, fallback_participant_name: fallback_participant_name, at: at).validate!
@@ -27,8 +48,12 @@ module Waivers
     end
 
     def validate!
-      version = read(:version).to_s
-      unless version.present? && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version)
+      raw_version = read(:version)
+      version = raw_version.is_a?(String) || raw_version.is_a?(Numeric) ? raw_version.to_s : ""
+      if version.blank?
+        raise ValidationError.new("You must accept the current version of #{waiver.title}", code: "waiver_validation_failed")
+      end
+      unless ActiveSupport::SecurityUtils.secure_compare(waiver.version, version)
         raise ValidationError.new("You must accept the current version of #{waiver.title}", code: "waiver_version_mismatch")
       end
 

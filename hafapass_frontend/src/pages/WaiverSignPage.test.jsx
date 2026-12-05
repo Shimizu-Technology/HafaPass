@@ -111,10 +111,44 @@ describe('WaiverSignPage', () => {
           guardian_signed_name: 'Elena Cruz',
         },
       ],
+      required_waiver_ids: [7],
     }))
 
     expect(await screen.findByText('Waiver signed')).toBeInTheDocument()
     expect(screen.getByText(/Guardian signature: Elena Cruz \(Mother\) for Junior Cruz/)).toBeInTheDocument()
+  })
+
+  it('derives required_waiver_ids from lookup waivers including already-signed required waivers and excluding optional ones', async () => {
+    const mixedResponse = {
+      ...pendingResponse,
+      waivers: [
+        { ...pendingResponse.waivers[0], id: 5, required: true, signed: true, acceptance: { id: 50, version: '2.0', signed_name: 'Junior Cruz' } },
+        { ...pendingResponse.waivers[0], id: 7, required: true, signed: false, collect_minor_age_mode: 'none' },
+        { ...pendingResponse.waivers[0], id: 9, title: 'Optional Photo Release', required: false, signed: false, collect_minor_age_mode: 'none' },
+      ],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: mixedResponse })
+      .mockResolvedValueOnce({ data: { ...mixedResponse, status: 'signed', all_signed: true } })
+
+    render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=mixed-token']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Optional Photo Release')).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.type(document.getElementById('waiver-field-7_signed_name'), 'Junior Cruz')
+    await user.type(document.getElementById('waiver-field-9_signed_name'), 'Junior Cruz')
+    await user.click(screen.getByRole('button', { name: 'Sign waivers' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/waiver_signing_links/sign', expect.objectContaining({
+      token: 'mixed-token',
+      required_waiver_ids: [5, 7],
+    })))
   })
 
   it('shows unavailable notice when the waiver link is revoked or cancelled', async () => {

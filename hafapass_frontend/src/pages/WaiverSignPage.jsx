@@ -232,9 +232,17 @@ export default function WaiverSignPage() {
           } : {}),
         }
       })
+      const requiredWaiverIds = Array.isArray(data?.waivers)
+        && data.waivers.every(waiver => typeof waiver.required === 'boolean')
+        ? data.waivers
+            .filter(waiver => waiver.required)
+            .map(waiver => waiver.id)
+            .filter(id => Number.isInteger(id) && id > 0)
+        : null
       const response = await apiClient.post('/waiver_signing_links/sign', {
         token,
         waivers: waiversPayload,
+        ...(requiredWaiverIds ? { required_waiver_ids: requiredWaiverIds } : {}),
       })
       if (activeIntentRef.current) clearWaiverToken(activeIntentRef.current)
       setData(response.data)

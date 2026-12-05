@@ -181,6 +181,70 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       end
     end
 
+    it "classifies missing or blank acceptance version as waiver_validation_failed in shared validator sign_now checkout" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+      base_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        ticket_type_id: player_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Elena Cruz",
+        signed_name: "Elena Cruz",
+        is_minor: false
+      }
+
+      [
+        [base_entry.except(:version)],
+        [base_entry.merge(version: "")],
+        [base_entry.merge(version: "   ")]
+      ].each do |acceptances|
+        post "/api/v1/orders", params: base_params.merge(checkout_key: SecureRandom.hex(32), waiver_acceptances: acceptances), as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to eq(
+          "error" => "You must accept the current version of #{waiver.title}",
+          "code" => "waiver_validation_failed",
+          "checkout_recovery_required" => false
+        )
+      end
+    end
+
+    it "classifies missing or blank acceptance version as waiver_validation_failed in legacy checkout" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+
+      [
+        [{ event_waiver_id: waiver.id }],
+        [{ event_waiver_id: waiver.id, version: "" }],
+        [{ event_waiver_id: waiver.id, version: "   " }]
+      ].each do |acceptances|
+        post "/api/v1/orders", params: base_params.merge(checkout_key: SecureRandom.hex(32), waiver_acceptances: acceptances), as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to eq(
+          "error" => "You must accept the current version of #{waiver.title}",
+          "code" => "waiver_validation_failed",
+          "checkout_recovery_required" => false
+        )
+      end
+    end
+
     it "carries SignatureValidator minor age, minor DOB, and incomplete-signature codes through OrderCreator" do
       player_type.update!(attendee_info_mode: "none")
       base_params = {
@@ -268,7 +332,7 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         is_minor: false
       }
 
-      # Ordinary missing required waiver without obsolete waiver ID preserves waiver_validation_failed
+      # Ordinary missing required waiver without obsolete waiver ID or stale snapshot preserves waiver_validation_failed
       post "/api/v1/orders", params: base_params.merge(waiver_acceptances: []), as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq(
@@ -336,6 +400,105 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         "error" => "Waiver details do not match the tickets in this order"
       )
       expect(response.parsed_body).not_to have_key("code")
+    end
+
+    it "uses form-load required-waiver set evidence for newly added checkout waivers while preserving incomplete classification and retry recovery" do
+      player_type.update!(attendee_info_mode: "none")
+      base_params = {
+        event_id: event.id,
+        buyer_name: "Elena Cruz",
+        buyer_email: "elena@example.test",
+        terms_accepted: true,
+        terms_version: buyer_terms_version,
+        expected_total_cents: 0,
+        line_items: [{ ticket_type_id: player_type.id, quantity: 1 }]
+      }
+      base_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        ticket_type_id: player_type.id,
+        index: 0,
+        mode: "sign_now",
+        participant_name: "Elena Cruz",
+        signed_name: "Elena Cruz",
+        is_minor: false
+      }
+
+      # 0 required waivers at load ([]) -> newly required waiver added before submit -> waiver_version_mismatch (still rejected)
+      expect do
+        post "/api/v1/orders", params: base_params.merge(
+          checkout_key: SecureRandom.hex(32),
+          waiver_acceptances: [],
+          required_waiver_ids: []
+        ), as: :json
+      end.not_to change(Order, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{waiver.title}",
+        "code" => "waiver_version_mismatch",
+        "checkout_recovery_required" => false
+      )
+
+      # Newly required second waiver added after checkout loaded waiver A:
+      # buyer submits valid signature for A with form-load set [A] -> waiver_version_mismatch (still rejected)
+      added_during_checkout = create(:event_waiver,
+        event: event,
+        title: "Added Safety Waiver",
+        version: "1.0",
+        body: "Safety terms.",
+        required: true,
+        active: true,
+        ticket_type_ids: [player_type.id])
+
+      expect do
+        post "/api/v1/orders", params: base_params.merge(
+          checkout_key: SecureRandom.hex(32),
+          waiver_acceptances: [base_entry],
+          required_waiver_ids: [waiver.id]
+        ), as: :json
+      end.not_to change(Order, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{added_during_checkout.title}",
+        "code" => "waiver_version_mismatch",
+        "checkout_recovery_required" => false
+      )
+
+      # Same-revision incomplete current checkout form (buyer loaded [A, B], omitted B) -> waiver_validation_failed
+      expect do
+        post "/api/v1/orders", params: base_params.merge(
+          checkout_key: SecureRandom.hex(32),
+          waiver_acceptances: [base_entry],
+          required_waiver_ids: [waiver.id, added_during_checkout.id]
+        ), as: :json
+      end.not_to change(Order, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{added_during_checkout.title}",
+        "code" => "waiver_validation_failed",
+        "checkout_recovery_required" => false
+      )
+
+      # Same-attempt checkout recovery digest is unaffected by optional advisory required_waiver_ids
+      retry_key = SecureRandom.hex(32)
+      complete_acceptances = [
+        base_entry,
+        base_entry.merge(event_waiver_id: added_during_checkout.id, version: added_during_checkout.version)
+      ]
+      post "/api/v1/orders", params: base_params.merge(
+        checkout_key: retry_key,
+        waiver_acceptances: complete_acceptances,
+        required_waiver_ids: [waiver.id, added_during_checkout.id]
+      ), as: :json
+      expect(response).to have_http_status(:created)
+      first_order_id = response.parsed_body.fetch("id")
+
+      post "/api/v1/orders", params: base_params.merge(
+        checkout_key: retry_key,
+        waiver_acceptances: complete_acceptances
+      ), as: :json
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.fetch("id")).to eq(first_order_id)
     end
   end
 
@@ -540,7 +703,7 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         "code" => "waiver_link_not_found"
       )
 
-      # Version mismatch
+      # Version mismatch (provided stale version -> refresh)
       post "/api/v1/waiver_signing_links/sign", params: {
         token: link.raw_token,
         waivers: [valid_waiver_entry.merge(version: "1.0")]
@@ -550,6 +713,23 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         "error" => "You must accept the current version of #{waiver.title}",
         "code" => "waiver_version_mismatch"
       )
+
+      # Missing or blank version is incomplete validation (still rejected), not refresh
+      [
+        valid_waiver_entry.except(:version),
+        valid_waiver_entry.merge(version: ""),
+        valid_waiver_entry.merge(version: "   ")
+      ].each do |entry_without_version|
+        post "/api/v1/waiver_signing_links/sign", params: {
+          token: link.raw_token,
+          waivers: [entry_without_version]
+        }, as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to eq(
+          "error" => "You must accept the current version of #{waiver.title}",
+          "code" => "waiver_validation_failed"
+        )
+      end
 
       # Invalid minor age and DOB
       waiver.update!(collect_minor_age_mode: "age")
@@ -671,7 +851,7 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         "code" => "waiver_already_signed"
       )
 
-      # Concurrent unique-constraint collision maps via structured validation detail / RecordNotUnique
+      # Concurrent unique-constraint collision via ActiveRecord::RecordInvalid (:taken)
       raced_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Raced Player")
       raced_link = Waivers::SigningLinks.issue!(ticket: raced_ticket, send_email: false)[:link]
       duplicate_record = WaiverAcceptance.new(event_waiver: waiver)
@@ -686,9 +866,34 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("waiver_already_signed")
       expect(response.parsed_body["error"]).to be_present
+      expect(raced_link.reload.used_at).to be_nil
     end
 
-    it "uses waiver_version_mismatch when structured state establishes obsolete waiver IDs or changed required waiver sets and preserves waiver_validation_failed for ordinary incomplete forms" do
+    it "rescues ActiveRecord::RecordNotUnique on persistence collision with waiver_already_signed without marking the link used" do
+      unique_raced_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Unique Raced Player")
+      unique_raced_link = Waivers::SigningLinks.issue!(ticket: unique_raced_ticket, send_email: false)[:link]
+      allow_any_instance_of(ActiveRecord::Associations::CollectionProxy)
+        .to receive(:create!).and_raise(ActiveRecord::RecordNotUnique.new("duplicate key value violates unique constraint"))
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: unique_raced_link.raw_token,
+        waivers: [{
+          event_waiver_id: waiver.id,
+          version: "2.0",
+          participant_name: "Alex Borja",
+          signed_name: "Alex Borja",
+          is_minor: false
+        }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver has already been signed",
+        "code" => "waiver_already_signed"
+      )
+      expect(unique_raced_link.reload.used_at).to be_nil
+    end
+
+    it "classifies stale vs incomplete link submissions from form-load required-waiver set evidence while remaining backward compatible" do
       valid_entry = {
         event_waiver_id: waiver.id,
         version: waiver.version,
@@ -697,7 +902,9 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         is_minor: false
       }
 
-      # Pre-existing second required waiver present before link creation: omitting it is an ordinary incomplete form
+      # Link created first; organizer adds/updates a second required waiver BEFORE the participant opens the link.
+      incomplete_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Incomplete Player")
+      incomplete_link = Waivers::SigningLinks.issue!(ticket: incomplete_ticket, send_email: false)[:link]
       existing_second = create(:event_waiver,
         event: event,
         title: "Code of Conduct",
@@ -706,13 +913,45 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         required: true,
         active: true,
         ticket_type_ids: [player_type.id])
-      incomplete_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Incomplete Player")
-      incomplete_link = Waivers::SigningLinks.issue!(ticket: incomplete_ticket, send_email: false)[:link]
-      existing_second.update_columns(created_at: incomplete_link.created_at - 10.seconds, updated_at: incomplete_link.created_at - 10.seconds)
+      existing_second.update_columns(updated_at: incomplete_link.created_at + 30.seconds)
 
+      # Lookup returns both required waivers; form-load required set is [waiver.id, existing_second.id].
+      post "/api/v1/waiver_signing_links/lookup", params: { token: incomplete_link.raw_token }, as: :json
+      expect(response).to have_http_status(:ok)
+      loaded_required_ids = response.parsed_body.fetch("waivers").select { |w| w["required"] }.map { |w| w["id"] }
+      expect(loaded_required_ids).to contain_exactly(waiver.id, existing_second.id)
+
+      # Incomplete current form omitting existing_second stays waiver_validation_failed even though updated_at > link.created_at
+      expect do
+        post "/api/v1/waiver_signing_links/sign", params: {
+          token: incomplete_link.raw_token,
+          waivers: [valid_entry],
+          required_waiver_ids: loaded_required_ids
+        }, as: :json
+      end.not_to change(WaiverAcceptance, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must sign #{existing_second.title} before continuing",
+        "code" => "waiver_validation_failed"
+      )
+      expect(incomplete_link.reload.used_at).to be_nil
+
+      # Pre-existing link client (no required_waiver_ids sent): omitting required waiver stays waiver_validation_failed
       post "/api/v1/waiver_signing_links/sign", params: {
         token: incomplete_link.raw_token,
         waivers: [valid_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must sign #{existing_second.title} before continuing",
+        "code" => "waiver_validation_failed"
+      )
+
+      # Malformed required_waiver_ids is ignored safely -> falls back to waiver_validation_failed
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: incomplete_link.raw_token,
+        waivers: [valid_entry],
+        required_waiver_ids: ["not-an-id"]
       }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq(
@@ -725,7 +964,8 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       other_waiver = create(:event_waiver, event: other_event, title: "Other Event Waiver", version: "1.0", required: true, active: true)
       post "/api/v1/waiver_signing_links/sign", params: {
         token: incomplete_link.raw_token,
-        waivers: [valid_entry.merge(event_waiver_id: other_waiver.id)]
+        waivers: [valid_entry.merge(event_waiver_id: other_waiver.id)],
+        required_waiver_ids: loaded_required_ids
       }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq(
@@ -733,8 +973,9 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         "code" => "waiver_validation_failed"
       )
 
-      # Newly required waiver added after link creation establishes staleness -> waiver_version_mismatch
-      added_after_link = create(:event_waiver,
+      # Newly required waiver added AFTER form load (even with an older timestamp):
+      # submitting the form-load set [waiver, existing_second] classifies as waiver_version_mismatch and rejects cleanly
+      added_after_load = create(:event_waiver,
         event: event,
         title: "Medical Release",
         version: "2.2",
@@ -742,20 +983,51 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
         required: true,
         active: true,
         ticket_type_ids: [player_type.id])
-      added_after_link.update_columns(updated_at: incomplete_link.created_at + 10.seconds)
+      added_after_load.update_columns(created_at: incomplete_link.created_at - 60.seconds, updated_at: incomplete_link.created_at - 60.seconds)
 
+      expect do
+        post "/api/v1/waiver_signing_links/sign", params: {
+          token: incomplete_link.raw_token,
+          waivers: [
+            valid_entry,
+            valid_entry.merge(event_waiver_id: existing_second.id, version: existing_second.version)
+          ],
+          required_waiver_ids: loaded_required_ids
+        }, as: :json
+      end.not_to change(WaiverAcceptance, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(
+        "error" => "You must sign #{added_after_load.title} before continuing",
+        "code" => "waiver_version_mismatch"
+      )
+      expect(incomplete_link.reload.used_at).to be_nil
+
+      # Zero required waivers at form load (required_waiver_ids: []) -> newly required waiver -> waiver_version_mismatch
       post "/api/v1/waiver_signing_links/sign", params: {
         token: incomplete_link.raw_token,
-        waivers: [
-          valid_entry,
-          valid_entry.merge(event_waiver_id: existing_second.id, version: existing_second.version)
-        ]
+        waivers: [valid_entry],
+        required_waiver_ids: []
       }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq(
-        "error" => "You must sign #{added_after_link.title} before continuing",
+        "error" => "You must sign #{existing_second.title} before continuing",
         "code" => "waiver_version_mismatch"
       )
+
+      # Pre-existing link client without required_waiver_ids still succeeds when all current required waivers are signed
+      legacy_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Legacy Client Player")
+      legacy_link = Waivers::SigningLinks.issue!(ticket: legacy_ticket, send_email: false)[:link]
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: legacy_link.raw_token,
+        waivers: [
+          valid_entry,
+          valid_entry.merge(event_waiver_id: existing_second.id, version: existing_second.version),
+          valid_entry.merge(event_waiver_id: added_after_load.id, version: added_after_load.version)
+        ]
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status" => "signed", "all_signed" => true)
+      expect(legacy_link.reload.used_at).to be_present
 
       # Deactivated/obsolete waiver ID belonging to this event establishes staleness -> waiver_version_mismatch
       waiver.update!(active: false)

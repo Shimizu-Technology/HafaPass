@@ -65,12 +65,13 @@ module Waivers
         }
       end
 
-      def sign!(token:, waivers_payload:, ip_address: nil, user_agent: nil)
+      def sign!(token:, waivers_payload:, expected_required_waiver_ids: nil, ip_address: nil, user_agent: nil)
         link = WaiverSigningLink.find_by_raw_token(token)
         raise NotFoundError, "This waiver link is invalid or no longer available" unless link
 
         entries = normalize_entries(waivers_payload)
         raise SigningError, "Provide waiver signature details to continue" if entries.empty?
+        expected_required_ids = Waivers::SignatureValidator.normalize_expected_required_waiver_ids(expected_required_waiver_ids)
 
         result = nil
         target_ticket = Waivers::TicketStatus.signing_ticket_for(link.ticket)
@@ -103,7 +104,7 @@ module Waivers
 
             entry = entries_by_waiver[waiver.id]
             if waiver.required? && entry.nil?
-              code = waiver_requirement_changed_since_link?(waiver, link, ticket: ticket) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              code = missing_required_waiver_stale?(waivers, acceptances_by_waiver, entries_by_waiver, expected_required_ids) ? "waiver_version_mismatch" : "waiver_validation_failed"
               raise SigningError.new("You must sign #{waiver.title} before continuing", code: code)
             end
             next unless entry
@@ -308,14 +309,16 @@ module Waivers
         EventWaiver.where(id: waiver_id, event_id: event_ids).exists?
       end
 
-      def waiver_requirement_changed_since_link?(waiver, link, ticket:)
-        return true if waiver.updated_at > link.created_at
-        return false unless ticket.pass_parent? && waiver.event_id != ticket.event_id
+      # Advisory classification only: distinguishes a required-waiver set that
+      # changed after form load (refresh) from an incomplete current form. Never
+      # relaxes required-waiver enforcement or expands authorization.
+      def missing_required_waiver_stale?(waivers, acceptances_by_waiver, entries_by_waiver, expected_required_ids)
+        return false if expected_required_ids.nil?
 
-        ticket.ticket_type.ticket_type_included_events
-          .where(included_event_id: waiver.event_id)
-          .where("created_at > ?", link.created_at)
-          .exists?
+        missing_required_ids = waivers.filter_map do |waiver|
+          waiver.id if waiver.required? && !acceptances_by_waiver.key?(waiver.id) && !entries_by_waiver.key?(waiver.id)
+        end
+        (missing_required_ids - expected_required_ids).any?
       end
     end
   end

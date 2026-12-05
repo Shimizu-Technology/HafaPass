@@ -2759,6 +2759,9 @@
       "emailPlaceholder": "Enter your email address",
       "password": "Password",
       "passwordPlaceholder": "Enter your password",
+      "newPassword": "New password",
+      "confirmPassword": "Confirm password",
+      "signOutOfOtherSessions": "Sign out of all other devices",
       "firstName": "First name",
       "firstNamePlaceholder": "First name",
       "lastName": "Last name",
@@ -2852,6 +2855,11 @@
       "event_not_found": "This event could not be found.",
       "deadline_passed": "Change refunds closed when the event started.",
       "no_tickets": "No active tickets on this order can be refunded."
+    }
+  },
+  "orderAccess": {
+    "errors": {
+      "checkoutAttemptConflict": "An earlier checkout is still unconfirmed. Recover it before changing your order."
     }
   }
 }

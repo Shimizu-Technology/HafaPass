@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Loader2, Ticket } from 'lucide-react'
 import { useAuth, useClerk } from '@clerk/clerk-react'
 import apiClient from '../api/client'
-import { apiErrorMessage } from '../api/errors'
+import { buyerApiErrorMessage } from '../api/errors'
 import SEO from '../components/SEO'
 import TicketStock from '../components/Ticket'
 import BuyerTitleBand from '../components/BuyerTitleBand'
@@ -60,7 +60,8 @@ export default function MyTicketsPage() {
 }
 
 function MyTicketsContent({ refreshSession, signOut }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const location = useLocation()
   const navigate = useNavigate()
   const [signedOut, setSignedOut] = useState(false)
@@ -175,13 +176,16 @@ function MyTicketsContent({ refreshSession, signOut }) {
         // An expired session is not a failure; invite the visitor to sign in again.
         setSignedOut(true)
       } else {
-        if (!firstPageLoaded.current) setError(apiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'), t))
-        else setTicketNotice(apiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'), t))
+        if (!firstPageLoaded.current) {
+          setError(buyerApiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'), t, { language }))
+        } else {
+          setTicketNotice(buyerApiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'), t, { language }))
+        }
       }
     } finally {
       setLoading(false)
     }
-  }, [loadAllTickets, recoverGuestPurchases, showTickets, t])
+  }, [loadAllTickets, recoverGuestPurchases, showTickets, t, language])
 
   useEffect(() => {
     fetchOrders()

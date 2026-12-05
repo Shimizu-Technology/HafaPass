@@ -75,6 +75,11 @@ class Api::V1::OrdersController < ApplicationController
       end
     end
     buyer_terms = PolicyRegistry.buyer_terms
+    expected_required_waiver_ids = if request.request_parameters.key?("required_waiver_ids")
+      request.request_parameters["required_waiver_ids"]
+    elsif params.key?(:required_waiver_ids)
+      params[:required_waiver_ids]
+    end
     result = Commerce::OrderCreator.call(
       event: event,
       checkout_key_digest: key_digest,
@@ -99,6 +104,7 @@ class Api::V1::OrdersController < ApplicationController
       attendee_assignments: params[:attendee_assignments],
       require_registration_answers: true,
       waiver_acceptances: params[:waiver_acceptances],
+      expected_required_waiver_ids: expected_required_waiver_ids,
       age_acknowledgement: normalized_age_acknowledgement,
       request_ip: request.remote_ip,
       request_user_agent: request.user_agent.to_s.first(500),

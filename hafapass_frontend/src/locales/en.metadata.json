@@ -3125,6 +3125,9 @@
     "signInRegion": { "context": "Accessible landmark name for the sign-in screen." },
     "signUpRegion": { "context": "Accessible landmark name for the account creation screen." },
     "clerk": {
+      "newPassword": { "context": "Field label for the new password input on Clerk's reset-password form." },
+      "confirmPassword": { "context": "Field label for confirming the new password on Clerk's reset-password form." },
+      "signOutOfOtherSessions": { "context": "Checkbox label on Clerk's reset-password form to sign out of all other signed-in devices." },
       "continueWithProvider": { "context": "Social sign-in button in Clerk. Keep {{provider}} as written." },
       "toContinueToHafaPass": { "context": "Subtitle fragment after 'Check your email' in Clerk. Keep HåfaPass as written." },
       "signIn": {
@@ -3153,6 +3156,11 @@
     "tooManyRequests": { "context": "Error shown to a buyer when an API rate limit is reached." },
     "codes": {
       "event_not_found": { "context": "Error shown when a requested public event cannot be found." }
+    }
+  },
+  "orderAccess": {
+    "errors": {
+      "checkoutAttemptConflict": { "context": "Error shown when a buyer changes checkout details while an earlier checkout attempt is still unconfirmed." }
     }
   }
 }
