@@ -56,7 +56,7 @@ describe('CheckoutWaitingRoomPage', () => {
     const cart = { ticket_type_ids: [77, 78] }
     expect(apiClient.get).toHaveBeenCalledWith('/events/copa/waiting_room', expect.objectContaining({
       params: cart,
-      headers: expect.objectContaining({ 'X-Checkout-Code': 'FAMILY', 'X-Waitlist-Offer-Token': 'saved-offer' }),
+      headers: { 'X-Waiting-Room-Id': expect.any(String) },
     }))
     expect(apiClient.post).toHaveBeenCalledWith('/events/copa/waiting_room', cart, expect.any(Object))
     expect(screen.getByRole('link', { name: 'Back to event' })).toHaveAttribute(

@@ -206,27 +206,47 @@ RSpec.describe "Public checkout for a pass with a withheld age-restricted night"
     expect(CheckoutWaitingRoomEntry.sole.order_id).to eq(event.orders.sole.id)
   end
 
-  it "checks a code- or offer-only pass at waiting-room entry only when the credential grants visibility" do
+  it "checks public pass availability without taking commerce locks" do
+    publish_night
+    enable_waiting_room
+    path = "/api/v1/events/#{event.slug}/waiting_room"
+    headers = { "X-Waiting-Room-Id" => "4" * 64 }
+
+    expect(Passes::Locking).not_to receive(:lock_events_for_line_items!)
+    post path, params: { ticket_type_ids: [pass_type.id] }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    get path, params: { ticket_type_ids: [pass_type.id] }, headers: headers
+    expect(response).to have_http_status(:ok)
+  end
+
+  it "keeps code- and offer-only pass validation at reservation" do
     pass_type.update!(visibility: "hidden")
     code = create(:promo_code, event: event, kind: "access", ticket_types: [pass_type], discount_value: 0)
-    entry = create(:waitlist_entry, :notified, event: event, ticket_type: pass_type)
+    entry = create(:waitlist_entry, :notified, event: event, ticket_type: pass_type, email: checkout_payload.fetch(:buyer_email))
     offer = create(:waitlist_offer, waitlist_entry: entry)
     enable_waiting_room
     path = "/api/v1/events/#{event.slug}/waiting_room"
     headers = { "X-Waiting-Room-Id" => "3" * 64 }
     selection = { ticket_type_ids: [pass_type.id] }
 
-    get path, params: selection, headers: headers.merge("X-Checkout-Code" => "INVALID", "X-Waitlist-Offer-Token" => "invalid")
+    get path, params: selection, headers: headers
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body).to include("status" => "rejoin")
     expect(response.body).not_to include(pass_type.name, withheld_night.title)
 
-    [{ "X-Checkout-Code" => code.code }, { "X-Waitlist-Offer-Token" => WaitlistCredential.offer(offer) }].each do |credential|
-      post path, params: selection, headers: headers.merge(credential), as: :json
+    post path, params: selection, headers: headers, as: :json
+    token = response.parsed_body.fetch("admission_token")
+    get path, params: selection, headers: headers.merge("X-Checkout-Code" => code.code,
+      "X-Waitlist-Offer-Token" => WaitlistCredential.offer(offer))
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include(pass_type.name, withheld_night.title)
+
+    [{ promo_code: code.code }, { waitlist_offer_token: WaitlistCredential.offer(offer) }].each do |credential|
+      submit(waiting_room_token: token, **credential)
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("code" => "ticket_selection_unavailable", "error" => "A selected ticket option is currently unavailable.")
+      expect(response.parsed_body).to include("code" => "ticket_selection_unavailable")
     end
-    expect(CheckoutWaitingRoomEntry.count).to eq(0)
+    expect(CheckoutWaitingRoomEntry.sole).to have_attributes(order_id: nil, consumed_at: nil)
     expect(offer.reload).to be_offered
   end
 

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class Api::V1::CheckoutWaitingRoomsController < ApplicationController
+  MAX_CHECKOUT_TICKET_TYPES = 100
+
   skip_before_action :authenticate_user!
 
   def show
@@ -25,11 +27,9 @@ class Api::V1::CheckoutWaitingRoomsController < ApplicationController
     event = Event.find_by_public_slug!(params[:slug], scope: scope)
     return head :not_found unless event.publicly_visible?
 
+    check_public_pass_selection!(event)
     ip_digest = Commerce::CheckoutIpDigest.call(ClientIp.bucket(request.env) || request.remote_ip)
-    result = with_available_selection(event) do
-      CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
-    end
-    render json: result
+    render json: CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
   rescue Commerce::PublicPassAvailability::Unavailable => e
     render json: { code: Commerce::PublicPassAvailability::CODE, error: e.message }, status: :unprocessable_content
   rescue CheckoutWaitingRooms::Queue::NetworkLimit
@@ -42,43 +42,19 @@ class Api::V1::CheckoutWaitingRoomsController < ApplicationController
     render json: { code: Commerce::CheckoutLock::CODE }, status: :service_unavailable
   end
 
-  def with_available_selection(event)
-    ids = Array(params[:ticket_type_ids]).filter_map { |value| Integer(value.to_s, 10, exception: false) }
-    return yield if ids.empty?
-
-    # Cartless clients can still enter. Check only types the buyer can see,
-    # including types unlocked by a verified code or signed offer.
-    pass_ids = visible_passes(event, ids).ids
-    return yield if pass_ids.empty?
-
-    line_items = pass_ids.map { |id| { ticket_type_id: id } }
-    Passes::Locking.with_lock_retry do
-      Event.transaction do
-        Commerce::CheckoutLock.with_timeout do
-          locked = Passes::Locking.lock_events_for_line_items!(event: event, line_items: line_items)
-          unless event.publicly_visible?
-            raise ActiveRecord::RecordNotFound
-          end
-          types = visible_passes(event, pass_ids).preload(:ticket_type_included_events)
-          blocked_ids = Commerce::PublicPassAvailability.blocked_type_ids(
-            event: event, ticket_types: types, events_by_id: locked.index_by(&:id)
-          )
-          raise Commerce::PublicPassAvailability::Unavailable, Commerce::PublicPassAvailability::MESSAGE if blocked_ids.any?
-
-          yield
-        end
-      end
+  def check_public_pass_selection!(event)
+    ids = Array(params[:ticket_type_ids]).first(MAX_CHECKOUT_TICKET_TYPES).filter_map do |value|
+      id = value.to_s
+      id.to_i if id.match?(/\A[1-9]\d{0,18}\z/) && id.to_i <= 9_223_372_036_854_775_807
     end
-  end
+    return if ids.empty?
 
-  def visible_passes(event, ids)
-    types = event.ticket_types.where(id: ids, is_pass: true)
-    unlocked_ids = PromoCode.unlocked_ticket_type_ids(event, request.headers["X-Checkout-Code"])
-    offer_token = request.headers["X-Waitlist-Offer-Token"]
-    if offer_token.present?
-      offer = WaitlistCredential.find_offer(offer_token)
-      unlocked_ids += [offer.ticket_type_id] if offer&.event_id == event.id && offer.active?
+    # Keep queue polling independent of commerce locks and credentials.
+    # The reservation validates the full selection again before any write.
+    passes = event.ticket_types.where(id: ids.uniq, is_pass: true, visibility: "public")
+      .preload(ticket_type_included_events: :included_event)
+    if Commerce::PublicPassAvailability.blocked_type_ids(event: event, ticket_types: passes).any?
+      raise Commerce::PublicPassAvailability::Unavailable, Commerce::PublicPassAvailability::MESSAGE
     end
-    types.where(visibility: "public").or(types.where(id: unlocked_ids, visibility: "hidden"))
   end
 end

@@ -77,11 +77,6 @@ export default function CheckoutWaitingRoomPage() {
     const path = `/events/${encodeURIComponent(slug)}/waiting_room`
     const ticketTypeIds = Array.isArray(selection?.lineItems) ? selection.lineItems.map(item => item.ticket_type_id) : []
     const cart = ticketTypeIds.length ? { ticket_type_ids: ticketTypeIds } : {}
-    if (ticketTypeIds.length) {
-      const code = new URLSearchParams(location.search).get('code')
-      if (code) config.headers['X-Checkout-Code'] = code
-      if (selection.waitlistOfferToken) config.headers['X-Waitlist-Offer-Token'] = selection.waitlistOfferToken
-    }
     let timer
     let pending = false
     let needsRejoin = false
