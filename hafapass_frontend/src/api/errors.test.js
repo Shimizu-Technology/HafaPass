@@ -6,7 +6,10 @@ import {
   apiErrorCode,
   apiErrorCodeMessage,
   apiErrorMessage,
+  buyerApiErrorMessage,
+  isNetworkError,
   isOfflineError,
+  networkConnectionMessage,
   offlineConnectionMessage,
   slowConnectionMessage,
 } from './errors'
@@ -56,6 +59,7 @@ describe('buyer API error-code mapping and offline/timeout resolution', () => {
       expect(apiErrorCode(err)).toBe(code)
       expect(apiErrorCodeMessage(err, tEn)).toBe(enValue)
       expect(apiErrorMessage(err, 'Fallback', tJa)).toBe(`JA:${key}`)
+      expect(buyerApiErrorMessage(err, 'Fallback', tJa, { language: 'ja' })).toBe(`JA:${key}`)
     }
   })
 
@@ -65,29 +69,43 @@ describe('buyer API error-code mapping and offline/timeout resolution', () => {
     expect(apiErrorMessage(err, 'Fallback', tJa)).toBe('JA:buyerErrors.codes.unsupported_pdf_text')
   })
 
-  it('preserves uncoded server error strings when no known code is present', async () => {
+  it('preserves uncoded server error strings in apiErrorMessage and English buyerApiErrorMessage, while localizing non-English buyer boundaries', async () => {
+    const tEn = await createTranslator('en')
     const tJa = await createTranslator('ja')
     const err = { response: { status: 422, data: { error: 'Seat A1 is already held.' } } }
     expect(apiErrorCodeMessage(err, tJa)).toBeNull()
     expect(apiErrorMessage(err, 'Fallback', tJa)).toBe('Seat A1 is already held.')
+    expect(buyerApiErrorMessage(err, 'English fallback', tEn, { language: 'en' })).toBe('Seat A1 is already held.')
+    expect(buyerApiErrorMessage(err, 'Localized fallback', tJa, { language: 'ja' })).toBe('Localized fallback')
+    expect(buyerApiErrorMessage(err, 'Forced fallback', tEn, { language: 'en', preferFallback: true })).toBe('Forced fallback')
   })
 
   it('resolves timeout errors via i18next slowConnectionMessage', async () => {
     const tJa = await createTranslator('ja')
     const err = { isTimeout: true, code: 'ECONNABORTED', message: 'timeout of 20000ms exceeded' }
     expect(isOfflineError(err)).toBe(false)
+    expect(isNetworkError(err)).toBe(false)
     expect(slowConnectionMessage(tJa)).toBe('JA:common.slowConnection')
     expect(apiErrorMessage(err, 'Fallback', tJa)).toBe('JA:common.slowConnection')
+    expect(buyerApiErrorMessage(err, 'Fallback', tJa, { language: 'ja' })).toBe('JA:common.slowConnection')
   })
 
-  it('resolves offline errors via i18next offlineConnectionMessage without misclassifying aborts', async () => {
+  it('uses offline copy only when browser reports offline and neutral copy for generic online Axios ERR_NETWORK', async () => {
     const tJa = await createTranslator('ja')
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
     const networkErr = { code: 'ERR_NETWORK', message: 'Network Error' }
+    expect(isOfflineError(networkErr)).toBe(false)
+    expect(isNetworkError(networkErr)).toBe(true)
+    expect(networkConnectionMessage(tJa)).toBe('JA:buyerErrors.networkConnection')
+    expect(apiErrorMessage(networkErr, 'Fallback', tJa)).toBe('JA:buyerErrors.networkConnection')
+    expect(buyerApiErrorMessage(networkErr, 'Fallback', tJa, { language: 'ja' })).toBe('JA:buyerErrors.networkConnection')
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
     expect(isOfflineError(networkErr)).toBe(true)
+    expect(isNetworkError(networkErr)).toBe(false)
     expect(offlineConnectionMessage(tJa)).toBe('JA:buyerErrors.offlineConnection')
     expect(apiErrorMessage(networkErr, 'Fallback', tJa)).toBe('JA:buyerErrors.offlineConnection')
 
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
     const offlineErr = new Error('Failed to fetch')
     expect(isOfflineError(offlineErr)).toBe(true)
     expect(apiErrorMessage(offlineErr, 'Fallback', tJa)).toBe('JA:buyerErrors.offlineConnection')
@@ -96,6 +114,8 @@ describe('buyer API error-code mapping and offline/timeout resolution', () => {
     const canceled = { code: 'ERR_CANCELED', message: 'Canceled' }
     expect(isOfflineError(aborted)).toBe(false)
     expect(isOfflineError(canceled)).toBe(false)
+    expect(isNetworkError(aborted)).toBe(false)
+    expect(isNetworkError(canceled)).toBe(false)
     expect(apiErrorMessage(aborted, 'Fallback', tJa)).toBe('Fallback')
     expect(apiErrorMessage(canceled, 'Fallback', tJa)).toBe('Fallback')
   })
@@ -103,6 +123,7 @@ describe('buyer API error-code mapping and offline/timeout resolution', () => {
   it('falls back cleanly for HTTP 429 without fallback and for Blob error responses', async () => {
     const tJa = await createTranslator('ja')
     expect(apiErrorMessage({ response: { status: 429, data: {} } }, null, tJa)).toBe('JA:buyerErrors.tooManyRequests')
+    expect(buyerApiErrorMessage({ response: { status: 429, data: {} } }, null, tJa, { language: 'ja' })).toBe('JA:buyerErrors.tooManyRequests')
     expect(apiErrorMessage({ response: { status: 500, data: new Blob(['oops']) } }, 'Fallback', tJa)).toBe('Fallback')
   })
 })

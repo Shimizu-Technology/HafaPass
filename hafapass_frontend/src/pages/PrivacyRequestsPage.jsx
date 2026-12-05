@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import apiClient from '../api/client'
-import { apiErrorMessage } from '../api/errors'
+import { buyerApiErrorMessage } from '../api/errors'
 import { getOrderAccess } from '../utils/orderAccess'
 import { usePlatformIdentity, usePlatformRequests, usePlatformVisit } from '../hooks/usePlatformContext'
 
@@ -25,7 +25,8 @@ function RequestForm({ submit, pending, notice, error, guest = false }) {
 }
 
 function AccountSession({ identity, resourcePath }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const { beginRequest } = usePlatformRequests(identity, resourcePath)
   const [requests, setRequests] = useState(null)
   const [loadError, setLoadError] = useState(false)
@@ -54,7 +55,7 @@ function AccountSession({ identity, resourcePath }) {
       await apiClient.post('/me/privacy_requests', { kind }, request.config)
       if (request.current()) { setNotice(t('buyerAccount.privacyRequests.submitted')); await load() }
     } catch (failure) {
-      if (request.current()) setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.submitFailed'), t))
+      if (request.current()) setError(buyerApiErrorMessage(failure, t('buyerAccount.privacyRequests.submitFailed'), t, { language }))
     } finally { request.release(); setPending(false) }
   }
   return <main translate="no" className="notranslate mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
@@ -81,7 +82,8 @@ export default function PrivacyRequestsPage() {
 }
 
 export function GuestPrivacyRequestsPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const { orderId } = useParams()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -97,7 +99,13 @@ export function GuestPrivacyRequestsPage() {
       setRequestId(response.data.id)
       setNotice(t('buyerAccount.privacyRequests.codeSent'))
     } catch (failure) {
-      setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.guestSubmitFailed'), t))
+      const retryableDelivery = failure?.response?.data?.retryable === true || failure?.response?.status === 503
+      setError(buyerApiErrorMessage(
+        failure,
+        t(retryableDelivery ? 'buyerAccount.privacyRequests.codeSendRetryable' : 'buyerAccount.privacyRequests.guestSubmitFailed'),
+        t,
+        { language, preferFallback: true },
+      ))
     } finally { setPending(false) }
   }
   const verify = async event => {
@@ -108,7 +116,7 @@ export function GuestPrivacyRequestsPage() {
       setNotice(t('buyerAccount.privacyRequests.emailVerified'))
       setRequestId(null); setCode('')
     } catch (failure) {
-      setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.codeInvalid'), t))
+      setError(buyerApiErrorMessage(failure, t('buyerAccount.privacyRequests.codeInvalid'), t, { language, preferFallback: true }))
     } finally { setPending(false) }
   }
   return <main translate="no" className="notranslate mx-auto max-w-3xl space-y-4 px-4 py-8 sm:px-6"><RequestForm submit={submit} pending={pending} notice={notice}

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 import i18next from 'i18next'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '../api/client'
 import en from '../locales/en.json'
 import WaiverSignPage from './WaiverSignPage'
@@ -145,7 +145,17 @@ describe('WaiverSignPage', () => {
     expect(screen.queryByText(/Junior Cruz/)).not.toBeInTheDocument()
   })
 
-  it('protects the English waiver body in translate="no" notranslate alongside translated notice, instructions, and navigation', async () => {
+  const originalOnLine = Object.getOwnPropertyDescriptor(window.navigator, 'onLine')
+
+  afterEach(() => {
+    if (originalOnLine) {
+      Object.defineProperty(window.navigator, 'onLine', originalOnLine)
+    } else {
+      delete window.navigator.onLine
+    }
+  })
+
+  it('protects organizer waiver text in translate="no" notranslate without marking unknown language as English', async () => {
     const i18n = i18next.createInstance()
     await i18n.init({
       lng: 'ja',
@@ -156,10 +166,10 @@ describe('WaiverSignPage', () => {
           translation: {
             waivers: {
               ...en.waivers,
-              englishGoverns: 'この同意書の正文は英語です。',
+              originalGoverns: 'この同意書は主催者が作成した原文で表示されています。翻訳と相違がある場合は原文が優先されます。',
               signPage: {
                 ...en.waivers.signPage,
-                instructions: '以下の英語の同意書を確認のうえ署名してください。',
+                instructions: '以下の主催者の同意書原文を確認のうえ署名してください。',
                 noAccountNote: 'アカウントは不要です。',
                 navigationLabel: '同意書ナビゲーション',
                 backToEvent: 'イベントに戻る',
@@ -173,7 +183,15 @@ describe('WaiverSignPage', () => {
       interpolation: { escapeValue: false },
     })
 
-    apiClient.post.mockResolvedValueOnce({ data: pendingResponse })
+    const nonEnglishWaiver = {
+      ...pendingResponse,
+      waivers: [{
+        ...pendingResponse.waivers[0],
+        title: 'Exención de responsabilidad del torneo',
+        body: 'Entiendo los riesgos de la competencia de baloncesto.',
+      }],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: nonEnglishWaiver })
     render(
       <I18nextProvider i18n={i18n}>
         <MemoryRouter initialEntries={['/waivers/sign#token=secret-token-123']}>
@@ -186,22 +204,99 @@ describe('WaiverSignPage', () => {
 
     const body = await screen.findByTestId('authoritative-waiver-body-7')
     expect(body).toHaveAttribute('translate', 'no')
-    expect(body).toHaveAttribute('lang', 'en')
+    expect(body).not.toHaveAttribute('lang')
     expect(body).toHaveClass('notranslate')
-    expect(body).toHaveTextContent('I understand the risks of basketball competition.')
+    expect(body).toHaveTextContent('Entiendo los riesgos de la competencia de baloncesto.')
+
+    const title = screen.getByRole('heading', { name: 'Exención de responsabilidad del torneo', level: 2 })
+    expect(title).toHaveAttribute('translate', 'no')
+    expect(title).not.toHaveAttribute('lang')
+    expect(title).toHaveClass('notranslate')
 
     const main = screen.getByRole('main')
     expect(main).toHaveAttribute('translate', 'no')
     expect(main).toHaveClass('notranslate')
 
-    expect(screen.getByRole('note')).toHaveTextContent('この同意書の正文は英語です。')
-    expect(screen.getByText('以下の英語の同意書を確認のうえ署名してください。')).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent('翻訳と相違がある場合は原文が優先されます。')
+    expect(screen.getByText('以下の主催者の同意書原文を確認のうえ署名してください。')).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: '同意書ナビゲーション' })
     expect(nav).toHaveTextContent('イベントに戻る')
     expect(nav).toHaveTextContent('注文を探す')
   })
 
-  it('maps offline errors through i18next when waiver lookup fails offline', async () => {
+  it('localizes uncoded waiver lookup 404 and submit 422 validation errors on non-English locales', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            waivers: {
+              ...en.waivers,
+              signPage: {
+                ...en.waivers.signPage,
+                linkInvalidOrUnavailable: 'この同意書リンクは無効または利用できません。',
+                submitFallbackError: '署名を保存できませんでした。入力内容を確認してください。',
+                submitSingle: '同意書に署名する',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    apiClient.post.mockRejectedValueOnce({
+      response: { status: 404, data: { error: 'This waiver link is invalid or no longer available' } },
+    })
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={['/waivers/sign#token=bad-token']}>
+          <Routes>
+            <Route path="/waivers/sign" element={<WaiverSignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('この同意書リンクは無効または利用できません。')
+    unmount()
+
+    apiClient.post
+      .mockResolvedValueOnce({ data: pendingResponse })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Date of birth must be under 18 for Tournament Liability Waiver' } },
+      })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={['/waivers/sign#token=valid-token']}>
+          <Routes>
+            <Route path="/waivers/sign" element={<WaiverSignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+    await screen.findByText('Player Liability Waiver')
+    await userEvent.type(screen.getByLabelText(/Typed signature/i), 'Junior Cruz')
+    await userEvent.click(screen.getByRole('button', { name: '同意書に署名する' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('署名を保存できませんでした。入力内容を確認してください。')
+  })
+
+  it('shows offline copy only when browser is offline and neutral copy on generic online network failure', async () => {
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
+    apiClient.post.mockRejectedValueOnce({ code: 'ERR_NETWORK', message: 'Network Error' })
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=network-token']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't connect to HåfaPass right now. Please try again.")
+    unmount()
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
     apiClient.post.mockRejectedValueOnce({ code: 'ERR_NETWORK', message: 'Network Error' })
     render(
       <MemoryRouter initialEntries={['/waivers/sign#token=offline-token']}>
@@ -210,7 +305,6 @@ describe('WaiverSignPage', () => {
         </Routes>
       </MemoryRouter>,
     )
-
     expect(await screen.findByRole('alert')).toHaveTextContent('You appear to be offline. Reconnect and try again.')
   })
 })

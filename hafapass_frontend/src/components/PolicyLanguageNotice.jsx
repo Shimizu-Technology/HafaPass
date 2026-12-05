@@ -3,11 +3,12 @@ import { normalizeLanguage } from '../utils/locale'
 
 const NOTICE_KEYS = {
   policy: 'policy.englishGoverns',
-  waiver: 'waivers.englishGoverns',
+  waiver: 'waivers.originalGoverns',
 }
 
-// Policies and organizer waivers are written and enforced in English. When the
-// app is in another language, say so plainly next to the English text.
+// Platform policies are authored in English; organizer waivers are shown in
+// the organizer's original text (whose source language may vary). When the app
+// is in another language, state plainly which version governs.
 export default function PolicyLanguageNotice({ className = '', kind = 'policy' }) {
   const { t, i18n } = useTranslation()
   const active = i18n.language || i18n.resolvedLanguage || 'en'

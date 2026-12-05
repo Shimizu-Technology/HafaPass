@@ -1359,13 +1359,13 @@ function CheckoutContent({ buyerId }) {
                       {waiverGroups.map(({ waiver, slots }) => (
                         <div key={waiver.id} className="space-y-3 rounded-xl border border-neutral-200 p-4">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p translate="no" lang="en" className="notranslate text-sm font-semibold text-neutral-900">{waiver.title}{waiver.required && ' *'}</p>
+                            <p translate="no" className="notranslate text-sm font-semibold text-neutral-900">{waiver.title}{waiver.required && ' *'}</p>
                             <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-700">
                               {t('waivers.versionBadge', { version: waiver.version })}
                             </span>
                           </div>
                           <PolicyLanguageNotice kind="waiver" />
-                          <div translate="no" lang="en" className="notranslate max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
+                          <div translate="no" className="notranslate max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
                             {waiver.body}
                           </div>
                           <div className="space-y-3">

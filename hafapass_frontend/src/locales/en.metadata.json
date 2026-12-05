@@ -3078,7 +3078,10 @@
       "backToEvent": { "context": "Link returning from the waiver page to the event listing." },
       "browseEvents": { "context": "Link returning from the waiver page to the event directory." },
       "findYourOrder": { "context": "Link from the waiver page to guest order recovery." },
-      "instructions": { "context": "Signing instructions explaining that the waiver body below is in its original English text." }
+      "linkInvalidOrUnavailable": { "context": "Error shown when a waiver signing link is invalid or cannot be found." },
+      "alreadySignedError": { "context": "Error shown if a waiver submission fails because the waiver was already signed." },
+      "versionMismatchError": { "context": "Error shown if the organizer updated the waiver before the buyer submitted their signature." },
+      "instructions": { "context": "Signing instructions explaining that the organizer's original waiver text appears below." }
     },
     "scanner": {
       "waiverMissingVerify": { "context": "Amber door scanner warning banner shown when a scanned ticket is missing a required waiver." },
@@ -3129,11 +3132,18 @@
       "userButton": {
         "openUserMenu": { "context": "Accessible button label to open the signed-in account menu." },
         "closeUserMenu": { "context": "Accessible button label to close the signed-in account menu." }
+      },
+      "errors": {
+        "codeIncorrect": { "context": "Clerk form error when a verification code entered during sign-in or sign-up is wrong." },
+        "passwordIncorrect": { "context": "Clerk form error when a password entered during sign-in is wrong." },
+        "passwordOrIdentifierIncorrect": { "context": "Clerk form error when the email or password is wrong." },
+        "passwordPwned": { "context": "Clerk form error when a chosen password appears in a known data breach." }
       }
     }
   },
   "buyerErrors": {
-    "offlineConnection": { "context": "Error shown to a buyer when the browser is offline during a request." },
+    "offlineConnection": { "context": "Error shown to a buyer only when the browser reports it is offline during a request." },
+    "networkConnection": { "context": "Neutral error shown to a buyer when a request cannot reach HåfaPass while the browser is online." },
     "tooManyRequests": { "context": "Error shown to a buyer when an API rate limit is reached." }
   }
 }

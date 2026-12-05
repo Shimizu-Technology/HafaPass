@@ -404,4 +404,56 @@ describe('account-bound scanner authentication bootstrap', () => {
     expect(latestProps.localization.signIn.start.title).toBe('HåfaPassにサインイン')
     expect(latestProps.localization.userButton.action__openUserMenu).toBe('ユーザーメニューを開く')
   })
+
+  it('protects portaled Clerk account popovers and modals without blocking public discovery', async () => {
+    Object.assign(auth, { isLoaded: true, isSignedIn: true, user: { id: 'owner-a' } })
+    const publicRoot = document.createElement('div')
+    publicRoot.id = 'root'
+    publicRoot.innerHTML = '<main><h1>Public events</h1></main>'
+    document.body.appendChild(publicRoot)
+
+    const { unmount } = render(<Wrapper><p>App</p></Wrapper>)
+
+    const popoverPortal = document.createElement('div')
+    popoverPortal.setAttribute('data-floating-ui-portal', '')
+    const popoverCard = document.createElement('div')
+    popoverCard.className = 'cl-userButtonPopoverCard'
+    popoverPortal.appendChild(popoverCard)
+
+    const accountModal = document.createElement('div')
+    accountModal.className = 'cl-modalBackdrop'
+    const profileRoot = document.createElement('div')
+    profileRoot.className = 'cl-userProfile-root'
+    accountModal.appendChild(profileRoot)
+
+    const unrelatedPublicToast = document.createElement('div')
+    unrelatedPublicToast.className = 'public-banner'
+    unrelatedPublicToast.textContent = 'Upcoming event'
+
+    try {
+      await act(async () => {
+        document.body.append(popoverPortal, accountModal, unrelatedPublicToast)
+      })
+
+      expect(popoverCard).toHaveAttribute('translate', 'no')
+      expect(popoverCard).toHaveClass('notranslate')
+      expect(accountModal).toHaveAttribute('translate', 'no')
+      expect(accountModal).toHaveClass('notranslate')
+      expect(profileRoot).toHaveAttribute('translate', 'no')
+      expect(profileRoot).toHaveClass('notranslate')
+
+      expect(document.body).not.toHaveAttribute('translate', 'no')
+      expect(document.body).not.toHaveClass('notranslate')
+      expect(publicRoot).not.toHaveAttribute('translate', 'no')
+      expect(publicRoot).not.toHaveClass('notranslate')
+      expect(unrelatedPublicToast).not.toHaveAttribute('translate', 'no')
+      expect(unrelatedPublicToast).not.toHaveClass('notranslate')
+    } finally {
+      unmount()
+      popoverPortal.remove()
+      accountModal.remove()
+      unrelatedPublicToast.remove()
+      publicRoot.remove()
+    }
+  })
 })

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import apiClient from '../api/client'
-import { apiErrorMessage } from '../api/errors'
+import { buyerApiErrorMessage } from '../api/errors'
 import PolicyLanguageNotice from '../components/PolicyLanguageNotice'
 import { activeIntlLocale } from '../utils/locale'
 import {
@@ -45,7 +45,8 @@ function emptyDraft(defaultName) {
 }
 
 export default function WaiverSignPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const { token: urlToken, fromQuery, fromHash } = extractWaiverTokenFromLocation(location)
@@ -139,13 +140,19 @@ export default function WaiverSignPage() {
       })
       .catch(error => {
         if (!active) return
-        setLookupError(apiErrorMessage(error, t('waivers.signPage.unavailableTitle'), t))
+        const notFound = error?.response?.status === 404
+        setLookupError(buyerApiErrorMessage(
+          error,
+          t(notFound ? 'waivers.signPage.linkInvalidOrUnavailable' : 'waivers.signPage.unavailableTitle'),
+          t,
+          { language, preferFallback: notFound },
+        ))
       })
       .finally(() => {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [token, t])
+  }, [token, t, language])
 
   const updateDraft = (waiverId, patch) => {
     setDrafts(prev => ({
@@ -232,7 +239,13 @@ export default function WaiverSignPage() {
       if (activeIntentRef.current) clearWaiverToken(activeIntentRef.current)
       setData(response.data)
     } catch (error) {
-      setSubmitError(apiErrorMessage(error, t('waivers.signPage.submitFallbackError'), t))
+      const notFound = error?.response?.status === 404
+      setSubmitError(buyerApiErrorMessage(
+        error,
+        t(notFound ? 'waivers.signPage.linkInvalidOrUnavailable' : 'waivers.signPage.submitFallbackError'),
+        t,
+        { language, preferFallback: notFound },
+      ))
     } finally {
       setSubmitting(false)
     }
@@ -316,7 +329,7 @@ export default function WaiverSignPage() {
                   {(data.waivers || []).filter(w => w.signed && w.acceptance).map(waiver => (
                     <div key={waiver.id} className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p translate="no" lang="en" className="notranslate font-semibold text-neutral-900">{waiver.title}</p>
+                        <p translate="no" className="notranslate font-semibold text-neutral-900">{waiver.title}</p>
                         <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
                           {t('waivers.versionBadge', { version: waiver.acceptance.version })}
                         </span>
@@ -374,7 +387,7 @@ export default function WaiverSignPage() {
                   return (
                     <section key={waiver.id} className="space-y-4 rounded-xl border border-neutral-200 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h2 translate="no" lang="en" className="notranslate text-base font-semibold text-neutral-950">{waiver.title}</h2>
+                        <h2 translate="no" className="notranslate text-base font-semibold text-neutral-950">{waiver.title}</h2>
                         <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-700">
                           {t('waivers.versionBadge', { version: waiver.version })}
                         </span>
@@ -384,7 +397,6 @@ export default function WaiverSignPage() {
 
                       <div
                         translate="no"
-                        lang="en"
                         data-testid={`authoritative-waiver-body-${waiver.id}`}
                         className="notranslate max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm leading-relaxed text-neutral-800"
                       >

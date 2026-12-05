@@ -2,21 +2,35 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { HelmetProvider } from 'react-helmet-async'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
+import App from '../App'
+import { APP_ROUTES } from '../appRoutes'
 import Layout from './Layout'
+import NoTranslate from './NoTranslate'
 import TransferTicketDialog from './TransferTicketDialog'
 import PendingTransfer from './PendingTransfer'
 import SignInPage from '../pages/SignInPage'
 import SignUpPage from '../pages/SignUpPage'
 import OrderRecoveryPage from '../pages/OrderRecoveryPage'
 import PrivacyRequestsPage, { GuestPrivacyRequestsPage } from '../pages/PrivacyRequestsPage'
-import { isPrivateBuyerPath } from '../utils/routeTitle'
+import { isPrivateBuyerPath, PRIVATE_BUYER_ROUTE_PATTERNS } from '../utils/routeTitle'
+import { isWorkspacePath } from '../utils/workspacePath'
 
-vi.mock('./Navbar', () => ({ default: () => <nav aria-label="Navbar stub" /> }))
+vi.mock('./Navbar', () => ({
+  default: () => (
+    <header>
+      <nav aria-label="Navbar stub">Public nav</nav>
+      <NoTranslate as="span" className="inline-flex">
+        <button type="button" aria-label="Open user menu">Account</button>
+      </NoTranslate>
+    </header>
+  ),
+}))
 vi.mock('./Footer', () => ({
   default: () => <footer>Marketing footer</footer>,
   WorkspaceFooter: () => <footer>Workspace footer</footer>,
 }))
 vi.mock('./EnvironmentBanner', () => ({ default: () => null }))
+vi.mock('../pages/HomePage', () => ({ default: () => <h1>Home discovery</h1> }))
 vi.mock('../api/client', async original => ({
   ...await original(),
   default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
@@ -25,9 +39,23 @@ vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => ({ isLoaded: true, isSignedIn: false }),
   SignIn: () => <div data-testid="clerk-sign-in">Clerk SignIn</div>,
   SignUp: () => <div data-testid="clerk-sign-up">Clerk SignUp</div>,
+  SignedIn: ({ children }) => children,
+  UserButton: () => <button type="button">Account options</button>,
 }))
 
-function mountRoute(path) {
+function samplePathForPattern(pattern) {
+  return pattern
+    .replace('/*', '/factor-one')
+    .replace(':slug', 'island-night')
+    .replace(':id', '42')
+    .replace(':credential', 'private-credential-123')
+    .replace(':token', 'token-123')
+    .replace(':orderId', '42')
+    .replace(':code', 'abc123')
+    .replace(':policy', 'buyer-terms')
+}
+
+function mountLayoutForPath(path) {
   return render(
     <HelmetProvider>
       <MemoryRouter initialEntries={[path]}>
@@ -41,57 +69,102 @@ function mountRoute(path) {
   )
 }
 
-describe('private buyer surface notranslate protection vs public discovery', () => {
-  const privateBuyerRoutes = [
-    '/checkout/island-night',
-    '/events/island-night/waiting-room',
-    '/door-payment',
-    '/orders/42/confirmation',
-    '/orders/recover',
-    '/tickets/private-credential-123',
-    '/my-tickets',
-    '/ticket-transfers/accept',
-    '/waivers/sign',
-    '/privacy',
-    '/account/settings',
-    '/privacy/guest/42',
-    '/saved',
-    '/email-preferences/token-123',
-    '/email-confirm/token-123',
-    '/unsubscribe/token-123',
-    '/sign-in',
-    '/sign-in/factor-one',
-    '/sign-up',
-    '/sign-up/verify-email-address',
-  ]
+function mountApp(path) {
+  return render(
+    <HelmetProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>
+    </HelmetProvider>,
+  )
+}
 
-  const publicDiscoveryRoutes = [
+describe('private buyer surface notranslate protection vs public discovery', () => {
+  const publicAndFallbackAppPatterns = [
     '/',
     '/events',
-    '/events/island-night',
-    '/events/island-night/preview',
+    '/events/:slug',
+    '/events/:slug/preview',
     '/discover',
-    '/collections/weekend',
-    '/venues/tumon-bay',
-    '/organizers/guam-live',
+    '/collections/:slug',
+    '/venues/:slug',
+    '/organizers/:slug',
     '/host',
-    '/policies/buyer-terms',
+    '/pricing',
+    '/go/:code',
+    '/refer/:code',
+    '/policies/:policy',
+    '*',
   ]
 
-  it.each(privateBuyerRoutes)('protects private buyer route %s with translate="no" and notranslate', path => {
+  it('keeps App route config and the single private buyer inventory strictly in sync', () => {
+    const appRoutePaths = APP_ROUTES.map(route => route.path)
+
+    for (const pattern of PRIVATE_BUYER_ROUTE_PATTERNS) {
+      const route = APP_ROUTES.find(entry => entry.path === pattern)
+      expect(route, `Expected App route config to include private route ${pattern}`).toBeDefined()
+      expect(route.noTranslate).toBe(true)
+      expect(route.element.type).toBe(NoTranslate)
+    }
+
+    const nonWorkspaceAppRoutes = APP_ROUTES.filter(route => !isWorkspacePath(samplePathForPattern(route.path)))
+    const expectedNonWorkspace = new Set([...PRIVATE_BUYER_ROUTE_PATTERNS, ...publicAndFallbackAppPatterns])
+
+    for (const route of nonWorkspaceAppRoutes) {
+      expect(
+        expectedNonWorkspace.has(route.path),
+        `Unclassified non-workspace route in App config: ${route.path}`,
+      ).toBe(true)
+
+      if (publicAndFallbackAppPatterns.includes(route.path)) {
+        expect(route.noTranslate).toBe(false)
+        expect(route.element.type).not.toBe(NoTranslate)
+      }
+    }
+
+    expect(new Set(appRoutePaths).size).toBe(appRoutePaths.length)
+  })
+
+  it.each([
+    ...PRIVATE_BUYER_ROUTE_PATTERNS.map(samplePathForPattern),
+    '/sign-in',
+    '/sign-up',
+  ])('protects private buyer route %s with translate="no" and notranslate', path => {
     expect(isPrivateBuyerPath(path)).toBe(true)
-    mountRoute(path)
+    mountLayoutForPath(path)
     const main = screen.getByRole('main')
     expect(main).toHaveAttribute('translate', 'no')
     expect(main).toHaveClass('notranslate')
   })
 
-  it.each(publicDiscoveryRoutes)('retains browser auto-translation on public discovery route %s', path => {
+  it.each(
+    publicAndFallbackAppPatterns.filter(pattern => pattern !== '*').map(samplePathForPattern),
+  )('retains browser auto-translation on public discovery route %s', path => {
     expect(isPrivateBuyerPath(path)).toBe(false)
-    mountRoute(path)
+    mountLayoutForPath(path)
     const main = screen.getByRole('main')
     expect(main).not.toHaveAttribute('translate', 'no')
     expect(main).not.toHaveClass('notranslate')
+  })
+
+  it('mounts actual App routes with notranslate on private routes and open translation on public discovery', async () => {
+    const { unmount: unmountHome } = mountApp('/')
+    const publicMain = screen.getByRole('main')
+    expect(publicMain).not.toHaveAttribute('translate', 'no')
+    expect(publicMain).not.toHaveClass('notranslate')
+    const header = screen.getByRole('banner')
+    expect(header).not.toHaveAttribute('translate', 'no')
+    expect(header).not.toHaveClass('notranslate')
+    expect(screen.getByRole('button', { name: 'Open user menu' }).closest('[translate="no"].notranslate')).toBeTruthy()
+    unmountHome()
+
+    for (const privatePath of ['/orders/recover', '/sign-in', '/sign-up']) {
+      const { unmount } = mountApp(privatePath)
+      const main = await screen.findByRole('main')
+      expect(main).toHaveAttribute('translate', 'no')
+      expect(main).toHaveClass('notranslate')
+      unmount()
+    }
   })
 
   it('marks standalone private buyer pages and portaled transfer dialogs with translate="no" and notranslate', () => {

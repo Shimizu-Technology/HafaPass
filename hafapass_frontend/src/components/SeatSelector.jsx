@@ -3,16 +3,17 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Accessibility, EyeOff, Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
-import { apiErrorMessage } from '../api/errors'
+import { apiErrorMessage, buyerApiErrorMessage } from '../api/errors'
 
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
 // `code`: the buyer's applied access code, which lets the map show and hold
 // seats of the hidden ticket types it unlocks. Box office staff see them all.
 export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
-  const { t } = useTranslation()
-  const translation = useRef(t)
-  translation.current = t
+  const { t, i18n } = useTranslation()
+  const isStaff = source === 'box_office'
+  const translation = useRef({ t, language: i18n.resolvedLanguage || i18n.language })
+  translation.current = { t, language: i18n.resolvedLanguage || i18n.language }
   const money = cents => cents === 0 ? t('events.free') : formatMoneyCents(cents)
   const [map, setMap] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
@@ -37,12 +38,15 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
       })
       .catch(err => {
         if (active) {
-          setError(apiErrorMessage(err, translation.current('buyer.SeatSelector.unableToLoadTheSeatMap'), translation.current))
+          const fallback = translation.current.t('buyer.SeatSelector.unableToLoadTheSeatMap')
+          setError(isStaff
+            ? (err.response?.data?.error || apiErrorMessage(err, fallback, translation.current.t))
+            : buyerApiErrorMessage(err, fallback, translation.current.t, { language: translation.current.language }))
           setLoading(false)
         }
       })
     return () => { active = false }
-  }, [event.slug, source, code])
+  }, [event.slug, source, code, isStaff])
 
   const seats = useMemo(() => map?.sections.flatMap(section =>
     section.rows.flatMap(row => row.seats.map(seat => ({ ...seat, section: section.name, row: row.label })))
@@ -94,7 +98,10 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         onWaitingRoomRequired()
         return
       }
-      setError(apiErrorMessage(err, t('buyer.SeatSelector.thoseSeatsCouldNotBeReservedRefreshThe'), t))
+      const fallback = t('buyer.SeatSelector.thoseSeatsCouldNotBeReservedRefreshThe')
+      setError(isStaff
+        ? (err.response?.data?.error || apiErrorMessage(err, fallback, t))
+        : buyerApiErrorMessage(err, fallback, t, { language: i18n.resolvedLanguage || i18n.language }))
     } finally {
       setReserving(false)
     }

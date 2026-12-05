@@ -1,4 +1,5 @@
 import i18next from 'i18next'
+import { normalizeLanguage } from '../utils/locale'
 
 // Kept apart from the axios client so pages can use these helpers while
 // tests replace the client itself.
@@ -37,21 +38,51 @@ export const API_ERROR_CODE_KEYS = Object.freeze({
   event_closed: 'buyerErrors.codes.event_closed',
   deadline_passed: 'buyerErrors.codes.deadline_passed',
   no_tickets: 'buyerErrors.codes.no_tickets',
+  verified_order_link_required: 'buyerAccount.privacyRequests.guestSubmitFailed',
+  privacy_challenge_delivery_failed: 'buyerAccount.privacyRequests.codeSendRetryable',
+  invalid_or_expired_challenge: 'buyerAccount.privacyRequests.codeInvalid',
+  invalid_privacy_request_kind: 'buyerAccount.privacyRequests.invalidKind',
+  verified_email_required: 'buyerAccount.privacyRequests.verifiedEmailRequired',
+  waiver_link_not_found: 'waivers.signPage.linkInvalidOrUnavailable',
+  waiver_already_signed: 'waivers.signPage.alreadySignedError',
+  waiver_expired: 'waivers.signPage.expired',
+  waiver_revoked: 'waivers.signPage.revoked',
+  waiver_cancelled: 'waivers.signPage.cancelled',
+  waiver_version_mismatch: 'waivers.signPage.versionMismatchError',
+  waiver_validation_failed: 'waivers.signPage.submitFallbackError',
+  waitlist_ticket_type_not_found: 'buyer.WaitlistForm.errors.ticketTypeNotFound',
+  waitlist_already_joined: 'buyer.WaitlistForm.errors.alreadyJoined',
+  waitlist_invalid_email: 'buyer.WaitlistForm.errors.invalidEmail',
+  waitlist_invalid_quantity: 'buyer.WaitlistForm.errors.invalidQuantity',
+  waitlist_entry_not_found: 'buyer.WaitlistForm.errors.entryNotFound',
 })
 
 const translate = (t, key, options) => (typeof t === 'function' ? t(key, options) : i18next.t(key, options))
 
+export function isEnglishLanguage(language) {
+  const active = language ?? (i18next.isInitialized ? (i18next.resolvedLanguage || i18next.language) : 'en')
+  return (normalizeLanguage(active) || 'en') === 'en'
+}
+
 export const isTimeoutError = error => Boolean(error?.isTimeout)
 
+// Report offline copy only when the browser explicitly reports offline.
+// Generic Axios ERR_NETWORK failures while online (server down, CORS, proxy)
+// fall through to isNetworkError / neutral copy.
 export function isOfflineError(error) {
   if (!error || error.response || isTimeoutError(error)) return false
   if (error.code === 'ERR_CANCELED' || error.code === 'ECONNABORTED') return false
-  if (error.code === 'ERR_NETWORK') return true
   return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+export function isNetworkError(error) {
+  if (!error || error.response || isTimeoutError(error) || isOfflineError(error)) return false
+  return error.code === 'ERR_NETWORK'
 }
 
 export const slowConnectionMessage = (t) => translate(t, 'common.slowConnection')
 export const offlineConnectionMessage = (t) => translate(t, 'buyerErrors.offlineConnection')
+export const networkConnectionMessage = (t) => translate(t, 'buyerErrors.networkConnection')
 
 export function apiErrorCode(error) {
   const data = error?.response?.data
@@ -66,7 +97,7 @@ export function apiErrorCodeMessage(error, t) {
 }
 
 // Structured API error code first (localized), then the server's own
-// explanation, then timeout / offline notices, then the caller's fallback.
+// explanation, then timeout / offline / neutral network notices, then fallback.
 export function apiErrorMessage(error, fallback, t) {
   const mapped = apiErrorCodeMessage(error, t)
   if (mapped) return mapped
@@ -76,6 +107,26 @@ export function apiErrorMessage(error, fallback, t) {
   }
   if (isTimeoutError(error)) return slowConnectionMessage(t)
   if (isOfflineError(error)) return offlineConnectionMessage(t)
+  if (isNetworkError(error)) return networkConnectionMessage(t)
   if (error?.response?.status === 429 && !fallback) return translate(t, 'buyerErrors.tooManyRequests')
+  return fallback
+}
+
+// Buyer-boundary error resolution: prefers stable localized error codes and
+// localized transport notices, and avoids leaking uncoded raw English backend
+// prose onto non-English buyer surfaces (or whenever preferFallback is set).
+export function buyerApiErrorMessage(error, fallback, t, { language, preferFallback = false } = {}) {
+  const mapped = apiErrorCodeMessage(error, t)
+  if (mapped) return mapped
+  if (isTimeoutError(error)) return slowConnectionMessage(t)
+  if (isOfflineError(error)) return offlineConnectionMessage(t)
+  if (isNetworkError(error)) return networkConnectionMessage(t)
+  if (error?.response?.status === 429 && !fallback) return translate(t, 'buyerErrors.tooManyRequests')
+  if (!preferFallback && isEnglishLanguage(language)) {
+    const data = error?.response?.data
+    if (data && typeof data === 'object' && typeof data.error === 'string' && data.error) {
+      return data.error
+    }
+  }
   return fallback
 }

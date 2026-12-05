@@ -795,8 +795,16 @@
     },
     "WaitlistForm": {
       "failedToJoinWaitlist": "Failed to join waitlist",
+      "validationFailed": "We couldn't add you to the waitlist. Check your details and try again, or see if you're already on this waitlist.",
       "removeYourselfFromTheWaitlist": "Remove yourself from the waitlist?",
       "failedToLeaveWaitlist": "Failed to leave waitlist",
+      "errors": {
+        "ticketTypeNotFound": "That ticket type is not available for this event's waitlist.",
+        "alreadyJoined": "This email address is already on the waitlist for this ticket type.",
+        "invalidEmail": "Enter a valid email address.",
+        "invalidQuantity": "Choose a ticket quantity between 1 and 10.",
+        "entryNotFound": "We couldn't find an active waitlist entry for this link."
+      },
       "noWaitlistEntriesFoundForThisEmail": "No waitlist entries are saved in this browser for this email. Try the browser you used to join.",
       "status": {
         "waiting": "waiting",
@@ -1594,6 +1602,9 @@
       "processingNote": "We send a confirmation to the verified email address after processing. A deletion request may be blocked while a legal hold, dispute, refund, or payout is open.",
       "submitted": "Request submitted. You can follow its status below.",
       "submitFailed": "Request could not be submitted. Try again.",
+      "invalidKind": "Choose either a data copy or a deletion request.",
+      "verifiedEmailRequired": "Verify an email address in your account before submitting a privacy request.",
+      "codeSendRetryable": "We couldn't send your code right now. Try again in a minute.",
       "yourRequests": "Your requests",
       "accessRequest": "Data request #{{id}}",
       "deletionRequest": "Deletion request #{{id}}",
@@ -2637,7 +2648,7 @@
   "waivers": {
     "sectionTitle": "Participant waivers",
     "sectionSubtitle": "Each participant needs their own signed waiver. Sign now or send a sign-later link.",
-    "englishGoverns": "This waiver is written in English by the event organizer. The English version governs if a translation differs.",
+    "originalGoverns": "This waiver is shown in the original text written by the event organizer. The organizer's original version governs if a translation differs.",
     "versionBadge": "v{{version}}",
     "modeLabel": "How should this waiver be signed?",
     "signNow": "Sign now",
@@ -2693,11 +2704,14 @@
       "ticketLabel": "{{type}} · {{code}}",
       "alreadySignedBadge": "Already signed",
       "submitFallbackError": "Could not save your signature. Check the fields and try again.",
+      "linkInvalidOrUnavailable": "This waiver link is invalid or no longer available.",
+      "alreadySignedError": "This waiver has already been signed.",
+      "versionMismatchError": "This waiver was updated. Reload the page to review and sign the current version.",
       "navigationLabel": "Waiver navigation",
       "backToEvent": "Back to event",
       "browseEvents": "Browse events",
       "findYourOrder": "Find your order",
-      "instructions": "Review the waiver below in its original English text, then complete your details and typed signature to continue."
+      "instructions": "Review the organizer's original waiver text below, then complete your details and typed signature to continue."
     },
     "scanner": {
       "waiverMissingVerify": "Waiver missing: verify",
@@ -2779,11 +2793,40 @@
         "addAccount": "Add account",
         "openUserMenu": "Open user menu",
         "closeUserMenu": "Close user menu"
+      },
+      "errors": {
+        "notMatchingPasswords": "Passwords don't match.",
+        "matchingPasswords": "Passwords match.",
+        "verificationLinkExpired": "The verification link has expired. Request a new one to continue.",
+        "identifierNotFound": "Couldn't find your account.",
+        "identifierExists": "That value is already in use. Please try another.",
+        "emailAddressExists": "That email address is already in use. Please try another.",
+        "paramNil": "Enter a value to continue.",
+        "paramFormatInvalid": "Enter a valid value.",
+        "emailFormatInvalid": "Enter a valid email address.",
+        "paramValueInvalid": "Enter a valid value.",
+        "paramMaxLengthExceeded": "This value is too long.",
+        "emailAddressBlocked": "This email address is not allowed. Please try another.",
+        "codeIncorrect": "Incorrect verification code. Check the code and try again.",
+        "passwordIncorrect": "Password is incorrect. Try again, or use another method.",
+        "passwordOrIdentifierIncorrect": "Incorrect email address or password. Try again, or use another method.",
+        "passwordLengthTooShort": "Passwords must be 8 characters or more.",
+        "passwordNotStrongEnough": "Your password isn't strong enough. Please choose a stronger password.",
+        "passwordPwned": "This password has been found in a data breach. Please choose a different password.",
+        "passwordPwnedSignIn": "Your password was found in a data breach. Please reset your password to continue.",
+        "passwordValidationFailed": "Password validation failed. Please try a different password.",
+        "newPasswordMatchesCurrent": "Your new password must be different from your current password.",
+        "passwordSizeExceeded": "Your password is too long. Please choose a shorter password.",
+        "notAllowedAccess": "Access is not allowed for this account.",
+        "sessionExists": "You are already signed in.",
+        "captchaInvalid": "Security verification failed. Please try again.",
+        "captchaUnavailable": "Security verification is temporarily unavailable. Please try again."
       }
     }
   },
   "buyerErrors": {
     "offlineConnection": "You appear to be offline. Reconnect and try again.",
+    "networkConnection": "We couldn't connect to HåfaPass right now. Please try again.",
     "tooManyRequests": "Too many attempts. Please wait a moment and try again.",
     "codes": {
       "checkout_busy": "Checkout is busy. Please try again.",

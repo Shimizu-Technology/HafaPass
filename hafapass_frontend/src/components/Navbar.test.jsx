@@ -432,4 +432,23 @@ describe('account-bound navbar with the real API authentication interceptor', ()
       expect(within(primary).queryByRole('link', { name: 'Series' })).not.toBeInTheDocument()
     }
   })
+
+  it('protects Clerk UserButton with translate="no" notranslate without blocking public discovery navigation', async () => {
+    render(view(true, '/events'))
+    await screen.findByRole('link', { name: 'Admin' })
+    const banner = screen.getByRole('banner')
+    const primary = screen.getByRole('navigation', { name: 'Primary navigation' })
+    expect(banner).not.toHaveAttribute('translate', 'no')
+    expect(banner).not.toHaveClass('notranslate')
+    expect(primary).not.toHaveAttribute('translate', 'no')
+    expect(primary).not.toHaveClass('notranslate')
+
+    const desktopAccountButton = screen.getByRole('button', { name: 'Account options' })
+    expect(desktopAccountButton.closest('[translate="no"].notranslate')).toBeTruthy()
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Toggle menu' }))
+    const mobile = screen.getByRole('navigation', { name: 'Mobile navigation' })
+    expect(mobile).not.toHaveAttribute('translate', 'no')
+    expect(within(mobile).getByRole('button', { name: 'Account options' }).closest('[translate="no"].notranslate')).toBeTruthy()
+  })
 })
