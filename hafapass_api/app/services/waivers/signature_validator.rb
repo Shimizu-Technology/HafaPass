@@ -2,7 +2,14 @@
 
 module Waivers
   class SignatureValidator
-    class ValidationError < StandardError; end
+    class ValidationError < StandardError
+      attr_reader :code
+
+      def initialize(message = nil, code: "waiver_validation_failed")
+        @code = code || "waiver_validation_failed"
+        super(message)
+      end
+    end
 
     MAX_NAME_LENGTH = 120
     MAX_RELATIONSHIP_LENGTH = 80
@@ -22,7 +29,7 @@ module Waivers
     def validate!
       version = read(:version).to_s
       unless version.present? && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version)
-        raise ValidationError, "You must accept the current version of #{waiver.title}"
+        raise ValidationError.new("You must accept the current version of #{waiver.title}", code: "waiver_version_mismatch")
       end
 
       participant_name = text_value(:participant_name) || fallback_participant_name.to_s.squish.presence
@@ -81,7 +88,7 @@ module Waivers
         raw_age = read(:minor_age)
         age = Integer(raw_age.to_s.strip, 10, exception: false)
         unless age && age.between?(0, 17)
-          raise ValidationError, "Enter the minor's age (0 to 17) for #{waiver.title}"
+          raise ValidationError.new("Enter the minor's age (0 to 17) for #{waiver.title}", code: "waiver_minor_age_invalid")
         end
         minor_age = age
       when "dob"
@@ -91,11 +98,11 @@ module Waivers
         rescue ArgumentError
           nil
         end
-        raise ValidationError, "Enter a valid date of birth for #{waiver.title}" unless parsed
+        raise ValidationError.new("Enter a valid date of birth for #{waiver.title}", code: "waiver_minor_dob_invalid") unless parsed
 
         ref_date = at.in_time_zone(event.timezone.presence || "Pacific/Guam").to_date
         if parsed > ref_date || parsed.advance(years: 18) <= ref_date
-          raise ValidationError, "Date of birth must be under 18 for #{waiver.title}"
+          raise ValidationError.new("Date of birth must be under 18 for #{waiver.title}", code: "waiver_minor_dob_invalid")
         end
         minor_dob = parsed.iso8601
       end

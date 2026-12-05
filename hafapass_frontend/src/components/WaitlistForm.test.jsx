@@ -118,3 +118,80 @@ it('localizes waitlist validation via error codes or localized buyer fallback on
   expect(await screen.findByText('このメールアドレスはすでに順番待ちに登録されています。')).toBeInTheDocument()
   unmountJa()
 })
+
+it('maps distinct waitlist join and leave error codes to localized action copy on non-English locales', async () => {
+  const i18n = i18next.createInstance()
+  await i18n.init({
+    lng: 'ja',
+    fallbackLng: 'en',
+    resources: {
+      en: { translation: en },
+      ja: {
+        translation: {
+          waitlist: { ...en.waitlist, join: '順番待ちに登録', check: '確認', leave: '解除' },
+          buyer: {
+            WaitlistForm: {
+              ...en.buyer.WaitlistForm,
+              validationFailed: '順番待ちに登録できませんでした。入力内容を確認してください。',
+              errors: {
+                ...en.buyer.WaitlistForm.errors,
+                ticketTypeNotFound: 'このチケット種別は順番待ちの対象外です。',
+                alreadyJoined: 'このメールアドレスはすでに順番待ちに登録されています。',
+                invalidEmail: '有効なメールアドレスを入力してください。',
+                invalidQuantity: '枚数は1〜10枚の間で選択してください。',
+                entryNotFound: 'このリンクに対応する順番待ち登録が見つかりませんでした。',
+                entryInactive: 'この順番待ち登録はすでに有効ではありません。',
+              },
+            },
+          },
+        },
+      },
+    },
+    interpolation: { escapeValue: false },
+  })
+
+  const joinCases = [
+    { code: 'waitlist_invalid_email', errors: ['Email is invalid'], expected: '有効なメールアドレスを入力してください。' },
+    { code: 'waitlist_invalid_quantity', errors: ['Quantity must be less than or equal to 10'], expected: '枚数は1〜10枚の間で選択してください。' },
+    { code: 'waitlist_ticket_type_not_found', errors: ['Ticket type not found for this event'], expected: 'このチケット種別は順番待ちの対象外です。' },
+    { code: 'waitlist_validation_failed', errors: ['Email is invalid', 'Quantity must be less than or equal to 10'], expected: '順番待ちに登録できませんでした。入力内容を確認してください。' },
+  ]
+  for (const testCase of joinCases) {
+    api.post.mockRejectedValueOnce({
+      response: { status: 422, data: { code: testCase.code, errors: testCase.errors } },
+    })
+  }
+
+  render(<I18nextProvider i18n={i18n}><WaitlistForm event={{ slug: 'friday-show' }} /></I18nextProvider>)
+  await userEvent.type(screen.getByPlaceholderText('Your name'), 'Maya')
+  await userEvent.type(screen.getByPlaceholderText('Email address'), 'buyer@example.test')
+
+  for (const testCase of joinCases) {
+    await userEvent.click(screen.getByRole('button', { name: '順番待ちに登録' }))
+    expect(await screen.findByText(testCase.expected)).toBeInTheDocument()
+  }
+
+  // Leave flow: inactive entry vs missing/invalid credential
+  window.localStorage.setItem('hafapass:waitlist:friday-show:buyer@example.test', JSON.stringify([{ id: 1, token: 'saved-token' }]))
+  api.get.mockResolvedValueOnce({ data: { entries: [{ id: 1, position: 2, status: 'waiting' }] } })
+  api.delete
+    .mockRejectedValueOnce({ response: { status: 404, data: { code: 'waitlist_entry_inactive', error: 'No active waitlist entry found' } } })
+    .mockRejectedValueOnce({ response: { status: 404, data: { code: 'waitlist_entry_not_found', error: 'Waitlist entry not found' } } })
+
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+  try {
+    await userEvent.type(screen.getByPlaceholderText('Enter your email'), 'buyer@example.test')
+    await userEvent.click(screen.getByRole('button', { name: '確認' }))
+    const leaveBtn = await screen.findByRole('button', { name: '解除' })
+
+    await userEvent.click(leaveBtn)
+    expect(alertSpy).toHaveBeenCalledWith('この順番待ち登録はすでに有効ではありません。')
+
+    await userEvent.click(leaveBtn)
+    expect(alertSpy).toHaveBeenCalledWith('このリンクに対応する順番待ち登録が見つかりませんでした。')
+  } finally {
+    confirmSpy.mockRestore()
+    alertSpy.mockRestore()
+  }
+})

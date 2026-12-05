@@ -35,6 +35,21 @@ RSpec.describe "Api::V1::Waitlist", type: :request do
 
       post "/api/v1/events/#{event.slug}/waitlist", params: valid_params
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include(
+        "code" => "waitlist_already_joined",
+        "errors" => ["Email is already on the waitlist for this ticket type"]
+      )
+    end
+
+    it "maps concurrent duplicate database uniqueness collisions to waitlist_already_joined" do
+      allow_any_instance_of(WaitlistEntry).to receive(:save).and_raise(ActiveRecord::RecordNotUnique.new("duplicate"))
+
+      post "/api/v1/events/#{event.slug}/waitlist", params: valid_params
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "code" => "waitlist_already_joined",
+        "errors" => ["Email is already on the waitlist for this ticket type"]
+      )
     end
 
     it "reports validation errors when rejoining a cancelled entry" do
@@ -42,17 +57,55 @@ RSpec.describe "Api::V1::Waitlist", type: :request do
       post "/api/v1/events/#{event.slug}/waitlist", params: valid_params.merge(quantity: 11)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("errors")).to be_present
+      expect(response.parsed_body["code"]).to eq("waitlist_invalid_quantity")
       expect(existing.reload).to be_cancelled
     end
 
     it "rejects invalid email" do
       post "/api/v1/events/#{event.slug}/waitlist", params: { email: "bad", name: "Test" }
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waitlist_invalid_email")
+      expect(response.parsed_body.fetch("errors")).to be_present
     end
 
     it "rejects quantity > 10" do
       post "/api/v1/events/#{event.slug}/waitlist", params: valid_params.merge(quantity: 11)
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waitlist_invalid_quantity")
+      expect(response.parsed_body.fetch("errors")).to be_present
+    end
+
+    it "returns waitlist_validation_failed when multiple waitlist fields are invalid" do
+      post "/api/v1/events/#{event.slug}/waitlist", params: { email: "bad", name: "Test", quantity: 11 }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waitlist_validation_failed")
+      expect(response.parsed_body.fetch("errors").length).to be >= 2
+    end
+
+    it "returns waitlist_ticket_type_not_found for nonexistent or unlisted ticket types without disclosing existence" do
+      hidden_ticket = create(:ticket_type, event: event, name: "VIP Hidden", price_cents: 5000, quantity_available: 10, visibility: "hidden")
+
+      [hidden_ticket.id, 999_999].each do |ticket_type_id|
+        post "/api/v1/events/#{event.slug}/waitlist", params: valid_params.merge(ticket_type_id: ticket_type_id)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to eq(
+          "errors" => ["Ticket type not found for this event"],
+          "code" => "waitlist_ticket_type_not_found"
+        )
+      end
+    end
+
+    it "returns event_not_found for nonexistent or unpublished events without disclosing existence" do
+      draft_event = create(:event, status: :draft, organizer_profile: organizer_profile, starts_at: 5.days.from_now)
+
+      [draft_event.slug, "nonexistent-event-slug"].each do |slug|
+        post "/api/v1/events/#{slug}/waitlist", params: valid_params
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq(
+          "error" => "Event not found",
+          "code" => "event_not_found"
+        )
+      end
     end
 
     it "allows entry without ticket_type_id (any ticket)" do
@@ -100,11 +153,19 @@ RSpec.describe "Api::V1::Waitlist", type: :request do
     it "does not allow email-only enumeration" do
       get "/api/v1/events/#{event.slug}/waitlist/status", params: { email: "fan@example.com" }
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "Waitlist entry not found",
+        "code" => "waitlist_entry_not_found"
+      )
     end
 
     it "requires a signed management credential" do
       get "/api/v1/events/#{event.slug}/waitlist/status"
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "Waitlist entry not found",
+        "code" => "waitlist_entry_not_found"
+      )
     end
   end
 
@@ -120,6 +181,21 @@ RSpec.describe "Api::V1::Waitlist", type: :request do
     it "returns 404 when no entries found" do
       delete "/api/v1/events/#{event.slug}/waitlist", params: { management_token: "invalid" }
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "Waitlist entry not found",
+        "code" => "waitlist_entry_not_found"
+      )
+    end
+
+    it "returns waitlist_entry_inactive when leaving an inactive entry with a valid credential" do
+      entry = create(:waitlist_entry, event: event, ticket_type: ga_ticket, email: "fan@example.com", status: :expired)
+
+      delete "/api/v1/events/#{event.slug}/waitlist", params: { management_token: entry.management_credential }
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "No active waitlist entry found",
+        "code" => "waitlist_entry_inactive"
+      )
     end
   end
 end

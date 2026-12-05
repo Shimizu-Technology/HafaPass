@@ -36,6 +36,7 @@ export const API_ERROR_CODE_KEYS = Object.freeze({
   accepted_later_change: 'buyerErrors.codes.accepted_later_change',
   event_cancelled: 'buyerErrors.codes.event_cancelled',
   event_closed: 'buyerErrors.codes.event_closed',
+  event_not_found: 'buyerErrors.codes.event_not_found',
   deadline_passed: 'buyerErrors.codes.deadline_passed',
   no_tickets: 'buyerErrors.codes.no_tickets',
   verified_order_link_required: 'buyerAccount.privacyRequests.guestSubmitFailed',
@@ -49,12 +50,17 @@ export const API_ERROR_CODE_KEYS = Object.freeze({
   waiver_revoked: 'waivers.signPage.revoked',
   waiver_cancelled: 'waivers.signPage.cancelled',
   waiver_version_mismatch: 'waivers.signPage.versionMismatchError',
+  waiver_pass_updated: 'waivers.signPage.passUpdatedError',
+  waiver_minor_age_invalid: 'waivers.errors.minorAgeInvalid',
+  waiver_minor_dob_invalid: 'waivers.errors.minorDobInvalid',
   waiver_validation_failed: 'waivers.signPage.submitFallbackError',
   waitlist_ticket_type_not_found: 'buyer.WaitlistForm.errors.ticketTypeNotFound',
   waitlist_already_joined: 'buyer.WaitlistForm.errors.alreadyJoined',
   waitlist_invalid_email: 'buyer.WaitlistForm.errors.invalidEmail',
   waitlist_invalid_quantity: 'buyer.WaitlistForm.errors.invalidQuantity',
+  waitlist_validation_failed: 'buyer.WaitlistForm.validationFailed',
   waitlist_entry_not_found: 'buyer.WaitlistForm.errors.entryNotFound',
+  waitlist_entry_inactive: 'buyer.WaitlistForm.errors.entryInactive',
 })
 
 const translate = (t, key, options) => (typeof t === 'function' ? t(key, options) : i18next.t(key, options))

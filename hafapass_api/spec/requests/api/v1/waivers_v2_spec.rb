@@ -320,6 +320,179 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
     ensure
       Rack::Attack.reset!
     end
+
+    it "returns stable additive error codes while preserving status and English detail for actionable failures" do
+      valid_waiver_entry = {
+        event_waiver_id: waiver.id,
+        version: "2.0",
+        participant_name: "Alex Borja",
+        signed_name: "Alex Borja",
+        is_minor: false
+      }
+
+      # Unknown token on lookup and sign (no existence disclosure)
+      post "/api/v1/waiver_signing_links/lookup", params: { token: "nonexistent" }, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver link is invalid or no longer available",
+        "code" => "waiver_link_not_found"
+      )
+
+      post "/api/v1/waiver_signing_links/sign", params: { token: "nonexistent", waivers: [valid_waiver_entry] }, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver link is invalid or no longer available",
+        "code" => "waiver_link_not_found"
+      )
+
+      # Version mismatch
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [valid_waiver_entry.merge(version: "1.0")]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "You must accept the current version of #{waiver.title}",
+        "code" => "waiver_version_mismatch"
+      )
+
+      # Invalid minor age and DOB
+      waiver.update!(collect_minor_age_mode: "age")
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [{
+          event_waiver_id: waiver.id,
+          version: "2.0",
+          participant_name: "Junior Borja",
+          is_minor: true,
+          minor_age: 18,
+          guardian_name: "Elena Borja",
+          guardian_relationship: "Mother",
+          guardian_signed_name: "Elena Borja"
+        }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waiver_minor_age_invalid")
+      expect(response.parsed_body["error"]).to eq("Enter the minor's age (0 to 17) for #{waiver.title}")
+
+      waiver.update!(collect_minor_age_mode: "dob")
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [{
+          event_waiver_id: waiver.id,
+          version: "2.0",
+          participant_name: "Adult Borja",
+          is_minor: true,
+          minor_date_of_birth: "2000-01-01",
+          guardian_name: "Elena Borja",
+          guardian_relationship: "Mother",
+          guardian_signed_name: "Elena Borja"
+        }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waiver_minor_dob_invalid")
+      expect(response.parsed_body["error"]).to eq("Date of birth must be under 18 for #{waiver.title}")
+
+      waiver.update!(collect_minor_age_mode: "none")
+
+      # Generic validation failure (missing signature)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [valid_waiver_entry.merge(signed_name: "")]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waiver_validation_failed")
+      expect(response.parsed_body["error"]).to eq("Type the participant's full name to sign #{waiver.title}")
+
+      # Concurrent pass update during signing
+      allow(Waivers::SignViaLink).to receive(:with_signing_lock).and_raise(Passes::Locking::LockSetChanged)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "This pass was updated while signing. Please try again.",
+        "code" => "waiver_pass_updated"
+      )
+      allow(Waivers::SignViaLink).to receive(:with_signing_lock).and_call_original
+
+      # Expired link
+      expired_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Expired Player")
+      expired_link = Waivers::SigningLinks.issue!(ticket: expired_ticket, send_email: false)[:link]
+      expired_link.update!(expires_at: 1.hour.ago)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: expired_link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver link has expired. Contact the event organizer for a new link.",
+        "code" => "waiver_expired"
+      )
+
+      # Revoked link
+      revoked_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Revoked Player")
+      revoked_link = Waivers::SigningLinks.issue!(ticket: revoked_ticket, send_email: false)[:link]
+      revoked_link.revoke!
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: revoked_link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver link is no longer valid",
+        "code" => "waiver_revoked"
+      )
+
+      # Cancelled ticket
+      cancelled_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Cancelled Player")
+      cancelled_link = Waivers::SigningLinks.issue!(ticket: cancelled_ticket, send_email: false)[:link]
+      cancelled_ticket.update!(status: :cancelled)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: cancelled_link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "This ticket has been cancelled and no longer needs a waiver",
+        "code" => "waiver_cancelled"
+      )
+
+      # Already signed (second submit on same link)
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(
+        "error" => "This waiver has already been signed",
+        "code" => "waiver_already_signed"
+      )
+
+      # Concurrent unique-constraint collision maps via structured validation detail / RecordNotUnique
+      raced_ticket = create(:ticket, event: event, order: order, ticket_type: player_type, attendee_name: "Raced Player")
+      raced_link = Waivers::SigningLinks.issue!(ticket: raced_ticket, send_email: false)[:link]
+      duplicate_record = WaiverAcceptance.new(event_waiver: waiver)
+      duplicate_record.errors.add(:event_waiver_id, :taken)
+      allow_any_instance_of(ActiveRecord::Associations::CollectionProxy)
+        .to receive(:create!).and_raise(ActiveRecord::RecordInvalid.new(duplicate_record))
+
+      post "/api/v1/waiver_signing_links/sign", params: {
+        token: raced_link.raw_token,
+        waivers: [valid_waiver_entry]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("waiver_already_signed")
+      expect(response.parsed_body["error"]).to be_present
+    end
   end
 
   describe "reminder job (72h and 24h, idempotent)" do

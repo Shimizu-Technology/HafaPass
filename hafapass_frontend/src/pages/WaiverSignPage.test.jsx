@@ -283,6 +283,93 @@ describe('WaiverSignPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('署名を保存できませんでした。入力内容を確認してください。')
   })
 
+  it('renders mapped localized action copy for distinct coded waiver signing failures on non-English locales', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            waivers: {
+              ...en.waivers,
+              errors: {
+                ...en.waivers.errors,
+                minorDobInvalid: '18歳未満の有効な生年月日を入力してください。',
+              },
+              signPage: {
+                ...en.waivers.signPage,
+                expired: 'この同意書リンクは期限切れです。主催者に新しいリンクを依頼してください。',
+                alreadySignedError: 'この同意書はすでに署名済みです。ページを再読み込みして確認するか注文を確認してください。',
+                versionMismatchError: '同意書が更新されました。再読み込みして最新版を確認してください。',
+                passUpdatedError: '署名中にパスが更新されました。もう一度お試しください。',
+                submitFallbackError: '署名を保存できませんでした。入力内容を確認してください。',
+                submitSingle: '同意書に署名する',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    const cases = [
+      {
+        code: 'waiver_expired',
+        error: 'This waiver link has expired. Contact the event organizer for a new link.',
+        expected: 'この同意書リンクは期限切れです。主催者に新しいリンクを依頼してください。',
+      },
+      {
+        code: 'waiver_already_signed',
+        error: 'This waiver has already been signed',
+        expected: 'この同意書はすでに署名済みです。ページを再読み込みして確認するか注文を確認してください。',
+      },
+      {
+        code: 'waiver_version_mismatch',
+        error: 'You must accept the current version of Player Liability Waiver',
+        expected: '同意書が更新されました。再読み込みして最新版を確認してください。',
+      },
+      {
+        code: 'waiver_pass_updated',
+        error: 'This pass was updated while signing. Please try again.',
+        expected: '署名中にパスが更新されました。もう一度お試しください。',
+      },
+      {
+        code: 'waiver_minor_dob_invalid',
+        error: 'Date of birth must be under 18 for Player Liability Waiver',
+        expected: '18歳未満の有効な生年月日を入力してください。',
+      },
+    ]
+
+    apiClient.post.mockResolvedValueOnce({ data: pendingResponse })
+    for (const testCase of cases) {
+      apiClient.post.mockRejectedValueOnce({
+        response: { status: 422, data: { code: testCase.code, error: testCase.error } },
+      })
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={['/waivers/sign#token=coded-token']}>
+          <Routes>
+            <Route path="/waivers/sign" element={<WaiverSignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    await screen.findByText('Player Liability Waiver')
+    await userEvent.type(screen.getByLabelText(/Typed signature/i), 'Junior Cruz')
+
+    for (const testCase of cases) {
+      await userEvent.click(screen.getByRole('button', { name: '同意書に署名する' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(testCase.expected)
+      expect(alert).not.toHaveTextContent(testCase.error)
+    }
+  })
+
   it('shows offline copy only when browser is offline and neutral copy on generic online network failure', async () => {
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
     apiClient.post.mockRejectedValueOnce({ code: 'ERR_NETWORK', message: 'Network Error' })

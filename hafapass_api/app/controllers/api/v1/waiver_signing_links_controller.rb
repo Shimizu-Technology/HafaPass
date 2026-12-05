@@ -8,7 +8,7 @@ class Api::V1::WaiverSigningLinksController < ApplicationController
     payload = Waivers::SignViaLink.lookup(token: params[:token])
     render json: payload
   rescue Waivers::SignViaLink::NotFoundError => e
-    render json: { error: e.message }, status: :not_found
+    render json: { error: e.message, code: e.code || "waiver_link_not_found" }, status: :not_found
   end
 
   def sign
@@ -22,8 +22,8 @@ class Api::V1::WaiverSigningLinksController < ApplicationController
     )
     render json: payload, status: :ok
   rescue Waivers::SignViaLink::NotFoundError => e
-    render json: { error: e.message }, status: :not_found
+    render json: { error: e.message, code: e.code || "waiver_link_not_found" }, status: :not_found
   rescue Waivers::SignViaLink::SigningError => e
-    render json: { error: e.message }, status: :unprocessable_entity
+    render json: { error: e.message, code: e.code || "waiver_validation_failed" }, status: :unprocessable_entity
   end
 end

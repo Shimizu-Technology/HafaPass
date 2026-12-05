@@ -2,9 +2,26 @@
 
 module Waivers
   class SignViaLink
-    class Error < StandardError; end
-    class NotFoundError < Error; end
-    class SigningError < Error; end
+    class Error < StandardError
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        @code = code
+        super(message)
+      end
+    end
+
+    class NotFoundError < Error
+      def initialize(message = nil, code: "waiver_link_not_found")
+        super(message, code: code || "waiver_link_not_found")
+      end
+    end
+
+    class SigningError < Error
+      def initialize(message = nil, code: "waiver_validation_failed")
+        super(message, code: code || "waiver_validation_failed")
+      end
+    end
 
     class << self
       def lookup(token:)
@@ -141,11 +158,18 @@ module Waivers
 
         result
       rescue Passes::Locking::LockSetChanged
-        raise SigningError, "This pass was updated while signing. Please try again."
+        raise SigningError.new("This pass was updated while signing. Please try again.", code: "waiver_pass_updated")
       rescue Waivers::SignatureValidator::ValidationError => e
-        raise SigningError, e.message
+        raise SigningError.new(e.message, code: e.code)
       rescue ActiveRecord::RecordInvalid => e
-        raise SigningError, e.record.errors.full_messages.to_sentence
+        already_signed = e.record.is_a?(WaiverAcceptance) &&
+          e.record.errors.details[:event_waiver_id].any? { |detail| detail[:error] == :taken }
+        raise SigningError.new(
+          e.record.errors.full_messages.to_sentence,
+          code: already_signed ? "waiver_already_signed" : "waiver_validation_failed"
+        )
+      rescue ActiveRecord::RecordNotUnique
+        raise SigningError.new("This waiver has already been signed", code: "waiver_already_signed")
       end
 
       private
@@ -235,16 +259,19 @@ module Waivers
 
       def ensure_signable!(link, ticket)
         if ticket.cancelled? || ticket.order.cancelled? || ticket.order.refunded? || ticket.order.expired?
-          raise SigningError, "This ticket has been cancelled and no longer needs a waiver"
+          raise SigningError.new("This ticket has been cancelled and no longer needs a waiver", code: "waiver_cancelled")
         end
         if ticket.transferred? || link.revoked_at.present? || link.holder_generation != ticket.waiver_generation
-          raise SigningError, "This waiver link is no longer valid"
+          raise SigningError.new("This waiver link is no longer valid", code: "waiver_revoked")
         end
         if link.used_at.present?
-          raise SigningError, "This waiver has already been signed"
+          raise SigningError.new("This waiver has already been signed", code: "waiver_already_signed")
         end
         if link.expired?
-          raise SigningError, "This waiver link has expired. Contact the event organizer for a new link."
+          raise SigningError.new(
+            "This waiver link has expired. Contact the event organizer for a new link.",
+            code: "waiver_expired"
+          )
         end
       end
 
