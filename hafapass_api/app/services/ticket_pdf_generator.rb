@@ -196,5 +196,7 @@ class TicketPdfGenerator
     end
 
     I18n.interpolate(english, params)
+  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+    I18n.t(key, locale: :en, **params)
   end
 end
