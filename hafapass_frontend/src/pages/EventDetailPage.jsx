@@ -149,6 +149,10 @@ function EventDetailContent() {
   const pageEnd = useRef(null)
   const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
   const waitlistOfferToken = searchParams.get('waitlist_offer')
+  const offerSaleUnavailable = waitlistOfferToken && waitlistOffer?.event_slug === slug
+    && (isTicketSaleUnavailable(waitlistOffer) || event?.ticket_types?.some(type => (
+      type.id === waitlistOffer.ticket_type_id && isTicketSaleUnavailable(type)
+    )))
   // /events/:slug?code=X opens hidden ticket types an access code unlocks and
   // carries the code (and a promoter's ?ref=) on to checkout.
   const codeParam = (searchParams.get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
@@ -335,13 +339,13 @@ function EventDetailContent() {
   const handleCheckout = (lineItems) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
+    const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error && !offerSaleUnavailable ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const state = {
       event,
       lineItems,
       ...(hasCatalog ? { catalogSelections: catalogDraft } : {}),
-      waitlistOfferToken,
+      waitlistOfferToken: offerSaleUnavailable ? null : waitlistOfferToken,
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
@@ -632,7 +636,7 @@ function EventDetailContent() {
               className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-3 lg:row-start-1 lg:row-span-2 lg:self-stretch"
             >
               <div className="lg:sticky lg:top-24 lg:max-h-[calc(100dvh-var(--ticket-panel-space,7rem))] lg:overflow-y-auto overscroll-contain">
-                {!closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error && (
+                {!closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error && !offerSaleUnavailable && (
                   <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                     <p className="text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.yourTicketsAreReserved')}</p>
                     <p className="mt-1 text-sm text-emerald-800">{t('buyer.EventDetail.reservedUntil', { quantity: waitlistOffer.quantity, ticket: waitlistOffer.ticket_type_name, time: formatEventTime(waitlistOffer.expires_at, event.timezone) })}</p>
@@ -642,6 +646,7 @@ function EventDetailContent() {
                     <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }])}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
                   </div>
                 )}
+                {offerSaleUnavailable && <p role="status" className="mb-4 rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</p>}
                 {waitlistOffer?.error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{waitlistOffer.error}</div>}
                 {primaryAction.kind === 'waitlist' && <div id="waitlist" className="scroll-mt-24"><WaitlistForm event={event} ticketTypes={event.ticket_types} showOriginal={content.showingOriginal} accent soldOutFirst /></div>}
                 <div className="card p-3 sm:p-5">

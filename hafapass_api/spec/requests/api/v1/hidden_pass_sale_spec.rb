@@ -262,6 +262,24 @@ RSpec.describe "Public checkout for a pass with a withheld age-restricted night"
     expect(CheckoutWaitingRoomEntry.count).to eq(0)
   end
 
+  it "keeps an existing waitlist offer and marks its claim unavailable until the night reopens" do
+    entry = create(:waitlist_entry, :notified, event: event, ticket_type: pass_type)
+    offer = create(:waitlist_offer, waitlist_entry: entry)
+    token = WaitlistCredential.offer(offer)
+    path = "/api/v1/waitlist_offers/#{token}"
+
+    get path
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("sale_unavailable_reason" => Commerce::PublicPassAvailability::CODE)
+    expect(response.body).not_to include(withheld_night.title)
+    expect(offer.reload).to be_offered
+
+    publish_night
+    get path
+    expect(response.parsed_body).not_to have_key("sale_unavailable_reason")
+    expect(offer.reload).to be_offered
+  end
+
   it "replays the exact existing paid reservation and consumed room token after visibility changes" do
     publish_night
     pass_type.update!(price_cents: 1_000)

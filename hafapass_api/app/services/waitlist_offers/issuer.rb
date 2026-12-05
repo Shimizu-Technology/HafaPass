@@ -33,13 +33,18 @@ module WaitlistOffers
             raise OfferError, "This event is not currently on sale" unless entry.event.sales_open?(at: at)
             WaitlistDelivery.ensure_address!(entry.event)
 
-            selected = select_ticket_type(at: at)
+            events_by_id = locked_events.index_by(&:id)
+            selected = select_ticket_type(at: at, events_by_id: events_by_id)
             selected.lock!
             if !candidates.include?(selected.id)
               raise Passes::Locking::LockSetChanged, "Waitlist ticket types changed while acquiring event locks"
             end
             unless selected.on_sale?(at: at)
               raise OfferError, "#{selected.name} is not currently on sale"
+            end
+            if Commerce::PublicPassAvailability.blocked_type_ids(event: entry.event, ticket_types: [selected],
+                events_by_id: events_by_id).any?
+              raise OfferError, Commerce::PublicPassAvailability::MESSAGE
             end
             night_ids = selected.ticket_type_included_events.pluck(:included_event_id)
             nights = locked_events.select { |night| night_ids.include?(night.id) && night.eligible_pass_night? }
@@ -76,7 +81,7 @@ module WaitlistOffers
 
     attr_reader :entry, :ticket_type
 
-    def select_ticket_type(at: Time.current)
+    def select_ticket_type(at:, events_by_id:)
       explicit = ticket_type || entry.ticket_type
       if explicit
         unless explicit.event_id == entry.event_id
@@ -92,7 +97,11 @@ module WaitlistOffers
       candidates = entry.event.ticket_types.publicly_listed.order(:id).select { |candidate| candidate.available_quantity.positive? }
       raise OfferError, "No inventory is available for this waitlist entry" if candidates.empty?
 
-      selected = candidates.find { |candidate| candidate.on_sale?(at: at) }
+      on_sale = candidates.select { |candidate| candidate.on_sale?(at: at) }
+      ActiveRecord::Associations::Preloader.new(records: on_sale.select(&:pass?), associations: :ticket_type_included_events).call
+      blocked_ids = Commerce::PublicPassAvailability.blocked_type_ids(event: entry.event, ticket_types: on_sale,
+        events_by_id: events_by_id)
+      selected = on_sale.find { |candidate| !blocked_ids.include?(candidate.id) }
       raise OfferError, "No ticket types with available inventory are currently on sale" unless selected
 
       selected

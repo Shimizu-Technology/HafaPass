@@ -131,6 +131,18 @@ describe('EventDetailPage buyer polish', () => {
     expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
   })
 
+  it('hides the claim button for an offer on a paused pass', async () => {
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: { event_slug: 'reef-night', ticket_type_id: 9, quantity: 1, sale_unavailable_reason: 'ticket_selection_unavailable' } })
+      : Promise.resolve({ data: baseEvent }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+    </Routes></MemoryRouter>)
+
+    expect(await screen.findByText('A selected ticket option is currently unavailable.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
+  })
+
   it('keeps the back link on its own row above the category label', async () => {
     mount(baseEvent)
     const back = await screen.findByRole('link', { name: 'All events' })

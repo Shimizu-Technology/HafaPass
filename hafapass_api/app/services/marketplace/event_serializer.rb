@@ -9,6 +9,9 @@ module Marketplace
     def self.for_events(events, fee_terms:, locale:, check_capacity: false)
       at = Time.current
       allocations = EventCapacity.direct_allocations_by_type(events.map(&:id), at: at)
+      pass_types = events.flat_map { |event| event.ticket_types.select { |type| type.pass? && type.publicly_listed? } }
+      ActiveRecord::Associations::Preloader.new(records: pass_types,
+        associations: { ticket_type_included_events: { included_event: :organizer_profile } }).call
       events.to_h do |event|
         [event.id, new(event, purchasable: check_capacity ? nil : event.organizer_sales_verified?, fee_terms: fee_terms,
           locale: locale, allocations: allocations, at: at).call]
@@ -26,6 +29,13 @@ module Marketplace
 
     def call
       content = event.content_for(@locale)
+      types = ordered_ticket_types.to_a
+      blocked_ids = Commerce::PublicPassAvailability.blocked_type_ids(event: event, ticket_types: types)
+      tickets = types.map { |type| ticket_type_json(type, sale_paused: blocked_ids.include?(type.id)) }
+      can_purchase = purchasable.nil? ? event.sales_open?(at: @at) && event.has_available_inventory?(at: @at) : purchasable
+      if blocked_ids.any?
+        can_purchase &&= tickets.any? { |ticket| ticket[:on_sale] && ticket[:quantity_remaining].positive? }
+      end
       {
         id: event.id,
         title: content[:title],
@@ -51,8 +61,8 @@ module Marketplace
           slug: event.organization.slug,
           verified: event.organizer_profile.verification_status_verified?
         },
-        ticket_types: ordered_ticket_types.map { |type| ticket_type_json(type) },
-        purchasable: purchasable.nil? ? event.sales_open? && event.has_available_inventory? : purchasable
+        ticket_types: tickets,
+        purchasable: can_purchase
       }
     end
 
@@ -73,11 +83,11 @@ module Marketplace
       event.ticket_types.publicly_listed.order(:sort_order, :id)
     end
 
-    def ticket_type_json(type)
+    def ticket_type_json(type, sale_paused:)
       content = type.content_for(@locale)
       current_price_cents = type.current_price_cents
       fee = Commerce::ServiceFee.for_event(event, current_price_cents, terms: fee_terms)
-      {
+      payload = {
         id: type.id,
         name: content[:name],
         description: content[:description],
@@ -89,8 +99,10 @@ module Marketplace
         service_fee_cents: fee.buyer_fee_cents,
         price_cents: type.price_cents,
         quantity_remaining: type.available_quantity(at: @at, allocated_quantity: @allocations&.fetch(type.id, 0)),
-        on_sale: event.sales_open? && type.on_sale?
+        on_sale: !sale_paused && event.sales_open?(at: @at) && type.on_sale?(at: @at)
       }
+      payload[:sale_unavailable_reason] = Commerce::PublicPassAvailability::CODE if sale_paused
+      payload
     end
   end
 end
