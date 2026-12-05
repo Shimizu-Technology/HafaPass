@@ -31,6 +31,7 @@ module Commerce
       claim = claim_attempt if key
       return replay(claim.attempt.order) if claim&.attempt&.order_id
 
+      SiteSetting.instance
       admission_event = nil
       result = Passes::Locking.with_lock_retry do
         Order.transaction do

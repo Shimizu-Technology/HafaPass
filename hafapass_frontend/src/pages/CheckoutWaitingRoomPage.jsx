@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import apiClient from '../api/client'
 import SEO from '../components/SEO'
+import { TICKET_SELECTION_UNAVAILABLE } from '../utils/ticketPricing'
 import {
   clearWaitingRoomAdmission,
   clearWaitingRoomBestPosition,
@@ -74,6 +75,8 @@ export default function CheckoutWaitingRoomPage() {
     const abort = new AbortController()
     const config = { signal: abort.signal, headers: { 'X-Waiting-Room-Id': waitingRoomVisitorId() } }
     const path = `/events/${encodeURIComponent(slug)}/waiting_room`
+    const ticketTypeIds = Array.isArray(selection?.lineItems) ? selection.lineItems.map(item => item.ticket_type_id) : []
+    const cart = ticketTypeIds.length ? { ticket_type_ids: ticketTypeIds } : {}
     let timer
     let pending = false
     let needsRejoin = false
@@ -92,10 +95,11 @@ export default function CheckoutWaitingRoomPage() {
       pending = true
       if (rejoin) clearWaitingRoomBestPosition(slug)
       try {
-        let { data } = rejoin ? await apiClient.post(path, {}, config) : await apiClient.get(path, config)
+        let { data } = rejoin ? await apiClient.post(path, cart, config)
+          : await apiClient.get(path, ticketTypeIds.length ? { ...config, params: cart } : config)
         if (!rejoin && !needsRejoin && data.status === 'rejoin' && !data.place_lost && !abort.signal.aborted) {
           clearWaitingRoomBestPosition(slug)
-          const joined = await apiClient.post(path, {}, config)
+          const joined = await apiClient.post(path, cart, config)
           data = joined.data
         }
         if (abort.signal.aborted) return
@@ -139,6 +143,14 @@ export default function CheckoutWaitingRoomPage() {
         timer = setTimeout(() => { void poll() }, delay * 1_000)
       } catch (failure) {
         if (abort.signal.aborted) return
+        if (failure.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
+          setEntry(null)
+          setPlaceLost(false)
+          clearRetryWindow()
+          setError('ticketSelectionUnavailable')
+          abort.abort()
+          return
+        }
         const networkLimited = failure.response?.data?.code === 'waiting_room_network_limit'
         setError(networkLimited ? 'networkLimit' : 'pollError')
         if (failure.response?.status === 404) {
@@ -182,6 +194,13 @@ export default function CheckoutWaitingRoomPage() {
   }, [slug, location.search, selection, navigate])
 
   const retryCoolingDown = retrySeconds > 0
+  const selectionUnavailable = error === 'ticketSelectionUnavailable'
+  let backToEvent = `/events/${slug}${location.search}`
+  if (selectionUnavailable && selection?.waitlistOfferToken) {
+    const reselectParams = new URLSearchParams(location.search)
+    reselectParams.set('waitlist_offer', selection.waitlistOfferToken)
+    backToEvent = `/events/${slug}?${reselectParams}`
+  }
   const showAction = placeLost || error === 'pollError'
   const numberFormatter = new Intl.NumberFormat(i18n.resolvedLanguage)
   const statusText = (() => {
@@ -215,17 +234,18 @@ export default function CheckoutWaitingRoomPage() {
       <div className="card p-5 sm:p-8">
         <h1 className="font-display text-3xl font-semibold text-neutral-950">{t('checkoutWaitingRoom.title')}</h1>
         {eventTitle && <p className="mt-2 break-words text-neutral-700">{eventTitle}</p>}
-        <p role="status" className="mt-6 text-lg font-semibold tabular-nums text-neutral-950">
+        {statusText && <p role="status" className="mt-6 text-lg font-semibold tabular-nums text-neutral-950">
           {statusText}
-        </p>
+        </p>}
         {waitEstimateLabel && (
           <p className="mt-1 text-sm font-medium tabular-nums text-neutral-800">{waitEstimateLabel}</p>
         )}
-        <p className="mt-2 text-sm text-neutral-700">{t('checkoutWaitingRoom.description')}</p>
+        {!selectionUnavailable && <p className="mt-2 text-sm text-neutral-700">{t('checkoutWaitingRoom.description')}</p>}
         {salesOpenLabel && <p className="mt-2 text-sm font-medium text-neutral-900">
           {t('checkoutWaitingRoom.salesOpenAt', { date: salesOpenLabel })}
         </p>}
-        {error && <p role="alert" className="mt-4 text-sm text-red-700">{t(`checkoutWaitingRoom.${error}`)}</p>}
+        {error && <p role="alert" className="mt-4 text-sm text-red-700">{selectionUnavailable
+          ? t('checkout.ticketSelectionUnavailable') : t(`checkoutWaitingRoom.${error}`)}</p>}
         {retryCoolingDown && (
           <p id={retryNoticeId} className="mt-2 text-sm tabular-nums text-neutral-700">
             {t('checkoutWaitingRoom.retryCooldown', { count: retrySeconds })}
@@ -245,7 +265,7 @@ export default function CheckoutWaitingRoomPage() {
             {t(placeLost ? 'checkoutWaitingRoom.rejoin' : 'checkoutWaitingRoom.tryAgain')}
           </button>
         )}
-        <Link to={`/events/${slug}${location.search}`} className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">
+        <Link to={backToEvent} state={{ browseFrom: selection?.browseFrom }} className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">
           {t('checkout.backToEvent')}
         </Link>
       </div>

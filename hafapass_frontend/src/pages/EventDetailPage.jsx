@@ -28,7 +28,7 @@ import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { PUBLIC_WEB_URL } from '../utils/site'
 import { eventBrowseReturn } from '../utils/browseReturn'
-import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../utils/ticketPricing'
+import { formatTicketPrice, isTicketSaleUnavailable, priceSummary, purchasableAllInPrices } from '../utils/ticketPricing'
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
@@ -137,7 +137,7 @@ function EventDetailContent() {
   const [catalogDraft, setCatalogDraft] = useState({})
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const resumedAction = useRef(false)
-  const [waitlistOffer, setWaitlistOffer] = useState(null)
+  const [waitlistOfferResult, setWaitlistOfferResult] = useState(null)
   useEffect(() => {
     if (!legacyPreviewToken) return
     const remaining = new URLSearchParams(location.search)
@@ -149,6 +149,11 @@ function EventDetailContent() {
   const pageEnd = useRef(null)
   const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
   const waitlistOfferToken = searchParams.get('waitlist_offer')
+  const waitlistOffer = waitlistOfferResult?.token === waitlistOfferToken ? waitlistOfferResult.offer : null
+  const offerSaleUnavailable = waitlistOfferToken && waitlistOffer?.event_slug === slug
+    && (isTicketSaleUnavailable(waitlistOffer) || event?.ticket_types?.some(type => (
+      type.id === waitlistOffer.ticket_type_id && isTicketSaleUnavailable(type)
+    )))
   // /events/:slug?code=X opens hidden ticket types an access code unlocks and
   // carries the code (and a promoter's ?ref=) on to checkout.
   const codeParam = (searchParams.get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
@@ -305,13 +310,15 @@ function EventDetailContent() {
     if (!waitlistOfferToken) return undefined
     let active = true
     apiClient.get(`/waitlist_offers/${encodeURIComponent(waitlistOfferToken)}`)
-      .then(res => { if (active && liveRoute.current.slug === slug) setWaitlistOffer(res.data) })
+      .then(res => {
+        if (active && liveRoute.current.slug === slug) setWaitlistOfferResult({ token: waitlistOfferToken, offer: res.data })
+      })
       .catch(error => {
         if (!active || liveRoute.current.slug !== slug) return
         const withdrawn = error.response?.status === 410 && error.response?.data?.code === 'offer_withdrawn' && error.response?.data?.event_slug === slug
-        setWaitlistOffer({ error: withdrawn
+        setWaitlistOfferResult({ token: waitlistOfferToken, offer: { error: withdrawn
           ? "This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available"
-          : translation.current('buyer.EventDetail.offerUnavailable') })
+          : translation.current('buyer.EventDetail.offerUnavailable') } })
       })
     return () => { active = false }
   }, [waitlistOfferToken, slug])
@@ -332,16 +339,15 @@ function EventDetailContent() {
 
   const joinCheckoutWaitingRoom = state => navigate(`${waitingRoomPath(slug)}${checkoutSearch()}`, { state })
 
-  const handleCheckout = (lineItems) => {
+  const handleCheckout = (lineItems, offer = null) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    const offer = waitlistOfferToken && waitlistOffer && !waitlistOffer.error ? waitlistOffer : null
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const state = {
       event,
       lineItems,
       ...(hasCatalog ? { catalogSelections: catalogDraft } : {}),
-      waitlistOfferToken,
+      waitlistOfferToken: offer ? waitlistOfferToken : null,
       waitlistOffer: offer,
       liveMoneyProof: isLiveMoneyProof,
       browseFrom,
@@ -486,11 +492,12 @@ function EventDetailContent() {
   // A direct link still opens after a postponement or cancellation so ticket
   // holders can read the status; sales are closed and the page offers no buying.
   const closedStatus = ['postponed', 'cancelled'].includes(event.status) ? event.status : null
+  const showWaitlistOffer = !closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error
   const primaryAction = getPrimaryAction(event, summary, getServerNow())
   const onSale = ['paid', 'free'].includes(primaryAction.kind)
   const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
     !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
-      event.ticket_types?.some(type => Date.parse(type.sales_start_at) > getServerNow()))
+      event.ticket_types?.some(type => !isTicketSaleUnavailable(type) && Date.parse(type.sales_start_at) > getServerNow()))
   const selectedAction = selectionAction({ ...selection, formattedTotal: formatTicketPrice(selection.totalCents) })
   const openPrimaryAction = click => {
     click.preventDefault()
@@ -632,16 +639,17 @@ function EventDetailContent() {
               className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-3 lg:row-start-1 lg:row-span-2 lg:self-stretch"
             >
               <div className="lg:sticky lg:top-24 lg:max-h-[calc(100dvh-var(--ticket-panel-space,7rem))] lg:overflow-y-auto overscroll-contain">
-                {!closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error && (
+                {showWaitlistOffer && !offerSaleUnavailable && (
                   <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                     <p className="text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.yourTicketsAreReserved')}</p>
                     <p className="mt-1 text-sm text-emerald-800">{t('buyer.EventDetail.reservedUntil', { quantity: waitlistOffer.quantity, ticket: waitlistOffer.ticket_type_name, time: formatEventTime(waitlistOffer.expires_at, event.timezone) })}</p>
                     {Number.isSafeInteger(waitlistOffer.all_in_price_cents) && waitlistOffer.all_in_price_cents > 0 && (
                       <p className="mt-1 text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.eachFeesIncluded', { price: formatTicketPrice(waitlistOffer.all_in_price_cents) })}</p>
                     )}
-                    <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }])}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
+                    <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }], waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
                   </div>
                 )}
+                {showWaitlistOffer && offerSaleUnavailable && <p role="status" className="mb-4 rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</p>}
                 {waitlistOffer?.error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{waitlistOffer.error}</div>}
                 {primaryAction.kind === 'waitlist' && <div id="waitlist" className="scroll-mt-24"><WaitlistForm event={event} ticketTypes={event.ticket_types} showOriginal={content.showingOriginal} accent soldOutFirst /></div>}
                 <div className="card p-3 sm:p-5">
@@ -729,11 +737,11 @@ function EventDetailContent() {
               {actionNotice && <p role="status" className="mt-3 text-sm text-neutral-600">{actionNotice}</p>}
               {shareFallback && <label className="mt-3 block text-sm text-neutral-600">{t('eventActions.copyLink')}<input readOnly className="input mt-2" value={shareFallback} onFocus={e => e.target.select()} /><button type="button" className="btn-secondary mt-2" onClick={async () => { try { await navigator.clipboard.writeText(shareFallback); setCopied(true); setShareFallback('') } catch { /* The selected URL can be copied manually. */ } }}>{t('eventActions.copy')}</button></label>}
               {/* Badges */}
-              {event.age_restriction && event.age_restriction !== 'all_ages' && (
+              {(event.age_disclosure?.event_rule?.badge || (event.age_restriction && event.age_restriction !== 'all_ages')) && (
                 <ChipRow bleed="mobile" className="mb-6">
                   <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-neutral-100 px-3 text-xs font-medium text-neutral-700 whitespace-nowrap">
                     <Users aria-hidden="true" className="h-3.5 w-3.5" />
-                    {ageLabels[event.age_restriction] || event.age_restriction}
+                    {event.age_disclosure?.event_rule?.badge || ageLabels[event.age_restriction] || event.age_restriction}
                   </span>
                 </ChipRow>
               )}

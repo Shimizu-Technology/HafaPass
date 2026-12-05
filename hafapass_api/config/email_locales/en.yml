@@ -36,6 +36,12 @@ emails:
       cancelled: "Cancelled"
   footer: "Powered by HåfaPass · Shimizu Technology"
   my_tickets: "My Tickets"
+  age_disclosure:
+    heading: "Age requirement & photo ID"
+    historical_heading: "Age disclosure recorded at purchase"
+    historical_no_refund_prefix: "Recorded at purchase for the listed item(s): %{notice}"
+    historical_photo_id_prefix: "Recorded at purchase for the listed item(s): %{notice}"
+    badge: "%{age}+ · photo ID required"
   formats:
     event_datetime: "%{month_name} %{day}, %{year} at %{hour}:%{minute} %{meridiem} %{zone}"
     month_names:

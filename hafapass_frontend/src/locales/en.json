@@ -393,6 +393,7 @@
   "checkout": {
     "title": "Checkout",
     "backToEvent": "Back to event",
+    "ticketSelectionUnavailable": "A selected ticket option is currently unavailable.",
     "yourInfo": "Your info",
     "payment": "Payment",
     "orderSummary": "Order summary",
@@ -2721,5 +2722,18 @@
       "minorAgeModeAge": "Ask minor's age (0–17)",
       "minorAgeModeDob": "Ask minor's date of birth"
     }
+  },
+  "ageDisclosure": {
+    "heading": "Age requirement & photo ID",
+    "historicalHeading": "Age disclosure recorded at purchase",
+    "historicalNoRefundPrefix": "Recorded at purchase for the listed item(s): {{notice}}",
+    "historicalPhotoIdPrefix": "Recorded at purchase for the listed item(s): {{notice}}",
+    "restrictedPassNights_one": "Restricted night on this pass:",
+    "restrictedPassNights_other": "Restricted nights on this pass:",
+    "passNightsApplyNotice": "Age and photo ID checks apply on each restricted night listed above.",
+    "confirmRequired": "Confirm the age and photo ID requirement to continue",
+    "updatedRefreshNotice": "Age requirements were updated. Please review and confirm again.",
+    "newlyRequiredRefreshNotice": "Age requirements apply to this order. Please review and confirm before continuing.",
+    "refreshCheckFailed": "We couldn't verify current age requirements. Please try again."
   }
 }

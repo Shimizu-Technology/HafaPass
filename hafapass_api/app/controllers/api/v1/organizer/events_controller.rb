@@ -1066,13 +1066,21 @@ module Api
                 is_pass: tt.is_pass?,
                 included_event_ids: sorted_links.map(&:included_event_id),
                 included_events: sorted_links.filter_map do |link|
-                  link.included_event && Passes::TicketPayload.included_event_json(link.included_event)
+                  link.included_event && Passes::TicketPayload.included_event_json(
+                    link.included_event,
+                    ticket_type: tt,
+                    policy_approval: age_policy_approval
+                  )
                 end
               }
             end
           end
 
           json
+        end
+
+        def age_policy_approval
+          @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
         end
 
         def add_box_office_ticket_limits(json)

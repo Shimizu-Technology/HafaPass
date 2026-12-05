@@ -19,22 +19,27 @@ test('hidden VIP tickets open from a code link, sell once, then explain the cap'
   }
   let vipUses = 0
   const submitted = []
-  const eventFor = url => {
+  const eventFor = (url, catalogUses) => {
     const code = new URL(url).searchParams.get('code')
     if (!code) return base
     if (code !== 'VIP') return { ...base, applied_code: { code, valid: false, error_code: 'not_found', error: "This code isn't valid for this event" } }
-    if (vipUses >= 1) return { ...base, applied_code: { code, valid: false, error_code: 'used_up', error: 'This code has reached its usage limit' } }
+    if (catalogUses >= 1) return { ...base, applied_code: { code, valid: false, error_code: 'used_up', error: 'This code has reached its usage limit' } }
     return { ...base, ticket_types: [general, vip], applied_code: { code: 'VIP', valid: true, kind: 'access', description: null,
       unlocked_ticket_type_ids: [8], ticket_type_ids: [8] } }
   }
   const order = { id: 99, reference: 'HP-VIP1', status: 'completed', buyer_email: 'first@example.com', buyer_name: 'First Buyer',
     subtotal_cents: 7500, service_fee_cents: 0, discount_cents: 0, total_cents: 7500, refunded_cents: 0, ticket_access_blocked: false,
     event: base, order_items: [{ id: 1, name: 'Sponsor VIP', quantity: 1, subtotal_cents: 7500 }], tickets: [] }
-  const mockApi = async target => {
+  const mockApi = async (target, { keepCheckoutSnapshot = false } = {}) => {
     await target.route('**/api/v1/health', route => json(route, { status: 'ok' }))
     await target.route('**/api/v1/config', route => json(route, { payment_mode: 'simulate', service_fee_percent: 3,
       service_fee_flat_cents: 50, buyer_terms_version: 'buyer-v1' }))
-    await target.route('**/api/v1/events/ambros-night*', route => json(route, eventFor(route.request().url())))
+    await target.route('**/api/v1/events/ambros-night*', route => {
+      // Keep the late buyer's last catalog snapshot available until the order
+      // write checks the cap. A fresh catalog would send them back to the event.
+      const catalogUses = keepCheckoutSnapshot && submitted.length < 2 ? 0 : vipUses
+      return json(route, eventFor(route.request().url(), catalogUses))
+    })
     await target.route('**/api/v1/marketplace_funnel_events', route => json(route, {}))
     await target.route('**/api/v1/promo_codes/validate', route => json(route, vipUses >= 1
       ? { valid: false, error: 'This code has reached its usage limit' }
@@ -54,7 +59,7 @@ test('hidden VIP tickets open from a code link, sell once, then explain the cap'
   await mockApi(page)
   const second = await browser.newContext({ viewport: { width: 375, height: 812 } })
   const late = await second.newPage()
-  await mockApi(late)
+  await mockApi(late, { keepCheckoutSnapshot: true })
 
   // Without the code the VIP type does not exist on the page.
   await page.goto('/events/ambros-night')
@@ -89,6 +94,7 @@ test('hidden VIP tickets open from a code link, sell once, then explain the cap'
   await late.locator('input#termsAccepted:visible').check()
   await late.getByRole('button', { name: /Place order/ }).click()
   await expect(late.getByText('Code VIP is no longer available: it has reached its usage limit')).toBeVisible()
+  expect(submitted).toHaveLength(2)
 
   // Opening the link again explains the cap and keeps the public tickets.
   await late.goto('/events/ambros-night?code=VIP')

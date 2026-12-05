@@ -20,6 +20,7 @@ import { formatEventDate, formatEventDateTime, formatEventTime, formatEventTimeR
 import { checkoutBuyerIdentity, clearActiveCheckout, getBuyerRefundAttempt, getOrderAccess, orderAccessHeaders, prepareBuyerRefundAttempt, recordBuyerRefundOutcome, saveOrderAccess } from '../utils/orderAccess'
 import { SellerLine } from '../components/PriceDisclosure'
 import { isClerkEnabled } from '../utils/demoMode'
+import { AgeBadge, OrderAgeNotice } from '../components/AgeDisclosureBadge'
 
 const emailInFlightStatuses = new Set(['queued', 'sent'])
 const EMAIL_REFRESH_INTERVAL = 10_000
@@ -503,6 +504,7 @@ function OrderConfirmationContent() {
         </div>
 
         <LatestEventUpdate update={order.latest_event_update} />
+        <OrderAgeNotice disclosure={order.age_disclosure} className="mb-6" />
 
         {(change || showCancelledRefundStatus) && (
           <section id="order-event-change" className="mb-6 scroll-mt-24 rounded-2xl border border-amber-200 bg-amber-50 p-5">
@@ -599,6 +601,7 @@ function OrderConfirmationContent() {
                 <div className="flex flex-col gap-3">
                   <div className="min-w-0">
                     <p className="break-words font-semibold text-neutral-950">{ticket.ticket_type.name}</p>
+                    {ticket.age_disclosure && <AgeBadge disclosure={ticket.age_disclosure} className="mt-1" />}
                     {ticket.seat && <p className="text-sm font-semibold text-brand-700">{ticket.seat.display_label}</p>}
                     <p className="text-xs text-neutral-600">{ticket.attendee_name || t('buyerAccount.orderConfirmationPage.newHolder')} · {t(`buyerAccount.orderConfirmationPage.ticketStatus.${ticket.status}`, { defaultValue: ticket.status.replace('_', ' ') })}</p>
                     {ticket.admission_block_reason && <p className="mt-1 text-sm text-amber-800">{ticket.admission_block_reason}</p>}

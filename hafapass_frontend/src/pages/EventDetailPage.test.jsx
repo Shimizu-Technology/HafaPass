@@ -1,5 +1,5 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EventDetailPage from './EventDetailPage'
 import apiClient from '../api/client'
@@ -36,6 +36,11 @@ function mount(event) {
   return render(<MemoryRouter initialEntries={[`/events/${event.slug}`]}><Routes>
     <Route path="/events/:slug" element={<EventDetailPage />} />
   </Routes></MemoryRouter>)
+}
+
+function CheckoutHandoff() {
+  const { state } = useLocation()
+  return <output data-testid="checkout-handoff">{JSON.stringify(state)}</output>
 }
 
 it('loads fragment previews with a header and no query token', async () => {
@@ -129,6 +134,63 @@ describe('EventDetailPage buyer polish', () => {
 
     expect(await screen.findByText("This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available")).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
+  })
+
+  it('hides the claim button for an offer on a paused pass', async () => {
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: { event_slug: 'reef-night', ticket_type_id: 9, quantity: 1, sale_unavailable_reason: 'ticket_selection_unavailable' } })
+      : Promise.resolve({ data: baseEvent }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+    </Routes></MemoryRouter>)
+
+    expect(await screen.findByText('A selected ticket option is currently unavailable.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
+  })
+
+  it.each([{ status: 'cancelled' }, { private_preview: true }])('omits the paused offer notice when %j', async (eventState) => {
+    const offer = { event_slug: 'reef-night', ticket_type_id: 9, quantity: 1, sale_unavailable_reason: 'ticket_selection_unavailable' }
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: offer })
+      : Promise.resolve({ data: { ...baseEvent, ...eventState } }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+    </Routes></MemoryRouter>)
+
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    expect(apiClient.get).toHaveBeenCalledWith('/waitlist_offers/signed-offer')
+    expect(screen.queryByText('A selected ticket option is currently unavailable.')).not.toBeInTheDocument()
+  })
+
+  it('checks out another ticket while the waitlist offer is still loading', async () => {
+    const offerRequest = new Promise(() => {})
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? offerRequest
+      : Promise.resolve({ data: baseEvent }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+      <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+    </Routes></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+    fireEvent.click(screen.getByRole('button', { name: /checkout/i }))
+    const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
+    expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 2, quantity: 1 }], waitlistOfferToken: null, waitlistOffer: null })
+  })
+
+  it('carries the current offer through its own claim button', async () => {
+    const offer = { event_slug: 'reef-night', ticket_type_id: 1, ticket_type_name: 'VIP', quantity: 1, expires_at: '2099-10-01T09:00:00Z' }
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: offer })
+      : Promise.resolve({ data: baseEvent }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+      <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+    </Routes></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Claim waitlist offer' }))
+    const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
+    expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 1, quantity: 1 }], waitlistOfferToken: 'signed-offer', waitlistOffer: offer })
   })
 
   it('keeps the back link on its own row above the category label', async () => {

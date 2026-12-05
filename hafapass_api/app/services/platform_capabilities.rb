@@ -65,11 +65,11 @@ class PlatformCapabilities
       definition(name).fetch(:required_env).all? { |key| ENV[key].present? } && provider_specific_configuration_valid?(name)
     end
 
-    def configuration_digest(name, material_terms: nil)
+    def configuration_digest(name, material_terms: nil, read_only: false)
       name = name.to_s
       facts = if name == "policy_register"
         { version: PolicyRegistry.version, registry_digest: material_terms ?
-          PolicyRegistry.registry_digest(material_terms: material_terms) : PolicyRegistry.registry_digest }
+          PolicyRegistry.registry_digest(material_terms: material_terms) : PolicyRegistry.registry_digest(read_only: read_only) }
       else
         {
           revision: ENV["PROVIDER_CONFIGURATION_REVISION"].to_s,
@@ -81,7 +81,7 @@ class PlatformCapabilities
       Digest::SHA256.hexdigest(JSON.generate({ capability: name, facts: facts }))
     end
 
-    def active_approval(name, at: Time.current)
+    def active_approval(name, at: Time.current, read_only: false)
       name = name.to_s
       revoked_ids = PlatformCapabilityReview.where(capability: name).revocations.select(:parent_review_id)
       digest = nil
@@ -89,7 +89,7 @@ class PlatformCapabilities
         .where("effective_at <= ? AND expires_at > ?", at, at)
         .where.not(id: revoked_ids)
         .order(created_at: :desc)
-        .detect { |review| review.configuration_digest == (digest ||= configuration_digest(name)) }
+        .detect { |review| review.configuration_digest == (digest ||= configuration_digest(name, read_only: read_only)) }
     rescue ActiveRecord::StatementInvalid
       nil
     end
@@ -100,8 +100,8 @@ class PlatformCapabilities
       approval.present? && approval.expires_at <= at + EXPIRY_WARNING
     end
 
-    def enabled?(name, at: Time.current)
-      configured?(name) && active_approval(name, at: at).present?
+    def enabled?(name, at: Time.current, read_only: false)
+      configured?(name) && active_approval(name, at: at, read_only: read_only).present?
     end
 
     def pending_submission(name)

@@ -58,6 +58,22 @@ class SiteSetting < ApplicationRecord
     settings
   end
 
+  # Read-only settings view for lock-sensitive paths (for example age policy
+  # approval evaluation under commerce locks) that must never create rows or
+  # activate scheduled fee changes. Falls back to an unsaved default record
+  # matching `.instance` defaults when no row exists yet.
+  def self.read_only_instance
+    first || new(
+      singleton_guard: 0,
+      payment_mode: "simulate",
+      platform_name: "HåfaPass",
+      service_fee_percent: DEFAULT_SERVICE_FEE_PERCENT,
+      service_fee_flat_cents: DEFAULT_SERVICE_FEE_FLAT_CENTS,
+      processing_fee_bearer: "platform",
+      payout_schedule_text: DEFAULT_PAYOUT_SCHEDULE_TEXT
+    )
+  end
+
   # Activation locks this row and the fee change and writes audits that
   # reference organizations (docs/LOCKING.md ranks those above an order). Code
   # holding only an order lock (Commerce::OrderLifecycle.with_order_only_lock!)

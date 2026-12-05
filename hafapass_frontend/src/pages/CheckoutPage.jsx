@@ -5,6 +5,7 @@ import useContentLanguage from '../hooks/useContentLanguage'
 import BuyerEventText from '../components/BuyerEventText'
 import BuyerTicketTypeText from '../components/BuyerTicketTypeText'
 import { formatMoneyCents } from '../utils/money'
+import { isTicketSaleUnavailable, TICKET_SELECTION_UNAVAILABLE } from '../utils/ticketPricing'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useAuth } from '@clerk/clerk-react'
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom'
@@ -25,11 +26,14 @@ import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
 import PaidCheckoutGate from '../components/PaidCheckoutGate'
+import { useAccountRole } from '../utils/workspace'
 import { useSupportContact } from '../utils/supportContact'
 import RegistrationQuestionField from '../components/checkout/RegistrationQuestionField'
 import { answersPayload, questionAnswerError } from '../utils/registrationAnswers'
 import { isClerkEnabled } from '../utils/demoMode'
 import DemoCheckoutNotice from '../demo/DemoCheckoutNotice'
+import AgeDisclosureSection from '../components/checkout/AgeDisclosureSection'
+import { ageCheckboxLabel, ageScopeKey, buildAgeAcknowledgementPayload, isValidModernAgeDisclosure, selectedAgeEntries } from '../utils/ageDisclosure'
 
 export default function CheckoutPage() {
   const { slug } = useParams()
@@ -41,6 +45,10 @@ export default function CheckoutPage() {
 
 function selectedTicketType(event, ticketTypeId) {
   return event?.ticket_types?.find(type => String(type.id) === String(ticketTypeId))
+}
+
+function hasUnavailableTicketSelection(event, lineItems) {
+  return lineItems?.some(item => isTicketSaleUnavailable(selectedTicketType(event, item.ticket_type_id)))
 }
 
 // Empty ticket_type_ids means a question applies to every ticket type.
@@ -103,6 +111,7 @@ function waiverSlotsFor(event, lineItems) {
 
 const BUYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MINIMUM_CARD_CHARGE_CENTS = 50
+const EMPTY_SEATS = []
 
 function hasCatalogSelection(event, catalogSelections) {
   if (!catalogSelections || typeof catalogSelections !== 'object') return false
@@ -120,10 +129,152 @@ function selectionMatchesEvent(event, lineItems, slug, catalogSelections) {
   return lineItems.length > 0 || hasCatalogSelection(event, catalogSelections)
 }
 
+function hasOwn(object, key) {
+  return Boolean(object && Object.prototype.hasOwnProperty.call(object, key))
+}
+
+function classifyEventResponse(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+    || typeof data.slug !== 'string' || !data.slug || !Array.isArray(data.ticket_types)) {
+    return { kind: 'malformed' }
+  }
+  if (!hasOwn(data, 'age_disclosure')) {
+    return { kind: 'legacy', data }
+  }
+  if (!isValidModernAgeDisclosure(data.age_disclosure)) {
+    return { kind: 'malformed' }
+  }
+  return { kind: 'modern', data }
+}
+
+function questionRequirementSignature(question) {
+  return JSON.stringify([
+    String(question?.id ?? ''),
+    Boolean(question?.required),
+    question?.kind || question?.field_type || '',
+    Array.isArray(question?.options) ? question.options : [],
+  ])
+}
+
+function orderQuestionsRequirementSignature(questions) {
+  return (questions || []).map(questionRequirementSignature).join('|')
+}
+
+function attendeeSlotsRequirementSignature(slots) {
+  return (slots || []).map(slot => [
+    slot.valueKey,
+    slot.key,
+    slot.mode,
+    slot.admissions,
+    slot.optional ? '1' : '0',
+    orderQuestionsRequirementSignature(slot.questions),
+  ].join(':')).join('|')
+}
+
+function waiverRevision(waiver) {
+  return JSON.stringify([
+    waiver.version,
+    waiver.content_digest || [waiver.title, waiver.body],
+    waiver.collect_minor_age_mode,
+  ])
+}
+
+function waiverGroupsRequirementSignature(groups) {
+  return (groups || []).map(({ waiver, slots }) => [
+    String(waiver.id),
+    waiverRevision(waiver),
+    waiver.required ? '1' : '0',
+    (slots || []).map(slot => `${slot.key}:${slot.slotKey}:${slot.admissions}:${slot.defaultMode}`).join(','),
+  ].join(':')).join('|')
+}
+
+function computeCheckoutTotals(targetEvent, targetLineItems, targetCatalogSelections, { orderData, refreshedQuote, promoData, waitlistOffer, selectedSeats }) {
+  // Ticket prices are scoped to the visit's ticket selection. The quote's
+  // cart subtotal and total also depend on the posted catalog and promo.
+  const samePromo = refreshedQuote?.promoData === promoData
+  const matchingCartQuote = samePromo && refreshedQuote?.catalogSelections === targetCatalogSelections
+    ? refreshedQuote
+    : null
+  const orderLines = orderData ? (orderData.order_items || []).map(item => ({
+    ...item, price_cents: item.unit_price_cents, lineTotal: item.subtotal_cents, feeCents: item.fee_cents || 0,
+  })) : (targetLineItems || []).map(item => {
+    const line = estimateCheckoutLine(targetEvent, item, { waitlistOffer, seats: selectedSeats })
+    const fresh = refreshedQuote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
+    return line && fresh ? {
+      ...line, lineTotal: fresh.unit_price_cents * item.quantity,
+      feeCents: (fresh.all_in_price_cents - fresh.unit_price_cents) * item.quantity,
+    } : line
+  }).filter(Boolean)
+  const feeDataMissing = !orderData && orderLines.some(line => line.feeCents === null)
+  const subtotalCents = orderLines.reduce((s, l) => s + l.lineTotal, 0)
+  const catalogSubtotalCents = Object.entries(targetCatalogSelections || {}).reduce((sum, [id, selection]) => {
+    const item = targetEvent?.catalog_items?.find(candidate => candidate.id === Number(id))
+    if (!item || !selection?.quantity) return sum
+    return sum + (item.kind === 'donation' ? (selection.amount_cents || 0) : item.price_cents) * selection.quantity
+  }, 0)
+  const serviceFeeCents = orderData ? 0 : orderLines.reduce((sum, line) => sum + line.feeCents, 0)
+  const discountCents = (samePromo ? refreshedQuote?.discount_cents : undefined) ?? promoData?.discount_cents ?? 0
+  const totalCents = Math.max(subtotalCents + catalogSubtotalCents + serviceFeeCents - discountCents, 0)
+  const displayedSubtotal = orderData?.subtotal_cents ?? matchingCartQuote?.subtotal_cents ?? (subtotalCents + catalogSubtotalCents)
+  const displayedFee = orderData?.service_fee_cents ?? serviceFeeCents
+  const displayedDiscount = orderData?.discount_cents ?? discountCents
+  const displayedTotal = orderData?.total_cents ?? matchingCartQuote?.current_total_cents ?? totalCents
+  return {
+    orderLines,
+    feeDataMissing,
+    subtotalCents,
+    catalogSubtotalCents,
+    serviceFeeCents,
+    discountCents,
+    totalCents,
+    displayedSubtotal,
+    displayedFee,
+    displayedDiscount,
+    displayedTotal,
+  }
+}
+
+function sameEventIdentity(left, right) {
+  if (!left || !right || left.slug !== right.slug) return false
+  if (left.id != null && right.id != null && String(left.id) !== String(right.id)) return false
+  return true
+}
+
+function extractTrustedRestrictedSnapshot(event) {
+  const classified = classifyEventResponse(event)
+  if (classified.kind !== 'modern' || classified.data.age_disclosure.entries.length === 0) return null
+  return {
+    id: classified.data.id ?? null,
+    slug: classified.data.slug,
+    age_disclosure: classified.data.age_disclosure,
+  }
+}
+
+function selectionSignature(lineItems) {
+  if (!Array.isArray(lineItems)) return ''
+  return lineItems.map(item => `${item?.ticket_type_id ?? ''}:${item?.quantity ?? ''}`).join(',')
+}
+
+function snapshotMissingFeeData(event, lineItems, { waitlistOffer, seats } = {}) {
+  if (!event || !Array.isArray(lineItems) || lineItems.length === 0) return false
+  return lineItems.some(item => {
+    const line = estimateCheckoutLine(event, item, { waitlistOffer, seats })
+    return line && line.feeCents === null
+  })
+}
+
 // The event request for checkout: live-money proof events, or the public page
 // plus any hidden types the link's code unlocked.
 function eventRequestParams(liveMoneyProof, code) {
   return { ...(liveMoneyProof ? { live_money_proof: true } : {}), ...(code ? { code } : {}) }
+}
+
+function eventRequestUrl(slug, liveMoneyProof, code) {
+  const params = new URLSearchParams()
+  if (liveMoneyProof) params.set('live_money_proof', 'true')
+  if (code) params.set('code', code)
+  const query = params.toString()
+  return `/events/${slug}${query ? `?${query}` : ''}`
 }
 
 function checkoutPricingConflict(error) {
@@ -144,6 +295,7 @@ function AuthenticatedCheckout() {
 }
 
 function CheckoutContent({ buyerId }) {
+  const accountRole = useAccountRole()
   const { slug } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -152,14 +304,70 @@ function CheckoutContent({ buyerId }) {
   const currentRoute = useRef(null)
   const paymentContext = useRef(null)
   const rejectionContext = useRef(null)
-  currentRoute.current = { slug, pathname: location.pathname, search: location.search, buyerId }
+  const activeSubmitRef = useRef(0)
+
+  const { t } = useTranslation()
+  const translation = useRef(t)
+  translation.current = t
+  const navigationMatches = !location.state?.event || location.state.event.slug === slug
+  const rawInitialEvent = navigationMatches ? location.state?.event || null : null
+  const initialClassified = rawInitialEvent ? classifyEventResponse(rawInitialEvent) : null
+  const initialEvent = initialClassified && initialClassified.kind !== 'malformed' ? initialClassified.data : null
+  const [event, setEvent] = useState(initialEvent)
+  const contentLanguage = useContentLanguage()
+  const contentLanguageRef = useRef(contentLanguage)
+  contentLanguageRef.current = contentLanguage
+  const appliedLanguageRef = useRef(contentLanguage)
+  const pendingLanguageRequestRef = useRef(null)
+  const failedLanguageRef = useRef(null)
+  const [loading, setLoading] = useState(!navigationMatches || !initialEvent)
+  const [selectionRejectedFor, setSelectionRejectedFor] = useState(null)
+  // Keep this checkout selection stable while a lazy confirmation route is loading.
+  const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
+  const [catalogSelections, setCatalogSelections] = useState(() => navigationMatches ? location.state?.catalogSelections || {} : {})
+  const catalogSelectionsRef = useRef(catalogSelections)
+  catalogSelectionsRef.current = catalogSelections
+  const [hasInitialCatalogSelection] = useState(() => Boolean(navigationMatches && location.state?.catalogSelections && Object.values(location.state.catalogSelections).some(v => v?.quantity > 0)))
+  const returnToWaitingRoom = useCallback(selection => {
+    clearWaitingRoomAdmission(slug)
+    navigate(`${waitingRoomPath(slug)}${location.search}`, {
+      replace: true, state: { ...location.state, lineItems: selection, catalogSelections: catalogSelectionsRef.current },
+    })
+  }, [slug, location.search, location.state, navigate])
+  const waitlistOfferToken = location.state?.waitlistOfferToken || null
+  const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
+  const seatHoldToken = location.state?.seatHoldToken || null
+  const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
+  const selectedSeats = location.state?.selectedSeats || EMPTY_SEATS
+  const liveMoneyProof = location.state?.liveMoneyProof === true
+  // A code from the event page link (?code=) is applied once the summary is
+  // ready; it also loads hidden ticket types the code unlocked, so a reload
+  // keeps the selection. A promoter's ?ref= rides along the same way.
+  const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
+  const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
+  const lineItemsKey = selectionSignature(lineItems)
+  currentRoute.current = {
+    slug,
+    pathname: location.pathname,
+    search: location.search,
+    locationKey: location.key,
+    buyerId,
+    liveMoneyProof,
+    carriedCode,
+    lineItemsKey,
+  }
   useLayoutEffect(() => {
     const state = lifecycle.current
     state.active = true
     state.generation += 1
     state.buyerId = buyerId
-    return () => { state.active = false; state.generation += 1 }
-  }, [buyerId])
+    activeSubmitRef.current += 1
+    return () => {
+      state.active = false
+      state.generation += 1
+      activeSubmitRef.current += 1
+    }
+  }, [buyerId, slug, location.pathname, location.search, location.key, liveMoneyProof, carriedCode, lineItemsKey])
   const captureContext = useCallback(() => ({
     ...currentRoute.current, generation: lifecycle.current.generation,
   }), [])
@@ -167,38 +375,93 @@ function CheckoutContent({ buyerId }) {
     && lifecycle.current.generation === context.generation && lifecycle.current.buyerId === context.buyerId
     && checkoutBuyerIdentity() === context.buyerId
     && currentRoute.current.slug === context.slug && currentRoute.current.pathname === context.pathname
-    && currentRoute.current.search === context.search, [])
-
-  const { t } = useTranslation()
-  const translation = useRef(t)
-  translation.current = t
-  const navigationMatches = !location.state?.event || location.state.event.slug === slug
-  const [event, setEvent] = useState(navigationMatches ? location.state?.event || null : null)
-  const contentLanguage = useContentLanguage()
-  const loadedLanguage = useRef(contentLanguage)
-  const [loading, setLoading] = useState(!navigationMatches || !location.state?.event)
-  // Keep this checkout selection stable while a lazy confirmation route is loading.
-  const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
-  const [catalogSelections, setCatalogSelections] = useState(() => navigationMatches ? location.state?.catalogSelections || {} : {})
-  const [hasInitialCatalogSelection] = useState(() => Boolean(navigationMatches && location.state?.catalogSelections && Object.values(location.state.catalogSelections).some(v => v?.quantity > 0)))
-  const returnToWaitingRoom = useCallback(selection => {
-    clearWaitingRoomAdmission(slug)
-    navigate(`${waitingRoomPath(slug)}${location.search}`, {
-      replace: true, state: { ...location.state, lineItems: selection, catalogSelections },
-    })
-  }, [slug, location.search, location.state, navigate, catalogSelections])
-  const waitlistOfferToken = location.state?.waitlistOfferToken || null
-  const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
-  const seatHoldToken = location.state?.seatHoldToken || null
-  const seatHoldExpiresAt = location.state?.seatHoldExpiresAt || null
-  const selectedSeats = location.state?.selectedSeats || []
-  const liveMoneyProof = location.state?.liveMoneyProof === true
-  // A code from the event page link (?code=) is applied once the summary is
-  // ready; it also loads hidden ticket types the code unlocked, so a reload
-  // keeps the selection. A promoter's ?ref= rides along the same way.
-  const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
-  const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
+    && currentRoute.current.search === context.search
+    && currentRoute.current.locationKey === context.locationKey
+    && currentRoute.current.liveMoneyProof === context.liveMoneyProof
+    && currentRoute.current.carriedCode === context.carriedCode
+    && currentRoute.current.lineItemsKey === context.lineItemsKey, [])
   const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
+  const reselectPath = waitlistOfferToken
+    ? `${eventPath}${eventPath.includes('?') ? '&' : '?'}waitlist_offer=${encodeURIComponent(waitlistOfferToken)}`
+    : eventPath
+  const seededEventId = useRef(initialEvent?.id ?? null)
+  const eventSyncRef = useRef({
+    appliedSeq: 0,
+    latestIssuedSeq: 0,
+    needsFreshSeq: 0,
+    verified: false,
+    inFlight: null,
+  })
+  const trustedRestrictedRef = useRef(extractTrustedRestrictedSnapshot(initialEvent))
+  const [ageRefreshVersion, setAgeRefreshVersion] = useState(0)
+  const eventRef = useRef(event)
+  eventRef.current = event
+  const orderDataRef = useRef(null)
+  const stepRef = useRef('info')
+  const beginEventRequest = useCallback((context, language = contentLanguageRef.current) => {
+    const sync = eventSyncRef.current
+    sync.inFlight?.supersede()
+    sync.inFlight = null
+    sync.latestIssuedSeq += 1
+    return { seq: sync.latestIssuedSeq, context, language }
+  }, [])
+  const invalidateEventSync = useCallback(({ clearVerified = true } = {}) => {
+    const sync = eventSyncRef.current
+    sync.inFlight?.supersede()
+    sync.inFlight = null
+    sync.latestIssuedSeq += 1
+    sync.needsFreshSeq = 0
+    if (clearVerified) sync.verified = false
+  }, [])
+  const trackInFlightRequest = useCallback((promise) => {
+    const sync = eventSyncRef.current
+    let supersede
+    // A submit that was awaiting this request can move on as soon as a newer
+    // request takes ownership, even if the older network request has stalled.
+    const superseded = new Promise(resolve => { supersede = () => resolve({ status: 'stale' }) })
+    const pending = {
+      supersede,
+      promise: Promise.race([promise, superseded]).finally(() => {
+        if (sync.inFlight === pending) sync.inFlight = null
+      }),
+    }
+    sync.inFlight = pending
+    return pending.promise
+  }, [])
+  const recordEventRequestFailure = useCallback((requestToken) => {
+    if (!requestToken || !contextCurrent(requestToken.context)) return
+    const sync = eventSyncRef.current
+    if (requestToken.seq !== sync.latestIssuedSeq || requestToken.seq <= sync.appliedSeq) return
+    sync.needsFreshSeq = Math.max(sync.needsFreshSeq, requestToken.seq)
+    sync.verified = false
+  }, [contextCurrent])
+  const cancelEventRequest = useCallback(requestToken => {
+    const sync = eventSyncRef.current
+    if (requestToken.seq !== sync.latestIssuedSeq || !sync.inFlight) return
+    // Wake submit even if a cancelled effect's network request never settles.
+    sync.inFlight.supersede()
+    sync.inFlight = null
+    recordEventRequestFailure(requestToken)
+  }, [recordEventRequestFailure])
+  const isEventSyncCurrent = useCallback(() => {
+    const sync = eventSyncRef.current
+    return sync.verified
+      && sync.appliedSeq >= sync.latestIssuedSeq
+      && sync.appliedSeq >= sync.needsFreshSeq
+      && !sync.inFlight
+      && appliedLanguageRef.current === contentLanguageRef.current
+  }, [])
+  const visitContextKey = [slug, location.pathname, location.search, location.key, buyerId ?? '', liveMoneyProof ? '1' : '0', carriedCode, lineItemsKey].join('|')
+  const prevVisitContextKey = useRef(visitContextKey)
+  useLayoutEffect(() => {
+    if (prevVisitContextKey.current === visitContextKey) return
+    prevVisitContextKey.current = visitContextKey
+    pendingLanguageRequestRef.current = null
+    failedLanguageRef.current = null
+    appliedLanguageRef.current = contentLanguageRef.current
+    invalidateEventSync({ clearVerified: true })
+    trustedRestrictedRef.current = extractTrustedRestrictedSnapshot(eventRef.current)
+  }, [visitContextKey, invalidateEventSync])
   const autoCode = useRef(carriedCode)
   const validateCode = useRef(null)
   validateCode.current = null
@@ -219,12 +482,18 @@ function CheckoutContent({ buyerId }) {
   const [waiverEntries, setWaiverEntries] = useState({})
   const [formErrors, setFormErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const [postingOrder, setPostingOrder] = useState(false)
   const [retryingBusy, setRetryingBusy] = useState(false)
   const busyStatus = <p role="status" className={retryingBusy ? 'my-3 text-sm text-neutral-700' : 'sr-only'}>
     {retryingBusy ? t('buyer.Checkout.busyRetrying') : ''}
   </p>
   const [submitError, setSubmitError] = useState(null)
   const [pricingConflict, setPricingConflict] = useState(null)
+  const pricingConflictLatestRef = useRef(null)
+  const updatePricingConflict = useCallback(conflict => {
+    pricingConflictLatestRef.current = conflict
+    setPricingConflict(conflict)
+  }, [])
   const pricingConflictRef = useRef(null)
   useEffect(() => {
     if (pricingConflict) pricingConflictRef.current?.focus()
@@ -238,6 +507,11 @@ function CheckoutContent({ buyerId }) {
   const [promoInput, setPromoInput] = useState('')
   const [promoLoading, setPromoLoading] = useState(false)
   const [promoData, setPromoData] = useState(null)
+  const promoDataLatestRef = useRef(null)
+  const updatePromoData = useCallback(promo => {
+    promoDataLatestRef.current = promo
+    setPromoData(promo)
+  }, [])
   const [promoError, setPromoError] = useState(null)
   // A code carried from the event page is checked before the order can be
   // placed: 'pending' while that check runs, 'failed' when it could not run.
@@ -249,41 +523,178 @@ function CheckoutContent({ buyerId }) {
   const [stripePublishableKey, setStripePublishableKey] = useState(null)
   const [stripeAccount, setStripeAccount] = useState(null)
   const [recovering, setRecovering] = useState(false)
+  useLayoutEffect(() => {
+    setSubmitting(false)
+    setPostingOrder(false)
+    setRetryingBusy(false)
+    setRecovering(false)
+  }, [buyerId, slug, location.pathname, location.search, location.key, liveMoneyProof, carriedCode, lineItemsKey])
   const [orderId, setOrderId] = useState(null)
   const [orderData, setOrderData] = useState(null)
-  const refreshEventUrl = `/events/${slug}${liveMoneyProof ? '?live_money_proof=true' : carriedCode ? `?code=${encodeURIComponent(carriedCode)}` : ''}`
-  const pricingConflictLatestRef = useRef(null)
-  pricingConflictLatestRef.current = pricingConflict
-  const handleScheduleRefresh = useCallback((nextEvent) => {
+  orderDataRef.current = orderData
+  const refreshEventUrl = eventRequestUrl(slug, liveMoneyProof, carriedCode)
+  const applyEventAndPricing = useCallback((nextEvent) => {
     setEvent(nextEvent)
     const current = pricingConflictLatestRef.current
     const conflictTime = Date.parse(current?.pricing_as_of || current?.server_now || current?.recorded_at || '')
     const nextPricingTime = Date.parse(nextEvent?.pricing_as_of || '')
     if (!Number.isFinite(conflictTime) || !Number.isFinite(nextPricingTime)) return
     if (nextPricingTime > conflictTime) {
-      if (current.promoData && Number.isSafeInteger(current.discount_cents)) {
-        setPromoData((prev) => (prev === current.promoData ? { ...prev, discount_cents: current.discount_cents } : prev))
+      const currentPromo = promoDataLatestRef.current
+      if (currentPromo && currentPromo === current.promoData && Number.isSafeInteger(current.discount_cents)) {
+        updatePromoData({ ...currentPromo, discount_cents: current.discount_cents })
       }
-      setPricingConflict(null)
+      updatePricingConflict(null)
     }
-  }, [])
-  usePricingScheduleRefresh(event, !orderData && !submitting && !recovering ? refreshEventUrl : null, handleScheduleRefresh)
-
-  useEffect(() => {
-    if (loadedLanguage.current === contentLanguage) return undefined
-    loadedLanguage.current = contentLanguage
-    if (!event || orderData) return undefined
-    let active = true
-    apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
-      .then(response => { if (active && response.data.slug === slug) setEvent(response.data) })
-      .catch(() => { /* Keep the current selection and retry on the next navigation. */ })
-    return () => { active = false }
-  }, [contentLanguage, event, orderData, slug, liveMoneyProof, carriedCode])
-
+  }, [updatePricingConflict, updatePromoData])
 
   const [checkoutRecovered, setCheckoutRecovered] = useState(false)
   const [step, setStep] = useState('info')
+  stepRef.current = step
   const [secondsRemaining, setSecondsRemaining] = useState(null)
+
+  const applyValidatedEventResponse = useCallback((rawData, requestToken, { allowConflictRedirect = true } = {}) => {
+    if (!requestToken || !contextCurrent(requestToken.context) || getActiveCheckout(slug) || getCheckoutAttempt(slug)
+      || orderDataRef.current || stepRef.current !== 'info') {
+      return { status: 'ignored' }
+    }
+    const sync = eventSyncRef.current
+    if (requestToken.seq !== sync.latestIssuedSeq) {
+      return { status: 'stale' }
+    }
+    const classified = classifyEventResponse(rawData)
+    if (classified.kind === 'malformed') {
+      recordEventRequestFailure(requestToken)
+      return { status: 'malformed' }
+    }
+    const freshEvent = classified.data
+    const idConflict = seededEventId.current != null && freshEvent.id != null
+      && String(freshEvent.id) !== String(seededEventId.current)
+    const activeCatalogSelections = catalogSelectionsRef.current
+    const catalogOnly = lineItems?.length === 0 && hasInitialCatalogSelection
+    const selectionValid = catalogOnly
+      ? hasCatalogSelection(freshEvent, activeCatalogSelections)
+      : selectionMatchesEvent(freshEvent, lineItems, slug, activeCatalogSelections)
+    if (freshEvent.slug !== slug || idConflict || !selectionValid) {
+      if (!allowConflictRedirect) {
+        recordEventRequestFailure(requestToken)
+        return { status: 'needs_reselection' }
+      }
+      navigate(reselectPath, { replace: true })
+      return { status: 'conflict' }
+    }
+
+    let nextEvent = freshEvent
+    if (classified.kind === 'modern') {
+      trustedRestrictedRef.current = extractTrustedRestrictedSnapshot(freshEvent)
+    } else {
+      const trusted = trustedRestrictedRef.current || extractTrustedRestrictedSnapshot(eventRef.current)
+      if (trusted && sameEventIdentity(trusted, freshEvent)) {
+        nextEvent = { ...freshEvent, age_disclosure: trusted.age_disclosure }
+      }
+    }
+
+    const prevScopeKey = ageScopeKey(selectedAgeEntries(eventRef.current, lineItems))
+    const nextEntries = selectedAgeEntries(nextEvent, lineItems)
+    const nextScopeKey = ageScopeKey(nextEntries)
+    seededEventId.current = nextEvent.id ?? seededEventId.current
+    sync.appliedSeq = requestToken.seq
+    sync.verified = true
+    appliedLanguageRef.current = requestToken.language || contentLanguageRef.current
+    if (failedLanguageRef.current?.language === appliedLanguageRef.current) {
+      failedLanguageRef.current = null
+    }
+    eventRef.current = nextEvent
+    applyEventAndPricing(nextEvent)
+    if (!prevScopeKey && nextScopeKey) {
+      setAgeRefreshNotice(translation.current('ageDisclosure.newlyRequiredRefreshNotice'))
+    }
+    return { status: 'ok', event: nextEvent, entries: nextEntries, scopeKey: nextScopeKey }
+  }, [slug, lineItems, hasInitialCatalogSelection, navigate, reselectPath, contextCurrent, applyEventAndPricing, recordEventRequestFailure])
+
+  const startPricingRefresh = useCallback(() => {
+    if (eventSyncRef.current.inFlight || stepRef.current !== 'info' || getCheckoutAttempt(slug) || getActiveCheckout(slug)) return false
+    const token = beginEventRequest(captureContext())
+    let settle
+    const promise = new Promise((resolve) => { settle = resolve })
+    token.settled = false
+    token.settle = (result) => {
+      if (token.settled) return
+      token.settled = true
+      settle(result)
+    }
+    trackInFlightRequest(promise)
+    return token
+  }, [slug, beginEventRequest, captureContext, trackInFlightRequest])
+  const handleScheduleRefresh = useCallback((nextEvent, requestToken) => {
+    const token = requestToken || beginEventRequest(captureContext())
+    const result = applyValidatedEventResponse(nextEvent, token, { allowConflictRedirect: false })
+    token.settle?.(result)
+    return result.status === 'ok'
+  }, [applyValidatedEventResponse, beginEventRequest, captureContext])
+  const endPricingRefresh = useCallback((requestToken, outcome) => {
+    if (!requestToken || requestToken.settled) return
+    if (outcome === 'aborted') {
+      cancelEventRequest(requestToken)
+    } else if (outcome === 'error' || outcome === 'mismatched') {
+      recordEventRequestFailure(requestToken)
+    }
+    requestToken.settle?.({ status: outcome })
+  }, [cancelEventRequest, recordEventRequestFailure])
+  usePricingScheduleRefresh(
+    event,
+    !orderData && !postingOrder && !recovering ? refreshEventUrl : null,
+    handleScheduleRefresh,
+    { onRequestStart: startPricingRefresh, onRequestEnd: endPricingRefresh }
+  )
+
+  const hasEvent = Boolean(event)
+  useEffect(() => {
+    if (!hasEvent || appliedLanguageRef.current === contentLanguage) return undefined
+    if (!eventRef.current || orderDataRef.current || stepRef.current !== 'info') return undefined
+    if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) return undefined
+    if (pendingLanguageRequestRef.current?.language === contentLanguage
+      && pendingLanguageRequestRef.current?.visitKey === visitContextKey) {
+      return undefined
+    }
+    if (failedLanguageRef.current?.language === contentLanguage
+      && failedLanguageRef.current?.visitKey === visitContextKey) {
+      return undefined
+    }
+    let active = true
+    const context = captureContext()
+    const requestToken = beginEventRequest(context, contentLanguage)
+    pendingLanguageRequestRef.current = { language: contentLanguage, visitKey: visitContextKey, seq: requestToken.seq }
+    const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
+      .then(response => {
+        if (!active) return { status: 'ignored' }
+        const result = applyValidatedEventResponse(response.data, requestToken, { allowConflictRedirect: true })
+        if (result.status === 'malformed') {
+          failedLanguageRef.current = { language: contentLanguage, visitKey: visitContextKey }
+        }
+        return result
+      })
+      .catch(() => {
+        if (active && contextCurrent(requestToken.context) && requestToken.seq === eventSyncRef.current.latestIssuedSeq) {
+          failedLanguageRef.current = { language: contentLanguage, visitKey: visitContextKey }
+          recordEventRequestFailure(requestToken)
+        }
+        return { status: 'error' }
+      })
+      .finally(() => {
+        if (pendingLanguageRequestRef.current?.seq === requestToken.seq) {
+          pendingLanguageRequestRef.current = null
+        }
+      })
+    trackInFlightRequest(request)
+    return () => {
+      active = false
+      cancelEventRequest(requestToken)
+      if (pendingLanguageRequestRef.current?.seq === requestToken.seq) {
+        pendingLanguageRequestRef.current = null
+      }
+    }
+  }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   useEffect(() => {
     capturePromoterRef(location.search, slug)
@@ -344,6 +755,11 @@ function CheckoutContent({ buyerId }) {
               returnToWaitingRoom(attempt.payload.line_items)
               return
             }
+            if (err.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
+              setSelectionRejectedFor(context.locationKey)
+              setLoading(false)
+              return
+            }
             rejectionContext.current = context
             setCanStartNewCheckout(true)
           }
@@ -373,6 +789,7 @@ function CheckoutContent({ buyerId }) {
       saveActiveCheckout(slug, id)
       expectedActiveId = String(id)
       paymentContext.current = { ...context, orderId: String(id) }
+      invalidateEventSync({ clearVerified: false })
       setEvent(order.event)
       setOrderData(order)
       setCheckoutRecovered(true)
@@ -391,7 +808,7 @@ function CheckoutContent({ buyerId }) {
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
     return () => { cancelled = true }
-  }, [navigate, slug, location.pathname, location.search, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom])
+  }, [navigate, slug, location.pathname, location.search, location.key, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, invalidateEventSync])
 
   const retrySavedCheckout = () => {
     setError(null)
@@ -428,7 +845,7 @@ function CheckoutContent({ buyerId }) {
   }
 
   useEffect(() => {
-    if (!location.pathname.startsWith('/checkout/')) return
+    if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return
     // Recovery owns any earlier outcome, even a legacy attempt created with a
     // mismatched navigation snapshot. Never replace its original payload/key.
     if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
@@ -445,23 +862,66 @@ function CheckoutContent({ buyerId }) {
     if (!event) {
       let active = true
       const context = captureContext()
+      const requestToken = beginEventRequest(context)
       const current = () => active && contextCurrent(context)
       setLoading(true)
-      apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
+      const request = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
         .then(res => {
-          if (!current()) return
-          if (!selectionMatchesEvent(res.data, lineItems, slug, catalogSelections)) {
-            navigate(eventPath, { replace: true })
-            return
+          if (!current()) return { status: 'ignored' }
+          const result = applyValidatedEventResponse(res.data, requestToken, { allowConflictRedirect: true })
+          if (result.status === 'ok') {
+            setLoading(false)
+          } else if (result.status === 'malformed') {
+            setError(translation.current('buyer.Checkout.unableToLoadEventDetails'))
+            setLoading(false)
           }
-          setEvent(res.data)
-          setLoading(false)
+          return result
         })
-        .catch(() => { if (current()) { setError(translation.current('buyer.Checkout.unableToLoadEventDetails')); setLoading(false) } })
-      return () => { active = false }
+        .catch(() => {
+          if (current()) {
+            recordEventRequestFailure(requestToken)
+            setError(translation.current('buyer.Checkout.unableToLoadEventDetails'))
+            setLoading(false)
+          }
+          return { status: 'error' }
+        })
+      trackInFlightRequest(request)
+      return () => {
+        active = false
+        cancelEventRequest(requestToken)
+      }
     }
-  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, location.pathname, location.search, recoveryVersion,
-    canStartNewCheckout, checkoutNeedsRecovery, captureContext, contextCurrent])
+  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, location.key, recoveryVersion,
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
+
+  // Seeded carts recheck on arrival and after the server rejects stale age evidence.
+  useEffect(() => {
+    if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return undefined
+    if (getActiveCheckout(slug) || getCheckoutAttempt(slug) || new URLSearchParams(location.search).has('resume')
+      || canStartNewCheckout || checkoutNeedsRecovery || orderDataRef.current || stepRef.current !== 'info') return undefined
+    const seeded = eventRef.current
+    const sync = eventSyncRef.current
+    if (!seeded || !lineItems?.length || sync.verified || sync.inFlight) return undefined
+    if (snapshotMissingFeeData(seeded, lineItems, { waitlistOffer, seats: selectedSeats })) return undefined
+    let active = true
+    const context = captureContext()
+    const requestToken = beginEventRequest(context)
+    const request = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode))
+      .then(res => {
+        if (!active) return { status: 'ignored' }
+        return applyValidatedEventResponse(res.data, requestToken, { allowConflictRedirect: true })
+      })
+      .catch(() => {
+        if (active) recordEventRequestFailure(requestToken)
+        return { status: 'error' }
+      })
+    trackInFlightRequest(request)
+    return () => {
+      active = false
+      cancelEventRequest(requestToken)
+    }
+  }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, location.key, recoveryVersion, ageRefreshVersion,
+    canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -506,10 +966,10 @@ function CheckoutContent({ buyerId }) {
         total_cents: subtotalCents + catalogSubtotalCents + serviceFeeCents,
       })
       if (res.data.valid) {
-        setPromoData(res.data)
+        updatePromoData(res.data)
         setPromoError(null)
       } else {
-        setPromoData(null)
+        updatePromoData(null)
         setPromoError(res.data.error || t('buyer.Checkout.invalidCode'))
       }
       // Any answer settles a carried code; a refused one leaves the order undiscounted.
@@ -523,7 +983,7 @@ function CheckoutContent({ buyerId }) {
   }
 
   const clearPromo = () => {
-    setPromoData(null)
+    updatePromoData(null)
     setPromoInput('')
     setPromoError(null)
   }
@@ -531,6 +991,32 @@ function CheckoutContent({ buyerId }) {
     setCarriedCheck(null)
     clearPromo()
   }
+
+  const [acknowledgedAgeScopeKey, setAcknowledgedAgeScopeKey] = useState(null)
+  const [ageRefreshNotice, setAgeRefreshNotice] = useState(null)
+  const activeAgeEntries = selectedAgeEntries(event, lineItems)
+  const activeAgeScopeKey = ageScopeKey(activeAgeEntries)
+  const ageAcknowledged = Boolean(activeAgeScopeKey) && acknowledgedAgeScopeKey === activeAgeScopeKey
+  const lastNonEmptyAgeScopeKey = useRef(activeAgeScopeKey)
+  const acknowledgedAgeScopeKeyRef = useRef(acknowledgedAgeScopeKey)
+  acknowledgedAgeScopeKeyRef.current = acknowledgedAgeScopeKey
+  useEffect(() => {
+    if (!event) return
+    const previousNonEmpty = lastNonEmptyAgeScopeKey.current
+    if (activeAgeScopeKey) {
+      if (previousNonEmpty && previousNonEmpty !== activeAgeScopeKey) {
+        setAcknowledgedAgeScopeKey(null)
+        setAgeRefreshNotice(translation.current('ageDisclosure.updatedRefreshNotice'))
+        setFormErrors(prev => (prev.age ? { ...prev, age: null } : prev))
+      }
+      lastNonEmptyAgeScopeKey.current = activeAgeScopeKey
+    } else {
+      setAcknowledgedAgeScopeKey(null)
+      setAgeRefreshNotice(null)
+      setFormErrors(prev => (prev.age ? { ...prev, age: null } : prev))
+      lastNonEmptyAgeScopeKey.current = ''
+    }
+  }, [activeAgeScopeKey, event])
 
   const orderQuestions = orderQuestionsFor(event, lineItems)
   const attendeeSlots = attendeeSlotsFor(event, lineItems)
@@ -545,6 +1031,7 @@ function CheckoutContent({ buyerId }) {
     : t('buyer.Checkout.ticketNumber', { name: slot.ticketType.name, number: slot.index + 1 })
   const resolveWaiverEntry = (waiver, slot) => {
     const stored = waiverEntries[slot.key] || {}
+    const revision = waiverRevision(waiver)
     const attendee = attendees[slot.slotKey] || {}
     const mode = stored.mode || slot.defaultMode
     const participantName = stored.participant_name !== undefined
@@ -557,13 +1044,13 @@ function CheckoutContent({ buyerId }) {
       mode,
       participant_name: participantName,
       participant_email: participantEmail,
-      signed_name: stored.signed_name || '',
+      signed_name: stored.signed_name?.revision === revision ? stored.signed_name.value : '',
       is_minor: Boolean(stored.is_minor),
       minor_age: stored.minor_age ?? '',
       minor_date_of_birth: stored.minor_date_of_birth || '',
       guardian_name: stored.guardian_name || '',
       guardian_relationship: stored.guardian_relationship || '',
-      guardian_signed_name: stored.guardian_signed_name || '',
+      guardian_signed_name: stored.guardian_signed_name?.revision === revision ? stored.guardian_signed_name.value : '',
       waiver,
     }
   }
@@ -583,7 +1070,10 @@ function CheckoutContent({ buyerId }) {
       return next
     })
   }
-  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
+  const updateWaiverSignature = (slot, waiver, field, value) => {
+    updateWaiverEntry(slot.key, { [field]: { value, revision: waiverRevision(waiver) } })
+  }
+  const errorTarget = field => ({ name: 'buyerName', email: 'buyerEmail', age: 'ageAcknowledged', terms: 'termsAccepted', catalog: 'catalog-section' })[field]
     || (field.startsWith('attendee_') ? field.replaceAll('_', '-')
       : field.startsWith('waiver_') ? field.replaceAll('_', '-')
         : field.replace('question_', 'question-').replace('catalog_', 'catalog-'))
@@ -608,7 +1098,7 @@ function CheckoutContent({ buyerId }) {
     if (field.startsWith('waiver_')) return event.waivers?.find(waiver => String(waiver.id) === field.slice(7))?.title
     if (field.startsWith('catalog_')) return event.catalog_items?.find(item => String(item.id) === field.slice(8))?.name
     if (field === 'catalog') return t('buyer.Checkout.extrasAndSupport')
-    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), terms: t('buyer.Checkout.termsLabel') }[field]
+    return { name: t('checkout.fullName'), email: t('checkout.emailAddress'), age: event?.age_disclosure?.copy?.heading || t('ageDisclosure.heading'), terms: t('buyer.Checkout.termsLabel') }[field]
   }
   const updateAttendee = (slot, changes, part) => {
     setAttendees(previous => {
@@ -628,13 +1118,29 @@ function CheckoutContent({ buyerId }) {
     if (slot.mode === 'name_and_email') setFormErrors(previous => ({ ...previous, [`attendee_${slot.key}_email`]: null }))
   }
 
-  const validateForm = () => {
+  const validateForm = ({
+    targetEvent = event,
+    targetOrderQuestions = orderQuestions,
+    targetAttendeeSlots = attendeeSlots,
+    targetWaiverGroups = waiverGroups,
+    targetCatalogSelections = catalogSelections,
+    targetAgeEntries = activeAgeEntries,
+    targetAgeAcknowledged = ageAcknowledged,
+    targetDisplayedTotal = displayedTotal,
+  } = {}) => {
     const errors = {}
     if (!buyerName.trim()) errors.name = t('buyer.Checkout.nameIsRequired')
     if (!buyerEmail.trim()) errors.email = t('buyer.Checkout.emailIsRequired')
     else if (!BUYER_EMAIL_PATTERN.test(buyerEmail.trim())) errors.email = t('buyer.Checkout.pleaseEnterAValidEmail')
+    if (targetAgeEntries.length > 0) {
+      if (!ageCheckboxLabel(targetEvent?.age_disclosure, targetAgeEntries)) {
+        errors.age = t('ageDisclosure.refreshCheckFailed')
+      } else if (!targetAgeAcknowledged) {
+        errors.age = t('ageDisclosure.confirmRequired')
+      }
+    }
     if (!termsAccepted) errors.terms = t('buyer.Checkout.youMustAcceptTheBuyerTermsToContinue')
-    attendeeSlots.forEach(slot => {
+    targetAttendeeSlots.forEach(slot => {
       const details = attendees[slot.valueKey] || {}
       const base = `attendee_${slot.key}`
       if (!slot.optional && slot.mode !== 'none' && !details.name?.trim()) errors[`${base}_name`] = t('buyer.Checkout.enterTheAttendeesFullName')
@@ -647,11 +1153,11 @@ function CheckoutContent({ buyerId }) {
         if (message) errors[`${base}_question_${question.id}`] = message
       })
     })
-    orderQuestions.forEach(question => {
+    targetOrderQuestions.forEach(question => {
       const message = questionAnswerError(question, registrationAnswers[question.id], t)
       if (message) errors[`question_${question.id}`] = message
     })
-    waiverGroups.forEach(({ waiver, slots }) => {
+    targetWaiverGroups.forEach(({ waiver, slots }) => {
       if (!waiver.required) return
       slots.forEach(slot => {
         const entry = resolveWaiverEntry(waiver, slot)
@@ -691,12 +1197,12 @@ function CheckoutContent({ buyerId }) {
         }
       })
     })
-    const activeCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
+    const activeCatalogEntries = Object.entries(targetCatalogSelections || {}).filter(([, value]) => value?.quantity > 0)
     if ((!lineItems || lineItems.length === 0) && activeCatalogEntries.length === 0) {
       errors.catalog = t('buyer.Checkout.selectAtLeastOneItem')
     }
     activeCatalogEntries.forEach(([id, value]) => {
-      const item = event?.catalog_items?.find(candidate => candidate.id === Number(id))
+      const item = targetEvent?.catalog_items?.find(candidate => candidate.id === Number(id))
       if (!item || item.kind !== 'donation') return
       const minCents = Math.max(item.minimum_price_cents || 0, MINIMUM_CARD_CHARGE_CENTS)
       const amountCents = Number(value.amount_cents || 0)
@@ -706,7 +1212,7 @@ function CheckoutContent({ buyerId }) {
         errors[`catalog_${item.id}`] = t('buyer.EventDetail.donationAboveMaximum', { amount: formatMoneyCents(item.maximum_price_cents) })
       }
     })
-    if (!errors.catalog && (!lineItems || lineItems.length === 0) && displayedTotal > 0 && displayedTotal < MINIMUM_CARD_CHARGE_CENTS) {
+    if (!errors.catalog && (!lineItems || lineItems.length === 0) && targetDisplayedTotal > 0 && targetDisplayedTotal < MINIMUM_CARD_CHARGE_CENTS) {
       errors.catalog = t('buyer.Checkout.minimumCardCharge')
     }
     return errors
@@ -714,6 +1220,7 @@ function CheckoutContent({ buyerId }) {
 
   const handleInfoSubmit = async (e) => {
     e.preventDefault()
+    if (submitting) return
     if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') return
     if (pricingConflict?.code === 'sales_closed') return
     // Placing the order before a carried code is checked would drop its discount.
@@ -749,31 +1256,193 @@ function CheckoutContent({ buyerId }) {
     }
 
     const context = captureContext()
+    const submitId = ++activeSubmitRef.current
+    const renderedOrderQuestionsSig = orderQuestionsRequirementSignature(orderQuestions)
+    const renderedAttendeeSlotsSig = attendeeSlotsRequirementSignature(attendeeSlots)
+    const renderedWaiverGroupsSig = waiverGroupsRequirementSignature(waiverGroups)
     let attempt
-    const current = () => contextCurrent(context) && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
+    let submittedPricing
+    const submitCurrent = () => contextCurrent(context) && activeSubmitRef.current === submitId
+    const stopAfterRefreshConflict = result => {
+      if (result?.status === 'needs_reselection') {
+        navigate(reselectPath, { replace: true })
+        return true
+      }
+      return result?.status === 'conflict'
+    }
+    const current = () => submitCurrent() && (!attempt || checkoutAttemptCurrent(slug, attempt.payload.checkout_key, context.buyerId))
     setSubmitting(true)
     try {
-      trackFunnel(apiClient, event.id, 'checkout_started')
+      const existingAttempt = getCheckoutAttempt(slug)
+      const needsSyncGate = !existingAttempt && (
+        lineItems.length > 0
+          ? !isEventSyncCurrent()
+          : (eventSyncRef.current.inFlight
+            || eventSyncRef.current.appliedSeq < eventSyncRef.current.needsFreshSeq
+            || appliedLanguageRef.current !== contentLanguageRef.current)
+      )
+
+      if (needsSyncGate) {
+        let latestResult = null
+        for (let waits = 0; waits < 6 && eventSyncRef.current.inFlight; waits += 1) {
+          latestResult = await eventSyncRef.current.inFlight.promise
+          if (!submitCurrent()) return
+          if (stopAfterRefreshConflict(latestResult)) return
+        }
+
+        const stillNeedsFresh = lineItems.length > 0
+          ? !isEventSyncCurrent()
+          : (eventSyncRef.current.appliedSeq < eventSyncRef.current.needsFreshSeq
+            || appliedLanguageRef.current !== contentLanguageRef.current)
+
+        if (stillNeedsFresh && latestResult?.status !== 'conflict') {
+          const requestToken = beginEventRequest(context)
+          try {
+            const request = apiClient.get(eventRequestUrl(slug, liveMoneyProof, carriedCode)).then(response => (
+              submitCurrent()
+                ? applyValidatedEventResponse(response.data, requestToken, { allowConflictRedirect: true })
+                : { status: 'ignored' }
+            ))
+            latestResult = await trackInFlightRequest(request)
+          } catch (refreshErr) {
+            recordEventRequestFailure(requestToken)
+            if (submitCurrent()) {
+              setSubmitError(apiErrorMessage(refreshErr, t('ageDisclosure.refreshCheckFailed')))
+            }
+            return
+          }
+          if (!submitCurrent()) return
+          if (stopAfterRefreshConflict(latestResult) || latestResult?.status === 'ignored') return
+        }
+
+        for (let waits = 0; waits < 3 && eventSyncRef.current.inFlight; waits += 1) {
+          latestResult = await eventSyncRef.current.inFlight.promise
+          if (!submitCurrent()) return
+          if (stopAfterRefreshConflict(latestResult)) return
+        }
+
+        const syncNowValid = lineItems.length > 0
+          ? isEventSyncCurrent()
+          : (eventSyncRef.current.appliedSeq >= eventSyncRef.current.needsFreshSeq
+            && !eventSyncRef.current.inFlight
+            && appliedLanguageRef.current === contentLanguageRef.current)
+        if (!syncNowValid) {
+          if (submitCurrent()) setSubmitError(t('ageDisclosure.refreshCheckFailed'))
+          return
+        }
+      }
+
+      if (!submitCurrent()) return
+
+      const effectiveEvent = eventRef.current || event
+      const effectiveCatalogSelections = catalogSelectionsRef.current
+      if (!existingAttempt && hasUnavailableTicketSelection(effectiveEvent, lineItems)) {
+        setSelectionRejectedFor(context.locationKey)
+        return
+      }
+      if (!selectionMatchesEvent(effectiveEvent, lineItems, slug, effectiveCatalogSelections)) {
+        if (lineItems?.length === 0 && hasInitialCatalogSelection) {
+          setFormErrors({ catalog: t('buyer.Checkout.selectAtLeastOneItem') })
+          return
+        }
+        navigate(reselectPath, { replace: true })
+        return
+      }
+
+      const effectiveSelectedCatalogEntries = Object.entries(effectiveCatalogSelections).filter(([, value]) => value?.quantity > 0)
+      const effectiveIsDonationOnly = lineItems.length === 0 && effectiveSelectedCatalogEntries.length > 0
+        && effectiveSelectedCatalogEntries.every(([id]) => {
+          const item = effectiveEvent.catalog_items?.find(candidate => candidate.id === Number(id))
+          return item?.kind === 'donation' && item.quantity_remaining == null
+        })
+      const effectiveAdmissionToken = getWaitingRoomAdmission(slug)
+      if (effectiveEvent.checkout_waiting_room_enabled && !effectiveIsDonationOnly && !effectiveAdmissionToken && !getCheckoutAttempt(slug) && !seatHoldToken) {
+        returnToWaitingRoom(lineItems)
+        return
+      }
+
+      const effectivePromo = promoDataLatestRef.current
+      const currentConflict = pricingConflictLatestRef.current
+      if (currentConflict?.code === 'sales_closed') return
+      const effectiveTotals = computeCheckoutTotals(effectiveEvent, lineItems, effectiveCatalogSelections, {
+        orderData: null,
+        refreshedQuote: currentConflict?.code === 'price_changed' ? currentConflict : null,
+        promoData: effectivePromo,
+        waitlistOffer,
+        selectedSeats,
+      })
+      if (effectiveTotals.feeDataMissing) return
+      if (!existingAttempt && config?.paid_checkout_admin_only === true && effectiveTotals.displayedTotal > 0 && accountRole !== 'admin') return
+
+      const effectiveAgeEntries = selectedAgeEntries(effectiveEvent, lineItems)
+      const effectiveScopeKey = ageScopeKey(effectiveAgeEntries)
+      const effectiveAgeAcknowledged = Boolean(effectiveScopeKey) && acknowledgedAgeScopeKeyRef.current === effectiveScopeKey
+      if (effectiveAgeEntries.length > 0) {
+        if (!ageCheckboxLabel(effectiveEvent?.age_disclosure, effectiveAgeEntries)) {
+          setSubmitError(t('ageDisclosure.refreshCheckFailed'))
+          return
+        }
+        if (!effectiveAgeAcknowledged) {
+          setAgeRefreshNotice(activeAgeScopeKey ? t('ageDisclosure.updatedRefreshNotice') : t('ageDisclosure.newlyRequiredRefreshNotice'))
+          setFormErrors(previous => ({ ...previous, age: t('ageDisclosure.confirmRequired') }))
+          requestAnimationFrame(() => document.getElementById('ageAcknowledged')?.focus())
+          return
+        }
+      }
+
+      const effectiveOrderQuestions = orderQuestionsFor(effectiveEvent, lineItems)
+      const effectiveAttendeeSlots = attendeeSlotsFor(effectiveEvent, lineItems)
+      const effectiveWaiverGroups = waiverSlotsFor(effectiveEvent, lineItems)
+      const requirementsChanged =
+        orderQuestionsRequirementSignature(effectiveOrderQuestions) !== renderedOrderQuestionsSig
+        || attendeeSlotsRequirementSignature(effectiveAttendeeSlots) !== renderedAttendeeSlotsSig
+        || waiverGroupsRequirementSignature(effectiveWaiverGroups) !== renderedWaiverGroupsSig
+      const refreshedErrors = validateForm({
+        targetEvent: effectiveEvent,
+        targetOrderQuestions: effectiveOrderQuestions,
+        targetAttendeeSlots: effectiveAttendeeSlots,
+        targetWaiverGroups: effectiveWaiverGroups,
+        targetCatalogSelections: effectiveCatalogSelections,
+        targetAgeEntries: effectiveAgeEntries,
+        targetAgeAcknowledged: effectiveAgeAcknowledged,
+        targetDisplayedTotal: effectiveTotals.displayedTotal,
+      })
+      if (requirementsChanged || Object.keys(refreshedErrors).length > 0) {
+        if (Object.keys(refreshedErrors).length > 0) {
+          setFormErrors(refreshedErrors)
+          const target = errorTarget(Object.keys(refreshedErrors)[0])
+          requestAnimationFrame(() => document.getElementById(target)?.focus())
+        }
+        return
+      }
+
+      const promoChanged = promoData?.code !== effectivePromo?.code || promoData?.promo_code_id !== effectivePromo?.promo_code_id
+      if (!existingAttempt && (effectiveTotals.displayedTotal !== displayedTotal || promoChanged)) {
+        setSubmitError(t('buyer.Checkout.reviewUpdatedTotal', { total: formatPrice(effectiveTotals.displayedTotal) }))
+        return
+      }
+
+      trackFunnel(apiClient, effectiveEvent.id, 'checkout_started')
       const storedAttribution = currentAttribution()
       const payload = {
-        event_id: event.id,
+        event_id: effectiveEvent.id,
         buyer_name: buyerName.trim(),
         buyer_email: buyerEmail.trim(),
         marketing_opt_in: marketingOptIn,
         platform_opt_in: platformOptIn,
         buyer_phone: buyerPhone.trim() || null,
         line_items: lineItems.map(item => ({ ticket_type_id: item.ticket_type_id, quantity: item.quantity })),
-        expected_total_cents: displayedTotal,
+        expected_total_cents: effectiveTotals.displayedTotal,
         // Send both during the API rollout: the server selects by the typed
         // code and cross-checks the ID; an older API still reads the ID.
-        promo_code: promoData?.code || null,
-        promo_code_id: promoData?.promo_code_id || null,
-        catalog_items: Object.entries(catalogSelections).filter(([, value]) => value.quantity > 0).map(([id, value]) => ({
+        promo_code: effectivePromo?.code || null,
+        promo_code_id: effectivePromo?.promo_code_id || null,
+        catalog_items: effectiveSelectedCatalogEntries.map(([id, value]) => ({
           catalog_item_id: Number(id), quantity: value.quantity,
-          amount_cents: event.catalog_items?.find(item => item.id === Number(id))?.kind === 'donation' ? (value.amount_cents || null) : null,
+          amount_cents: effectiveEvent.catalog_items?.find(item => item.id === Number(id))?.kind === 'donation' ? (value.amount_cents || null) : null,
         })),
-        registration_answers: answersPayload(orderQuestions, registrationAnswers),
-        ...(attendeeSlots.length > 0 ? { attendee_assignments: attendeeSlots.map(slot => {
+        registration_answers: answersPayload(effectiveOrderQuestions, registrationAnswers),
+        ...(effectiveAttendeeSlots.length > 0 ? { attendee_assignments: effectiveAttendeeSlots.map(slot => {
           const details = attendees[slot.valueKey] || {}
           return {
             ticket_type_id: slot.ticketType.id,
@@ -785,7 +1454,7 @@ function CheckoutContent({ buyerId }) {
           }
         }) } : {}),
         waiver_acceptances: lineItems?.length > 0
-          ? waiverGroups.flatMap(({ waiver, slots }) =>
+          ? effectiveWaiverGroups.flatMap(({ waiver, slots }) =>
             slots.flatMap(slot => {
               const entry = resolveWaiverEntry(waiver, slot)
               if (entry.mode === 'sign_later') {
@@ -831,12 +1500,17 @@ function CheckoutContent({ buyerId }) {
           anonymous_id: anonymousId(),
         },
         waitlist_offer_token: waitlistOfferToken,
-        ...(admissionToken && { waiting_room_token: admissionToken }),
+        ...(effectiveAdmissionToken && { waiting_room_token: effectiveAdmissionToken }),
         seat_hold_token: seatHoldToken,
         terms_accepted: termsAccepted,
         terms_version: config.buyer_terms_version,
+        ...(effectiveAgeEntries.length > 0 && effectiveAgeAcknowledged
+          ? { age_acknowledgement: buildAgeAcknowledgementPayload(effectiveAgeEntries) }
+          : {}),
         live_money_proof: liveMoneyProof,
       }
+      setPostingOrder(true)
+      submittedPricing = { catalogSelections: effectiveCatalogSelections, promoData: effectivePromo }
       attempt = prepareCheckoutAttempt(slug, payload)
       if (!current()) return
       const response = await retryCheckoutBusy(() => apiClient.post('/orders', attempt.payload), { current, onRetry: setRetryingBusy })
@@ -857,7 +1531,7 @@ function CheckoutContent({ buyerId }) {
         setOrderData(order)
         setStep('payment')
       } else {
-        navigate(`/orders/${order.id}/confirmation`, { state: { order, event }, replace: true })
+        navigate(`/orders/${order.id}/confirmation`, { state: { order, event: effectiveEvent }, replace: true })
       }
     } catch (err) {
       if (!current()) return
@@ -867,19 +1541,35 @@ function CheckoutContent({ buyerId }) {
           returnToWaitingRoom(lineItems)
           return
         }
+        if (err.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
+          setSelectionRejectedFor(context.locationKey)
+          return
+        }
         if (err.response?.data?.code === 'attendee_grouping_changed') {
+          invalidateEventSync({ clearVerified: true })
           setAttendees({})
           setEvent(null)
           setSubmitError(err.response.data.error)
           return
         }
+        if (err.response?.data?.code === 'age_confirmation_refresh_required') {
+          const message = err.response.data.error || 'Please refresh to confirm age'
+          invalidateEventSync({ clearVerified: true })
+          setAcknowledgedAgeScopeKey(null)
+          setAgeRefreshNotice(message)
+          setAgeRefreshVersion(version => version + 1)
+          setSubmitError(message)
+          return
+        }
         const conflict = checkoutPricingConflict(err)
         if (conflict) {
           const endedTier = conflict.items?.map(item => {
-            const tier = selectedTicketType(event, item.ticket_type_id)?.pricing_schedule?.active_tier
+            const tier = selectedTicketType(eventRef.current || event, item.ticket_type_id)?.pricing_schedule?.active_tier
             return tier?.name !== item.active_tier_name && Date.parse(tier?.ends_at) <= Date.parse(conflict.server_now) ? tier : null
           }).find(Boolean)
-          setPricingConflict({ ...conflict, recorded_at: new Date().toISOString(), endedTier, catalogSelections, promoData })
+          if (conflict.code === 'price_changed' && (submittedPricing.catalogSelections !== catalogSelectionsRef.current
+            || submittedPricing.promoData !== promoDataLatestRef.current)) return
+          updatePricingConflict({ ...conflict, recorded_at: new Date().toISOString(), endedTier, ...submittedPricing })
           return
         }
         rejectionContext.current = context
@@ -893,7 +1583,11 @@ function CheckoutContent({ buyerId }) {
         : isTimeoutError(err) ? [slowConnectionMessage(), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
           : t('buyer.Checkout.somethingWentWrongRetryToRecoverTheSame')))
     } finally {
-      if (contextCurrent(context)) setSubmitting(false)
+      if (submitCurrent()) {
+        setPostingOrder(false)
+        setRetryingBusy(false)
+        setSubmitting(false)
+      }
     }
   }
 
@@ -937,6 +1631,16 @@ function CheckoutContent({ buyerId }) {
     </div>
   )
 
+  if (!orderData && !getActiveCheckout(slug) && !getCheckoutAttempt(slug)
+    && (selectionRejectedFor === location.key || hasUnavailableTicketSelection(event, lineItems))) return (
+    <div className="max-w-2xl mx-auto px-4 py-16">
+      <div className="card p-8 text-center">
+        <p role="alert" className="text-red-600 mb-4">{t('checkout.ticketSelectionUnavailable')}</p>
+        <Link to={reselectPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
+      </div>
+    </div>
+  )
+
   if (!event || (!lineItems && !orderData)) return null
 
   if (!config) return (
@@ -951,21 +1655,30 @@ function CheckoutContent({ buyerId }) {
   // event page advertised. Missing fee data is an error, not a $0 fee.
   const feeTerms = parseFeeTerms(config)
   const refreshedQuote = pricingConflict?.code === 'price_changed' ? pricingConflict : null
-  const orderLines = orderData ? (orderData.order_items || []).map(item => ({
-    ...item, price_cents: item.unit_price_cents, lineTotal: item.subtotal_cents, feeCents: item.fee_cents || 0,
-  })) : lineItems.map(item => {
-    const line = estimateCheckoutLine(event, item, { waitlistOffer, seats: selectedSeats })
-    const fresh = refreshedQuote?.items.find(quote => String(quote.ticket_type_id) === String(item.ticket_type_id))
-    return line && fresh ? {
-      ...line, lineTotal: fresh.unit_price_cents * item.quantity,
-      feeCents: (fresh.all_in_price_cents - fresh.unit_price_cents) * item.quantity,
-    } : line
-  }).filter(Boolean)
-  const feeDataMissing = !orderData && orderLines.some(line => line.feeCents === null)
+  const {
+    orderLines,
+    feeDataMissing,
+    subtotalCents,
+    catalogSubtotalCents,
+    serviceFeeCents,
+    displayedSubtotal,
+    displayedFee,
+    displayedDiscount,
+    displayedTotal,
+  } = computeCheckoutTotals(event, lineItems, catalogSelections, {
+    orderData,
+    refreshedQuote,
+    promoData,
+    waitlistOffer,
+    selectedSeats,
+  })
 
   // A stale event snapshot without fee data is reloaded from the API.
   const retryFees = () => {
-    if (feeDataMissing) setEvent(null)
+    if (feeDataMissing) {
+      invalidateEventSync({ clearVerified: true })
+      setEvent(null)
+    }
     retryConfig()
   }
 
@@ -979,23 +1692,9 @@ function CheckoutContent({ buyerId }) {
     </div>
   )
 
-  const subtotalCents = orderLines.reduce((s, l) => s + l.lineTotal, 0)
-  const catalogSubtotalCents = Object.entries(catalogSelections).reduce((sum, [id, selection]) => {
-    const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
-    if (!item || !selection.quantity) return sum
-    return sum + (item.kind === 'donation' ? (selection.amount_cents || 0) : item.price_cents) * selection.quantity
-  }, 0)
-  const serviceFeeCents = orderData ? 0 : orderLines.reduce((sum, line) => sum + line.feeCents, 0)
-  const sameQuote = refreshedQuote && refreshedQuote.catalogSelections === catalogSelections && refreshedQuote.promoData === promoData
-  const discountCents = (refreshedQuote && refreshedQuote.promoData === promoData ? refreshedQuote.discount_cents : promoData?.discount_cents) || 0
-  const totalCents = Math.max(subtotalCents + catalogSubtotalCents + serviceFeeCents - discountCents, 0)
-  const displayedSubtotal = orderData?.subtotal_cents ?? (sameQuote ? refreshedQuote.subtotal_cents : null) ?? (subtotalCents + catalogSubtotalCents)
-  const displayedFee = orderData?.service_fee_cents ?? serviceFeeCents
   // A created order carries its own bearer snapshot; legacy orders omit it.
   const feeBearer = orderData ? orderData.processing_fee_bearer : feeTerms?.bearer
   const feeIncludesProcessing = feeBearer === 'platform' && displayedFee > 0
-  const displayedDiscount = orderData?.discount_cents ?? discountCents
-  const displayedTotal = orderData?.total_cents ?? (sameQuote ? refreshedQuote.current_total_cents : totalCents)
   validateCode.current = handlePromoValidate
   // An access code that unlocked a ticket in this cart has to stay on the order.
   const unlockedNames = promoData?.kind === 'access' ? lineItems
@@ -1579,7 +2278,7 @@ function CheckoutContent({ buyerId }) {
                                               disabled={submitting}
                                               aria-invalid={Boolean(err('guardian_signed_name'))}
                                               aria-describedby={err('guardian_signed_name') ? `${base}-guardian-signed-name-error` : undefined}
-                                              onChange={e => updateWaiverEntry(slot.key, { guardian_signed_name: e.target.value })}
+                                              onChange={e => updateWaiverSignature(slot, waiver, 'guardian_signed_name', e.target.value)}
                                               placeholder={t('waivers.guardianSignaturePlaceholder')}
                                               className={`input text-base italic ${err('guardian_signed_name') ? 'input-error' : ''}`}
                                             />
@@ -1602,7 +2301,7 @@ function CheckoutContent({ buyerId }) {
                                             disabled={submitting}
                                             aria-invalid={Boolean(err('signed_name'))}
                                             aria-describedby={err('signed_name') ? `${base}-signed-name-error` : undefined}
-                                            onChange={e => updateWaiverEntry(slot.key, { signed_name: e.target.value })}
+                                            onChange={e => updateWaiverSignature(slot, waiver, 'signed_name', e.target.value)}
                                             placeholder={t('waivers.typedSignaturePlaceholder')}
                                             className={`input text-base italic ${err('signed_name') ? 'input-error' : ''}`}
                                           />
@@ -1628,6 +2327,21 @@ function CheckoutContent({ buyerId }) {
                   <input id="marketingOptIn" type="checkbox" checked={marketingOptIn} onChange={event => setMarketingOptIn(event.target.checked)} disabled={submitting} className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-600" />
                   <span>{t('buyer.Checkout.marketingOptIn', { organizer: event.organizer?.business_name?.trim() || event.seller?.seller_name?.trim() || 'the organizer' })}</span>
                 </label>
+                {activeAgeEntries.length > 0 && (
+                  <AgeDisclosureSection
+                    disclosure={event.age_disclosure}
+                    entries={activeAgeEntries}
+                    checked={ageAcknowledged}
+                    onChange={(checked) => {
+                      setAcknowledgedAgeScopeKey(checked && activeAgeScopeKey ? activeAgeScopeKey : null)
+                      if (checked) setAgeRefreshNotice(null)
+                      setFormErrors(previous => ({ ...previous, age: null }))
+                    }}
+                    error={formErrors.age}
+                    disabled={submitting}
+                    refreshNotice={ageRefreshNotice}
+                  />
+                )}
                 <div>
                   <label className="flex min-h-11 items-start gap-3 rounded-xl border border-neutral-200 p-3 text-sm text-neutral-600" htmlFor="termsAccepted">
                     <input
@@ -1675,13 +2389,11 @@ function CheckoutContent({ buyerId }) {
               <h2 className="text-base font-semibold text-neutral-900">{t('buyer.Checkout.payment')}</h2>
               <button disabled={submitting} onClick={async () => {
                 const context = captureContext()
+                const cancelId = ++activeSubmitRef.current
                 const cancellingOrderId = orderId
-                const viewCurrent = () => lifecycle.current.active && lifecycle.current.generation === context.generation
-                  && lifecycle.current.buyerId === context.buyerId && currentRoute.current.buyerId === context.buyerId
-                  && currentRoute.current.slug === context.slug && currentRoute.current.pathname === context.pathname
-                  && currentRoute.current.search === context.search
+                const viewCurrent = () => contextCurrent(context) && activeSubmitRef.current === cancelId
                 const current = () => {
-                  try { return contextCurrent(context) && getActiveCheckout(slug) === String(cancellingOrderId) && !getCheckoutAttempt(slug) }
+                  try { return viewCurrent() && getActiveCheckout(slug) === String(cancellingOrderId) && !getCheckoutAttempt(slug) }
                   catch { return false }
                 }
                 if (!current() || !paymentContext.current || !contextCurrent(paymentContext.current)
@@ -1711,6 +2423,8 @@ function CheckoutContent({ buyerId }) {
                     navigate(eventPath, { replace: true, state: { browseFrom: location.state?.browseFrom } })
                     return
                   }
+                  invalidateEventSync()
+                  setAgeRefreshVersion(version => version + 1)
                   setStep('info')
                   setClientSecret(null)
                   setStripePublishableKey(null)
