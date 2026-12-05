@@ -148,6 +148,20 @@ describe('EventDetailPage buyer polish', () => {
     expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
   })
 
+  it.each([{ status: 'cancelled' }, { private_preview: true }])('omits the paused offer notice when %j', async (eventState) => {
+    const offer = { event_slug: 'reef-night', ticket_type_id: 9, quantity: 1, sale_unavailable_reason: 'ticket_selection_unavailable' }
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: offer })
+      : Promise.resolve({ data: { ...baseEvent, ...eventState } }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+    </Routes></MemoryRouter>)
+
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    expect(apiClient.get).toHaveBeenCalledWith('/waitlist_offers/signed-offer')
+    expect(screen.queryByText('A selected ticket option is currently unavailable.')).not.toBeInTheDocument()
+  })
+
   it('checks out another ticket while the waitlist offer is still loading', async () => {
     const offerRequest = new Promise(() => {})
     apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
