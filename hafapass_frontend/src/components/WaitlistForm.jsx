@@ -3,9 +3,11 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, CheckCircle, XCircle, ClipboardList } from 'lucide-react'
 import apiClient from '../api/client'
+import { apiErrorCode, apiErrorCodeMessage, buyerApiErrorMessage, isEnglishLanguage } from '../api/errors'
 
 export default function WaitlistForm({ event, ticketTypes = [], showOriginal = false, accent = false, soldOutFirst = false }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const [originalTickets, setOriginalTickets] = useState(false)
   const [form, setForm] = useState({ email: '', name: '', phone: '', ticket_type_id: '', quantity: 1 })
   const [submitting, setSubmitting] = useState(false)
@@ -36,7 +38,20 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       const credentials = storedCredentials(form.email).filter(value => value.id !== res.data.id)
       window.localStorage.setItem(storageKey(form.email), JSON.stringify([...credentials, { id: res.data.id, token: res.data.management_token }]))
     } catch (err) {
-      setError(err.response?.data?.errors?.join(', ') || t('buyer.WaitlistForm.failedToJoinWaitlist'))
+      const validationErrors = Array.isArray(err.response?.data?.errors)
+        ? err.response.data.errors.filter(item => typeof item === 'string' && item.trim())
+        : []
+      const mappedCode = apiErrorCodeMessage(err, t)
+      if (mappedCode) {
+        setError(mappedCode)
+      } else if (validationErrors.length > 0 && isEnglishLanguage(language)) {
+        setError(validationErrors.join(', '))
+      } else {
+        const fallbackKey = validationErrors.length > 0 || err.response?.status === 422
+          ? 'buyer.WaitlistForm.validationFailed'
+          : 'buyer.WaitlistForm.failedToJoinWaitlist'
+        setError(buyerApiErrorMessage(err, t(fallbackKey), t, { language }))
+      }
     }
     setSubmitting(false)
   }
@@ -52,8 +67,18 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       const failures = responses.filter(response => response.status === 'rejected')
       const entries = responses.flatMap(response => response.status === 'fulfilled' ? response.value?.data?.entries || [] : [])
       if (failures.length > 0) {
-        const unavailable = failures.every(response => response.reason?.response?.status === 404)
-        setCheckError(t(unavailable ? 'buyer.WaitlistForm.savedEntriesUnavailable' : 'buyer.WaitlistForm.checkFailed'))
+        const eventNotFound = entries.length === 0
+          && failures.every(response => apiErrorCode(response.reason) === 'event_not_found')
+        const unavailable = failures.every(response => {
+          const code = apiErrorCode(response.reason)
+          return code === 'waitlist_entry_not_found'
+            || (!code && response.reason?.response?.status === 404)
+        })
+        setCheckError(
+          eventNotFound
+            ? (apiErrorCodeMessage(failures[0].reason, t) || t('buyer.WaitlistForm.checkFailed'))
+            : t(unavailable ? 'buyer.WaitlistForm.savedEntriesUnavailable' : 'buyer.WaitlistForm.checkFailed'),
+        )
       }
       // A failed lookup cannot establish that this browser has no saved entries.
       if (entries.length > 0 || failures.length === 0) setExistingEntries(entries)
@@ -73,7 +98,7 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       setExistingEntries(previous => previous.filter(value => value.id !== entry.id))
       setResult(null)
     } catch (err) {
-      alert(err.response?.data?.error || t('buyer.WaitlistForm.failedToLeaveWaitlist'))
+      alert(buyerApiErrorMessage(err, t('buyer.WaitlistForm.failedToLeaveWaitlist'), t, { language }))
     }
   }
 

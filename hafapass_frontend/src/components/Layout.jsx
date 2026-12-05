@@ -8,7 +8,7 @@ import DemoPreviewBanner from './DemoPreviewBanner'
 import RouteLoading from './RouteLoading'
 import SEO from './SEO'
 import { isWorkspacePath } from '../utils/workspace'
-import { routeTitleKey } from '../utils/routeTitle'
+import { isPrivateBuyerPath, routeTitleKey } from '../utils/routeTitle'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
 
 export default function Layout() {
@@ -28,6 +28,7 @@ export default function Layout() {
   const isHomePage = location.pathname === '/'
   const workspace = isWorkspacePath(location.pathname)
   const checkout = /^\/checkout(?:\/|$)/.test(location.pathname)
+  const privateBuyerSurface = isPrivateBuyerPath(location.pathname)
   const defaultTitleKey = routeTitleKey(location.pathname)
 
   // Paging between tickets of one order is marked { ticketSwitch: true }: the
@@ -85,7 +86,13 @@ export default function Layout() {
       {import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1' && <DemoPreviewBanner />}
       <EnvironmentBanner />
       <Navbar />
-      <main ref={main} id="main-content" tabIndex={-1} className="flex-1">
+      <main
+        ref={main}
+        id="main-content"
+        tabIndex={-1}
+        translate={privateBuyerSurface ? 'no' : undefined}
+        className={privateBuyerSurface ? 'flex-1 notranslate' : 'flex-1'}
+      >
         <Suspense fallback={<RouteLoading />}>
         {operational || reducedMotion ? outlet :
           <div key={location.pathname} className={navigated.current ? 'route-fade' : undefined}>

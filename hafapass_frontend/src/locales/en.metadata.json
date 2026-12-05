@@ -1523,6 +1523,11 @@
       "failedToLeaveWaitlist": {
         "context": "Buyer-facing WaitlistForm interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
+      "errors": {
+        "entryInactive": {
+          "context": "Error shown when a buyer tries to leave a waitlist entry whose status is no longer active (for example expired or converted)."
+        }
+      },
       "noWaitlistEntriesFoundForThisEmail": {
         "context": "This only checks signed waitlist credentials saved in this browser, not all entries for an email. No email management-link recovery exists. No waitlist entries are saved in this browser for this email. Try the browser you used to join."
       },
@@ -3073,7 +3078,16 @@
       "guardianSignedBy": { "context": "Guardian signer attribution line. Keep {{guardian}}, {{relationship}}, and {{participant}} as written." },
       "ticketLabel": { "context": "Compact ticket type and code line. Keep {{type}} and {{code}} as written." },
       "alreadySignedBadge": { "context": "Badge shown next to a waiver that has already been signed." },
-      "submitFallbackError": { "context": "Fallback error message when waiver signature submission fails." }
+      "submitFallbackError": { "context": "Fallback error message when waiver signature submission fails." },
+      "navigationLabel": { "context": "Accessible label for navigation links on the waiver signing page." },
+      "backToEvent": { "context": "Link returning from the waiver page to the event listing." },
+      "browseEvents": { "context": "Link returning from the waiver page to the event directory." },
+      "findYourOrder": { "context": "Link from the waiver page to guest order recovery." },
+      "linkInvalidOrUnavailable": { "context": "Error shown when a waiver signing link is invalid or cannot be found." },
+      "alreadySignedError": { "context": "Error shown if a waiver submission fails because the waiver was already signed, directing the buyer to reload or check their order." },
+      "versionMismatchError": { "context": "Error shown if the organizer updated the waiver before the buyer submitted their signature." },
+      "passUpdatedError": { "context": "Error shown if a multi-night pass changed concurrently while the buyer submitted a waiver signature." },
+      "instructions": { "context": "Signing instructions explaining that the organizer's original waiver text appears below." }
     },
     "scanner": {
       "waiverMissingVerify": { "context": "Amber door scanner warning banner shown when a scanned ticket is missing a required waiver." },
@@ -3103,6 +3117,50 @@
       "minorAgeModeNone": { "context": "Option to collect only guardian details without storing minor age or DOB." },
       "minorAgeModeAge": { "context": "Option to collect minor age (0-17) in addition to guardian details." },
       "minorAgeModeDob": { "context": "Option to collect minor date of birth in addition to guardian details." }
+    }
+  },
+  "auth": {
+    "accountPreparationFailed": { "context": "Privacy lock alert shown if switching accounts could not clear saved door/event data on this device." },
+    "retryAccountPreparation": { "context": "Retry button on the privacy lock alert." },
+    "signInRegion": { "context": "Accessible landmark name for the sign-in screen." },
+    "signUpRegion": { "context": "Accessible landmark name for the account creation screen." },
+    "clerk": {
+      "newPassword": { "context": "Field label for the new password input on Clerk's reset-password form." },
+      "confirmPassword": { "context": "Field label for confirming the new password on Clerk's reset-password form." },
+      "signOutOfOtherSessions": { "context": "Checkbox label on Clerk's reset-password form to sign out of all other signed-in devices." },
+      "continueWithProvider": { "context": "Social sign-in button in Clerk. Keep {{provider}} as written." },
+      "toContinueToHafaPass": { "context": "Subtitle fragment after 'Check your email' in Clerk. Keep HåfaPass as written." },
+      "signIn": {
+        "title": { "context": "Heading on the HåfaPass sign-in card. Keep HåfaPass as written." },
+        "subtitle": { "context": "Subtitle on the HåfaPass sign-in card." }
+      },
+      "signUp": {
+        "title": { "context": "Heading on the HåfaPass account creation card. Keep HåfaPass as written." },
+        "subtitle": { "context": "Subtitle reminding buyers they do not need an account to purchase tickets." }
+      },
+      "userButton": {
+        "openUserMenu": { "context": "Accessible button label to open the signed-in account menu." },
+        "closeUserMenu": { "context": "Accessible button label to close the signed-in account menu." }
+      },
+      "errors": {
+        "codeIncorrect": { "context": "Clerk form error when a verification code entered during sign-in or sign-up is wrong." },
+        "passwordIncorrect": { "context": "Clerk form error when a password entered during sign-in is wrong." },
+        "passwordOrIdentifierIncorrect": { "context": "Clerk form error when the email or password is wrong." },
+        "passwordPwned": { "context": "Clerk form error when a chosen password appears in a known data breach." }
+      }
+    }
+  },
+  "buyerErrors": {
+    "offlineConnection": { "context": "Error shown to a buyer only when the browser reports it is offline during a request." },
+    "networkConnection": { "context": "Neutral error shown to a buyer when a request cannot reach HåfaPass while the browser is online." },
+    "tooManyRequests": { "context": "Error shown to a buyer when an API rate limit is reached." },
+    "codes": {
+      "event_not_found": { "context": "Error shown when a requested public event cannot be found." }
+    }
+  },
+  "orderAccess": {
+    "errors": {
+      "checkoutAttemptConflict": { "context": "Error shown when a buyer changes checkout details while an earlier checkout attempt is still unconfirmed." }
     }
   }
 }

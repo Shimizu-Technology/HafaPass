@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '../api/client'
+import en from '../locales/en.json'
 import SeatSelector from './SeatSelector'
 
 vi.mock('../api/client', () => ({
@@ -98,5 +101,82 @@ describe('SeatSelector', () => {
     fireEvent.click(screen.getByLabelText(/I attest that an accessible seating location is needed/))
     expect(reserve).toBeEnabled()
     expect(screen.queryByText(/medical proof is required/i)).toBeInTheDocument()
+  })
+
+  it('preserves server seat-map guidance for box-office staff while localizing buyer errors', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            buyer: {
+              SeatSelector: {
+                ...en.buyer.SeatSelector,
+                thoseSeatsCouldNotBeReservedRefreshThe: '座席を仮予約できませんでした。座席表を更新して再試行してください。',
+                reserve: '選択した座席を仮予約',
+              },
+            },
+            buyerErrors: {
+              ...en.buyerErrors,
+              codes: {
+                ...en.buyerErrors.codes,
+                checkout_busy: '現在混み合っています。しばらくしてから再試行してください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: { error: 'Companion seats must be selected with their wheelchair location' },
+      },
+    })
+    const { unmount: unmountStaff } = render(
+      <I18nextProvider i18n={i18n}>
+        <SeatSelector event={{ slug: 'guam-show' }} source="box_office" reserveLabel="Hold seats for this sale" onReserved={vi.fn()} />
+      </I18nextProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /seat 1/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hold seats for this sale' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Companion seats must be selected with their wheelchair location')
+    unmountStaff()
+
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 503,
+        data: { code: 'checkout_busy', error: "Another checkout just updated this event's tickets. Wait a moment and try again." },
+      },
+    })
+    const { unmount: unmountBuyerCode } = render(
+      <I18nextProvider i18n={i18n}>
+        <SeatSelector event={{ slug: 'guam-show' }} onReserved={vi.fn()} />
+      </I18nextProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /seat 1/i }))
+    fireEvent.click(screen.getByRole('button', { name: '選択した座席を仮予約' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('現在混み合っています。しばらくしてから再試行してください。')
+    unmountBuyerCode()
+
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: { error: 'Companion seats must be selected with their wheelchair location' },
+      },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SeatSelector event={{ slug: 'guam-show' }} onReserved={vi.fn()} />
+      </I18nextProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /seat 1/i }))
+    fireEvent.click(screen.getByRole('button', { name: '選択した座席を仮予約' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('座席を仮予約できませんでした。座席表を更新して再試行してください。')
   })
 })

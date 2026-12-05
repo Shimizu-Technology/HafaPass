@@ -13,7 +13,8 @@ import { ArrowLeft, Check, Tag, X, Loader2, Calendar, MapPin, Timer } from 'luci
 import apiClient from '../api/client'
 import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
 import { formatScheduleTime } from '../utils/serverClock'
-import { apiErrorMessage, isTimeoutError, slowConnectionMessage } from '../api/errors'
+import { buyerApiErrorMessage, isNetworkError, isOfflineError, isTimeoutError, networkConnectionMessage, offlineConnectionMessage, slowConnectionMessage } from '../api/errors'
+import PolicyLanguageNotice from '../components/PolicyLanguageNotice'
 import StripeProvider from '../components/StripeProvider'
 import PaymentForm from '../components/PaymentForm'
 import PaymentModeBanner from '../components/PaymentModeBanner'
@@ -169,9 +170,12 @@ function CheckoutContent({ buyerId }) {
     && currentRoute.current.slug === context.slug && currentRoute.current.pathname === context.pathname
     && currentRoute.current.search === context.search, [])
 
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const translation = useRef(t)
   translation.current = t
+  const activeLanguage = useRef(language)
+  activeLanguage.current = language
   const navigationMatches = !location.state?.event || location.state.event.slug === slug
   const [event, setEvent] = useState(navigationMatches ? location.state?.event || null : null)
   const contentLanguage = useContentLanguage()
@@ -386,7 +390,7 @@ function CheckoutContent({ buyerId }) {
     recover().catch(err => {
       if (current()) {
         setError(isCheckoutBusy(err) ? translation.current('buyer.Checkout.busyTryAgain')
-          : apiErrorMessage(err, translation.current('buyer.Checkout.weCouldNotRestoreYourCheckoutRetryThis')))
+          : buyerApiErrorMessage(err, translation.current('buyer.Checkout.weCouldNotRestoreYourCheckoutRetryThis'), translation.current, { language: activeLanguage.current }))
         setLoading(false)
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
@@ -755,6 +759,14 @@ function CheckoutContent({ buyerId }) {
     try {
       trackFunnel(apiClient, event.id, 'checkout_started')
       const storedAttribution = currentAttribution()
+      const loadedRequiredWaiverIds = lineItems?.length > 0
+        && Array.isArray(event?.waivers)
+        && event.waivers.every(waiver => typeof waiver.required === 'boolean')
+        ? waiverGroups
+            .filter(({ waiver }) => waiver.required)
+            .map(({ waiver }) => waiver.id)
+            .filter(id => Number.isInteger(id) && id > 0)
+        : null
       const payload = {
         event_id: event.id,
         buyer_name: buyerName.trim(),
@@ -821,6 +833,7 @@ function CheckoutContent({ buyerId }) {
             })
           )
           : [],
+        ...(loadedRequiredWaiverIds ? { required_waiver_ids: loadedRequiredWaiverIds } : {}),
         referral_code: carriedRef,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
@@ -870,7 +883,7 @@ function CheckoutContent({ buyerId }) {
         if (err.response?.data?.code === 'attendee_grouping_changed') {
           setAttendees({})
           setEvent(null)
-          setSubmitError(err.response.data.error)
+          setSubmitError(buyerApiErrorMessage(err, err.response.data.error, t, { language }))
           return
         }
         const conflict = checkoutPricingConflict(err)
@@ -889,9 +902,14 @@ function CheckoutContent({ buyerId }) {
         setCheckoutNeedsRecovery(true)
       }
       // A timed-out order may still have been created; keep the recovery promise.
-      setSubmitError(isCheckoutBusy(err) ? t('buyer.Checkout.busyTryAgain') : err.response?.data?.error || (err instanceof CheckoutAttemptConflict ? err.message
-        : isTimeoutError(err) ? [slowConnectionMessage(), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
-          : t('buyer.Checkout.somethingWentWrongRetryToRecoverTheSame')))
+      setSubmitError(
+        isCheckoutBusy(err) ? t('buyer.Checkout.busyTryAgain')
+        : err instanceof CheckoutAttemptConflict ? t(err.messageKey || 'orderAccess.errors.checkoutAttemptConflict')
+        : isTimeoutError(err) ? [slowConnectionMessage(t), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
+        : isOfflineError(err) ? [offlineConnectionMessage(t), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
+        : isNetworkError(err) ? [networkConnectionMessage(t), needsRecovery && t('buyer.Checkout.retryToRecoverTheSameCheckout')].filter(Boolean).join(' ')
+        : buyerApiErrorMessage(err, t('buyer.Checkout.somethingWentWrongRetryToRecoverTheSame'), t, { language }),
+      )
     } finally {
       if (contextCurrent(context)) setSubmitting(false)
     }
@@ -1357,12 +1375,13 @@ function CheckoutContent({ buyerId }) {
                       {waiverGroups.map(({ waiver, slots }) => (
                         <div key={waiver.id} className="space-y-3 rounded-xl border border-neutral-200 p-4">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm font-semibold text-neutral-900">{waiver.title}{waiver.required && ' *'}</p>
+                            <p translate="no" className="notranslate text-sm font-semibold text-neutral-900">{waiver.title}{waiver.required && ' *'}</p>
                             <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-700">
                               {t('waivers.versionBadge', { version: waiver.version })}
                             </span>
                           </div>
-                          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
+                          <PolicyLanguageNotice kind="waiver" />
+                          <div translate="no" className="notranslate max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-700">
                             {waiver.body}
                           </div>
                           <div className="space-y-3">
@@ -1717,7 +1736,7 @@ function CheckoutContent({ buyerId }) {
                   setOrderId(null)
                   setOrderData(null)
                 } catch (err) {
-                  if (current()) setSubmitError(apiErrorMessage(err, t('buyer.Checkout.weCouldNotConfirmCancellationPleaseRefreshThis')))
+                  if (current()) setSubmitError(buyerApiErrorMessage(err, t('buyer.Checkout.weCouldNotConfirmCancellationPleaseRefreshThis'), t, { language }))
                 } finally { if (viewCurrent()) setSubmitting(false) }
               }}
                 className="min-h-11 text-sm font-medium text-brand-800 hover:text-brand-900">{t('checkout.editInfo')}</button>
