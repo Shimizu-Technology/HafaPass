@@ -1235,10 +1235,13 @@ class Event < ApplicationRecord
   end
 
   def translation_became_eligible?
-    machine_translation_eligible? &&
-      (new_record? || %w[status policy_hold_at policy_hold_scope live_money_proof_candidate organizer_profile_id].any? do |attribute|
-        will_save_change_to_attribute?(attribute)
-      end)
+    return false unless machine_translation_eligible?
+    return true if new_record?
+    return false unless %w[status policy_hold_at policy_hold_scope live_money_proof_candidate organizer_profile_id].any? do |attribute|
+      will_save_change_to_attribute?(attribute)
+    end
+
+    !self.class.find(id).machine_translation_eligible?
   end
 
   # Ticket types were not sent while the event was private.

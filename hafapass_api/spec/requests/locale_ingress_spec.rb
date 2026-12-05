@@ -28,6 +28,27 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
     expect(response.parsed_body).to include("content_locale" => "en", "title" => "Sunset Fiesta")
   end
 
+  it "falls back on allowlist removal and serves publicly enabled Japanese to the same admin" do
+    path = "/api/v1/events/#{event.slug}"
+    headers = auth_headers(create(:user, :admin))
+    get path, params: { locale: "ja" }, headers: headers
+    expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
+
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => (event.id + 1).to_s))
+    get path, params: { locale: "ja" }, headers: headers
+    expect(response.parsed_body).to include("content_locale" => "en", "title" => "Sunset Fiesta")
+    expect(response.parsed_body.fetch("ticket_types").first).to include("name" => "General Admission")
+    expect(response.headers["Cache-Control"]).to include("private", "no-store")
+    expect(response.headers["Vary"].split(",").map(&:strip)).to include("Accept-Language", "Authorization")
+
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_ENABLED_LOCALES" => "en,ja"))
+    get path, params: { locale: "ja" }, headers: headers
+    expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
+    expect(response.parsed_body.fetch("ticket_types").first).to include("name" => "一般入場")
+    expect(response.headers["Cache-Control"]).to include("private", "no-store")
+    expect(response.headers["Vary"].split(",").map(&:strip)).to include("Accept-Language", "Authorization")
+  end
+
   it "keeps a Japanese checkout and sign-later delivery request in English" do
     waiver = create(:event_waiver, event: event, version: "2.0", required: true, active: true, ticket_type_ids: [ticket_type.id])
     ticket_type.update!(attendee_info_mode: "name_only")

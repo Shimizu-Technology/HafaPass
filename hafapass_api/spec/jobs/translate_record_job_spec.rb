@@ -132,6 +132,13 @@ RSpec.describe TranslateRecordJob, type: :job do
       .and have_enqueued_job(described_class).with("TicketType", ticket_type.id, nil, false)
   end
 
+  it "does not enqueue on published to completed when the event was already eligible" do
+    ticket = create(:ticket_type, event: event)
+    expect(ticket.machine_translation_eligible?).to be(true)
+    expect { event.update!(status: :completed) }.not_to have_enqueued_job(described_class)
+    expect(event.machine_translation_eligible?).to be(true)
+  end
+
   it "is a no-op when the machine translation switch is off, even with credentials" do
     with_gt_credentials(machine_translation: false)
     expect { event.update!(title: "New title") }.not_to have_enqueued_job(described_class)
@@ -181,17 +188,50 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect(service).not_to have_received(:translate)
   end
 
-  it "stops a two-locale job when an edit supersedes the initial source" do
+  it "finishes untouched fields while the newer job owns the edited field" do
     with_locales_enabled(%w[en ko ja], machine_translation: true)
     allow(service).to receive(:translate) do |fields, locales:, **|
-      event.update!(title: "New public title")
+      event.update!(title: "New public title") if locales == ["ko"]
       fake_translations(fields, locales)
     end
     described_class.perform_now("Event", event.id)
     expect(service).to have_received(:translate).once.with(hash_including("title" => "Sunset Fiesta"),
       context: Event.translation_context, locales: ["ko"])
+    expect(service).to have_received(:translate).once.with({ "short_description" => "Music by the bay" },
+      context: Event.translation_context, locales: ["ja"])
     expect(event.reload.translations).not_to have_key("title")
+    expect(event.translations["short_description"]).to include(
+      "_digest" => Translatable.digest("Music by the bay"), "ko" => "[ko] Music by the bay", "ja" => "[ja] Music by the bay")
     expect(event.translation_status).to eq("pending")
+
+    described_class.perform_now("Event", event.id, %w[title])
+    expect(event.reload.translations["title"]).to include("_digest" => Translatable.digest("New public title"),
+      "ko" => "[ko] New public title", "ja" => "[ja] New public title")
+    expect(event.translation_status).to eq("translated")
+  end
+
+  it "stores only a digest and withholding marker and translates after a clean edit" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    source = "Phone (671) 555-0100"
+    event.update!(description: source)
+    described_class.perform_now("Event", event.id)
+
+    expect(service).to have_received(:translate).once.with(
+      { "title" => event.title, "short_description" => event.short_description }, context: anything, locales: ["ja"])
+    expect(event.reload.translations["description"]).to eq("_digest" => Translatable.digest(source), "_withheld" => true)
+    expect(event.translation_status).to eq("withheld")
+    expect(event.machine_translation_current?("description", locales: "ja")).to be(false)
+    expect(event.translation_complete?).to be(false)
+    expect(event.translated_value("description", "ja")).to eq([source, false])
+
+    described_class.perform_now("Event", event.id, %w[description], true)
+    expect(service).to have_received(:translate).once
+
+    expect { event.update!(description: "Bring a chair") }.to have_enqueued_job(described_class)
+    described_class.perform_now("Event", event.id, %w[description])
+    expect(event.reload.translations["description"]).to eq(
+      "_digest" => Translatable.digest("Bring a chair"), "ja" => "[ja] Bring a chair")
+    expect(event.translation_status).to eq("translated")
   end
 
   it "stops when the event becomes hidden between ticket locale requests" do

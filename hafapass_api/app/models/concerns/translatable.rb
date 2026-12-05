@@ -17,8 +17,9 @@ module Translatable
 
   # "unavailable": General Translation is out of credit or rate limited;
   # buyers see English and the organizer is not told something broke.
-  STATUSES = %w[untranslated pending translated failed unavailable].freeze
+  STATUSES = %w[untranslated pending translated failed unavailable withheld].freeze
   DIGEST_KEY = "_digest"
+  WITHHELD_KEY = "_withheld"
   RETRANSLATE_COOLDOWN = 5.minutes
   STUCK_PENDING_AFTER = 30.minutes
 
@@ -55,7 +56,7 @@ module Translatable
     source = self[field.to_s]
     return nil unless entry.is_a?(Hash) && source.present? && entry[DIGEST_KEY] == Translatable.digest(source)
 
-    entry[locale.to_s].presence
+    entry[locale.to_s].presence unless entry[WITHHELD_KEY] == true
   end
 
   # [text, machine_translated?] for a field in a supported locale.
@@ -70,8 +71,13 @@ module Translatable
   # True when the field has a current translation in `locale` (or every target).
   def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
-    entry.is_a?(Hash) && entry[DIGEST_KEY] == Translatable.digest(source) &&
+    entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
       Array(locales).all? { |locale| entry[locale].present? }
+  end
+
+  def machine_translation_withheld?(field, snapshot = translations)
+    entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
+    entry.is_a?(Hash) && entry[WITHHELD_KEY] == true && entry[DIGEST_KEY] == Translatable.digest(self[field])
   end
 
   def translation_complete?(snapshot = translations)

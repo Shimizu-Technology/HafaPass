@@ -68,6 +68,26 @@ RSpec.describe GtTranslationService, :webmock do
     expect { described_class.new.translate({ "title" => "x" }) }.to raise_error(described_class::TranslationError)
   end
 
+  it "distinguishes common contact details from ordinary event numbers and labels" do
+    ordinary_copy = [
+      "2027-01-12 - 2027-01-15",
+      "Tickets 1000-2500",
+      "Room 101 102 103, capacity 100 200 300",
+      "hotel: Pacific Ballroom"
+    ]
+    contacts = [
+      "host@example.test",
+      "tel:555-0100",
+      "Call (671) 555-0100",
+      "Phone +81 90 1234 5678",
+      "See https://example.test/venue",
+      "Message (@example_host)"
+    ]
+
+    expect(ordinary_copy.select { |source| described_class.contact_details?(source) }).to be_empty
+    expect(contacts.reject { |source| described_class.contact_details?(source) }).to be_empty
+  end
+
   it "omits whole fields with contact details and sends only source text and static context" do
     body = {
       requests: { title: { source: "Sunset Fiesta", metadata: { context: Event.translation_context } } },

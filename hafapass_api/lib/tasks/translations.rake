@@ -21,7 +21,7 @@ namespace :translations do
 
         job.perform(model.name, record.id, nil, false)
         status = record.reload.translation_status
-        failures += 1 unless status == "translated"
+        failures += 1 unless %w[translated withheld].include?(status)
         puts "  #{model.name}##{record.id} #{status}"
       rescue GtTranslationService::Unavailable => e
         abort "General Translation is unavailable (#{e.message}); nothing more was sent. Re-run later."
@@ -31,7 +31,7 @@ namespace :translations do
         puts "  #{model.name}##{record.id} failed: #{e.message}"
       end
     end
-    abort "#{failures} record(s) were not fully translated; re-run to retry them." if failures.positive?
+    abort "#{failures} record(s) need translation; re-run to retry them." if failures.positive?
     puts "Done."
   end
 

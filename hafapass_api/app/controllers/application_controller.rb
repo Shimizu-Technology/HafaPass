@@ -58,7 +58,7 @@ class ApplicationController < ActionController::API
     return if params.key?(:code) || params[:preview] == "true" || params[:live_money_proof] == "true"
 
     code = AppLocale.normalize(params[:locale])
-    AppLocale::Preview.new(code).freeze if AppLocale.preview_locales.include?(code)
+    AppLocale::Preview.new(code).freeze if !AppLocale.enabled?(code) && AppLocale.preview_locales.include?(code)
   end
 
   # One settings read per request for listings that show all-in prices and

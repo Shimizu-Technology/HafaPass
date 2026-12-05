@@ -200,8 +200,8 @@ How it works:
   CHamoru words as written.
 - Results are stored in the record's `translations` JSONB column as
   `{ field => { "_digest" => <hash of the English>, locale => text } }`, and
-  `translation_status` becomes `translated`, `pending`, `failed` or
-  `unavailable` (GT out of credit or rate limited).
+  `translation_status` can be `untranslated`, `pending`, `translated`, `withheld`,
+  `failed` or `unavailable` (GT out of credit or rate limited).
 - A translation is only shown while its digest matches the current English,
   so an edit never shows an outdated translation while the new one is made.
 - The job works locale by locale and is idempotent: only locales missing a
@@ -232,7 +232,11 @@ Organizer titles and descriptions, including ticket descriptions and catalog
 examples, must omit personal contact details, private links and access codes.
 Use generic wording or a public venue name. Before dispatch, detected email
 addresses, phone-like numbers, URLs and social handles cause the entire field
-to be withheld and the original English to serve as fallback. This pattern
+to be withheld and the original English to serve as fallback. A withheld
+field stores only its English digest and a withholding marker. It contributes
+no locale coverage. Once all other fields are finished, the record settles
+as `withheld` without a provider retry. A clean edit gets a new digest and can
+be translated normally. This pattern
 check catches common accidental disclosures. Organizers must also omit
 personal details that cannot be recognized from text alone. Runtime requests
 carry only allowlisted event or ticket text and static context for that record
