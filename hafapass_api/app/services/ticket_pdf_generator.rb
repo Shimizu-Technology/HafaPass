@@ -19,9 +19,8 @@ class TicketPdfGenerator
     @scan_credential = ticket.scan_credential
     @seller = SellerIdentity.for_event(@event)
     @locale = AppLocale.enabled_i18n_locale(ticket.order&.locale)
-    @labels = I18n.t("ticket_documents.pdf", locale: :en).merge(I18n.t("ticket_documents.pdf", locale: @locale))
-    @seller_line = I18n.t("ticket_documents.pdf.seller_line", locale: @locale,
-      seller: @seller.seller_name, service: @seller.ticketing_service)
+    @labels = resolved_labels
+    @seller_line = resolved_seller_line
   end
 
   def generate
@@ -173,5 +172,32 @@ class TicketPdfGenerator
 
   def format_time(datetime)
     datetime.strftime(@labels.fetch(:time_format))
+  end
+
+  def resolved_labels
+    english = I18n.t("ticket_documents.pdf", locale: :en)
+    return english if @locale == :en
+
+    localized = I18n.t("ticket_documents.pdf", locale: @locale, default: {})
+    return english unless localized.is_a?(Hash)
+
+    valid_localized = localized.select { |key, value| english.key?(key) && value.is_a?(String) && !value.strip.empty? }
+    english.merge(valid_localized)
+  end
+
+  def resolved_seller_line
+    key = "ticket_documents.pdf.seller_line"
+    params = { seller: @seller.seller_name, service: @seller.ticketing_service }
+    english = I18n.t(key, locale: :en)
+    localized = I18n.t(key, locale: @locale, fallback: false, default: "")
+    placeholders = /%%|(%\{[\w|]+\}|%<\w+>)/
+    if localized.is_a?(String) && !localized.strip.empty? &&
+        localized.scan(placeholders).filter_map(&:first).sort == english.scan(placeholders).filter_map(&:first).sort
+      return I18n.interpolate(localized, params)
+    end
+
+    I18n.interpolate(english, params)
+  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+    I18n.t(key, locale: :en, **params)
   end
 end

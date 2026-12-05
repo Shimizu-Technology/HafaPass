@@ -35,9 +35,9 @@ class ReceiptPdfGenerator
     event_at = @order.event.starts_at&.in_time_zone(time_zone)
     lines = [
       I18n.t("emails.receipt.order_number", reference: @order.reference),
-      I18n.t("emails.receipt.order_date", date: I18n.l(purchased_at, format: :receipt)),
+      I18n.t("emails.receipt.order_date", date: format_receipt_date(purchased_at)),
       I18n.t("emails.receipt.event", title: @order.event.title,
-        date: event_at ? I18n.l(event_at, format: :receipt) : ""),
+        date: event_at ? format_receipt_date(event_at) : ""),
       I18n.t("emails.receipt.seller_line", seller: seller.seller_name, service: seller.ticketing_service),
       I18n.t("emails.order_confirmation.seller_disclosure", seller: seller.seller_name,
         service: seller.ticketing_service, operator: seller.operator_name)
@@ -71,7 +71,7 @@ class ReceiptPdfGenerator
       refunds.each do |refund|
         lines << I18n.t("emails.receipt.refund", amount: money(refund.amount_cents),
           status: I18n.t("emails.receipt.refund_status.#{refund.status}"),
-          date: I18n.l(refund.created_at.in_time_zone(time_zone), format: :receipt))
+          date: format_receipt_date(refund.created_at.in_time_zone(time_zone)))
       end
     end
     lines
@@ -95,6 +95,10 @@ class ReceiptPdfGenerator
         default: I18n.t("emails.receipt.payment_type.other"))
     end
     I18n.t("emails.receipt.payment_method", method: method)
+  end
+
+  def format_receipt_date(time)
+    I18n.l(time, format: :receipt).presence || I18n.l(time, format: :receipt, locale: :en)
   end
 
   def money(cents)
