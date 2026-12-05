@@ -186,12 +186,15 @@ class TicketPdfGenerator
   end
 
   def resolved_seller_line
+    key = "ticket_documents.pdf.seller_line"
     params = { seller: @seller.seller_name, service: @seller.ticketing_service }
-    localized = I18n.t("ticket_documents.pdf.seller_line", locale: @locale, **params)
-    return localized if localized.is_a?(String) && !localized.strip.empty?
+    english = I18n.t(key, locale: :en)
+    localized = I18n.t(key, locale: @locale, fallback: false, default: "")
+    placeholders = /%\{[\w|]+\}|%<\w+>/
+    if localized.is_a?(String) && !localized.strip.empty? && localized.scan(placeholders).sort == english.scan(placeholders).sort
+      return I18n.interpolate(localized, params)
+    end
 
-    I18n.t("ticket_documents.pdf.seller_line", locale: :en, **params)
-  rescue I18n::MissingInterpolationArgument
-    I18n.t("ticket_documents.pdf.seller_line", locale: :en, **params)
+    I18n.interpolate(english, params)
   end
 end
