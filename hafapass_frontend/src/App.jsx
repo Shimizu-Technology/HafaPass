@@ -4,6 +4,7 @@ import { lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import HomePage from './pages/HomePage'
 import Layout from './components/Layout'
+import NoTranslate from './components/NoTranslate'
 import ProtectedRoute from './components/ProtectedRoute'
 import AdminRoute from './components/AdminRoute'
 import SupportRoute from './components/SupportRoute'
@@ -102,24 +103,24 @@ function App() {
           <Route path="/pricing" element={<Navigate to="/host#pricing" replace />} />
           <Route path="/go/:code" element={<DistributionRedirectPage />} />
           <Route path="/refer/:code" element={<DistributionRedirectPage />} />
-          <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
-          <Route path="/checkout/:slug" element={<CheckoutPage />} />
-          <Route path="/door-payment" element={<DoorPaymentReturnPage />} />
-          <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
-          <Route path="/orders/recover" element={<OrderRecoveryPage />} />
-          <Route path="/tickets/:credential" element={<TicketPage />} />
-          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+          <Route path="/events/:slug/waiting-room" element={<NoTranslate><CheckoutWaitingRoomPage /></NoTranslate>} />
+          <Route path="/checkout/:slug" element={<NoTranslate><CheckoutPage /></NoTranslate>} />
+          <Route path="/door-payment" element={<NoTranslate><DoorPaymentReturnPage /></NoTranslate>} />
+          <Route path="/orders/:id/confirmation" element={<NoTranslate><OrderConfirmationPage /></NoTranslate>} />
+          <Route path="/orders/recover" element={<NoTranslate><OrderRecoveryPage /></NoTranslate>} />
+          <Route path="/tickets/:credential" element={<NoTranslate><TicketPage /></NoTranslate>} />
+          <Route path="/waivers/sign" element={<NoTranslate><WaiverSignPage /></NoTranslate>} />
           <Route path="/policies/:policy" element={<PolicyPage />} />
-          <Route path="/email-confirm/:token" element={<EmailPreferencesPage confirm />} />
-          <Route path="/email-preferences/:token" element={<EmailPreferencesPage />} />
+          <Route path="/email-confirm/:token" element={<NoTranslate><EmailPreferencesPage confirm /></NoTranslate>} />
+          <Route path="/email-preferences/:token" element={<NoTranslate><EmailPreferencesPage /></NoTranslate>} />
           <Route path="/dashboard/email" element={<ProtectedRoute><AudienceMailingsPage /></ProtectedRoute>} />
-          <Route path="/unsubscribe/:token" element={<UnsubscribePage />} />
-          <Route path="/my-tickets" element={<ProtectedRoute><MyTicketsPage /></ProtectedRoute>} />
-          <Route path="/privacy" element={<ProtectedRoute><PrivacyRequestsPage /></ProtectedRoute>} />
-          <Route path="/account/settings" element={<ProtectedRoute><PrivacyRequestsPage /></ProtectedRoute>} />
-          <Route path="/privacy/guest/:orderId" element={<GuestPrivacyRequestsPage />} />
-          <Route path="/saved" element={<ProtectedRoute><SavedPage /></ProtectedRoute>} />
-          <Route path="/ticket-transfers/accept" element={<ProtectedRoute><TicketTransferAcceptPage /></ProtectedRoute>} />
+          <Route path="/unsubscribe/:token" element={<NoTranslate><UnsubscribePage /></NoTranslate>} />
+          <Route path="/my-tickets" element={<NoTranslate><ProtectedRoute><MyTicketsPage /></ProtectedRoute></NoTranslate>} />
+          <Route path="/privacy" element={<NoTranslate><ProtectedRoute><PrivacyRequestsPage /></ProtectedRoute></NoTranslate>} />
+          <Route path="/account/settings" element={<NoTranslate><ProtectedRoute><PrivacyRequestsPage /></ProtectedRoute></NoTranslate>} />
+          <Route path="/privacy/guest/:orderId" element={<NoTranslate><GuestPrivacyRequestsPage /></NoTranslate>} />
+          <Route path="/saved" element={<NoTranslate><ProtectedRoute><SavedPage /></ProtectedRoute></NoTranslate>} />
+          <Route path="/ticket-transfers/accept" element={<NoTranslate><ProtectedRoute><TicketTransferAcceptPage /></ProtectedRoute></NoTranslate>} />
           <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
           <Route path="/dashboard/series" element={<ProtectedRoute><EventSeriesPage /></ProtectedRoute>} />
           <Route path="/dashboard/series/:seriesId/report" element={<ProtectedRoute><EventSeriesReportPage /></ProtectedRoute>} />
@@ -168,8 +169,8 @@ function App() {
           <Route path="/admin/operations" element={<AdminRoute><AdminOperationsPage /></AdminRoute>} />
           <Route path="/admin/monitoring" element={<AdminRoute><AdminMonitoringPage /></AdminRoute>} />
           <Route path="/support" element={<SupportRoute><SupportPage /></SupportRoute>} />
-          <Route path="/sign-in/*" element={<SignInPage />} />
-          <Route path="/sign-up/*" element={<SignUpPage />} />
+          <Route path="/sign-in/*" element={<NoTranslate><SignInPage /></NoTranslate>} />
+          <Route path="/sign-up/*" element={<NoTranslate><SignUpPage /></NoTranslate>} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Accessibility, EyeOff, Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
+import { apiErrorMessage } from '../api/errors'
 
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
@@ -36,7 +37,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
       })
       .catch(err => {
         if (active) {
-          setError(err.response?.data?.error || translation.current('buyer.SeatSelector.unableToLoadTheSeatMap'))
+          setError(apiErrorMessage(err, translation.current('buyer.SeatSelector.unableToLoadTheSeatMap'), translation.current))
           setLoading(false)
         }
       })
@@ -93,7 +94,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         onWaitingRoomRequired()
         return
       }
-      setError(err.response?.data?.error || t('buyer.SeatSelector.thoseSeatsCouldNotBeReservedRefreshThe'))
+      setError(apiErrorMessage(err, t('buyer.SeatSelector.thoseSeatsCouldNotBeReservedRefreshThe'), t))
     } finally {
       setReserving(false)
     }

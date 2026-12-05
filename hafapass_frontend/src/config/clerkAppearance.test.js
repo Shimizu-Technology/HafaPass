@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
+import i18next from 'i18next'
 import tailwindConfig from '../../tailwind.config.js'
-import { clerkAppearance, clerkLocalization } from './clerkAppearance'
+import en from '../locales/en.json'
+import { buildClerkLocalization, clerkAppearance, clerkLocalization } from './clerkAppearance'
+
+function fakeResources(source, path = '') {
+  return Object.fromEntries(Object.entries(source).map(([key, value]) => {
+    const full = path ? `${path}.${key}` : key
+    return [key, typeof value === 'object'
+      ? fakeResources(value, full)
+      : `XX:${full} ${(value.match(/\{\{[^}]+\}\}/g) || []).join('')}`.trim()]
+  }))
+}
 
 describe('Clerk appearance', () => {
   it('uses the HafaPass primary action, text and danger tokens', () => {
@@ -23,7 +34,40 @@ it('brands the standard and combined Clerk screens while preserving partial defa
     expect(clerkLocalization[flow].start.subtitleCombined).toBe(clerkLocalization[flow].start.subtitle)
   }
   expect(clerkLocalization.signUp.start.subtitle).toContain("You don't need an account to buy tickets.")
+  expect(clerkLocalization.socialButtonsBlockButton).toBe('Continue with {{provider|titleize}}')
+  expect(clerkLocalization.userButton.action__openUserMenu).toBe('Open user menu')
+  expect(clerkLocalization.userButton.action__closeUserMenu).toBe('Close user menu')
   expect(clerkAppearance.elements.footerActionLink).not.toContain('inline-flex')
   expect(clerkAppearance.elements.footerActionLink).toContain('min-h-11')
   expect(clerkAppearance.elements).not.toHaveProperty('footer', 'hidden')
+})
+
+describe('buildClerkLocalization', () => {
+  it('resolves Clerk sign-in/up strings and accessible names through i18next', async () => {
+    const instance = i18next.createInstance()
+    await instance.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: { translation: fakeResources(en) },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    const localized = buildClerkLocalization(instance.t.bind(instance), 'ja')
+    expect(localized.locale).toBe('ja-JP')
+    expect(localized.signIn.start.title).toBe('XX:auth.clerk.signIn.title')
+    expect(localized.signIn.start.titleCombined).toBe('XX:auth.clerk.signIn.title')
+    expect(localized.signIn.start.subtitle).toBe('XX:auth.clerk.signIn.subtitle')
+    expect(localized.signUp.start.title).toBe('XX:auth.clerk.signUp.title')
+    expect(localized.signUp.start.subtitle).toBe('XX:auth.clerk.signUp.subtitle')
+    expect(localized.formButtonPrimary).toBe('XX:auth.clerk.continue')
+    expect(localized.formFieldLabel__emailAddress).toBe('XX:auth.clerk.emailAddress')
+    expect(localized.backButton).toBe('XX:auth.clerk.back')
+    expect(localized.socialButtonsBlockButton).toBe('XX:auth.clerk.continueWithProvider {{provider|titleize}}')
+    expect(localized.userButton.action__openUserMenu).toBe('XX:auth.clerk.userButton.openUserMenu')
+    expect(localized.userButton.action__closeUserMenu).toBe('XX:auth.clerk.userButton.closeUserMenu')
+    expect(localized.userButton.action__signOut).toBe('XX:auth.clerk.userButton.signOut')
+  })
 })

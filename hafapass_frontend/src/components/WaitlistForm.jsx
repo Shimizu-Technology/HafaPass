@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, CheckCircle, XCircle, ClipboardList } from 'lucide-react'
 import apiClient from '../api/client'
+import { apiErrorCodeMessage, apiErrorMessage } from '../api/errors'
 
 export default function WaitlistForm({ event, ticketTypes = [], showOriginal = false, accent = false, soldOutFirst = false }) {
   const { t } = useTranslation()
@@ -36,7 +37,7 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       const credentials = storedCredentials(form.email).filter(value => value.id !== res.data.id)
       window.localStorage.setItem(storageKey(form.email), JSON.stringify([...credentials, { id: res.data.id, token: res.data.management_token }]))
     } catch (err) {
-      setError(err.response?.data?.errors?.join(', ') || t('buyer.WaitlistForm.failedToJoinWaitlist'))
+      setError(apiErrorCodeMessage(err, t) || err.response?.data?.errors?.join(', ') || apiErrorMessage(err, t('buyer.WaitlistForm.failedToJoinWaitlist'), t))
     }
     setSubmitting(false)
   }
@@ -73,7 +74,7 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
       setExistingEntries(previous => previous.filter(value => value.id !== entry.id))
       setResult(null)
     } catch (err) {
-      alert(err.response?.data?.error || t('buyer.WaitlistForm.failedToLeaveWaitlist'))
+      alert(apiErrorMessage(err, t('buyer.WaitlistForm.failedToLeaveWaitlist'), t))
     }
   }
 

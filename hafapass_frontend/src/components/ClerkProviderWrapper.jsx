@@ -2,9 +2,9 @@ import { ClerkProvider, useAuth, useUser } from '@clerk/clerk-react'
 import { useTranslation } from 'react-i18next'
 import PageLoading from './PageLoading'
 import { Sentry } from '../monitoring'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { setAuthTokenGetter } from '../api/client'
-import { clerkAppearance, clerkLocalization } from '../config/clerkAppearance'
+import { buildClerkLocalization, clerkAppearance } from '../config/clerkAppearance'
 import { clearAllAdmissionData } from '../utils/admissionStore'
 import { clearUploadRecovery } from '../utils/uploadRecovery'
 import { bindOrderAccessOwner } from '../utils/orderAccess'
@@ -87,9 +87,9 @@ function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
 
   // Only the account-bound, verified door cache can operate before Clerk loads.
   // A definitive sign-out or account switch still purges that cache before routes mount.
-  if (bindingFailed) return <div className="mx-auto max-w-md px-4 py-12" role="alert">
-    <p>We could not clear this device’s saved event access. Your account is still locked for privacy. Please try again.</p>
-    <button className="btn-primary mt-4" onClick={() => setBindingAttempt(attempt => attempt + 1)}>Retry account preparation</button>
+  if (bindingFailed) return <div translate="no" className="notranslate mx-auto max-w-md px-4 py-12" role="alert">
+    <p>{t('auth.accountPreparationFailed')}</p>
+    <button className="btn-primary mt-4" onClick={() => setBindingAttempt(attempt => attempt + 1)}>{t('auth.retryAccountPreparation')}</button>
   </div>
   const currentVerification = verifiedWithdrawal.current === scannerWithdrawalRevision()
   // Clerk resolving is not an account change. Decide this during render so
@@ -109,12 +109,19 @@ function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
 }
 
 export default function ClerkProviderWrapper({ children, loadingFallback, loadingFallbackOwner }) {
+  const { t, i18n } = useTranslation()
+  const activeLanguage = i18n.language || i18n.resolvedLanguage || 'en'
+  const localization = useMemo(
+    () => buildClerkLocalization(t, activeLanguage),
+    [t, activeLanguage],
+  )
+
   if (!clerkPubKey) {
     return <>{typeof children === 'function' ? children({ scannerOwner: currentScannerOwner() }) : children}</>
   }
 
   return (
-    <ClerkProvider publishableKey={clerkPubKey} afterSignOutUrl="/" appearance={clerkAppearance} localization={clerkLocalization}>
+    <ClerkProvider publishableKey={clerkPubKey} afterSignOutUrl="/" appearance={clerkAppearance} localization={localization}>
       <AuthTokenSync loadingFallback={loadingFallback} loadingFallbackOwner={loadingFallbackOwner}>{children}</AuthTokenSync>
     </ClerkProvider>
   )

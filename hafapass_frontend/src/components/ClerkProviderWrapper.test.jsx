@@ -1,11 +1,18 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
+import en from '../locales/en.json'
 
 const auth = vi.hoisted(() => ({ isLoaded: false, isSignedIn: false, user: null, getToken: vi.fn() }))
 const clear = vi.hoisted(() => vi.fn())
+const clerkProviderSpy = vi.hoisted(() => vi.fn())
 vi.mock('@clerk/clerk-react', () => ({
-  ClerkProvider: ({ children }) => children,
+  ClerkProvider: ({ children, ...props }) => {
+    clerkProviderSpy(props)
+    return children
+  },
   useAuth: () => ({ getToken: auth.getToken, isLoaded: auth.authLoaded, userId: auth.user?.id ?? null }),
   useUser: () => auth,
 }))
@@ -22,6 +29,7 @@ describe('account-bound scanner authentication bootstrap', () => {
     window.sessionStorage.clear()
     Object.assign(auth, { isLoaded: false, isSignedIn: false, user: null, authLoaded: undefined })
     clear.mockReset().mockResolvedValue(undefined)
+    clerkProviderSpy.mockReset()
     Wrapper = (await import('./ClerkProviderWrapper')).default
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
@@ -348,5 +356,52 @@ describe('account-bound scanner authentication bootstrap', () => {
     expect(window.localStorage.getItem('hafapass_scanner_binding_pending')).toBeNull()
     expect(screen.queryByText('Normal routes')).not.toBeInTheDocument()
     expect(screen.queryByText('Verified saved scanner')).not.toBeInTheDocument()
+  })
+
+  it('passes i18next-localized Clerk strings and renders a localized notranslate privacy lock alert', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            auth: {
+              ...en.auth,
+              accountPreparationFailed: '保存されたイベントアクセスを消去できませんでした。',
+              retryAccountPreparation: 'アカウント準備を再試行',
+              clerk: {
+                ...en.auth.clerk,
+                signIn: { ...en.auth.clerk.signIn, title: 'HåfaPassにサインイン' },
+                userButton: { ...en.auth.clerk.userButton, openUserMenu: 'ユーザーメニューを開く' },
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    window.localStorage.setItem('hafapass_scanner_user_id', 'owner-a')
+    clear.mockRejectedValueOnce(new Error('Storage unavailable'))
+    Object.assign(auth, { isLoaded: true, isSignedIn: false, user: null })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Wrapper><p>Normal routes</p></Wrapper>
+      </I18nextProvider>,
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('translate', 'no')
+    expect(alert).toHaveClass('notranslate')
+    expect(alert).toHaveTextContent('保存されたイベントアクセスを消去できませんでした。')
+    expect(screen.getByRole('button', { name: 'アカウント準備を再試行' })).toBeInTheDocument()
+
+    const latestProps = clerkProviderSpy.mock.calls.at(-1)[0]
+    expect(latestProps.localization.locale).toBe('ja-JP')
+    expect(latestProps.localization.signIn.start.title).toBe('HåfaPassにサインイン')
+    expect(latestProps.localization.userButton.action__openUserMenu).toBe('ユーザーメニューを開く')
   })
 })

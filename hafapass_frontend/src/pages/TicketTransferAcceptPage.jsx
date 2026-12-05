@@ -3,9 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle, Loader2, AlertTriangle } from 'lucide-react'
 import apiClient from '../api/client'
+import { apiErrorMessage } from '../api/errors'
 
 export default function TicketTransferAcceptPage() {
   const { t } = useTranslation()
+  const translation = useRef(t)
+  translation.current = t
   const [searchParams] = useSearchParams()
   const [status, setStatus] = useState('accepting')
   const [messageKey, setMessageKey] = useState('acceptingYourTicket')
@@ -45,12 +48,12 @@ export default function TicketTransferAcceptPage() {
         if (!active) return
         setStatus('error')
         setMessageKey('thisTransferCouldNotBeAccepted')
-        setErrorMessage(err.response?.data?.error || null)
+        setErrorMessage(apiErrorMessage(err, null, translation.current))
       })
     return () => { active = false }
   }, [token])
 
-  return <div className="mx-auto max-w-md px-4 py-20"><div className="card p-8 text-center">
+  return <div translate="no" className="notranslate mx-auto max-w-md px-4 py-20"><div className="card p-8 text-center">
     {status === 'accepting' && <Loader2 className="mx-auto mb-4 h-10 w-10 animate-spin text-brand-500" />}
     {status === 'accepted' && <CheckCircle className="mx-auto mb-4 h-10 w-10 text-emerald-500" />}
     {status === 'error' && <AlertTriangle className="mx-auto mb-4 h-10 w-10 text-red-500" />}

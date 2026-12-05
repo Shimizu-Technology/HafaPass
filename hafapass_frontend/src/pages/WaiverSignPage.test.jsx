@@ -1,8 +1,11 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '../api/client'
+import en from '../locales/en.json'
 import WaiverSignPage from './WaiverSignPage'
 
 vi.mock('../api/client', () => ({
@@ -18,6 +21,7 @@ const pendingResponse = {
   ticket: { id: 42, code: 'HP-T42', ticket_type_name: 'Player Entry', attendee_name: 'Junior Cruz' },
   event: {
     id: 11,
+    slug: 'fd-alumni-basketball',
     title: 'FD Alumni Basketball Tourney',
     starts_at: '2026-12-10T08:00:00Z',
     timezone: 'Pacific/Guam',
@@ -139,5 +143,74 @@ describe('WaiverSignPage', () => {
 
     expect(await screen.findByText('Waiver signed')).toBeInTheDocument()
     expect(screen.queryByText(/Junior Cruz/)).not.toBeInTheDocument()
+  })
+
+  it('protects the English waiver body in translate="no" notranslate alongside translated notice, instructions, and navigation', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            waivers: {
+              ...en.waivers,
+              englishGoverns: 'この同意書の正文は英語です。',
+              signPage: {
+                ...en.waivers.signPage,
+                instructions: '以下の英語の同意書を確認のうえ署名してください。',
+                noAccountNote: 'アカウントは不要です。',
+                navigationLabel: '同意書ナビゲーション',
+                backToEvent: 'イベントに戻る',
+                findYourOrder: '注文を探す',
+                submitSingle: '同意書に署名する',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    apiClient.post.mockResolvedValueOnce({ data: pendingResponse })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={['/waivers/sign#token=secret-token-123']}>
+          <Routes>
+            <Route path="/waivers/sign" element={<WaiverSignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    const body = await screen.findByTestId('authoritative-waiver-body-7')
+    expect(body).toHaveAttribute('translate', 'no')
+    expect(body).toHaveAttribute('lang', 'en')
+    expect(body).toHaveClass('notranslate')
+    expect(body).toHaveTextContent('I understand the risks of basketball competition.')
+
+    const main = screen.getByRole('main')
+    expect(main).toHaveAttribute('translate', 'no')
+    expect(main).toHaveClass('notranslate')
+
+    expect(screen.getByRole('note')).toHaveTextContent('この同意書の正文は英語です。')
+    expect(screen.getByText('以下の英語の同意書を確認のうえ署名してください。')).toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: '同意書ナビゲーション' })
+    expect(nav).toHaveTextContent('イベントに戻る')
+    expect(nav).toHaveTextContent('注文を探す')
+  })
+
+  it('maps offline errors through i18next when waiver lookup fails offline', async () => {
+    apiClient.post.mockRejectedValueOnce({ code: 'ERR_NETWORK', message: 'Network Error' })
+    render(
+      <MemoryRouter initialEntries={['/waivers/sign#token=offline-token']}>
+        <Routes>
+          <Route path="/waivers/sign" element={<WaiverSignPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('You appear to be offline. Reconnect and try again.')
   })
 })

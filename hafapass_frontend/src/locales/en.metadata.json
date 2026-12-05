@@ -3073,7 +3073,12 @@
       "guardianSignedBy": { "context": "Guardian signer attribution line. Keep {{guardian}}, {{relationship}}, and {{participant}} as written." },
       "ticketLabel": { "context": "Compact ticket type and code line. Keep {{type}} and {{code}} as written." },
       "alreadySignedBadge": { "context": "Badge shown next to a waiver that has already been signed." },
-      "submitFallbackError": { "context": "Fallback error message when waiver signature submission fails." }
+      "submitFallbackError": { "context": "Fallback error message when waiver signature submission fails." },
+      "navigationLabel": { "context": "Accessible label for navigation links on the waiver signing page." },
+      "backToEvent": { "context": "Link returning from the waiver page to the event listing." },
+      "browseEvents": { "context": "Link returning from the waiver page to the event directory." },
+      "findYourOrder": { "context": "Link from the waiver page to guest order recovery." },
+      "instructions": { "context": "Signing instructions explaining that the waiver body below is in its original English text." }
     },
     "scanner": {
       "waiverMissingVerify": { "context": "Amber door scanner warning banner shown when a scanned ticket is missing a required waiver." },
@@ -3104,5 +3109,31 @@
       "minorAgeModeAge": { "context": "Option to collect minor age (0-17) in addition to guardian details." },
       "minorAgeModeDob": { "context": "Option to collect minor date of birth in addition to guardian details." }
     }
+  },
+  "auth": {
+    "accountPreparationFailed": { "context": "Privacy lock alert shown if switching accounts could not clear saved door/event data on this device." },
+    "retryAccountPreparation": { "context": "Retry button on the privacy lock alert." },
+    "signInRegion": { "context": "Accessible landmark name for the sign-in screen." },
+    "signUpRegion": { "context": "Accessible landmark name for the account creation screen." },
+    "clerk": {
+      "continueWithProvider": { "context": "Social sign-in button in Clerk. Keep {{provider}} as written." },
+      "toContinueToHafaPass": { "context": "Subtitle fragment after 'Check your email' in Clerk. Keep HåfaPass as written." },
+      "signIn": {
+        "title": { "context": "Heading on the HåfaPass sign-in card. Keep HåfaPass as written." },
+        "subtitle": { "context": "Subtitle on the HåfaPass sign-in card." }
+      },
+      "signUp": {
+        "title": { "context": "Heading on the HåfaPass account creation card. Keep HåfaPass as written." },
+        "subtitle": { "context": "Subtitle reminding buyers they do not need an account to purchase tickets." }
+      },
+      "userButton": {
+        "openUserMenu": { "context": "Accessible button label to open the signed-in account menu." },
+        "closeUserMenu": { "context": "Accessible button label to close the signed-in account menu." }
+      }
+    }
+  },
+  "buyerErrors": {
+    "offlineConnection": { "context": "Error shown to a buyer when the browser is offline during a request." },
+    "tooManyRequests": { "context": "Error shown to a buyer when an API rate limit is reached." }
   }
 }

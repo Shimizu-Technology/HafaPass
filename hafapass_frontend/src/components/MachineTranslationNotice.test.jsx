@@ -43,12 +43,18 @@ it('shows no translation control for original text', async () => {
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
 })
 
-it('says the English policy governs only when the app is in another language', async () => {
+it('says the English policy or waiver governs only when the app is in another language', async () => {
   const { unmount } = render(<I18nextProvider i18n={await setup('en')}><PolicyLanguageNotice /></I18nextProvider>)
   expect(screen.queryByRole('note')).not.toBeInTheDocument()
   unmount()
+  const { unmount: unmountWaiverEn } = render(<I18nextProvider i18n={await setup('en')}><PolicyLanguageNotice kind="waiver" /></I18nextProvider>)
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  unmountWaiverEn()
   configureEnabledLanguages('ja')
-  render(<I18nextProvider i18n={await setup('ja')}><PolicyLanguageNotice /></I18nextProvider>)
+  const { unmount: unmountPolicyJa } = render(<I18nextProvider i18n={await setup('ja')}><PolicyLanguageNotice /></I18nextProvider>)
   expect(screen.getByRole('note')).toHaveTextContent('The English version governs')
+  unmountPolicyJa()
+  render(<I18nextProvider i18n={await setup('ja')}><PolicyLanguageNotice kind="waiver" /></I18nextProvider>)
+  expect(screen.getByRole('note')).toHaveTextContent('This waiver is written in English by the event organizer.')
   configureEnabledLanguages('en')
 })

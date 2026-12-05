@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import apiClient from '../api/client'
+import { apiErrorMessage } from '../api/errors'
 import { getOrderAccess } from '../utils/orderAccess'
 import { usePlatformIdentity, usePlatformRequests, usePlatformVisit } from '../hooks/usePlatformContext'
 
@@ -53,10 +54,10 @@ function AccountSession({ identity, resourcePath }) {
       await apiClient.post('/me/privacy_requests', { kind }, request.config)
       if (request.current()) { setNotice(t('buyerAccount.privacyRequests.submitted')); await load() }
     } catch (failure) {
-      if (request.current()) setError(failure.response?.data?.error || t('buyerAccount.privacyRequests.submitFailed'))
+      if (request.current()) setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.submitFailed'), t))
     } finally { request.release(); setPending(false) }
   }
-  return <main className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
+  return <main translate="no" className="notranslate mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
     <RequestForm submit={submit} pending={pending} notice={notice} error={error} />
     <section className="rounded-xl border border-neutral-200 bg-white p-5 sm:p-6">
       <h2 className="font-semibold text-neutral-900">{t('buyerAccount.privacyRequests.yourRequests')}</h2>
@@ -75,7 +76,7 @@ export default function PrivacyRequestsPage() {
   const identity = usePlatformIdentity()
   const visit = usePlatformVisit(resourcePath)
   if (!visit.active) return null
-  if (!identity.ready) return <p role="status" className="p-6">{t('buyerAccount.privacyRequests.checkingAccount')}</p>
+  if (!identity.ready) return <p translate="no" role="status" className="notranslate p-6">{t('buyerAccount.privacyRequests.checkingAccount')}</p>
   return <AccountSession key={`${identity.accountKey}:${visit.generation}`} identity={identity} resourcePath={resourcePath} />
 }
 
@@ -96,7 +97,7 @@ export function GuestPrivacyRequestsPage() {
       setRequestId(response.data.id)
       setNotice(t('buyerAccount.privacyRequests.codeSent'))
     } catch (failure) {
-      setError(failure.response?.data?.error || t('buyerAccount.privacyRequests.guestSubmitFailed'))
+      setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.guestSubmitFailed'), t))
     } finally { setPending(false) }
   }
   const verify = async event => {
@@ -107,10 +108,10 @@ export function GuestPrivacyRequestsPage() {
       setNotice(t('buyerAccount.privacyRequests.emailVerified'))
       setRequestId(null); setCode('')
     } catch (failure) {
-      setError(failure.response?.data?.error || t('buyerAccount.privacyRequests.codeInvalid'))
+      setError(apiErrorMessage(failure, t('buyerAccount.privacyRequests.codeInvalid'), t))
     } finally { setPending(false) }
   }
-  return <main className="mx-auto max-w-3xl space-y-4 px-4 py-8 sm:px-6"><RequestForm submit={submit} pending={pending} notice={notice}
+  return <main translate="no" className="notranslate mx-auto max-w-3xl space-y-4 px-4 py-8 sm:px-6"><RequestForm submit={submit} pending={pending} notice={notice}
     error={error || (!token ? t('buyerAccount.privacyRequests.openSecureLink') : '')} guest />
     {requestId && <form onSubmit={verify} className="rounded-xl border border-neutral-200 bg-white p-5">
       <label className="block text-sm font-medium">{t('buyerAccount.privacyRequests.verificationCode')}

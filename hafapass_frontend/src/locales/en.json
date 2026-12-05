@@ -1395,6 +1395,7 @@
       "preparingYourAccount": "Preparing your account…",
       "ticketNotFound": "Ticket not found.",
       "failedToLoadTicketPleaseTryAgain": "We couldn't load this ticket.",
+      "demoPdfUnavailable": "PDF download is off in this demo preview. The sample ticket stays available here; real purchases include a downloadable PDF.",
       "offlineTicket": "You're offline. Reconnect to show your ticket QR, or open the ticket PDF from your confirmation email or your downloads.",
       "transferredRefundContactSupport": "This event changed. Because this ticket was transferred to you, HåfaPass support handles any refund.",
       "transferredRefundSubject": "Refund for a transferred HåfaPass ticket",
@@ -2636,6 +2637,7 @@
   "waivers": {
     "sectionTitle": "Participant waivers",
     "sectionSubtitle": "Each participant needs their own signed waiver. Sign now or send a sign-later link.",
+    "englishGoverns": "This waiver is written in English by the event organizer. The English version governs if a translation differs.",
     "versionBadge": "v{{version}}",
     "modeLabel": "How should this waiver be signed?",
     "signNow": "Sign now",
@@ -2690,7 +2692,12 @@
       "guardianSignedBy": "Guardian signature: {{guardian}} ({{relationship}}) for {{participant}}",
       "ticketLabel": "{{type}} · {{code}}",
       "alreadySignedBadge": "Already signed",
-      "submitFallbackError": "Could not save your signature. Check the fields and try again."
+      "submitFallbackError": "Could not save your signature. Check the fields and try again.",
+      "navigationLabel": "Waiver navigation",
+      "backToEvent": "Back to event",
+      "browseEvents": "Browse events",
+      "findYourOrder": "Find your order",
+      "instructions": "Review the waiver below in its original English text, then complete your details and typed signature to continue."
     },
     "scanner": {
       "waiverMissingVerify": "Waiver missing: verify",
@@ -2720,6 +2727,85 @@
       "minorAgeModeNone": "Guardian details only (no age/DOB)",
       "minorAgeModeAge": "Ask minor's age (0–17)",
       "minorAgeModeDob": "Ask minor's date of birth"
+    }
+  },
+  "auth": {
+    "accountPreparationFailed": "We could not clear this device’s saved event access. Your account is still locked for privacy. Please try again.",
+    "retryAccountPreparation": "Retry account preparation",
+    "signInRegion": "Sign in",
+    "signUpRegion": "Create account",
+    "clerk": {
+      "dividerText": "or",
+      "continue": "Continue",
+      "verify": "Verify",
+      "back": "Back",
+      "emailAddress": "Email address",
+      "emailPlaceholder": "Enter your email address",
+      "password": "Password",
+      "passwordPlaceholder": "Enter your password",
+      "firstName": "First name",
+      "firstNamePlaceholder": "First name",
+      "lastName": "Last name",
+      "lastNamePlaceholder": "Last name",
+      "forgotPassword": "Forgot password?",
+      "resetPassword": "Reset password",
+      "optional": "Optional",
+      "useAnotherMethod": "Use another method",
+      "continueWithProvider": "Continue with {{provider}}",
+      "enterPasswordTitle": "Enter your password",
+      "enterPasswordSubtitle": "Enter the password associated with your account",
+      "checkYourEmail": "Check your email",
+      "toContinueToHafaPass": "to continue to HåfaPass",
+      "verifyYourEmail": "Verify your email",
+      "enterVerificationCode": "Enter the verification code sent to your email",
+      "verificationCode": "Verification code",
+      "resendCode": "Didn't receive a code? Resend",
+      "signIn": {
+        "title": "Sign in to HåfaPass",
+        "subtitle": "Use the account you bought tickets or host events with.",
+        "actionText": "Don’t have an account?",
+        "actionLink": "Sign up"
+      },
+      "signUp": {
+        "title": "Create your HåfaPass account",
+        "subtitle": "Save your tickets and events in one place. You don't need an account to buy tickets.",
+        "actionText": "Already have an account?",
+        "actionLink": "Sign in"
+      },
+      "userButton": {
+        "manageAccount": "Manage account",
+        "signOut": "Sign out",
+        "signOutAll": "Sign out of all accounts",
+        "addAccount": "Add account",
+        "openUserMenu": "Open user menu",
+        "closeUserMenu": "Close user menu"
+      }
+    }
+  },
+  "buyerErrors": {
+    "offlineConnection": "You appear to be offline. Reconnect and try again.",
+    "tooManyRequests": "Too many attempts. Please wait a moment and try again.",
+    "codes": {
+      "checkout_busy": "Checkout is busy. Please try again.",
+      "waiting_room_required": "Please join the waiting room before continuing to checkout.",
+      "waiting_room_network_limit": "Too many people on this network are waiting for this event right now. Wait a moment and try again.",
+      "invalid_waiting_room_id": "Your waiting room session could not be verified. Refresh this page to rejoin.",
+      "price_changed": "Ticket price changed. Review the updated total before paying.",
+      "sales_closed": "Ticket sales for this event have ended.",
+      "attendee_grouping_changed": "Pass details changed. Review your attendees and try again.",
+      "age_confirmation_refresh_required": "Please refresh to confirm age requirements before continuing.",
+      "unsupported_pdf_text": "The PDF cannot display some text on this ticket. Your ticket and QR code on this page are still valid.",
+      "offer_withdrawn": "This waitlist offer is no longer available.",
+      "upload_temporarily_unavailable": "File uploads are temporarily unavailable. Please try again in a moment.",
+      "no_change": "This event has no change that offers a refund.",
+      "wrong_event": "This event change does not belong to this order.",
+      "change_not_refundable": "Self-serve refunds are offered when an event is postponed or its start time changes. Contact the organizer or HåfaPass support about other changes.",
+      "ordered_after_change": "This order was placed after the event changed, so it is not eligible for a change refund.",
+      "accepted_later_change": "You kept your tickets after a later change to this event, so this earlier change no longer offers a refund.",
+      "event_cancelled": "Cancelled events are refunded automatically.",
+      "event_closed": "Change refunds are closed for this event.",
+      "deadline_passed": "Change refunds closed when the event started.",
+      "no_tickets": "No active tickets on this order can be refunded."
     }
   }
 }

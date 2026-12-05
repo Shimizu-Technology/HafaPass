@@ -4,6 +4,15 @@ import { isWorkspacePath } from './workspacePath'
 // search results, even before their page-specific title loads.
 const PRIVATE_BUYER_PATH = /^\/(checkout|orders|tickets|my-tickets|saved|unsubscribe|privacy|account|ticket-transfers|organization-invitations|platform-invitations|scanner-invites|waivers|sign-in|sign-up)(?:\/|$)/
 
+// Private buyer surfaces carry personal details, credentials, checkout forms,
+// waivers, or auth screens and must carry explicit translate="no" / notranslate
+// protection so browser auto-translation does not process or corrupt them.
+const PRIVATE_BUYER_SURFACE_PATH = /^\/(checkout|door-payment|orders|tickets|my-tickets|saved|email-confirm|email-preferences|unsubscribe|privacy|account|ticket-transfers|organization-invitations|platform-invitations|scanner-invites|waivers|sign-in|sign-up)(?:\/|$)|^\/events\/[^/]+\/waiting-room(?:\/|$)/
+
+export function isPrivateBuyerPath(pathname) {
+  return PRIVATE_BUYER_SURFACE_PATH.test(String(pathname || ''))
+}
+
 const EVENT_TOOL_TITLES = {
   edit: 'editEvent', analytics: 'eventAnalytics', 'promo-codes': 'promoCodes', 'guest-list': 'guestList',
   refunds: 'refunds', attendees: 'attendees', 'box-office': 'boxOffice', waitlist: 'waitlist',

@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Loader2, Ticket } from 'lucide-react'
 import { useAuth, useClerk } from '@clerk/clerk-react'
 import apiClient from '../api/client'
+import { apiErrorMessage } from '../api/errors'
 import SEO from '../components/SEO'
 import TicketStock from '../components/Ticket'
 import BuyerTitleBand from '../components/BuyerTitleBand'
@@ -174,8 +175,8 @@ function MyTicketsContent({ refreshSession, signOut }) {
         // An expired session is not a failure; invite the visitor to sign in again.
         setSignedOut(true)
       } else {
-        if (!firstPageLoaded.current) setError(t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'))
-        else setTicketNotice(t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'))
+        if (!firstPageLoaded.current) setError(apiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'), t))
+        else setTicketNotice(apiErrorMessage(err, t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'), t))
       }
     } finally {
       setLoading(false)
