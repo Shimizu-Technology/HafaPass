@@ -327,11 +327,16 @@ RSpec.describe "API runtime locale fallback" do
       expect(pdf_text).to include("TEST TICKET - REHEARSAL ONLY",
         "Sold by #{event.organizer_profile.business_name} · Tickets by HåfaPass")
 
-      ["Only %{seller}", "Only %{service}", "Reserved %{scope} %{seller} %{service}"].each do |line|
+      ["Only %{seller}", "Only %{service}", "Reserved %{scope} %{seller} %{service}",
+        "Escaped %%{seller} %{service}", "Escaped %{seller} %%{service}"].each do |line|
         I18n.backend.store_translations(:ja, ticket_documents: { pdf: { seller_line: line } })
         pdf_text = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(ticket).generate)).pages.map(&:text).join("\n")
         expect(pdf_text).to include("Sold by #{event.organizer_profile.business_name} · Tickets by HåfaPass")
       end
+
+      I18n.backend.store_translations(:ja, ticket_documents: { pdf: { seller_line: "[TARGET] %{service} / %{seller}" } })
+      pdf_text = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(ticket).generate)).pages.map(&:text).join("\n")
+      expect(pdf_text).to include("[TARGET] HåfaPass / #{event.organizer_profile.business_name}")
 
       receipt_lines = ReceiptPdfGenerator.new(order).send(:receipt_lines)
       order_date_line = receipt_lines.find { |line| line.include?("2026") }

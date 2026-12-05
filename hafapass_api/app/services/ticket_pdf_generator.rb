@@ -190,8 +190,9 @@ class TicketPdfGenerator
     params = { seller: @seller.seller_name, service: @seller.ticketing_service }
     english = I18n.t(key, locale: :en)
     localized = I18n.t(key, locale: @locale, fallback: false, default: "")
-    placeholders = /%\{[\w|]+\}|%<\w+>/
-    if localized.is_a?(String) && !localized.strip.empty? && localized.scan(placeholders).sort == english.scan(placeholders).sort
+    placeholders = /%%|(%\{[\w|]+\}|%<\w+>)/
+    if localized.is_a?(String) && !localized.strip.empty? &&
+        localized.scan(placeholders).filter_map(&:first).sort == english.scan(placeholders).filter_map(&:first).sort
       return I18n.interpolate(localized, params)
     end
 
