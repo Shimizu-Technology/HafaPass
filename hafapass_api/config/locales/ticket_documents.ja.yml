@@ -36,5 +36,3 @@ ja:
       event_postponed: "イベント延期"
       valid: "有効"
       invalid: "入場できません"
-      english_details_notice_header: "表示言語について"
-      english_details_notice_body: "イベント名・会場・チケット種別は主催者が登録した英語表記で表示される場合があります。"

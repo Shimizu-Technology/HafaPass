@@ -81,7 +81,7 @@ RSpec.describe Wallet::PassSync do
           serial_number: "issuer.hafapass_ticket_#{ticket.id}_v1", scan_credential_version: ticket.scan_credential_version)
 
         expect do
-          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } })
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
         end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
 
         clear_enqueued_jobs
@@ -91,7 +91,7 @@ RSpec.describe Wallet::PassSync do
         expect(queued_ids).not_to include(wallet_pass.id)
 
         expect do
-          event.update!(localized_content: { "ja" => { "title" => "サンセット祭" } })
+          event.update!(localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE_UPDATED]" } })
         end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
 
         expect do
@@ -109,25 +109,25 @@ RSpec.describe Wallet::PassSync do
 
       it "avoids fan-out for unrelated localized fields, disabled locales, rollout flags off, or unchanged effective titles" do
         expect do
-          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } })
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         with_locales_enabled(%w[en ja])
 
         expect do
-          event.update!(localized_content: { "ja" => { "title" => "サンセット・フィエスタ", "description" => "説明のみ更新" } })
+          event.update!(localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]", "description" => "[JA_DESCRIPTION_ONLY]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         expect do
           event.update!(supported_locales: %w[en ja ko], localized_content: {
-            "ja" => { "title" => "サンセット・フィエスタ", "description" => "説明のみ更新" },
-            "ko" => { "title" => "선셋 피에스타" }
+            "ja" => { "title" => "[JA_EVENT_TITLE]", "description" => "[JA_DESCRIPTION_ONLY]" },
+            "ko" => { "title" => "[KO_EVENT_TITLE]" }
           })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         event.update_columns(supported_locales: ["en"], localized_content: {})
         expect do
-          event.update!(localized_content: { "ja" => { "title" => "公開前タイトル" } })
+          event.update!(localized_content: { "ja" => { "title" => "[JA_UNPUBLISHED_TITLE]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         expect do
@@ -140,7 +140,7 @@ RSpec.describe Wallet::PassSync do
         ja_apple_pass.destroy!
 
         expect do
-          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } })
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
       end
 
@@ -148,22 +148,22 @@ RSpec.describe Wallet::PassSync do
         digest = Translatable.digest(event.title)
         with_locales_enabled(%w[en ja], machine_translation: false)
         expect do
-          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "機械タイトル" } })
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         event.update_columns(translations: {})
         with_locales_enabled(%w[en ja], machine_translation: true)
         expect do
-          event.update!(translations: { "description" => { "_digest" => Translatable.digest(event.description), "ja" => "説明" } })
+          event.update!(translations: { "description" => { "_digest" => Translatable.digest(event.description), "ja" => "[JA_MACHINE_DESCRIPTION]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
 
         expect do
-          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "機械タイトル" } })
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE]" } })
         end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
 
-        event.update_columns(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "主催者タイトル" } })
+        event.update_columns(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_ORGANIZER_TITLE]" } })
         expect do
-          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "別の機械タイトル" } })
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE_ALT]" } })
         end.not_to have_enqueued_job(WalletPassFanoutJob)
       end
     end
@@ -244,14 +244,14 @@ RSpec.describe Wallet::PassSync do
       expect(described_class.call(ja_pass)).to eq(:pushed)
       apns.calls.clear
 
-      ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } })
+      ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
       expect(described_class.call(ja_pass.reload)).to eq(:pushed)
       expect(described_class.call(en_pass.reload)).to eq(:current)
       expect(apns.calls.sole).to eq(tokens: ["cc" * 32], topic: "pass.com.hafapass.ticket")
 
       refreshed = pass_json(Wallet::ApplePassGenerator.latest(ja_pass.reload, authentication_token: ja_token))
-      expect(refreshed["description"]).to eq("サンセット・フィエスタの入場券")
-      expect(refreshed.dig("eventTicket", "primaryFields", 0, "value")).to eq("サンセット・フィエスタ")
+      expect(refreshed["description"]).to eq(I18n.t("ticket_documents.wallet.description", locale: :ja, event: "[JA_EVENT_TITLE]"))
+      expect(refreshed.dig("eventTicket", "primaryFields", 0, "value")).to eq("[JA_EVENT_TITLE]")
       expect(refreshed.dig("barcode", "message")).to eq(ja_ticket.scan_credential)
     end
   end
@@ -389,7 +389,10 @@ RSpec.describe Wallet::PassSync do
       expect(body).to include("state" => "INACTIVE")
       expect(body).not_to have_key("barcode")
       status_module = body.fetch("textModulesData").find { |entry| entry["id"] == "status" }
-      expect(status_module.dig("localizedHeader", "defaultValue")).to eq("language" => "ja", "value" => "状態")
+      expect(status_module.dig("localizedHeader", "defaultValue")).to eq(
+        "language" => "ja",
+        "value" => I18n.t("ticket_documents.wallet.status_header", locale: :ja)
+      )
       expect(status_module.dig("localizedBody", "defaultValue")).to eq(
         "language" => "ja",
         "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
@@ -414,11 +417,11 @@ RSpec.describe Wallet::PassSync do
         .with { |request| object_body = JSON.parse(request.body) }
         .to_return(status: 200, body: "{}")
 
-      ja_ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } })
+      ja_ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
       WalletPassFanoutJob.perform_now(ja_ticket.event_id, locales: ["ja"])
 
       expect(class_update).to have_been_requested.once
-      expect(class_body.dig("eventName", "translatedValues")).to eq([{ "language" => "ja", "value" => "サンセット・フィエスタ" }])
+      expect(class_body.dig("eventName", "translatedValues")).to eq([{ "language" => "ja", "value" => "[JA_EVENT_TITLE]" }])
       expect(described_class.call(ja_pass.reload)).to eq(:updated)
       expect(object_update).to have_been_requested.once
       expect(object_body.dig("ticketType", "defaultValue")).to eq("language" => "en-US", "value" => ja_ticket.ticket_type.name)

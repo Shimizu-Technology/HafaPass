@@ -22,13 +22,13 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(pass.dig("eventTicket", "headerFields", 0, "value")).to eq("Valid")
   end
 
-  it "writes localized wallet labels, event title, notice, and valid signature without changing admission data" do
+  it "writes localized wallet labels, event title, and valid signature while omitting a missing notice without changing admission data" do
     configure_apple_wallet
     ticket = wallet_ticket(locale: "ja")
     ticket.event.update!(
       title: "Sunset Fiesta",
       supported_locales: %w[en ja],
-      localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } }
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
     )
     ticket.ticket_type.update!(name: "General Admission")
     with_locales_enabled(%w[en ja])
@@ -41,22 +41,52 @@ RSpec.describe Wallet::ApplePassGenerator do
 
     expect(manifest.fetch("pass.json")).to eq(Digest::SHA1.hexdigest(pass_bytes))
     expect(archive.read("signature")).not_to be_empty
-    expect(pass["description"]).to eq("サンセット・フィエスタの入場券")
+    expect(pass["description"]).to eq(I18n.t("ticket_documents.wallet.description", locale: :ja, event: "[JA_EVENT_TITLE]"))
     expect(pass.dig("eventTicket", "headerFields", 0)).to include(
-      "label" => "状態",
-      "value" => "有効",
-      "changeMessage" => "チケットの状態：%@"
+      "label" => I18n.t("ticket_documents.wallet.status", locale: :ja),
+      "value" => I18n.t("ticket_documents.wallet.valid", locale: :ja),
+      "changeMessage" => I18n.t("ticket_documents.wallet.status_change", locale: :ja)
     )
-    expect(pass.dig("eventTicket", "primaryFields", 0)).to include("label" => "イベント", "value" => "サンセット・フィエスタ")
-    expect(pass.dig("eventTicket", "secondaryFields", 0)).to include("label" => "日時", "changeMessage" => "イベントの日時が%@に変更されました")
-    expect(pass.dig("eventTicket", "auxiliaryFields", 0)).to include("label" => "チケット", "value" => "General Admission")
-    notice_field = pass.dig("eventTicket", "backFields").find { |field| field["key"] == "language_notice" }
-    expect(notice_field).to include(
-      "label" => I18n.t("ticket_documents.wallet.english_details_notice_header", locale: :ja),
-      "value" => I18n.t("ticket_documents.wallet.english_details_notice_body", locale: :ja)
+    expect(pass.dig("eventTicket", "primaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.event", locale: :ja),
+      "value" => "[JA_EVENT_TITLE]"
     )
+    expect(pass.dig("eventTicket", "secondaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.date", locale: :ja),
+      "changeMessage" => I18n.t("ticket_documents.wallet.date_change", locale: :ja)
+    )
+    expect(pass.dig("eventTicket", "auxiliaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.ticket", locale: :ja),
+      "value" => "General Admission"
+    )
+    expect(pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
     expect(pass.dig("barcode", "message")).to eq(ticket.scan_credential)
     expect(pass.dig("barcodes", 0, "message")).to eq(ticket.scan_credential)
+  end
+
+  it "includes a localized language notice in backFields only when both target notice keys exist" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+
+    allow(I18n).to receive(:exists?).and_call_original
+    allow(I18n).to receive(:t).and_call_original
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_header", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_header", locale: :ja).and_return("[JA_NOTICE_HEADER]")
+
+    partial_pass = pass_json(described_class.call(ticket))
+    expect(partial_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_body", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_body", locale: :ja).and_return("[JA_NOTICE_BODY]")
+
+    complete_pass = pass_json(described_class.call(ticket))
+    notice_field = complete_pass.dig("eventTicket", "backFields").find { |field| field["key"] == "language_notice" }
+    expect(notice_field).to include(
+      "label" => "[JA_NOTICE_HEADER]",
+      "value" => "[JA_NOTICE_BODY]"
+    )
+    expect(complete_pass.dig("barcode", "message")).to eq(ticket.scan_credential)
   end
 
   it "falls back to English labels without a language notice when the buyer locale is disabled or lacks document copy" do
@@ -65,7 +95,7 @@ RSpec.describe Wallet::ApplePassGenerator do
     ja_ticket.event.update!(
       title: "Sunset Fiesta",
       supported_locales: %w[en ja],
-      localized_content: { "ja" => { "title" => "サンセット・フィエスタ" } }
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
     )
 
     disabled_pass = pass_json(described_class.call(ja_ticket))
@@ -99,10 +129,10 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(refreshed).not_to include("barcode", "barcodes")
     expect(refreshed.to_json).not_to include("New Holder")
     expect(refreshed.dig("eventTicket", "headerFields", 0)).to include(
-      "label" => "状態",
+      "label" => I18n.t("ticket_documents.wallet.status", locale: :ja),
       "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
     )
-    expect(refreshed.dig("eventTicket", "backFields").map { |field| field["key"] }).to eq(%w[address language_notice])
+    expect(refreshed.dig("eventTicket", "backFields").map { |field| field["key"] }).to eq(["address"])
     expect(refreshed["authenticationToken"]).to eq(token)
   end
 
