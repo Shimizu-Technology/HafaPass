@@ -29,7 +29,7 @@ function SEOTags({
 }) {
   const { t } = useTranslation()
   const defaultTitle = t('seo.defaultTitle')
-  const resolvedDescription = description || t('seo.defaultDescription')
+  const resolvedDescription = description === undefined ? t('seo.defaultDescription') : description
   const fullTitle = title ? t('seo.titleTemplate', { title, siteName: SITE_NAME }) : defaultTitle
   const canonicalUrl = noIndex ? null : (url || `${PUBLIC_WEB_URL}${pathname === '/' ? '' : pathname}`)
 

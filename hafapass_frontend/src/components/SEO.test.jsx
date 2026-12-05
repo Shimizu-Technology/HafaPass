@@ -57,6 +57,14 @@ describe('SEO', () => {
     expect(document.head.querySelector('meta[name="description"]').getAttribute('content')).toBe('Discover events on Guam, buy tickets, and check in with your phone.')
   })
 
+  it('preserves explicitly empty event descriptions', async () => {
+    render(<HelmetProvider><SEO title="Event" description="" /></HelmetProvider>)
+    await waitFor(() => expect(document.title).toBe('Event | HåfaPass'))
+    for (const selector of ['meta[name="description"]', 'meta[property="og:description"]', 'meta[name="twitter:description"]']) {
+      expect(document.head.querySelector(selector)).toHaveAttribute('content', '')
+    }
+  })
+
   it('keeps private preview pages out of social cards and indexes', async () => {
     render(<HelmetProvider><SEO title="Private preview" noIndex noSocial url="https://example.test/events/private" /></HelmetProvider>)
     await waitFor(() => expect(document.title).toBe('Private preview | HåfaPass'))

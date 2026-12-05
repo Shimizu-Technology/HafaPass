@@ -191,8 +191,7 @@ export default function PerforatedStubStory({ event }) {
     renderAt(shown)
 
     const tick = now => {
-      const dt = Math.max(0, now - last)
-      const step = 1 - Math.exp(-dt / FOLLOW_MS)
+      const step = 1 - Math.exp(-(now - last) / FOLLOW_MS)
       last = now
       shown += (target - shown) * step
       if (Math.abs(target - shown) < 0.0008) shown = target
