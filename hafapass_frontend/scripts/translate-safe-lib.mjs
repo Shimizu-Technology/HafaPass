@@ -5,7 +5,7 @@
 // the English source, every snapshotted file is restored exactly as it was.
 import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 export const TRANSLATE_TIMEOUT_MS = 120_000
@@ -17,6 +17,7 @@ const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img
 const UNSAFE_SCHEME = /^\s*(?:javascript|data|vbscript)\s*:/i
 const ICU_TYPES = new Set(['plural', 'select', 'selectordinal', 'number', 'date', 'time', 'spellout', 'ordinal', 'duration'])
 const BRANCHED_ICU_TYPES = new Set(['plural', 'select', 'selectordinal'])
+const EXPLICIT_NUMERIC_SELECTOR = /^=\d+(?:\.\d+)?$/
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -34,13 +35,6 @@ export function extractPlaceholders(text, kind = 'json') {
     return [...source.matchAll(YAML_PLACEHOLDER)].map(match => match[1]).sort()
   }
   return [...source.matchAll(JSON_PLACEHOLDER)].map(match => match[1].trim()).sort()
-}
-
-function extractSimpleIcuArgs(text) {
-  const source = String(text)
-    .replace(JSON_PLACEHOLDER, '')
-    .replace(YAML_PLACEHOLDER, '')
-  return [...source.matchAll(/\{([\w.]+)\}/g)].map(match => match[1]).sort()
 }
 
 function malformedPlaceholderProblems(text, kind) {
@@ -64,31 +58,28 @@ function arraysEqual(a, b) {
   return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
-function extractUrls(text) {
-  const urls = []
-  const source = String(text)
-  // Markdown links: [label](target)
-  for (const match of source.matchAll(/\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-    urls.push(match[1].trim())
+function extractTextLinks(segment, contextPrefix, links, errors) {
+  const source = String(segment)
+  const markdownLinkPattern = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
+  for (const match of source.matchAll(markdownLinkPattern)) {
+    const isImage = match[1] === '!'
+    const target = match[3].trim()
+    if (UNSAFE_SCHEME.test(target)) {
+      errors.push('contains disallowed URL scheme')
+    }
+    links.push(`${contextPrefix}${isImage ? 'md-image' : 'md-link'}:${target}`)
   }
-  // HTML/component href or src attributes
-  for (const match of source.matchAll(/\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-    const target = (match[1] ?? match[2] ?? match[3] ?? '').trim()
-    if (target) urls.push(target)
+
+  const withoutMarkdownLinks = source.replace(markdownLinkPattern, ' ')
+  for (const match of withoutMarkdownLinks.matchAll(/https?:\/\/[^\s<>()[\]"']+/gi)) {
+    links.push(`${contextPrefix}bare:${match[0].replace(/[.,;:!?]+$/, '')}`)
   }
-  // Bare http(s) URLs not already captured inside quotes/parens
-  const withoutMarkupLinks = source
-    .replace(/\[[^\]]+\]\([^)]*\)/g, ' ')
-    .replace(/\b(?:href|src)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ')
-  for (const match of withoutMarkupLinks.matchAll(/https?:\/\/[^\s<>()[\]"']+/gi)) {
-    urls.push(match[0].replace(/[.,;:!?]+$/, ''))
-  }
-  return urls.sort()
 }
 
 function parseMarkupTags(text) {
   const source = String(text)
   const tags = []
+  const links = []
   const stack = []
   const errors = []
   const tagPattern = /<(\/?)((?:[A-Za-z][A-Za-z0-9:_-]*|\d+))(\s[^<>]*?)?(\/?)>/g
@@ -100,6 +91,8 @@ function parseMarkupTags(text) {
     if (/<[A-Za-z/]/.test(before)) {
       errors.push('contains malformed or unclosed markup tag')
     }
+    const contextPrefix = stack.length > 0 ? `${stack.join('>')}>` : ''
+    extractTextLinks(before, contextPrefix, links, errors)
     lastIndex = match.index + raw.length
 
     const lower = tagName.toLowerCase()
@@ -109,12 +102,17 @@ function parseMarkupTags(text) {
     if (/\son[a-z]+\s*=/i.test(attrs)) {
       errors.push(`contains disallowed inline event handler on <${tagName}>`)
     }
-    for (const attrMatch of attrs.matchAll(/\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-      const target = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? ''
+
+    const tagLinkAttrs = []
+    for (const attrMatch of attrs.matchAll(/\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const attrName = attrMatch[1].toLowerCase()
+      const target = (attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? '').trim()
       if (UNSAFE_SCHEME.test(target)) {
         errors.push(`contains disallowed URL scheme in <${tagName}>`)
       }
+      tagLinkAttrs.push(`${attrName}=${target}`)
     }
+    tagLinkAttrs.sort()
 
     const isClosing = closingSlash === '/'
     const isSelfClosing = selfClosingSlash === '/' || (!isClosing && VOID_HTML_TAGS.has(lower))
@@ -122,9 +120,15 @@ function parseMarkupTags(text) {
       errors.push(`contains malformed closing tag ${raw}`)
       continue
     }
+    if (isClosing && attrs.trim()) {
+      errors.push(`contains attributes on closing tag ${raw}`)
+    }
 
     if (isSelfClosing) {
       tags.push(`${tagName}/`)
+      if (tagLinkAttrs.length > 0) {
+        links.push(`${contextPrefix}tag:${tagName}/[${tagLinkAttrs.join(',')}]`)
+      }
     } else if (isClosing) {
       if (stack.length === 0 || stack[stack.length - 1] !== tagName) {
         errors.push(`contains unbalanced closing tag </${tagName}>`)
@@ -133,6 +137,9 @@ function parseMarkupTags(text) {
       }
     } else {
       tags.push(tagName)
+      if (tagLinkAttrs.length > 0) {
+        links.push(`${contextPrefix}tag:${tagName}[${tagLinkAttrs.join(',')}]`)
+      }
       stack.push(tagName)
     }
   }
@@ -141,11 +148,13 @@ function parseMarkupTags(text) {
   if (/<[A-Za-z/]/.test(tail)) {
     errors.push('contains malformed or unclosed markup tag')
   }
+  const tailContextPrefix = stack.length > 0 ? `${stack.join('>')}>` : ''
+  extractTextLinks(tail, tailContextPrefix, links, errors)
   if (stack.length > 0) {
     errors.push(`has unclosed markup tag <${stack[stack.length - 1]}>`)
   }
 
-  return { tags: tags.sort(), errors }
+  return { tags: tags.sort(), links: links.sort(), errors }
 }
 
 export function validateSafeMarkupAndLinks(englishText, translatedText) {
@@ -162,18 +171,11 @@ export function validateSafeMarkupAndLinks(englishText, translatedText) {
     problems.push(`changed markup tags (expected [${enMarkup.tags.join(', ')}], got [${trMarkup.tags.join(', ')}])`)
   }
 
-  const enUrls = extractUrls(english)
-  const trUrls = extractUrls(translated)
-  for (const url of trUrls) {
-    if (UNSAFE_SCHEME.test(url)) {
-      problems.push('contains disallowed URL scheme')
-    }
-  }
   if (/(?:javascript|data|vbscript)\s*:/i.test(translated) && !/(?:javascript|data|vbscript)\s*:/i.test(english)) {
     problems.push('contains disallowed URL scheme')
   }
-  if (!arraysEqual(enUrls, trUrls)) {
-    problems.push('changed link URLs')
+  if (!arraysEqual(enMarkup.links, trMarkup.links)) {
+    problems.push(`changed link URLs (expected [${enMarkup.links.join(', ')}], got [${trMarkup.links.join(', ')}])`)
   }
 
   return problems
@@ -227,15 +229,17 @@ function readBracedBlock(text, openIndex) {
 function parseIcuBranches(body, type) {
   const branches = {}
   const errors = []
+  let offset = 0
   let cursor = skipWhitespace(body, 0)
 
   if (type === 'plural' || type === 'selectordinal') {
     const offsetMatch = body.slice(cursor).match(/^offset\s*:\s*(\d+)\b/)
     if (offsetMatch) {
+      offset = Number(offsetMatch[1])
       cursor = skipWhitespace(body, cursor + offsetMatch[0].length)
     } else if (/^offset\s*:/.test(body.slice(cursor))) {
       errors.push('invalid ICU offset value')
-      return { branches, errors }
+      return { branches, offset, errors }
     }
   }
 
@@ -264,12 +268,13 @@ function parseIcuBranches(body, type) {
     cursor = skipWhitespace(body, block.endIndex)
   }
 
-  return { branches, errors }
+  return { branches, offset, errors }
 }
 
 export function parseIcuBlocks(text) {
   const source = String(text)
   const blocks = []
+  const simpleArgs = []
   const errors = []
   const outsideParts = []
   let inQuotes = false
@@ -305,6 +310,9 @@ export function parseIcuBlocks(text) {
         i = close + 2
         continue
       }
+      outsideParts.push('{{')
+      i += 2
+      continue
     }
 
     if (!inQuotes && ch === '%' && source[i + 1] === '{') {
@@ -314,11 +322,14 @@ export function parseIcuBlocks(text) {
         i = close + 1
         continue
       }
+      outsideParts.push('%{')
+      i += 2
+      continue
     }
 
     if (!inQuotes && ch === '{') {
       const lookahead = source.slice(i + 1)
-      const headerMatch = lookahead.match(/^\s*([\w.]+)\s*,\s*([a-zA-Z]+)\s*(?:,([\s\S]*))?$/)
+      const headerMatch = lookahead.match(/^\s*([\w.]+)\s*,\s*([a-zA-Z]+)\s*(?:,|\})/)
       if (headerMatch && ICU_TYPES.has(headerMatch[2])) {
         const block = readBracedBlock(source, i)
         if (block.error) {
@@ -338,11 +349,18 @@ export function parseIcuBlocks(text) {
             errors.push(...sub.errors)
             nested[selector] = { text: branchText, ...sub }
           }
-          blocks.push({ name, type, branches: nested })
+          blocks.push({ name, type, offset: parsedBranches.offset, branches: nested })
         } else {
           blocks.push({ name, type, format: rest.trim() })
         }
         i = block.endIndex
+        continue
+      }
+
+      const simpleMatch = lookahead.match(/^\s*([\w.]+)\s*\}/)
+      if (simpleMatch) {
+        simpleArgs.push(simpleMatch[1])
+        i += 1 + simpleMatch[0].length
         continue
       }
     }
@@ -353,9 +371,10 @@ export function parseIcuBlocks(text) {
 
   return {
     blocks,
+    simpleArgs: simpleArgs.sort(),
     errors,
     outsideText: outsideParts.join(''),
-    hasIcu: blocks.length > 0 || errors.length > 0,
+    hasIcu: blocks.length > 0 || simpleArgs.length > 0 || errors.length > 0,
   }
 }
 
@@ -376,7 +395,7 @@ function validateIcuNode(enParsed, trParsed, { locale, kind }) {
     problems.push(kind === 'json' ? 'changed its {{placeholders}}' : 'changed its %{placeholders}')
   }
   problems.push(...malformedPlaceholderProblems(trParsed.outsideText, kind))
-  if (!arraysEqual(extractSimpleIcuArgs(enParsed.outsideText), extractSimpleIcuArgs(trParsed.outsideText))) {
+  if (!arraysEqual(enParsed.simpleArgs, trParsed.simpleArgs)) {
     problems.push('changed its ICU {placeholders}')
   }
 
@@ -416,9 +435,20 @@ function validateIcuNode(enParsed, trParsed, { locale, kind }) {
         problems.push(...validateIcuNode(enBranch, trBranch, { locale, kind }))
       }
     } else {
+      if ((enBlock.offset || 0) !== (trBlock.offset || 0)) {
+        problems.push(`ICU ${trBlock.type} '${trBlock.name}' offset mismatch (expected ${enBlock.offset || 0}, got ${trBlock.offset || 0})`)
+      }
+      const enExactSelectors = Object.keys(enBlock.branches)
+        .filter(selector => EXPLICIT_NUMERIC_SELECTOR.test(selector))
+        .sort()
+      for (const selector of enExactSelectors) {
+        if (!Object.prototype.hasOwnProperty.call(trBlock.branches, selector)) {
+          problems.push(`ICU ${trBlock.type} '${trBlock.name}' is missing explicit selector '${selector}'`)
+        }
+      }
       const validCategories = validPluralCategoriesFor(locale, trBlock.type)
       for (const selector of trSelectors) {
-        const isExact = /^=\d+$/.test(selector)
+        const isExact = EXPLICIT_NUMERIC_SELECTOR.test(selector)
         if (!isExact && !validCategories.has(selector)) {
           problems.push(`ICU ${trBlock.type} '${trBlock.name}' has invalid category '${selector}' for locale '${locale || 'en'}'`)
         }
@@ -651,8 +681,10 @@ export function translationTargets(root) {
   files.push({ kind: 'lock', path: join(root, 'gt-lock.json') })
 
   return {
+    root,
     defaultLocale,
     locales,
+    customMapping: isPlainObject(config.customMapping) ? config.customMapping : {},
     english: {
       json: jsonFiles[0],
       yaml: yamlFiles[0],
@@ -672,6 +704,94 @@ export function restore(saved) {
     if (contents === null) rmSync(path, { force: true })
     else writeFileSync(path, contents)
   }
+}
+
+function validateLockFile(path, targets) {
+  if (!existsSync(path)) return [`${path}: missing`]
+
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf-8'))
+  } catch {
+    return [`${path}: not valid JSON`]
+  }
+
+  if (!isPlainObject(parsed)) {
+    return [`${path}: gt-lock.json root must be a JSON object`]
+  }
+
+  const problems = []
+  if (typeof parsed.version !== 'number' || !Number.isInteger(parsed.version) || parsed.version < 1) {
+    problems.push(`${path}: gt-lock.json must include a valid numeric version`)
+  }
+  if (!Array.isArray(parsed.entries)) {
+    problems.push(`${path}: gt-lock.json must include an entries array`)
+    return problems
+  }
+
+  const lockRoot = targets.root || dirname(path)
+  const catalogTargets = targets.files.filter(file => file.kind !== 'lock')
+  if (catalogTargets.length > 0 && parsed.entries.length === 0) {
+    problems.push(`${path}: gt-lock.json entries must not be empty`)
+    return problems
+  }
+
+  const entriesBySource = new Map()
+  for (let i = 0; i < parsed.entries.length; i += 1) {
+    const entry = parsed.entries[i]
+    if (!isPlainObject(entry)) {
+      problems.push(`${path}: gt-lock.json entries[${i}] must be an object`)
+      continue
+    }
+    if (typeof entry.fileName !== 'string' || entry.fileName.trim() === '') {
+      problems.push(`${path}: gt-lock.json entries[${i}] is missing fileName`)
+      continue
+    }
+    if (!isPlainObject(entry.translations)) {
+      problems.push(`${path}: gt-lock.json entry for ${entry.fileName} is missing translations object`)
+      continue
+    }
+    const resolvedSource = resolve(lockRoot, entry.fileName)
+    if (entriesBySource.has(resolvedSource)) {
+      problems.push(`${path}: gt-lock.json has duplicate entry for ${entry.fileName}`)
+      continue
+    }
+    entriesBySource.set(resolvedSource, entry)
+  }
+
+  const expectedBySource = new Map()
+  for (const target of catalogTargets) {
+    const resolvedSource = resolve(
+      target.sourcePath || (target.kind === 'json' ? targets.english?.json : targets.english?.yaml) || '',
+    )
+    if (!expectedBySource.has(resolvedSource)) expectedBySource.set(resolvedSource, [])
+    expectedBySource.get(resolvedSource).push(target)
+  }
+
+  for (const [resolvedSource, localeTargets] of expectedBySource) {
+    const entry = entriesBySource.get(resolvedSource)
+    if (!entry) {
+      problems.push(`${path}: gt-lock.json is missing entry for source ${resolvedSource}`)
+      continue
+    }
+    for (const target of localeTargets) {
+      const mappedCode = targets.customMapping?.[target.locale]?.code
+      const trRecord = entry.translations[target.locale] ?? (mappedCode ? entry.translations[mappedCode] : undefined)
+      if (!isPlainObject(trRecord)) {
+        problems.push(`${path}: gt-lock.json entry for ${entry.fileName} is missing translation for locale ${target.locale}`)
+        continue
+      }
+      if (typeof trRecord.fileName !== 'string' || trRecord.fileName.trim() === '') {
+        problems.push(`${path}: gt-lock.json translation for ${entry.fileName} (${target.locale}) is missing fileName`)
+        continue
+      }
+      if (resolve(lockRoot, trRecord.fileName) !== resolve(target.path)) {
+        problems.push(`${path}: gt-lock.json translation fileName mismatch for ${target.locale} (expected ${target.path}, got ${trRecord.fileName})`)
+      }
+    }
+  }
+
+  return problems
 }
 
 export function validate(targets) {
@@ -701,13 +821,7 @@ export function validate(targets) {
 
   return targets.files.flatMap(({ kind, locale, sourcePath, path }) => {
     if (kind === 'lock') {
-      if (!existsSync(path)) return []
-      try {
-        const parsed = JSON.parse(readFileSync(path, 'utf-8'))
-        return isPlainObject(parsed) ? [] : [`${path}: gt-lock.json root must be a JSON object`]
-      } catch {
-        return [`${path}: not valid JSON`]
-      }
+      return validateLockFile(path, targets)
     }
     if (!existsSync(path)) return [`${path}: missing`]
     const resolvedSource = sourcePath || (kind === 'json' ? targets.english?.json : targets.english?.yaml)

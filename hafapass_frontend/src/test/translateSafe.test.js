@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -26,6 +26,32 @@ const validKoreanYaml = [
   '      - 2월',
   '',
 ].join('\n')
+
+function makeValidLock(config, overrides = {}) {
+  const defaultLocale = config.defaultLocale || 'en'
+  const locales = config.locales || []
+  const patterns = [
+    ...(config.files?.json?.include || []),
+    ...(config.files?.yaml?.include || []),
+  ]
+  const entries = patterns.map((pattern, index) => {
+    const translations = {}
+    for (const locale of locales) {
+      translations[locale] = {
+        updatedAt: '2026-12-05T00:00:00.000Z',
+        fileName: pattern.replaceAll('[locale]', locale),
+        postProcessHash: `hash-${index}-${locale}`,
+      }
+    }
+    return {
+      fileId: `file-${index}`,
+      versionId: `ver-${index}`,
+      fileName: pattern.replaceAll('[locale]', defaultLocale),
+      translations,
+    }
+  })
+  return JSON.stringify({ version: 2, entries, ...overrides })
+}
 
 function project(overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hp-translate-'))
@@ -58,7 +84,7 @@ function project(overrides = {}) {
   )
   writeFileSync(join(root, 'api/en.yml'), overrides.enYaml ?? englishYaml)
   writeFileSync(join(root, 'api/ko.yml'), overrides.koYaml ?? validKoreanYaml)
-  writeFileSync(join(root, 'gt-lock.json'), '{"version":2}')
+  writeFileSync(join(root, 'gt-lock.json'), overrides.lock ?? makeValidLock(config))
   return root
 }
 
@@ -76,6 +102,7 @@ describe('translate-safe', () => {
 
   it('keeps valid output and passes a timeout to the CLI', () => {
     const root = project()
+    const config = JSON.parse(read(root, 'gt.config.json'))
     const log = makeLog()
     const run = vi.fn(() => {
       writeFileSync(join(root, 'src/locales/ko.json'), JSON.stringify({
@@ -83,7 +110,7 @@ describe('translate-safe', () => {
         plain: '행사',
         terms: '<buyerTerms>이용약관</buyerTerms>에 동의합니다',
       }))
-      writeFileSync(join(root, 'gt-lock.json'), '{"version":2,"updated":true}')
+      writeFileSync(join(root, 'gt-lock.json'), makeValidLock(config, { updated: true }))
     })
     expect(translateSafely({ root, env, run, log, timeout: 1234 })).toBe('translated')
     expect(run).toHaveBeenCalledWith('npx gt translate', expect.objectContaining({ timeout: 1234, cwd: root }))
@@ -314,5 +341,105 @@ describe('translate-safe', () => {
     expect(read(root, 'src/locales/ko.json')).toBe(before.ko)
     expect(read(root, 'gt-lock.json')).toBe(before.lock)
     expect(existsSync(join(root, 'src/locales/ja.json'))).toBe(false)
+  })
+
+  it('rejects missing or incomplete gt-lock.json output (including {}) and restores all snapshots', () => {
+    const config = {
+      defaultLocale: 'en',
+      locales: ['ko', 'ja'],
+      files: {
+        json: { include: ['src/locales/[locale].json'] },
+        yaml: { include: ['api/[locale].yml'] },
+      },
+    }
+    const root = project({ config })
+    const before = {
+      ko: read(root, 'src/locales/ko.json'),
+      yml: read(root, 'api/ko.yml'),
+      lock: read(root, 'gt-lock.json'),
+    }
+
+    const writeValidCatalogs = () => {
+      writeFileSync(join(root, 'src/locales/ko.json'), JSON.stringify({
+        greet: '반가워요 {{name}}',
+        plain: '행사',
+        terms: '<buyerTerms>약관</buyerTerms>',
+      }))
+      writeFileSync(join(root, 'src/locales/ja.json'), JSON.stringify({
+        greet: 'こんにちは {{name}}',
+        plain: 'イベント',
+        terms: '<buyerTerms>規約</buyerTerms>',
+      }))
+      writeFileSync(join(root, 'api/ja.yml'), [
+        'emails:',
+        '  hi: "こんにちは %{name}"',
+        '  event_line: "イベント: %{event}"',
+        '  formats:',
+        '    month_names:',
+        '      - 1月',
+        '      - 2月',
+        '',
+      ].join('\n'))
+    }
+
+    const cases = [
+      {
+        name: 'missing lock file',
+        mutateLock: () => rmSync(join(root, 'gt-lock.json'), { force: true }),
+        expectedWarning: 'gt-lock.json: missing',
+      },
+      {
+        name: 'empty object {}',
+        mutateLock: () => writeFileSync(join(root, 'gt-lock.json'), '{}'),
+        expectedWarning: 'gt-lock.json must include an entries array',
+      },
+      {
+        name: 'empty entries array',
+        mutateLock: () => writeFileSync(join(root, 'gt-lock.json'), JSON.stringify({ version: 2, entries: [] })),
+        expectedWarning: 'gt-lock.json entries must not be empty',
+      },
+      {
+        name: 'missing yaml source entry',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          parsed.entries = parsed.entries.filter(entry => entry.fileName.endsWith('.json'))
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing entry for source',
+      },
+      {
+        name: 'missing locale translation in entry',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          delete parsed.entries[0].translations.ja
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing translation for locale ja',
+      },
+      {
+        name: 'empty locale translation object',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          parsed.entries[0].translations.ko = {}
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing fileName',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const log = makeLog()
+      const run = vi.fn(() => {
+        writeValidCatalogs()
+        testCase.mutateLock()
+      })
+      expect(translateSafely({ root, env, run, log }), testCase.name).toBe('restored')
+      expect(read(root, 'src/locales/ko.json'), testCase.name).toBe(before.ko)
+      expect(read(root, 'api/ko.yml'), testCase.name).toBe(before.yml)
+      expect(read(root, 'gt-lock.json'), testCase.name).toBe(before.lock)
+      expect(existsSync(join(root, 'src/locales/ja.json')), testCase.name).toBe(false)
+      expect(existsSync(join(root, 'api/ja.yml')), testCase.name).toBe(false)
+      expect(log.warn, testCase.name).toHaveBeenCalledWith(expect.stringContaining(testCase.expectedWarning))
+    }
   })
 })

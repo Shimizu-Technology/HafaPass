@@ -22,12 +22,12 @@ const frontendRoot = resolve(localesDir, '../..')
 // ship with validated frontend JSON and Rails email YAML in the same commit.
 export const RELEASE_GATE_LOCALES = []
 
-function resolveReleaseGateLocales(env = process.env) {
+function resolveReleaseGateLocales(env = process.env, baseLocales = RELEASE_GATE_LOCALES) {
   const rollout = String(env.HAFAPASS_PARITY_ROLLOUT_LOCALES || '')
     .split(',')
     .map(code => code.trim())
     .filter(Boolean)
-  return [...new Set([...RELEASE_GATE_LOCALES, ...rollout])]
+  return [...new Set([...baseLocales, ...rollout])]
 }
 
 function flattenMetadataContexts(value, prefix = '', out = {}) {
@@ -135,8 +135,17 @@ describe('catalog configuration, metadata hygiene, and intentional-identical reg
     }
   })
 
-  it('keeps release-gate locales empty during bootstrap unless explicitly configured for a rollout check', () => {
-    expect(RELEASE_GATE_LOCALES).toEqual([])
+  it('validates RELEASE_GATE_LOCALES entries and rollout promotion merging without pinning the bootstrap list', () => {
+    expect(Array.isArray(RELEASE_GATE_LOCALES)).toBe(true)
+    expect(new Set(RELEASE_GATE_LOCALES).size).toBe(RELEASE_GATE_LOCALES.length)
+    for (const locale of RELEASE_GATE_LOCALES) {
+      expect(targets.locales).toContain(locale)
+    }
+
+    expect(resolveReleaseGateLocales({}, [])).toEqual([])
+    expect(resolveReleaseGateLocales({}, ['ja'])).toEqual(['ja'])
+    expect(resolveReleaseGateLocales({ HAFAPASS_PARITY_ROLLOUT_LOCALES: 'ja, pt , ja' }, ['ja'])).toEqual(['ja', 'pt'])
+    expect(resolveReleaseGateLocales({})).toEqual(RELEASE_GATE_LOCALES)
   })
 })
 
@@ -208,14 +217,20 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
     ])
   })
 
-  it('preserves safe markup tags and link URLs while rejecting unsafe markup or altered links', () => {
+  it('preserves safe markup tags and link-target associations while rejecting unsafe markup or altered/swapped links', () => {
     const enJson = {
       terms: 'I agree to the <buyerTerms>Buyer Terms</buyerTerms> and <privacyPolicy>Privacy Policy</privacyPolicy>.',
+      linkedTerms: 'Read <buyerTerms href="https://hafapass.com/terms">Terms</buyerTerms> and <privacyPolicy href="https://hafapass.com/privacy">Privacy</privacyPolicy>.',
+      mixed: 'See [the guide](https://hafapass.com/help) or <a href="https://hafapass.com/faq">FAQ</a>.',
+      nested: '<strong><a href="https://hafapass.com/a">A</a></strong> and <em><a href="https://hafapass.com/b">B</a></em>.',
       help: 'Read [the guide](https://hafapass.com/help) for details.',
       plain: 'Plain text only',
     }
     const valid = {
-      terms: '<buyerTerms>購入者規約</buyerTerms>および<privacyPolicy>プライバシーポリシー</privacyPolicy>に同意します。',
+      terms: '<privacyPolicy>プライバシーポリシー</privacyPolicy>および<buyerTerms>購入者規約</buyerTerms>に同意します。',
+      linkedTerms: '<privacyPolicy href="https://hafapass.com/privacy">プライバシー</privacyPolicy>と<buyerTerms href="https://hafapass.com/terms">規約</buyerTerms>を確認してください。',
+      mixed: '<a href="https://hafapass.com/faq">よくある質問</a>または[ガイド](https://hafapass.com/help)をご覧ください。',
+      nested: '<em><a href="https://hafapass.com/b">B</a></em>と<strong><a href="https://hafapass.com/a">A</a></strong>。',
       help: '詳細は[ガイド](https://hafapass.com/help)をご確認ください。',
       plain: 'テキストのみ',
     }
@@ -223,18 +238,37 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
 
     const brokenMarkup = {
       terms: '<buyerTerms>購入者規約</buyerTerms>に同意します。',
-      help: '詳細は[ガイド](https://evil.example/phish)をご確認ください。',
+      linkedTerms: '<buyerTerms href="https://hafapass.com/privacy">規約</buyerTerms>と<privacyPolicy href="https://hafapass.com/terms">プライバシー</privacyPolicy>。',
+      mixed: '[ガイド](https://hafapass.com/faq)または<a href="https://hafapass.com/help">よくある質問</a>。',
+      nested: '<strong><a href="https://hafapass.com/b">A</a></strong>と<em><a href="https://hafapass.com/a">B</a></em>。',
+      help: '詳細はhttps://hafapass.com/helpをご確認ください。',
       plain: '<script>alert(1)</script>テキスト',
     }
     const problems = jsonProblems(enJson, JSON.stringify(brokenMarkup), 'ja.json', { locale: 'ja' })
     expect(problems).toEqual(expect.arrayContaining([
       expect.stringContaining('terms changed markup tags'),
+      expect.stringContaining('linkedTerms changed link URLs'),
+      expect.stringContaining('mixed changed link URLs'),
+      expect.stringContaining('nested changed link URLs'),
       expect.stringContaining('help changed link URLs'),
       expect.stringContaining('plain contains disallowed markup tag <script>'),
     ]))
 
+    const swappedMedia = {
+      media: '<img src="https://hafapass.com/logo.png" /> and <a href="https://hafapass.com/help">Help</a>',
+    }
+    expect(jsonProblems(
+      swappedMedia,
+      JSON.stringify({ media: '<img src="https://hafapass.com/help" />と<a href="https://hafapass.com/logo.png">ヘルプ</a>' }),
+      'ja.json',
+      { locale: 'ja' },
+    )).toEqual([expect.stringContaining('media changed link URLs')])
+
     const unsafeHref = {
       terms: '<buyerTerms href="javascript:alert(1)">購入者規約</buyerTerms><privacyPolicy>プライバシーポリシー</privacyPolicy>',
+      linkedTerms: '<buyerTerms href="https://hafapass.com/terms">規約</buyerTerms><privacyPolicy href="https://hafapass.com/privacy">プライバシー</privacyPolicy>',
+      mixed: '[ガイド](https://hafapass.com/help)と<a href="https://hafapass.com/faq">FAQ</a>',
+      nested: '<strong><a href="https://hafapass.com/a">A</a></strong><em><a href="https://hafapass.com/b">B</a></em>',
       help: '詳細は[ガイド](https://hafapass.com/help)をご確認ください。',
       plain: 'テキストのみ',
     }
@@ -242,31 +276,66 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
       .toEqual(expect.arrayContaining([expect.stringContaining('disallowed URL scheme')]))
   })
 
-  it('validates ICU argument names, required other branch, and locale-specific plural/select categories', () => {
+  it('validates simple ICU arguments, explicit numeric selectors, required other branch, and locale-specific plural/select categories', () => {
     const enJson = {
+      greeting: 'Hello {name}, welcome to {event}',
+      amount: 'Total: {amount, number}',
       tickets: '{count, plural, =0 {No tickets} one {# ticket} other {# tickets}}',
       role: '{role, select, organizer {Organizer} buyer {Buyer} other {Guest}}',
     }
 
-    // Valid Japanese: exact =0 + other (Japanese cardinal CLDR category is only 'other').
+    // Valid Japanese: preserves simple ICU args, typed ICU arg, exact =0 + other (Japanese cardinal CLDR category is only 'other').
     const validJa = {
+      greeting: '{event}へようこそ、{name}さん',
+      amount: '合計: {amount, number}',
       tickets: '{count, plural, =0 {チケットなし} other {#枚のチケット}}',
       role: '{role, select, organizer {主催者} buyer {購入者} other {ゲスト}}',
     }
     expect(jsonProblems(enJson, JSON.stringify(validJa), 'ja.json', { locale: 'ja' })).toEqual([])
 
-    // Invalid Japanese: 'one' is not a valid CLDR cardinal category for ja; select renamed key.
+    // Simple ICU argument loss, rename, and quoted literal substitution must fail.
+    const badSimpleArgs = {
+      greeting: 'こんにちは {user}',
+      amount: '合計: {amount}',
+      tickets: '{count, plural, =0 {チケットなし} other {#枚のチケット}}',
+      role: '{role, select, organizer {主催者} buyer {購入者} other {ゲスト}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(badSimpleArgs), 'ja.json', { locale: 'ja' })).toEqual([
+      'ja.json: greeting changed its ICU {placeholders}',
+      'ja.json: amount ICU arguments mismatch (expected [amount:number], got [])',
+    ])
+
+    expect(jsonProblems(
+      { solo: 'Hi {name}' },
+      JSON.stringify({ solo: "こんにちは '{name}'" }),
+      'ja.json',
+      { locale: 'ja' },
+    )).toEqual(['ja.json: solo changed its ICU {placeholders}'])
+
+    expect(jsonProblems(
+      { solo: 'Hi {name}' },
+      JSON.stringify({ solo: 'こんにちは' }),
+      'ja.json',
+      { locale: 'ja' },
+    )).toEqual(['ja.json: solo changed its ICU {placeholders}'])
+
+    // Invalid Japanese: missing explicit =0 selector, invalid CLDR category 'one', and renamed select branch.
     const invalidJa = {
+      greeting: '{event}へようこそ、{name}さん',
+      amount: '合計: {amount, number}',
       tickets: '{count, plural, one {1枚のチケット} other {#枚のチケット}}',
       role: '{role, select, host {主催者} buyer {購入者} other {ゲスト}}',
     }
     expect(jsonProblems(enJson, JSON.stringify(invalidJa), 'ja.json', { locale: 'ja' })).toEqual([
+      "ja.json: tickets ICU plural 'count' is missing explicit selector '=0'",
       "ja.json: tickets ICU plural 'count' has invalid category 'one' for locale 'ja'",
       "ja.json: role ICU select 'role' branches mismatch (expected [buyer, organizer, other], got [buyer, host, other])",
     ])
 
     // Missing 'other' branch in both plural and select must fail.
     const missingOther = {
+      greeting: '{event}へようこそ、{name}さん',
+      amount: '合計: {amount, number}',
       tickets: '{count, plural, =0 {チケットなし}}',
       role: '{role, select, organizer {主催者} buyer {購入者}}',
     }
@@ -274,12 +343,23 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
     expect(missingProblems).toContain("ja.json: tickets ICU plural 'count' is missing required 'other' branch")
     expect(missingProblems).toContain("ja.json: role ICU select 'role' is missing required 'other' branch")
 
-    // Valid Portuguese allows 'one', 'many', and 'other'.
+    // Valid Portuguese allows 'one', 'many', and 'other' while preserving explicit '=0'.
     const validPt = {
-      tickets: '{count, plural, one {# ingresso} many {# de ingressos} other {# ingressos}}',
+      greeting: 'Olá {name}, bem-vindo a {event}',
+      amount: 'Total: {amount, number}',
+      tickets: '{count, plural, =0 {Sem ingressos} one {# ingresso} many {# de ingressos} other {# ingressos}}',
       role: '{role, select, organizer {Organizador} buyer {Comprador} other {Convidado}}',
     }
     expect(jsonProblems(enJson, JSON.stringify(validPt), 'pt.json', { locale: 'pt' })).toEqual([])
+
+    // Dropping explicit '=0' in Portuguese must fail even when CLDR categories are valid.
+    const droppedExactPt = {
+      ...validPt,
+      tickets: '{count, plural, one {# ingresso} many {# de ingressos} other {# ingressos}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(droppedExactPt), 'pt.json', { locale: 'pt' })).toEqual([
+      "pt.json: tickets ICU plural 'count' is missing explicit selector '=0'",
+    ])
   })
 
   it('requires documented reasons for strings identical to English in release-gate locales', () => {

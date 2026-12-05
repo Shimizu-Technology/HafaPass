@@ -21,16 +21,19 @@ module TicketDocumentsParity
   UNSAFE_EVENT_ATTR = /\son[a-z]+\s*=/i
   UNSAFE_SCHEME = /(?:javascript|data|vbscript)\s*:/i
   TAG_PATTERN = %r{<(/?)((?:[A-Za-z][A-Za-z0-9:_-]*|\d+))(\s[^<>]*?)?(/?)>}
+  LINK_ATTR_PATTERN = /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+  MARKDOWN_LINK_PATTERN = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/
+  BARE_URL_PATTERN = %r{https?://[^\s<>()\[\]"']+}i
   VOID_HTML_TAGS = %w[area base br col embed hr img input link meta param source track wbr].freeze
 
   module_function
 
-  def effective_release_locales(env = ENV)
+  def effective_release_locales(env = ENV, base_locales: RELEASE_GATE_LOCALES)
     rollout = env.fetch("HAFAPASS_PARITY_ROLLOUT_LOCALES", "")
       .split(",")
       .map(&:strip)
       .reject(&:empty?)
-    (RELEASE_GATE_LOCALES + rollout).uniq
+    (base_locales + rollout).uniq
   end
 
   def validate_document_yaml(english_yaml, translated_yaml, locale:, file:, strict_keys: true)
@@ -206,30 +209,73 @@ module TicketDocumentsParity
     problems << "#{file}: #{label} contains disallowed markup tag" if UNSAFE_TAG.match?(translated)
     problems << "#{file}: #{label} contains disallowed URL scheme" if UNSAFE_SCHEME.match?(translated) && !UNSAFE_SCHEME.match?(english)
 
-    en_tags, = extract_tags(english)
-    tr_tags, tr_tag_errors = extract_tags(translated)
+    en_tags, en_links, = extract_markup_and_links(english)
+    tr_tags, tr_links, tr_tag_errors = extract_markup_and_links(translated)
     tr_tag_errors.each { |err| problems << "#{file}: #{label} #{err}" }
     if en_tags != tr_tags
       problems << "#{file}: #{label} changed markup tags (expected #{en_tags.inspect}, got #{tr_tags.inspect})"
+    end
+    if en_links != tr_links
+      problems << "#{file}: #{label} changed link URLs (expected #{en_links.inspect}, got #{tr_links.inspect})"
     end
 
     problems
   end
 
-  def extract_tags(text)
+  def extract_text_links(segment, context_prefix, links, errors)
+    segment.scan(MARKDOWN_LINK_PATTERN) do |bang, _label, target|
+      cleaned = target.strip
+      errors << "contains disallowed URL scheme" if UNSAFE_SCHEME.match?(cleaned)
+      kind = bang == "!" ? "md-image" : "md-link"
+      links << "#{context_prefix}#{kind}:#{cleaned}"
+    end
+
+    without_md = segment.gsub(MARKDOWN_LINK_PATTERN, " ")
+    without_md.scan(BARE_URL_PATTERN) do |url|
+      links << "#{context_prefix}bare:#{url.sub(/[.,;:!?]+\z/, '')}"
+    end
+  end
+
+  def extract_markup_and_links(text)
     tags = []
+    links = []
     stack = []
     errors = []
+    last_index = 0
 
-    text.scan(TAG_PATTERN) do |closing, name, attrs, self_closing|
+    text.scan(TAG_PATTERN) do
+      match = Regexp.last_match
+      closing, name, attrs, self_closing = match.captures
+      before = text[last_index...match.begin(0)]
+      context_prefix = stack.empty? ? "" : "#{stack.join('>')}>"
+      extract_text_links(before, context_prefix, links, errors)
+      last_index = match.end(0)
+
       errors << "contains disallowed inline event handler on <#{name}>" if attrs && UNSAFE_EVENT_ATTR.match?(attrs)
+      tag_link_attrs = []
+      if attrs
+        attrs.scan(LINK_ATTR_PATTERN) do |attr_name, dbl, sgl, bare|
+          target = (dbl || sgl || bare || "").strip
+          errors << "contains disallowed URL scheme in <#{name}>" if UNSAFE_SCHEME.match?(target)
+          tag_link_attrs << "#{attr_name.downcase}=#{target}"
+        end
+        tag_link_attrs.sort!
+      end
+
       is_closing = closing == "/"
       is_self_closing = self_closing == "/" || (!is_closing && VOID_HTML_TAGS.include?(name.downcase))
 
       if is_closing && self_closing == "/"
         errors << "contains malformed closing tag </#{name}/>"
-      elsif is_self_closing
+        next
+      end
+      if is_closing && attrs && !attrs.strip.empty?
+        errors << "contains attributes on closing tag #{match[0]}"
+      end
+
+      if is_self_closing
         tags << "#{name}/"
+        links << "#{context_prefix}tag:#{name}/[#{tag_link_attrs.join(',')}]" unless tag_link_attrs.empty?
       elsif is_closing
         if stack.empty? || stack.last != name
           errors << "contains unbalanced closing tag </#{name}>"
@@ -238,12 +284,17 @@ module TicketDocumentsParity
         end
       else
         tags << name
+        links << "#{context_prefix}tag:#{name}[#{tag_link_attrs.join(',')}]" unless tag_link_attrs.empty?
         stack << name
       end
     end
 
+    tail = text[last_index..] || ""
+    tail_prefix = stack.empty? ? "" : "#{stack.join('>')}>"
+    extract_text_links(tail, tail_prefix, links, errors)
+
     errors << "has unclosed markup tag <#{stack.last}>" unless stack.empty?
-    [tags.sort, errors]
+    [tags.sort, links.sort, errors]
   end
 
   def node_kind(value)
@@ -270,8 +321,22 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
   let(:english_doc_yaml) { File.read(locales_dir.join("ticket_documents.en.yml")) }
   let(:english_email_yaml) { File.read(email_locales_dir.join("en.yml")) }
 
-  it "starts with an empty release-gate locale list during bootstrap" do
-    expect(TicketDocumentsParity::RELEASE_GATE_LOCALES).to eq([])
+  it "validates RELEASE_GATE_LOCALES invariants and rollout promotion merging without pinning the bootstrap list" do
+    release_locales = TicketDocumentsParity::RELEASE_GATE_LOCALES
+    expect(release_locales).to be_an(Array)
+    expect(release_locales.uniq).to eq(release_locales)
+    expect(release_locales).not_to include("en")
+    expect(release_locales).to all(be_a(String).and(satisfy { |code| !code.strip.empty? }))
+
+    expect(TicketDocumentsParity.effective_release_locales({}, base_locales: [])).to eq([])
+    expect(TicketDocumentsParity.effective_release_locales({}, base_locales: %w[ja])).to eq(%w[ja])
+    expect(
+      TicketDocumentsParity.effective_release_locales(
+        { "HAFAPASS_PARITY_ROLLOUT_LOCALES" => "ja, pt , ja" },
+        base_locales: %w[ja]
+      )
+    ).to eq(%w[ja pt])
+    expect(TicketDocumentsParity.effective_release_locales({})).to eq(release_locales)
   end
 
   it "parses ticket_documents.en.yml cleanly under the en locale root" do
@@ -458,6 +523,31 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
       bad_email = "emails:\n  formats:\n    month_names:\n      - 1月\n"
       email_problems = TicketDocumentsParity.validate_email_yaml(en_email, bad_email, file: "ja.yml")
       expect(email_problems).to include("ja.yml: emails.formats.month_names array length mismatch (expected 2, got 1)")
+    end
+
+    it "preserves markup-link target associations and rejects swapped or degraded links" do
+      en_links = <<~YAML
+        emails:
+          links: 'Read <terms href="https://hafapass.com/terms">Terms</terms> and <privacy href="https://hafapass.com/privacy">Privacy</privacy>.'
+          guide: 'See [the guide](https://hafapass.com/help).'
+      YAML
+      valid_reordered = <<~YAML
+        emails:
+          links: '<privacy href="https://hafapass.com/privacy">プライバシー</privacy>と<terms href="https://hafapass.com/terms">規約</terms>を確認してください。'
+          guide: '[ガイド](https://hafapass.com/help)をご覧ください。'
+      YAML
+      swapped_and_degraded = <<~YAML
+        emails:
+          links: '<terms href="https://hafapass.com/privacy">規約</terms>と<privacy href="https://hafapass.com/terms">プライバシー</privacy>を確認してください。'
+          guide: 'https://hafapass.com/helpをご覧ください。'
+      YAML
+
+      expect(TicketDocumentsParity.validate_email_yaml(en_links, valid_reordered, file: "ja.yml")).to eq([])
+      problems = TicketDocumentsParity.validate_email_yaml(en_links, swapped_and_degraded, file: "ja.yml")
+      expect(problems).to include(
+        a_string_including("emails.links changed link URLs"),
+        a_string_including("emails.guide changed link URLs")
+      )
     end
   end
 end
