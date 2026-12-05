@@ -276,6 +276,46 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
       .toEqual(expect.arrayContaining([expect.stringContaining('disallowed URL scheme')]))
   })
 
+  it('parses exact href/src attribute names (keeping data-href distinct), detects swapped same-parent links, and keeps translated labels editable', () => {
+    const enJson = {
+      sameParentHtml: '<p>Read <a href="https://hafapass.com/terms">Terms</a> and <a href="https://hafapass.com/privacy">Privacy</a>.</p>',
+      sameParentMd: 'Read [Terms](https://hafapass.com/terms) and [Privacy](https://hafapass.com/privacy).',
+      dataAttr: '<a data-href="https://hafapass.com/meta" href="https://hafapass.com/terms" title=\'href="https://hafapass.com/fake"\'>Terms</a>',
+      media: '<img data-src="https://hafapass.com/placeholder.png" src="https://hafapass.com/logo.png" alt="Logo" />',
+    }
+
+    // Translated labels and non-link attributes remain freely editable when exact link targets stay aligned.
+    const valid = {
+      sameParentHtml: '<p><a href="https://hafapass.com/terms">利用規約</a>と<a href="https://hafapass.com/privacy">プライバシーポリシー</a>をご確認ください。</p>',
+      sameParentMd: '[利用規約](https://hafapass.com/terms)と[プライバシーポリシー](https://hafapass.com/privacy)をご確認ください。',
+      dataAttr: '<a data-href="https://hafapass.com/meta" href="https://hafapass.com/terms" title="利用規約を開く">利用規約</a>',
+      media: '<img data-src="https://hafapass.com/placeholder.png" src="https://hafapass.com/logo.png" alt="ロゴ" />',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(valid), 'ja.json', { locale: 'ja' })).toEqual([])
+
+    // Swapping same-parent links or replacing href/src with data-href/data-src must fail.
+    const broken = {
+      sameParentHtml: '<p><a href="https://hafapass.com/privacy">利用規約</a>と<a href="https://hafapass.com/terms">プライバシーポリシー</a>をご確認ください。</p>',
+      sameParentMd: '[利用規約](https://hafapass.com/privacy)と[プライバシーポリシー](https://hafapass.com/terms)をご確認ください。',
+      dataAttr: '<a data-href="https://hafapass.com/terms" title="利用規約を開く">利用規約</a>',
+      media: '<img data-src="https://hafapass.com/logo.png" alt="ロゴ" />',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(broken), 'ja.json', { locale: 'ja' })).toEqual([
+      expect.stringContaining('sameParentHtml changed link URLs'),
+      expect.stringContaining('sameParentMd changed link URLs'),
+      expect.stringContaining('dataAttr changed link URLs'),
+      expect.stringContaining('media changed link URLs'),
+    ])
+
+    // Promoting data-href into a real href when English had only data-href must also fail.
+    expect(jsonProblems(
+      { info: '<a data-href="https://hafapass.com/meta">Info</a>' },
+      JSON.stringify({ info: '<a href="https://hafapass.com/meta">情報</a>' }),
+      'ja.json',
+      { locale: 'ja' },
+    )).toEqual([expect.stringContaining('info changed link URLs')])
+  })
+
   it('validates simple ICU arguments, explicit numeric selectors, required other branch, and locale-specific plural/select categories', () => {
     const enJson = {
       greeting: 'Hello {name}, welcome to {event}',
@@ -360,6 +400,49 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
     expect(jsonProblems(enJson, JSON.stringify(droppedExactPt), 'pt.json', { locale: 'pt' })).toEqual([
       "pt.json: tickets ICU plural 'count' is missing explicit selector '=0'",
     ])
+  })
+
+  it('matches exact numeric ICU selector sets bidirectionally and recognizes signed/decimal selectors and offsets', () => {
+    const enJson = {
+      signedDecimal: '{delta, plural, offset:-1.5 =-1 {Minus one} =+1 {Plus one} =1.5 {One and a half} other {# units}}',
+      positiveOffset: '{guests, plural, offset:1.5 =0 {No guests} =2.5 {Two and a half} other {# more guests}}',
+      noExplicit: '{count, plural, one {# item} other {# items}}',
+    }
+
+    const validJa = {
+      signedDecimal: '{delta, plural, offset:-1.5 =-1 {マイナス1} =+1 {プラス1} =1.5 {1.5単位} other {#単位}}',
+      positiveOffset: '{guests, plural, offset:1.5 =0 {ゲストなし} =2.5 {2.5名} other {他#名}}',
+      noExplicit: '{count, plural, other {#件}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(validJa), 'ja.json', { locale: 'ja' })).toEqual([])
+
+    // Extra explicit numeric selectors in translation, missing signed/decimal selectors, and mismatched offsets must fail.
+    const mismatched = {
+      signedDecimal: '{delta, plural, offset:1.5 =-1 {マイナス1} =+1 {プラス1} =2 {追加} other {#単位}}',
+      positiveOffset: '{guests, plural, offset:1 =0 {ゲストなし} =2.5 {2.5名} other {他#名}}',
+      noExplicit: '{count, plural, =0 {なし} other {#件}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(mismatched), 'ja.json', { locale: 'ja' })).toEqual([
+      "ja.json: signedDecimal ICU plural 'delta' offset mismatch (expected -1.5, got 1.5)",
+      "ja.json: signedDecimal ICU plural 'delta' is missing explicit selector '=1.5'",
+      "ja.json: signedDecimal ICU plural 'delta' has unexpected explicit selector '=2'",
+      "ja.json: positiveOffset ICU plural 'guests' offset mismatch (expected 1.5, got 1)",
+      "ja.json: noExplicit ICU plural 'count' has unexpected explicit selector '=0'",
+    ])
+
+    // Malformed signed/decimal selectors and offsets must be rejected.
+    const malformedOffsets = {
+      signedDecimal: '{delta, plural, offset:1. =-1 {a} =+1 {b} =1.5 {c} other {#}}',
+      positiveOffset: '{guests, plural, offset:1.2.3 =0 {a} =2.5 {b} other {#}}',
+      noExplicit: '{count, plural, =1. {bad} other {#}}',
+    }
+    expect(jsonProblems(enJson, JSON.stringify(malformedOffsets), 'ja.json', { locale: 'ja' })).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('signedDecimal invalid ICU syntax: invalid ICU offset value'),
+        expect.stringContaining('positiveOffset invalid ICU syntax: invalid ICU offset value'),
+        expect.stringContaining("noExplicit ICU plural 'count' has invalid category '=1.'"),
+      ]),
+    )
   })
 
   it('requires documented reasons for strings identical to English in release-gate locales', () => {

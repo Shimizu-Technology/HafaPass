@@ -18,10 +18,9 @@ module TicketDocumentsParity
   DOCUMENT_PLACEHOLDER = /%\{\w+\}|%@/
   EMAIL_PLACEHOLDER = /%\{\w+\}/
   UNSAFE_TAG = /<\s*(?:script|iframe|object|embed|style|svg|math)\b/i
-  UNSAFE_EVENT_ATTR = /\son[a-z]+\s*=/i
+  UNSAFE_EVENT_ATTR_NAME = /\Aon[a-z]+\z/i
   UNSAFE_SCHEME = /(?:javascript|data|vbscript)\s*:/i
   TAG_PATTERN = %r{<(/?)((?:[A-Za-z][A-Za-z0-9:_-]*|\d+))(\s[^<>]*?)?(/?)>}
-  LINK_ATTR_PATTERN = /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
   MARKDOWN_LINK_PATTERN = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/
   BARE_URL_PATTERN = %r{https?://[^\s<>()\[\]"']+}i
   VOID_HTML_TAGS = %w[area base br col embed hr img input link meta param source track wbr].freeze
@@ -222,17 +221,71 @@ module TicketDocumentsParity
     problems
   end
 
-  def extract_text_links(segment, context_prefix, links, errors)
+  def parse_tag_attributes(attrs)
+    return [] if attrs.nil? || attrs.empty?
+
+    parsed = []
+    cursor = 0
+    len = attrs.length
+    while cursor < len
+      cursor += 1 while cursor < len && attrs[cursor].match?(/\s/)
+      break if cursor >= len
+
+      name_start = cursor
+      cursor += 1 while cursor < len && !attrs[cursor].match?(/[\s=\/>"'`]/)
+      raw_name = attrs[name_start...cursor]
+      if raw_name.empty?
+        cursor += 1
+        next
+      end
+      name = raw_name.downcase
+      cursor += 1 while cursor < len && attrs[cursor].match?(/\s/)
+
+      value = nil
+      if cursor < len && attrs[cursor] == "="
+        cursor += 1
+        cursor += 1 while cursor < len && attrs[cursor].match?(/\s/)
+        if cursor < len && (attrs[cursor] == '"' || attrs[cursor] == "'")
+          quote = attrs[cursor]
+          cursor += 1
+          value_start = cursor
+          close_index = attrs.index(quote, cursor)
+          if close_index.nil?
+            value = attrs[value_start..]
+            cursor = len
+          else
+            value = attrs[value_start...close_index]
+            cursor = close_index + 1
+          end
+        else
+          value_start = cursor
+          cursor += 1 while cursor < len && !attrs[cursor].match?(/[\s>]/)
+          value = attrs[value_start...cursor]
+        end
+      end
+
+      parsed << [name, value]
+    end
+    parsed
+  end
+
+  def record_link(links, slot_counts, slot_key, detail)
+    seq = slot_counts[slot_key]
+    slot_counts[slot_key] = seq + 1
+    links << "#{slot_key}##{seq}#{detail}"
+  end
+
+  def extract_text_links(segment, context_prefix, links, slot_counts, errors)
     segment.scan(MARKDOWN_LINK_PATTERN) do |bang, _label, target|
       cleaned = target.strip
       errors << "contains disallowed URL scheme" if UNSAFE_SCHEME.match?(cleaned)
       kind = bang == "!" ? "md-image" : "md-link"
-      links << "#{context_prefix}#{kind}:#{cleaned}"
+      record_link(links, slot_counts, "#{context_prefix}#{kind}", ":#{cleaned}")
     end
 
     without_md = segment.gsub(MARKDOWN_LINK_PATTERN, " ")
     without_md.scan(BARE_URL_PATTERN) do |url|
-      links << "#{context_prefix}bare:#{url.sub(/[.,;:!?]+\z/, '')}"
+      record_link(links, slot_counts, "#{context_prefix}bare", ":#{url.sub(/[.,;:!?]+\z/, '')}")
     end
   end
 
@@ -241,26 +294,30 @@ module TicketDocumentsParity
     links = []
     stack = []
     errors = []
+    slot_counts = Hash.new(0)
     last_index = 0
 
     text.scan(TAG_PATTERN) do
       match = Regexp.last_match
       closing, name, attrs, self_closing = match.captures
       before = text[last_index...match.begin(0)]
+      errors << "contains malformed or unclosed markup tag" if %r{<[A-Za-z/]}.match?(before)
       context_prefix = stack.empty? ? "" : "#{stack.join('>')}>"
-      extract_text_links(before, context_prefix, links, errors)
+      extract_text_links(before, context_prefix, links, slot_counts, errors)
       last_index = match.end(0)
 
-      errors << "contains disallowed inline event handler on <#{name}>" if attrs && UNSAFE_EVENT_ATTR.match?(attrs)
       tag_link_attrs = []
-      if attrs
-        attrs.scan(LINK_ATTR_PATTERN) do |attr_name, dbl, sgl, bare|
-          target = (dbl || sgl || bare || "").strip
-          errors << "contains disallowed URL scheme in <#{name}>" if UNSAFE_SCHEME.match?(target)
-          tag_link_attrs << "#{attr_name.downcase}=#{target}"
-        end
-        tag_link_attrs.sort!
+      parse_tag_attributes(attrs).each do |attr_name, attr_value|
+        next if attr_value.nil?
+
+        errors << "contains disallowed inline event handler on <#{name}>" if UNSAFE_EVENT_ATTR_NAME.match?(attr_name)
+        next unless %w[href src].include?(attr_name)
+
+        target = attr_value.strip
+        errors << "contains disallowed URL scheme in <#{name}>" if UNSAFE_SCHEME.match?(target)
+        tag_link_attrs << "#{attr_name}=#{target}"
       end
+      tag_link_attrs.sort!
 
       is_closing = closing == "/"
       is_self_closing = self_closing == "/" || (!is_closing && VOID_HTML_TAGS.include?(name.downcase))
@@ -275,7 +332,7 @@ module TicketDocumentsParity
 
       if is_self_closing
         tags << "#{name}/"
-        links << "#{context_prefix}tag:#{name}/[#{tag_link_attrs.join(',')}]" unless tag_link_attrs.empty?
+        record_link(links, slot_counts, "#{context_prefix}tag:#{name}/", "[#{tag_link_attrs.join(',')}]") unless tag_link_attrs.empty?
       elsif is_closing
         if stack.empty? || stack.last != name
           errors << "contains unbalanced closing tag </#{name}>"
@@ -284,14 +341,15 @@ module TicketDocumentsParity
         end
       else
         tags << name
-        links << "#{context_prefix}tag:#{name}[#{tag_link_attrs.join(',')}]" unless tag_link_attrs.empty?
+        record_link(links, slot_counts, "#{context_prefix}tag:#{name}", "[#{tag_link_attrs.join(',')}]") unless tag_link_attrs.empty?
         stack << name
       end
     end
 
     tail = text[last_index..] || ""
+    errors << "contains malformed or unclosed markup tag" if %r{<[A-Za-z/]}.match?(tail)
     tail_prefix = stack.empty? ? "" : "#{stack.join('>')}>"
-    extract_text_links(tail, tail_prefix, links, errors)
+    extract_text_links(tail, tail_prefix, links, slot_counts, errors)
 
     errors << "has unclosed markup tag <#{stack.last}>" unless stack.empty?
     [tags.sort, links.sort, errors]
@@ -548,6 +606,46 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
         a_string_including("emails.links changed link URLs"),
         a_string_including("emails.guide changed link URLs")
       )
+    end
+
+    it "parses exact href/src attribute names (keeping data-href distinct), detects swapped same-parent links, and keeps translated labels editable" do
+      en_yaml = <<~YAML
+        emails:
+          same_parent_html: '<p>Read <a href="https://hafapass.com/terms">Terms</a> and <a href="https://hafapass.com/privacy">Privacy</a>.</p>'
+          same_parent_md: 'Read [Terms](https://hafapass.com/terms) and [Privacy](https://hafapass.com/privacy).'
+          data_attr: '<a data-href="https://hafapass.com/meta" href="https://hafapass.com/terms" title=''href="https://hafapass.com/fake"''>Terms</a>'
+          media: '<img data-src="https://hafapass.com/placeholder.png" src="https://hafapass.com/logo.png" alt="Logo" />'
+      YAML
+      valid_ja = <<~YAML
+        emails:
+          same_parent_html: '<p><a href="https://hafapass.com/terms">利用規約</a>と<a href="https://hafapass.com/privacy">プライバシーポリシー</a>をご確認ください。</p>'
+          same_parent_md: '[利用規約](https://hafapass.com/terms)と[プライバシーポリシー](https://hafapass.com/privacy)をご確認ください。'
+          data_attr: '<a data-href="https://hafapass.com/meta" href="https://hafapass.com/terms" title="利用規約を開く">利用規約</a>'
+          media: '<img data-src="https://hafapass.com/placeholder.png" src="https://hafapass.com/logo.png" alt="ロゴ" />'
+      YAML
+      broken_ja = <<~YAML
+        emails:
+          same_parent_html: '<p><a href="https://hafapass.com/privacy">利用規約</a>と<a href="https://hafapass.com/terms">プライバシーポリシー</a>をご確認ください。</p>'
+          same_parent_md: '[利用規約](https://hafapass.com/privacy)と[プライバシーポリシー](https://hafapass.com/terms)をご確認ください。'
+          data_attr: '<a data-href="https://hafapass.com/terms" title="利用規約を開く">利用規約</a>'
+          media: '<img data-src="https://hafapass.com/logo.png" alt="ロゴ" />'
+      YAML
+
+      expect(TicketDocumentsParity.validate_email_yaml(en_yaml, valid_ja, file: "ja.yml")).to eq([])
+      problems = TicketDocumentsParity.validate_email_yaml(en_yaml, broken_ja, file: "ja.yml")
+      expect(problems).to include(
+        a_string_including("emails.same_parent_html changed link URLs"),
+        a_string_including("emails.same_parent_md changed link URLs"),
+        a_string_including("emails.data_attr changed link URLs"),
+        a_string_including("emails.media changed link URLs")
+      )
+
+      promoted_data_href = TicketDocumentsParity.validate_email_yaml(
+        "emails:\n  info: '<a data-href=\"https://hafapass.com/meta\">Info</a>'\n",
+        "emails:\n  info: '<a href=\"https://hafapass.com/meta\">情報</a>'\n",
+        file: "ja.yml"
+      )
+      expect(promoted_data_href).to include(a_string_including("emails.info changed link URLs"))
     end
   end
 end

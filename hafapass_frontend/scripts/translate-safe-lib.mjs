@@ -17,7 +17,11 @@ const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img
 const UNSAFE_SCHEME = /^\s*(?:javascript|data|vbscript)\s*:/i
 const ICU_TYPES = new Set(['plural', 'select', 'selectordinal', 'number', 'date', 'time', 'spellout', 'ordinal', 'duration'])
 const BRANCHED_ICU_TYPES = new Set(['plural', 'select', 'selectordinal'])
-const EXPLICIT_NUMERIC_SELECTOR = /^=\d+(?:\.\d+)?$/
+const EXPLICIT_NUMERIC_SELECTOR = /^=[+-]?\d+(?:\.\d+)?$/
+const ICU_OFFSET_PREFIX = /^offset\s*:\s*([+-]?\d+(?:\.\d+)?)(?=\s|$)/
+const LOCK_TOP_LEVEL_KEYS = new Set(['version', 'branchId', 'entries'])
+const LOCK_ENTRY_KEYS = new Set(['fileId', 'versionId', 'fileName', 'staged', 'translations'])
+const LOCK_TRANSLATION_KEYS = new Set(['updatedAt', 'postProcessHash', 'fileName'])
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -58,21 +62,63 @@ function arraysEqual(a, b) {
   return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
-function extractTextLinks(segment, contextPrefix, links, errors) {
+function parseTagAttributes(attrs) {
+  const parsed = []
+  let cursor = 0
+  while (cursor < attrs.length) {
+    while (cursor < attrs.length && /\s/.test(attrs[cursor])) cursor += 1
+    if (cursor >= attrs.length) break
+    const nameStart = cursor
+    while (cursor < attrs.length && !/[\s=/>"'`]/.test(attrs[cursor])) cursor += 1
+    const rawName = attrs.slice(nameStart, cursor)
+    if (!rawName) {
+      cursor += 1
+      continue
+    }
+    const name = rawName.toLowerCase()
+    while (cursor < attrs.length && /\s/.test(attrs[cursor])) cursor += 1
+    let value = null
+    if (attrs[cursor] === '=') {
+      cursor += 1
+      while (cursor < attrs.length && /\s/.test(attrs[cursor])) cursor += 1
+      if (cursor < attrs.length && (attrs[cursor] === '"' || attrs[cursor] === "'")) {
+        const quote = attrs[cursor]
+        cursor += 1
+        const valueStart = cursor
+        const closeIndex = attrs.indexOf(quote, cursor)
+        if (closeIndex === -1) {
+          value = attrs.slice(valueStart)
+          cursor = attrs.length
+        } else {
+          value = attrs.slice(valueStart, closeIndex)
+          cursor = closeIndex + 1
+        }
+      } else {
+        const valueStart = cursor
+        while (cursor < attrs.length && !/[\s>]/.test(attrs[cursor])) cursor += 1
+        value = attrs.slice(valueStart, cursor)
+      }
+    }
+    parsed.push({ name, value })
+  }
+  return parsed
+}
+
+function extractTextLinks(segment, contextPrefix, recordLink, errors) {
   const source = String(segment)
-  const markdownLinkPattern = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
+  const markdownLinkPattern = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g
   for (const match of source.matchAll(markdownLinkPattern)) {
     const isImage = match[1] === '!'
     const target = match[3].trim()
     if (UNSAFE_SCHEME.test(target)) {
       errors.push('contains disallowed URL scheme')
     }
-    links.push(`${contextPrefix}${isImage ? 'md-image' : 'md-link'}:${target}`)
+    recordLink(`${contextPrefix}${isImage ? 'md-image' : 'md-link'}`, `:${target}`)
   }
 
   const withoutMarkdownLinks = source.replace(markdownLinkPattern, ' ')
   for (const match of withoutMarkdownLinks.matchAll(/https?:\/\/[^\s<>()[\]"']+/gi)) {
-    links.push(`${contextPrefix}bare:${match[0].replace(/[.,;:!?]+$/, '')}`)
+    recordLink(`${contextPrefix}bare`, `:${match[0].replace(/[.,;:!?]+$/, '')}`)
   }
 }
 
@@ -82,6 +128,12 @@ function parseMarkupTags(text) {
   const links = []
   const stack = []
   const errors = []
+  const slotCounts = new Map()
+  const recordLink = (slotKey, detail) => {
+    const seq = slotCounts.get(slotKey) || 0
+    slotCounts.set(slotKey, seq + 1)
+    links.push(`${slotKey}#${seq}${detail}`)
+  }
   const tagPattern = /<(\/?)((?:[A-Za-z][A-Za-z0-9:_-]*|\d+))(\s[^<>]*?)?(\/?)>/g
   let lastIndex = 0
 
@@ -92,25 +144,27 @@ function parseMarkupTags(text) {
       errors.push('contains malformed or unclosed markup tag')
     }
     const contextPrefix = stack.length > 0 ? `${stack.join('>')}>` : ''
-    extractTextLinks(before, contextPrefix, links, errors)
+    extractTextLinks(before, contextPrefix, recordLink, errors)
     lastIndex = match.index + raw.length
 
     const lower = tagName.toLowerCase()
     if (UNSAFE_TAG_NAMES.has(lower)) {
       errors.push(`contains disallowed markup tag <${tagName}>`)
     }
-    if (/\son[a-z]+\s*=/i.test(attrs)) {
-      errors.push(`contains disallowed inline event handler on <${tagName}>`)
-    }
 
+    const parsedAttrs = parseTagAttributes(attrs)
     const tagLinkAttrs = []
-    for (const attrMatch of attrs.matchAll(/\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-      const attrName = attrMatch[1].toLowerCase()
-      const target = (attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? '').trim()
-      if (UNSAFE_SCHEME.test(target)) {
-        errors.push(`contains disallowed URL scheme in <${tagName}>`)
+    for (const { name, value } of parsedAttrs) {
+      if (value !== null && /^on[a-z]+$/i.test(name)) {
+        errors.push(`contains disallowed inline event handler on <${tagName}>`)
       }
-      tagLinkAttrs.push(`${attrName}=${target}`)
+      if ((name === 'href' || name === 'src') && value !== null) {
+        const target = value.trim()
+        if (UNSAFE_SCHEME.test(target)) {
+          errors.push(`contains disallowed URL scheme in <${tagName}>`)
+        }
+        tagLinkAttrs.push(`${name}=${target}`)
+      }
     }
     tagLinkAttrs.sort()
 
@@ -127,7 +181,7 @@ function parseMarkupTags(text) {
     if (isSelfClosing) {
       tags.push(`${tagName}/`)
       if (tagLinkAttrs.length > 0) {
-        links.push(`${contextPrefix}tag:${tagName}/[${tagLinkAttrs.join(',')}]`)
+        recordLink(`${contextPrefix}tag:${tagName}/`, `[${tagLinkAttrs.join(',')}]`)
       }
     } else if (isClosing) {
       if (stack.length === 0 || stack[stack.length - 1] !== tagName) {
@@ -138,7 +192,7 @@ function parseMarkupTags(text) {
     } else {
       tags.push(tagName)
       if (tagLinkAttrs.length > 0) {
-        links.push(`${contextPrefix}tag:${tagName}[${tagLinkAttrs.join(',')}]`)
+        recordLink(`${contextPrefix}tag:${tagName}`, `[${tagLinkAttrs.join(',')}]`)
       }
       stack.push(tagName)
     }
@@ -149,7 +203,7 @@ function parseMarkupTags(text) {
     errors.push('contains malformed or unclosed markup tag')
   }
   const tailContextPrefix = stack.length > 0 ? `${stack.join('>')}>` : ''
-  extractTextLinks(tail, tailContextPrefix, links, errors)
+  extractTextLinks(tail, tailContextPrefix, recordLink, errors)
   if (stack.length > 0) {
     errors.push(`has unclosed markup tag <${stack[stack.length - 1]}>`)
   }
@@ -233,7 +287,7 @@ function parseIcuBranches(body, type) {
   let cursor = skipWhitespace(body, 0)
 
   if (type === 'plural' || type === 'selectordinal') {
-    const offsetMatch = body.slice(cursor).match(/^offset\s*:\s*(\d+)\b/)
+    const offsetMatch = body.slice(cursor).match(ICU_OFFSET_PREFIX)
     if (offsetMatch) {
       offset = Number(offsetMatch[1])
       cursor = skipWhitespace(body, cursor + offsetMatch[0].length)
@@ -438,12 +492,20 @@ function validateIcuNode(enParsed, trParsed, { locale, kind }) {
       if ((enBlock.offset || 0) !== (trBlock.offset || 0)) {
         problems.push(`ICU ${trBlock.type} '${trBlock.name}' offset mismatch (expected ${enBlock.offset || 0}, got ${trBlock.offset || 0})`)
       }
-      const enExactSelectors = Object.keys(enBlock.branches)
-        .filter(selector => EXPLICIT_NUMERIC_SELECTOR.test(selector))
-        .sort()
-      for (const selector of enExactSelectors) {
-        if (!Object.prototype.hasOwnProperty.call(trBlock.branches, selector)) {
+      const enExactSelectors = new Set(
+        Object.keys(enBlock.branches).filter(selector => EXPLICIT_NUMERIC_SELECTOR.test(selector)),
+      )
+      const trExactSelectors = new Set(
+        trSelectors.filter(selector => EXPLICIT_NUMERIC_SELECTOR.test(selector)),
+      )
+      for (const selector of [...enExactSelectors].sort()) {
+        if (!trExactSelectors.has(selector)) {
           problems.push(`ICU ${trBlock.type} '${trBlock.name}' is missing explicit selector '${selector}'`)
+        }
+      }
+      for (const selector of [...trExactSelectors].sort()) {
+        if (!enExactSelectors.has(selector)) {
+          problems.push(`ICU ${trBlock.type} '${trBlock.name}' has unexpected explicit selector '${selector}'`)
         }
       }
       const validCategories = validPluralCategoriesFor(locale, trBlock.type)
@@ -721,8 +783,16 @@ function validateLockFile(path, targets) {
   }
 
   const problems = []
-  if (typeof parsed.version !== 'number' || !Number.isInteger(parsed.version) || parsed.version < 1) {
-    problems.push(`${path}: gt-lock.json must include a valid numeric version`)
+  for (const key of Object.keys(parsed)) {
+    if (!LOCK_TOP_LEVEL_KEYS.has(key)) {
+      problems.push(`${path}: gt-lock.json contains unsupported top-level field '${key}'`)
+    }
+  }
+  if (parsed.version !== 2) {
+    problems.push(`${path}: gt-lock.json must use version 2`)
+  }
+  if (typeof parsed.branchId !== 'string' || parsed.branchId.trim() === '') {
+    problems.push(`${path}: gt-lock.json is missing a valid branchId`)
   }
   if (!Array.isArray(parsed.entries)) {
     problems.push(`${path}: gt-lock.json must include an entries array`)
@@ -737,11 +807,37 @@ function validateLockFile(path, targets) {
   }
 
   const entriesBySource = new Map()
+  const seenFileIds = new Set()
   for (let i = 0; i < parsed.entries.length; i += 1) {
     const entry = parsed.entries[i]
     if (!isPlainObject(entry)) {
       problems.push(`${path}: gt-lock.json entries[${i}] must be an object`)
       continue
+    }
+    const entryLabel = typeof entry.fileName === 'string' && entry.fileName.trim() !== ''
+      ? `entry for ${entry.fileName}`
+      : `entries[${i}]`
+    for (const key of Object.keys(entry)) {
+      if (!LOCK_ENTRY_KEYS.has(key)) {
+        problems.push(`${path}: gt-lock.json ${entryLabel} contains unsupported field '${key}'`)
+      }
+    }
+    if (typeof entry.fileId !== 'string' || entry.fileId.trim() === '') {
+      problems.push(`${path}: gt-lock.json ${entryLabel} is missing fileId`)
+    } else if (seenFileIds.has(entry.fileId)) {
+      problems.push(`${path}: gt-lock.json has duplicate fileId ${entry.fileId}`)
+    } else {
+      seenFileIds.add(entry.fileId)
+    }
+    if (typeof entry.versionId !== 'string' || entry.versionId.trim() === '') {
+      problems.push(`${path}: gt-lock.json ${entryLabel} is missing versionId`)
+    }
+    if (entry.staged !== undefined) {
+      if (typeof entry.staged !== 'boolean') {
+        problems.push(`${path}: gt-lock.json ${entryLabel} has invalid staged flag`)
+      } else if (entry.staged) {
+        problems.push(`${path}: gt-lock.json ${entryLabel} is still staged`)
+      }
     }
     if (typeof entry.fileName !== 'string' || entry.fileName.trim() === '') {
       problems.push(`${path}: gt-lock.json entries[${i}] is missing fileName`)
@@ -750,6 +846,22 @@ function validateLockFile(path, targets) {
     if (!isPlainObject(entry.translations)) {
       problems.push(`${path}: gt-lock.json entry for ${entry.fileName} is missing translations object`)
       continue
+    }
+    for (const [trLocale, trRecord] of Object.entries(entry.translations)) {
+      if (!isPlainObject(trRecord)) {
+        problems.push(`${path}: gt-lock.json translation for ${entry.fileName} (${trLocale}) must be an object`)
+        continue
+      }
+      for (const key of Object.keys(trRecord)) {
+        if (!LOCK_TRANSLATION_KEYS.has(key)) {
+          problems.push(`${path}: gt-lock.json translation for ${entry.fileName} (${trLocale}) contains unsupported field '${key}'`)
+        }
+      }
+      for (const field of LOCK_TRANSLATION_KEYS) {
+        if (trRecord[field] !== undefined && (typeof trRecord[field] !== 'string' || trRecord[field].trim() === '')) {
+          problems.push(`${path}: gt-lock.json translation for ${entry.fileName} (${trLocale}) has invalid ${field}`)
+        }
+      }
     }
     const resolvedSource = resolve(lockRoot, entry.fileName)
     if (entriesBySource.has(resolvedSource)) {

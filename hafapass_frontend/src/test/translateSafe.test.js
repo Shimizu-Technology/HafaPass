@@ -50,7 +50,7 @@ function makeValidLock(config, overrides = {}) {
       translations,
     }
   })
-  return JSON.stringify({ version: 2, entries, ...overrides })
+  return JSON.stringify({ version: 2, branchId: 'brc_test_branch', entries, ...overrides })
 }
 
 function project(overrides = {}) {
@@ -110,12 +110,12 @@ describe('translate-safe', () => {
         plain: '행사',
         terms: '<buyerTerms>이용약관</buyerTerms>에 동의합니다',
       }))
-      writeFileSync(join(root, 'gt-lock.json'), makeValidLock(config, { updated: true }))
+      writeFileSync(join(root, 'gt-lock.json'), makeValidLock(config, { branchId: 'brc_updated_branch' }))
     })
     expect(translateSafely({ root, env, run, log, timeout: 1234 })).toBe('translated')
     expect(run).toHaveBeenCalledWith('npx gt translate', expect.objectContaining({ timeout: 1234, cwd: root }))
     expect(JSON.parse(read(root, 'src/locales/ko.json')).greet).toBe('반가워요 {{name}}')
-    expect(JSON.parse(read(root, 'gt-lock.json')).updated).toBe(true)
+    expect(JSON.parse(read(root, 'gt-lock.json')).branchId).toBe('brc_updated_branch')
   })
 
   it('iterates every include pattern in gt.config.json and restores all targets on failure', () => {
@@ -395,8 +395,62 @@ describe('translate-safe', () => {
       },
       {
         name: 'empty entries array',
-        mutateLock: () => writeFileSync(join(root, 'gt-lock.json'), JSON.stringify({ version: 2, entries: [] })),
+        mutateLock: () => writeFileSync(join(root, 'gt-lock.json'), JSON.stringify({ version: 2, branchId: 'brc_test_branch', entries: [] })),
         expectedWarning: 'gt-lock.json entries must not be empty',
+      },
+      {
+        name: 'omitted branchId in partial v2 lock',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          delete parsed.branchId
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing a valid branchId',
+      },
+      {
+        name: 'omitted fileId in entry',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          delete parsed.entries[0].fileId
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing fileId',
+      },
+      {
+        name: 'omitted versionId in entry',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          delete parsed.entries[0].versionId
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is missing versionId',
+      },
+      {
+        name: 'non-v2 lock version',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          parsed.version = 1
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'gt-lock.json must use version 2',
+      },
+      {
+        name: 'staged incomplete entry',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          parsed.entries[0].staged = true
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'is still staged',
+      },
+      {
+        name: 'duplicate fileId across entries',
+        mutateLock: () => {
+          const parsed = JSON.parse(makeValidLock(config))
+          parsed.entries[1].fileId = parsed.entries[0].fileId
+          writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+        },
+        expectedWarning: 'has duplicate fileId',
       },
       {
         name: 'missing yaml source entry',
