@@ -127,13 +127,15 @@ const ORDER_ACCESS_ERROR_KEYS = {
 }
 
 export function orderAccessErrorMessage(code = ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT, { locale = activeIntlLocale() } = {}) {
-  const key = ORDER_ACCESS_ERROR_KEYS[code] || ORDER_ACCESS_ERROR_KEYS[ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT]
+  const key = Object.hasOwn(ORDER_ACCESS_ERROR_KEYS, code)
+    ? ORDER_ACCESS_ERROR_KEYS[code]
+    : ORDER_ACCESS_ERROR_KEYS[ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT]
   return i18next.t(key, { lng: normalizeLanguage(locale) || DEFAULT_LANGUAGE })
 }
 
 export class CheckoutAttemptConflict extends Error {
   constructor(code = ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT) {
-    const resolvedCode = ORDER_ACCESS_ERROR_KEYS[code] ? code : ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT
+    const resolvedCode = Object.hasOwn(ORDER_ACCESS_ERROR_KEYS, code) ? code : ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT
     super(orderAccessErrorMessage(resolvedCode))
     this.name = 'CheckoutAttemptConflict'
     this.code = resolvedCode

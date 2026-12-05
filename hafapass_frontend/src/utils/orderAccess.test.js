@@ -195,7 +195,7 @@ describe('orderAccess error localization', () => {
     i18next.addResourceBundle('ja', 'translation', {
       orderAccess: {
         errors: {
-          checkoutAttemptConflict: '前のチェックアウトが未確定です。注文内容を変更する前に復元してください。',
+          checkoutAttemptConflict: '[JA_CHECKOUT_CONFLICT]',
         },
       },
     }, true, true)
@@ -210,12 +210,15 @@ describe('orderAccess error localization', () => {
     }
     expect(caught).toBeInstanceOf(CheckoutAttemptConflict)
     expect(caught.code).toBe('checkout_attempt_conflict')
-    expect(caught.message).toBe('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
+    expect(caught.message).toBe('[JA_CHECKOUT_CONFLICT]')
     expect(orderAccessErrorMessage('checkout_attempt_conflict', { locale: 'en-US' })).toBe(
       'An earlier checkout is still unconfirmed. Recover it before changing your order.',
     )
 
     // Unknown error codes fall back to the default conflict message without crashing
-    expect(orderAccessErrorMessage('unknown_code')).toBe('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
+    for (const code of ['unknown_code', 'toString', 'constructor']) {
+      expect(orderAccessErrorMessage(code)).toBe('[JA_CHECKOUT_CONFLICT]')
+      expect(new CheckoutAttemptConflict(code).code).toBe('checkout_attempt_conflict')
+    }
   })
 })
