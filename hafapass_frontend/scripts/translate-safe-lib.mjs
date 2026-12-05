@@ -180,9 +180,7 @@ function parseMarkupTags(text) {
 
     if (isSelfClosing) {
       tags.push(`${tagName}/`)
-      if (tagLinkAttrs.length > 0) {
-        recordLink(`${contextPrefix}tag:${tagName}/`, `[${tagLinkAttrs.join(',')}]`)
-      }
+      recordLink(`${contextPrefix}tag:${tagName}/`, `[${tagLinkAttrs.join(',')}]`)
     } else if (isClosing) {
       if (stack.length === 0 || stack[stack.length - 1] !== tagName) {
         errors.push(`contains unbalanced closing tag </${tagName}>`)
@@ -191,9 +189,7 @@ function parseMarkupTags(text) {
       }
     } else {
       tags.push(tagName)
-      if (tagLinkAttrs.length > 0) {
-        recordLink(`${contextPrefix}tag:${tagName}`, `[${tagLinkAttrs.join(',')}]`)
-      }
+      recordLink(`${contextPrefix}tag:${tagName}`, `[${tagLinkAttrs.join(',')}]`)
       stack.push(tagName)
     }
   }
@@ -957,7 +953,7 @@ export function translateSafely({ root, env = process.env, run = execSync, log =
     log.warn(`Translation config unreadable; building with the committed locale files. (${error.message})`)
     return 'skipped'
   }
-  const saved = snapshot(targets.files.map(file => file.path))
+  const saved = snapshot([resolve(root, 'gt.config.json'), ...targets.files.map(file => file.path)])
   try {
     run('npx gt translate', { stdio: 'inherit', cwd: root, timeout, env })
     const problems = validate(targets)

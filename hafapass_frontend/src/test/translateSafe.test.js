@@ -291,6 +291,7 @@ describe('translate-safe', () => {
       ko: read(root, 'src/locales/ko.json'),
       yml: read(root, 'api/ko.yml'),
       lock: read(root, 'gt-lock.json'),
+      config: read(root, 'gt.config.json'),
     }
     const log = makeLog()
 
@@ -316,6 +317,7 @@ describe('translate-safe', () => {
         '      - 2月',
         '',
       ].join('\n'))
+      writeFileSync(join(root, 'gt.config.json'), '{}')
       writeFileSync(join(root, 'gt-lock.json'), '{"version":2,"entries":')
     })
 
@@ -323,6 +325,7 @@ describe('translate-safe', () => {
     expect(read(root, 'src/locales/ko.json')).toBe(before.ko)
     expect(read(root, 'api/ko.yml')).toBe(before.yml)
     expect(read(root, 'gt-lock.json')).toBe(before.lock)
+    expect(read(root, 'gt.config.json')).toBe(before.config)
     expect(existsSync(join(root, 'src/locales/ja.json'))).toBe(false)
     expect(existsSync(join(root, 'api/ja.yml'))).toBe(false)
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('gt-lock.json: not valid JSON'))

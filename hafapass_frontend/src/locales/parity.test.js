@@ -307,6 +307,13 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
       expect.stringContaining('media changed link URLs'),
     ])
 
+    expect(jsonProblems(
+      { info: '<p><a href="/terms">Terms</a><a>Privacy</a></p>' },
+      JSON.stringify({ info: '<p><a>利用規約</a><a href="/terms">プライバシー</a></p>' }),
+      'ja.json',
+      { locale: 'ja' },
+    )).toEqual([expect.stringContaining('info changed link URLs')])
+
     // Promoting data-href into a real href when English had only data-href must also fail.
     expect(jsonProblems(
       { info: '<a data-href="https://hafapass.com/meta">Info</a>' },

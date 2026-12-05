@@ -332,7 +332,7 @@ module TicketDocumentsParity
 
       if is_self_closing
         tags << "#{name}/"
-        record_link(links, slot_counts, "#{context_prefix}tag:#{name}/", "[#{tag_link_attrs.join(',')}]") unless tag_link_attrs.empty?
+        record_link(links, slot_counts, "#{context_prefix}tag:#{name}/", "[#{tag_link_attrs.join(',')}]")
       elsif is_closing
         if stack.empty? || stack.last != name
           errors << "contains unbalanced closing tag </#{name}>"
@@ -341,7 +341,7 @@ module TicketDocumentsParity
         end
       else
         tags << name
-        record_link(links, slot_counts, "#{context_prefix}tag:#{name}", "[#{tag_link_attrs.join(',')}]") unless tag_link_attrs.empty?
+        record_link(links, slot_counts, "#{context_prefix}tag:#{name}", "[#{tag_link_attrs.join(',')}]")
         stack << name
       end
     end
@@ -639,6 +639,13 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
         a_string_including("emails.data_attr changed link URLs"),
         a_string_including("emails.media changed link URLs")
       )
+
+      moved_href = TicketDocumentsParity.validate_email_yaml(
+        "emails:\n  info: '<p><a href=\"/terms\">Terms</a><a>Privacy</a></p>'\n",
+        "emails:\n  info: '<p><a>利用規約</a><a href=\"/terms\">プライバシー</a></p>'\n",
+        file: "ja.yml"
+      )
+      expect(moved_href).to include(a_string_including("emails.info changed link URLs"))
 
       promoted_data_href = TicketDocumentsParity.validate_email_yaml(
         "emails:\n  info: '<a data-href=\"https://hafapass.com/meta\">Info</a>'\n",
