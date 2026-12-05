@@ -71,7 +71,7 @@ module Translatable
   # True when the field has a current translation in `locale` (or every target).
   def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
-    entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
+    Array(locales).any? && entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
       Array(locales).all? { |locale| entry[locale].present? }
   end
 
@@ -81,8 +81,11 @@ module Translatable
   end
 
   def translation_complete?(snapshot = translations)
+    targets = AppLocale.machine_translation_targets(machine_translation_event_id)
+    return false if targets.empty?
+
     translatable_field_names.all? do |field|
-      self[field].blank? || machine_translation_current?(field, self[field], snapshot)
+      self[field].blank? || machine_translation_current?(field, self[field], snapshot, locales: targets)
     end
   end
 
@@ -105,10 +108,11 @@ module Translatable
     return unless GtTranslationService.enabled? && machine_translation_dispatch_allowed?
     return if AppLocale.machine_translation_targets(machine_translation_event_id).empty?
 
-    columns = { translation_status: "pending" }
-    columns[:translation_requested_at] = Time.current
-    update_columns(columns)
-    TranslateRecordJob.perform_later(self.class.name, id, fields, force)
+    requested_at = Time.current.floor(6)
+    names = fields || translatable_field_names
+    source_digests = names.index_with { |field| Translatable.digest(self[field]) }
+    update_columns(translation_status: "pending", translation_requested_at: requested_at)
+    TranslateRecordJob.perform_later(self.class.name, id, fields, force, requested_at, source_digests)
   end
 
   private

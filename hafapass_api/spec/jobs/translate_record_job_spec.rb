@@ -18,12 +18,12 @@ RSpec.describe TranslateRecordJob, type: :job do
 
   it "queues translation of only the changed organizer text after commit" do
     expect { event }.to have_enqueued_job(described_class)
-      .with("Event", kind_of(Integer), match_array(%w[title short_description description]), false)
+      .with("Event", kind_of(Integer), match_array(%w[title short_description description]), false, anything, kind_of(Hash))
     expect(event.reload.translation_status).to eq("pending")
 
     expect { event.update!(max_capacity: 500) }.not_to have_enqueued_job(described_class)
     expect { event.update!(description: "Bring a chair") }
-      .to have_enqueued_job(described_class).with("Event", event.id, %w[description], false)
+      .to have_enqueued_job(described_class).with("Event", event.id, %w[description], false, anything, kind_of(Hash))
   end
 
   it "stores translations with the source digest and marks the record translated" do
@@ -128,8 +128,8 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect(service).not_to have_received(:translate)
 
     expect { draft.update!(status: :published, published_at: Time.current) }
-      .to have_enqueued_job(described_class).with("Event", draft.id, match_array(Event::CONTENT_FIELDS), false)
-      .and have_enqueued_job(described_class).with("TicketType", ticket_type.id, nil, false)
+      .to have_enqueued_job(described_class).with("Event", draft.id, match_array(Event::CONTENT_FIELDS), false, anything, kind_of(Hash))
+      .and have_enqueued_job(described_class).with("TicketType", ticket_type.id, nil, false, anything, kind_of(Hash))
   end
 
   it "does not enqueue on published to completed when the event was already eligible" do
@@ -208,6 +208,89 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect(event.reload.translations["title"]).to include("_digest" => Translatable.digest("New public title"),
       "ko" => "[ko] New public title", "ja" => "[ja] New public title")
     expect(event.translation_status).to eq("translated")
+  end
+
+  %w[pending failed unavailable untranslated translated withheld].each do |newer_status|
+    it "saves untouched results while preserving a newer #{newer_status} status" do
+      with_locales_enabled(%w[en ja], machine_translation: true)
+      requested_at = event.reload.translation_requested_at
+      digests = { "short_description" => Translatable.digest(event.short_description) }
+      event.update_columns(translation_requested_at: requested_at + 1.second, translation_status: newer_status)
+
+      described_class.perform_now("Event", event.id, %w[short_description], false, requested_at, digests)
+
+      expect(event.reload.translation_status).to eq(newer_status)
+      expect(event.translations["short_description"]["ja"]).to eq("[ja] Music by the bay")
+    end
+  end
+
+  it "records a missing untouched result even when another field is superseded" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    allow(service).to receive(:translate) do
+      event.update_column(:title, "Renamed Fiesta")
+      {}
+    end
+
+    described_class.perform_now("Event", event.id)
+
+    expect(event.reload.translation_status).to eq("failed")
+    expect(event.translations).not_to have_key("title")
+  end
+
+  it "preserves ownership and the source snapshot across retries" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    requested_at = event.reload.translation_requested_at
+    calls = 0
+    allow(service).to receive(:translate) do
+      calls += 1
+      if calls == 1
+        event.update_columns(title: "Renamed Fiesta", translation_requested_at: requested_at + 1.second,
+          translation_status: "pending")
+      end
+      raise GtTranslationService::TranslationError, "HTTP 503"
+    end
+
+    perform_enqueued_jobs(only: described_class) { described_class.perform_later("Event", event.id, nil, false) }
+
+    expect(service).to have_received(:translate).with({ "short_description" => "Music by the bay" },
+      context: anything, locales: ["ja"]).exactly(3).times
+    expect(event.reload.translation_status).to eq("pending")
+  end
+
+  it "does not settle a newer request when an older request reports unavailable" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    requested_at = event.reload.translation_requested_at
+    allow(service).to receive(:translate) do
+      event.update_columns(translation_requested_at: requested_at + 1.second, translation_status: "failed")
+      raise GtTranslationService::Unavailable, "HTTP 402"
+    end
+
+    described_class.perform_now("Event", event.id)
+
+    expect(service).to have_received(:translate).once
+    expect(event.reload.translation_status).to eq("failed")
+  end
+
+  it "clears its own pending status when dispatch is disabled during an unavailable request" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    allow(service).to receive(:translate) do
+      allow(GtTranslationService).to receive(:enabled?).and_return(false)
+      raise GtTranslationService::Unavailable, "HTTP 402"
+    end
+
+    described_class.perform_now("Event", event.id)
+
+    expect(service).to have_received(:translate).once
+    expect(event.reload.translation_status).to eq("untranslated")
+    expect(event.translations).to be_empty
+  end
+
+  it "requires actual target coverage for digest-only fields" do
+    with_locales_enabled(%w[en], machine_translation: true)
+    snapshot = event.translatable_field_names.index_with { |field| { "_digest" => Translatable.digest(event[field]) } }
+
+    expect(event.machine_translation_current?("title", event.title, snapshot)).to be(false)
+    expect(event.translation_complete?(snapshot)).to be(false)
   end
 
   it "stores only a digest and withholding marker and translates after a clean edit" do

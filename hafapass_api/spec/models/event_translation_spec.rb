@@ -112,9 +112,9 @@ RSpec.describe "Event translated content" do
         .not_to have_enqueued_job(TranslateRecordJob)
       expect(ticket).not_to be_machine_translation_eligible
       expect { Event.retranslate_with_ticket_types(event) }
-        .not_to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, nil, true)
+        .not_to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, nil, true, anything, kind_of(Hash))
       expect { ticket.update!(visibility: "public") }
-        .to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, %w[name description], false)
+        .to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, %w[name description], false, anything, kind_of(Hash))
     end
   end
 end

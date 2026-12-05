@@ -216,7 +216,8 @@ types are eligible for runtime translation. Enqueue and each provider request
 check `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` against the event ID, including
 for ticket types. Use a comma-separated list of event IDs to restrict dispatch.
 A blank or unset list permits all otherwise eligible events. The job reloads
-the record before each locale and stops if the English snapshot is superseded.
+the record before each locale, skips fields whose English has changed, and
+continues translating untouched fields.
 Translation writes invalidate the public event cache after commit.
 
 For Japanese rehearsal, an explicitly allowlisted event can use

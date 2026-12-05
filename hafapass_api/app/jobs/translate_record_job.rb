@@ -17,35 +17,53 @@ class TranslateRecordJob < ApplicationJob
   # Declared last so it wins over retry_on: no retries while out of credit.
   rescue_from(GtTranslationService::Unavailable) { |error| settle("unavailable", error) }
 
-  def perform(class_name, record_id, fields = nil, force = false)
+  def perform(class_name, record_id, fields = nil, force = false, requested_at = nil, source_digests = nil)
     record = find_record(class_name, record_id)
     return unless record
-    @requested_at = record.translation_requested_at
-    return reset_pending(record, @requested_at) unless dispatch_allowed?(record)
 
     names = fields ? record.translatable_field_names & Array(fields).map(&:to_s) : record.translatable_field_names
-    sources = names.index_with { |field| record[field].to_s }
-    results = request_translations(record, sources, force)
+    unless source_digests
+      # Jobs queued before the dispatch snapshot was added keep their first
+      # attempt's ownership and field digests when Active Job serializes a retry.
+      return if enqueued_at && record.translation_requested_at && record.translation_requested_at > enqueued_at
 
-    store(record, sources, results, @requested_at) if results
+      requested_at ||= record.translation_requested_at
+      source_digests = names.index_with { |field| Translatable.digest(record[field]) }
+      self.arguments = [class_name, record_id, fields, force, requested_at, source_digests]
+    end
+
+    return reset_pending(record, requested_at) unless dispatch_allowed?(record)
+
+    sources = names.select { |field| source_digests[field] == Translatable.digest(record[field]) }
+      .index_with { |field| record[field].to_s }
+    results = request_translations(record, sources, force, requested_at)
+    store(record, sources, results, requested_at) if results
   rescue ActiveRecord::RecordNotFound
     # The record or its parent was removed while the job was running.
     nil
   end
 
-  # Final outcome after retries ran out (or the service is unavailable). A
-  # translation another job already completed is never overwritten.
   def settle(status, error)
-    record = find_record(arguments[0], arguments[1])
-    Rails.logger.warn("[TranslateRecordJob] #{arguments[0]}##{arguments[1]} #{status}: #{error.message}")
-    return unless record
+    class_name, record_id, _, _, requested_at, source_digests = arguments
+    record = find_record(class_name, record_id)
+    Rails.logger.warn("[TranslateRecordJob] #{class_name}##{record_id} #{status}: #{error.message}")
+    return unless record && source_digests
 
     record.with_lock do
-      next unless record.translation_status == "pending" && !record.translation_complete?
-      next if record.translation_requested_at != @requested_at
+      next unless record.translation_status == "pending" && record.translation_requested_at == requested_at
 
-      record.update_column(:translation_status, status)
+      unless dispatch_allowed?(record)
+        clear_pending(record, requested_at)
+        next
+      end
+
+      current_fields = record.translatable_field_names.select do |field|
+        source_digests[field] == Translatable.digest(record[field])
+      end
+      record.update_column(:translation_status, completion_status(record, current_fields, record.translations, status))
     end
+  rescue ActiveRecord::RecordNotFound
+    nil
   end
 
   private
@@ -57,7 +75,8 @@ class TranslateRecordJob < ApplicationJob
   end
 
   def dispatch_allowed?(record)
-    GtTranslationService.enabled? && record.machine_translation_dispatch_allowed?
+    GtTranslationService.enabled? && record.machine_translation_dispatch_allowed? &&
+      AppLocale.machine_translation_targets(record.machine_translation_event_id).any?
   end
 
   def reset_pending(record, requested_at)
@@ -72,7 +91,7 @@ class TranslateRecordJob < ApplicationJob
 
   # A newer edit owns the fields it changed. Untouched fields remain tied
   # to the initial English and can finish even when another field changes.
-  def request_translations(record, sources, force)
+  def request_translations(record, sources, force, requested_at)
     service = GtTranslationService.new
     AppLocale.machine_translation_targets(record.machine_translation_event_id).each_with_object({}) do |locale, results|
       allowed = record.class.uncached do
@@ -80,7 +99,7 @@ class TranslateRecordJob < ApplicationJob
         dispatch_allowed?(record)
       end
       unless allowed
-        reset_pending(record, @requested_at)
+        reset_pending(record, requested_at)
         return
       end
 
@@ -101,18 +120,19 @@ class TranslateRecordJob < ApplicationJob
 
   def store(record, sources, results, requested_at)
     record.with_lock do
-      unless dispatch_allowed?(record) && AppLocale.machine_translation_targets(record.machine_translation_event_id).any?
+      unless dispatch_allowed?(record)
         clear_pending(record, requested_at)
         next
       end
 
       merged = record.translations.is_a?(Hash) ? record.translations.deep_dup : {}
-      superseded = false
+      current_fields = []
       sources.each do |field, source|
         current = record[field].to_s
-        if current != source
-          superseded = true
-        elsif current.blank?
+        next if current != source
+
+        current_fields << field
+        if current.blank?
           merged.delete(field)
         elsif GtTranslationService.contact_details?(current)
           merged[field] = { Translatable::DIGEST_KEY => Translatable.digest(current), Translatable::WITHHELD_KEY => true }
@@ -124,18 +144,17 @@ class TranslateRecordJob < ApplicationJob
         end
       end
 
-      status = if record.translation_status == "pending" && record.translation_requested_at != requested_at
-        record.translation_status
-      else
-        completion_status(record, sources, merged, superseded)
+      attributes = { translations: merged }
+      if record.translation_requested_at == requested_at
+        attributes[:translation_status] = completion_status(record, current_fields, merged)
       end
       translations_changed = merged != record.translations
-      record.update_columns(translations: merged, translation_status: status)
+      record.update_columns(attributes)
       PublicEventCache.bump_after_commit! if translations_changed
     end
   end
 
-  def completion_status(record, sources, merged, superseded)
+  def completion_status(record, current_fields, merged, failure_status = "failed")
     return "translated" if record.translation_complete?(merged)
 
     resolved = record.translatable_field_names.select do |field|
@@ -143,8 +162,8 @@ class TranslateRecordJob < ApplicationJob
         record.machine_translation_current?(field, record[field], merged)
     end
     return "withheld" if resolved.size == record.translatable_field_names.size
-    return "untranslated" if superseded || (sources.keys - resolved).empty?
+    return "untranslated" if (current_fields - resolved).empty?
 
-    "failed"
+    failure_status
   end
 end
