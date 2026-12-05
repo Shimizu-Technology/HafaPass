@@ -22,7 +22,8 @@ compatible = lambda do |english, translated, recurse|
       kept[key] = result unless result.nil? || result == {}
     end
   when Array
-    translated if translated.is_a?(Array) && translated.length == english.length && translated.all?(String)
+    translated if translated.is_a?(Array) && translated.length == english.length &&
+      translated.all? { |item| item.is_a?(String) && item.strip != "" }
   when String
     translated if translated.is_a?(String) && translated.strip != "" && placeholders.call(translated) == placeholders.call(english)
   end
@@ -33,5 +34,10 @@ Dir[File.join(directory, "*.yml")].sort.each_with_object({ en: english }) do |pa
   locale = File.basename(path, ".yml")
   next if locale == "en" || locale.include?(".") # en.metadata.yml holds translator context only
 
-  all[locale.to_sym] = compatible.call(english, YAML.safe_load_file(path) || {}, compatible)
+  loaded = begin
+    YAML.safe_load_file(path) || {}
+  rescue Psych::Exception, SystemCallError
+    {}
+  end
+  all[locale.to_sym] = compatible.call(english, loaded, compatible)
 end
