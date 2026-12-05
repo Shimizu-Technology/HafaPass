@@ -10,6 +10,36 @@ class GtTranslationService
   API_VERSION = "2026-03-06.v1"
   TIMEOUT_SECONDS = 15
 
+  CONTACT_DETAILS = %r{
+    [[:alnum:]._%+\-]+@[[:alnum:].\-]+ | (?:https?://|www\.|\bmailto:|\btel:) |
+    \b[[:alnum:]\-]+(?:\.[[:alnum:]\-]+)*\.(?:com|net|org|gov|edu|io|gu)\b |
+    (?<![[:alnum:]_])@[[:alnum:]_.]+
+  }ix
+
+  # Common local, NANP and international phone forms. Fixed group sizes
+  # avoid treating arbitrary sequences of room and capacity numbers as phones.
+  PHONE_NUMBER = %r{
+    (?<![[:alnum:]])(?:
+      \+\d{1,3}(?:[ .-]?\d){7,12} |
+      (?:(?:1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-]?))?\d{3}[ .-]\d{4} |
+      \d{7,15}
+    )(?!\d)
+  }x
+  ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/
+
+  def self.contact_details?(text)
+    CONTACT_DETAILS.match?(text) || PHONE_NUMBER.match?(text.gsub(ISO_DATE, " | "))
+  end
+
+  def self.event_allowlist
+    ENV.fetch("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS", "").split(",").map(&:strip).reject(&:empty?)
+  end
+
+  def self.event_allowed?(event_id)
+    ids = event_allowlist
+    ids.empty? || ids.include?(event_id.to_s)
+  end
+
   class TranslationError < StandardError; end
   # Out of credit or rate limited: not the content's fault, so callers show
   # English quietly instead of a failure.
@@ -33,7 +63,7 @@ class GtTranslationService
     raise TranslationError, "General Translation is not enabled" unless self.class.enabled?
 
     requests = fields.each_with_object({}) do |(key, text), entries|
-      next if text.blank?
+      next if text.blank? || self.class.contact_details?(text)
 
       entries[key.to_s] = { "source" => text.to_s }
       entries[key.to_s]["metadata"] = { "context" => context } if context.present?
