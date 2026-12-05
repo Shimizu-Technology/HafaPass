@@ -28,7 +28,7 @@ import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { PUBLIC_WEB_URL } from '../utils/site'
 import { eventBrowseReturn } from '../utils/browseReturn'
-import { formatTicketPrice, priceSummary, purchasableAllInPrices } from '../utils/ticketPricing'
+import { formatTicketPrice, isTicketSaleUnavailable, priceSummary, purchasableAllInPrices } from '../utils/ticketPricing'
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
@@ -490,7 +490,7 @@ function EventDetailContent() {
   const onSale = ['paid', 'free'].includes(primaryAction.kind)
   const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
     !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
-      event.ticket_types?.some(type => Date.parse(type.sales_start_at) > getServerNow()))
+      event.ticket_types?.some(type => !isTicketSaleUnavailable(type) && Date.parse(type.sales_start_at) > getServerNow()))
   const selectedAction = selectionAction({ ...selection, formattedTotal: formatTicketPrice(selection.totalCents) })
   const openPrimaryAction = click => {
     click.preventDefault()

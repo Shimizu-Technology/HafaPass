@@ -272,7 +272,11 @@ RSpec.describe "Api::V1::Orders", type: :request do
       proof_event = create(:event, :published, organizer_profile: profile, organization: profile.organization,
         title: "[LIVE MONEY TEST] Checkout", max_capacity: 1, live_money_proof_candidate: true)
       proof_ticket = create(:ticket_type, event: proof_event, price_cents: 100,
-        quantity_available: 1, max_per_order: 1, max_per_buyer: 1)
+        quantity_available: 1, max_per_order: 1, max_per_buyer: 1, is_pass: true)
+      proof_night = create(:event, :published, organizer_profile: profile, organization: profile.organization,
+        title: "[LIVE MONEY TEST] Restricted Night", max_capacity: 1, live_money_proof_candidate: true,
+        age_restriction: :twenty_one_plus)
+      TicketTypeIncludedEvent.create!(ticket_type: proof_ticket, included_event: proof_night, position: 0)
       create_event_day_rehearsal_approval(event: proof_event)
       buyer = create(:user, :admin)
       authorization = LiveMoneyProofAuthorizations::Manager.request!(
@@ -295,6 +299,7 @@ RSpec.describe "Api::V1::Orders", type: :request do
       expect(response).to have_http_status(:created)
       expect(response.parsed_body).to include("client_secret" => "pi_live_checkout_secret")
       expect(Order.last.payments.sole).to have_attributes(provider_environment: "live", provider_payment_id: "pi_live_checkout")
+      expect(Order.last.age_acknowledgement_scope.pluck("admission_event_id")).to eq([proof_night.id])
       expect(authorization.reload).to have_attributes(order_id: Order.last.id, consumed_at: be_present)
 
       post_json "/api/v1/orders", params: proof_params, headers: auth_headers(buyer)

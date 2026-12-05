@@ -10,8 +10,8 @@ vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 
 const waiting = position => ({ data: { status: 'waiting', title: 'Copa', position, poll_after: 15 } })
 
-function openRoom() {
-  return render(<HelmetProvider><MemoryRouter initialEntries={['/events/copa/waiting-room']}>
+function openRoom(options = {}) {
+  return render(<HelmetProvider><MemoryRouter initialEntries={[{ pathname: '/events/copa/waiting-room', ...options }]}>
     <Routes>
       <Route path="/events/:slug/waiting-room" element={<CheckoutWaitingRoomPage />} />
       <Route path="/events/:slug" element={<p>Event tickets</p>} />
@@ -39,6 +39,31 @@ describe('CheckoutWaitingRoomPage', () => {
     expect(await screen.findByText('You’re number 3 in line.')).toBeInTheDocument()
     expect(apiClient.get).toHaveBeenCalledBefore(apiClient.post)
     expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits the whole selection to the waiting room and offers reselect on refusal', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: { status: 'rejoin', place_lost: false } })
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { code: 'ticket_selection_unavailable' } } })
+    openRoom({
+      search: '?ref=LOCAL&code=FAMILY',
+      state: {
+        lineItems: [{ ticket_type_id: 77, quantity: 1 }, { ticket_type_id: 78, quantity: 1 }],
+        waitlistOfferToken: 'saved-offer',
+      },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A selected ticket option is currently unavailable.')
+    const cart = { ticket_type_ids: [77, 78] }
+    expect(apiClient.get).toHaveBeenCalledWith('/events/copa/waiting_room', expect.objectContaining({
+      params: cart,
+      headers: expect.objectContaining({ 'X-Checkout-Code': 'FAMILY', 'X-Waitlist-Offer-Token': 'saved-offer' }),
+    }))
+    expect(apiClient.post).toHaveBeenCalledWith('/events/copa/waiting_room', cart, expect.any(Object))
+    expect(screen.getByRole('link', { name: 'Back to event' })).toHaveAttribute(
+      'href', '/events/copa?ref=LOCAL&code=FAMILY&waitlist_offer=saved-offer',
+    )
+    fireEvent(window, new Event('focus'))
+    expect(apiClient.get).toHaveBeenCalledTimes(1)
   })
 
   it('checks status immediately on resume without joining again', async () => {

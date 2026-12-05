@@ -245,7 +245,7 @@ module Api
 
       def index_cache_key
         [
-          "public_events/v4/index",
+          "public_events/v5/index",
           request_locale.to_s,
           I18n.locale.to_s,
           age_disclosure_cache_state[:key],
@@ -255,7 +255,7 @@ module Api
 
       def show_cache_key
         [
-          "public_events/v4/show",
+          "public_events/v5/show",
           params[:slug].to_s,
           request_locale.to_s,
           I18n.locale.to_s,
@@ -899,7 +899,10 @@ module Api
           .sort_by { |tt| [tt.sort_order.nil? ? 1 : 0, tt.sort_order.to_i, tt.id] }
         visible_ticket_type_ids = sorted_ticket_types.map(&:id)
         sales_open = event.sales_open?(at: at)
-        on_sale_ticket_types = sorted_ticket_types.select { |tt| tt.on_sale?(at: at) }
+        blocked_pass_ids = Commerce::PublicPassAvailability.blocked_type_ids(
+          event: event, ticket_types: sorted_ticket_types, allow_live_money_proof: allow_live_money_proof
+        )
+        on_sale_ticket_types = sorted_ticket_types.select { |tt| tt.on_sale?(at: at) && !blocked_pass_ids.include?(tt.id) }.to_set
         has_available_inventory = sales_open && event_remaining_capacity(event).positive? &&
           on_sale_ticket_types.any? { |tt| ticket_type_available_quantity(tt).positive? }
         sold_out = sales_open && on_sale_ticket_types.any? && !has_available_inventory
@@ -1025,7 +1028,7 @@ module Api
               quantity_sold: tt.quantity_sold,
               quantity_remaining: quantity_remaining,
               sold_out: quantity_remaining.zero?,
-              on_sale: sales_open && tt.on_sale?(at: at),
+              on_sale: sales_open && on_sale_ticket_types.include?(tt),
               max_per_order: tt.max_per_order,
               max_per_buyer: tt.max_per_buyer,
               attendee_info_mode: tt.attendee_info_mode,
@@ -1043,6 +1046,7 @@ module Api
                 allow_live_money_proof: allow_live_money_proof
               )
             }
+            tt_json[:sale_unavailable_reason] = Commerce::PublicPassAvailability::CODE if blocked_pass_ids.include?(tt.id)
             if active_tier
               tt_json[:active_tier] = {
                 name: active_tier.name,

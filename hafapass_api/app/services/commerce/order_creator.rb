@@ -573,6 +573,10 @@ module Commerce
       return unless snapshot.sales_open?(at: at)
       return if @checkout_attempt&.order_id
       return if @checkout_key_digest && Order.exists?(checkout_key_digest: @checkout_key_digest)
+      # The locked path owns the selection-wide refusal, even if another
+      # selected type also happens to be sold out.
+      return if PublicPassAvailability.blocked_type_ids(event: snapshot, ticket_types: ticket_types,
+        allow_live_money_proof: authorized_proof_checkout?).any?
       begin
         validate_launch_scope!
       rescue CheckoutError
@@ -798,6 +802,7 @@ module Commerce
         raise CheckoutError, "This waitlist offer is invalid or expired"
       end
       recheck_code_unlocks!(ticket_types, offer, at)
+      ensure_public_passes_available!(ticket_types)
       allocations = locked_allocations(ticket_types.keys, at: at)
       tiers = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
@@ -863,6 +868,20 @@ module Commerce
         selection
       end
       [selections, at]
+    end
+
+    def ensure_public_passes_available!(ticket_types)
+      return unless @enforce_buyer_limits
+
+      selected_passes = @sales_snapshot.ticket_types.select { |type| type.pass? && ticket_types.key?(type.id) }
+      if PublicPassAvailability.blocked_type_ids(event: event, ticket_types: selected_passes,
+          events_by_id: @locked_events_by_id, allow_live_money_proof: authorized_proof_checkout?).any?
+        raise PublicPassAvailability::Unavailable, PublicPassAvailability::MESSAGE
+      end
+    end
+
+    def authorized_proof_checkout?
+      event.live_money_proof_candidate? && user&.admin? && live_money_proof_authorization&.event_id == event.id
     end
 
     def pricing_quote(selections, totals)

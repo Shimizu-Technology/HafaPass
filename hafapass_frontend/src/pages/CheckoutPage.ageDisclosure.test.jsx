@@ -119,6 +119,18 @@ function buildMixedPassEvent({
   }
 }
 
+function buildEventWithPausedPass() {
+  const event = buildMixedPassEvent()
+  event.age_disclosure.entries = []
+  event.ticket_types[0] = {
+    ...event.ticket_types[0],
+    on_sale: false,
+    included_events: event.ticket_types[0].included_events.slice(0, 1),
+    sale_unavailable_reason: 'ticket_selection_unavailable',
+  }
+  return event
+}
+
 const configResponse = {
   payment_mode: 'simulate',
   buyer_terms_version: '2026-10-24',
@@ -164,6 +176,55 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
   afterEach(() => {
     configureEnabledLanguages('en')
     setActiveLanguage('en')
+  })
+
+  it('stops a mixed cart when the validated event marks the selected pass unavailable', async () => {
+    const event = buildMixedPassEvent()
+    apiClient.get.mockImplementation(async url => ({
+      data: url === '/config' ? configResponse : buildEventWithPausedPass(),
+    }))
+    renderCheckout({
+      event,
+      lineItems: [{ ticket_type_id: 77, quantity: 1 }, { ticket_type_id: 78, quantity: 1 }],
+      search: '?ref=SCHOOL&code=FAMILY',
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A selected ticket option is currently unavailable.')
+    expect(screen.getByRole('link', { name: 'Back to event' })).toHaveAttribute(
+      'href', '/events/guam-music-weekend?code=FAMILY&ref=SCHOOL',
+    )
+    expect(screen.queryByRole('button', { name: /Place Order|Get Free Tickets/i })).not.toBeInTheDocument()
+    expect(apiClient.post).not.toHaveBeenCalledWith('/orders', expect.anything())
+  })
+
+  it('shows reselect after the authoritative refusal and clears only the definitively rejected attempt', async () => {
+    const user = userEvent.setup()
+    const event = buildMixedPassEvent()
+    apiClient.post.mockImplementation(async url => {
+      if (url === '/orders') {
+        throw { response: { status: 422, data: {
+          code: 'ticket_selection_unavailable', checkout_recovery_required: false,
+        } } }
+      }
+      return { data: {} }
+    })
+    const lineItems = [{ ticket_type_id: 77, quantity: 1 }, { ticket_type_id: 78, quantity: 1 }]
+    renderCheckout({ event, lineItems, search: '?ref=SCHOOL' })
+
+    await user.type(await screen.findByLabelText(/Full Name/i), 'Synthetic Buyer')
+    await user.type(screen.getByLabelText(/Email Address/i), 'buyer@example.invalid')
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A selected ticket option is currently unavailable.')
+    expect(apiClient.post.mock.calls.filter(([url]) => url === '/orders')).toEqual([
+      ['/orders', expect.objectContaining({ line_items: lineItems })],
+    ])
+    expect(getCheckoutAttempt(event.slug)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Back to event' })).toHaveAttribute(
+      'href', '/events/guam-music-weekend?ref=SCHOOL',
+    )
   })
 
   it('shows only restricted nights for a mixed-night pass, requires confirmation, and posts exact p1.01 scope while preserving ref', async () => {
@@ -641,8 +702,8 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     expect(screen.getByLabelText(/18\+ age rule/i)).toBeChecked()
   })
 
-  it('replays an uncertain older unchecked CheckoutAttempt with the exact original payload and key without injecting age_acknowledgement', async () => {
-    const event = buildMixedPassEvent({ minAge: 21, ruleVersion: 2, disclosureVersion: 'age-no-refund-v1', noRefund: true })
+  it('replays an uncertain older unchecked CheckoutAttempt with its exact payload and key even when the pass is paused', async () => {
+    const event = buildEventWithPausedPass()
     const originalPayload = {
       event_id: event.id,
       checkout_key: 'c'.repeat(64),

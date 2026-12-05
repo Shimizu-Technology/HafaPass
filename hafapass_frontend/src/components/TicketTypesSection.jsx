@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Minus, Plus, ShoppingCart, Clock, Zap, ChevronDown, Sparkles } from 'lucide-react'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
-import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable } from '../utils/ticketPricing'
+import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable, isTicketSaleUnavailable } from '../utils/ticketPricing'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
@@ -33,24 +33,20 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
     : Math.max(0, Math.min(tt.max_per_order || 10, tt.max_per_buyer || Infinity, remainingTickets(tt) ?? 0))
   const getClampedQty = (tt) => Math.min(getQty(tt.id), getMaxQty(tt))
 
-  const totalSelected = ticketTypes.reduce((sum, tt) => sum + getClampedQty(tt), 0)
-  const totalCents = ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0)
+  const hasPausedSelection = ticketTypes.some(tt => isTicketSaleUnavailable(tt) && getQty(tt.id) > 0)
+  const lineItems = hasPausedSelection ? [] : ticketTypes.flatMap(tt => {
+    const quantity = getClampedQty(tt)
+    return quantity > 0 ? [{ ticket_type_id: tt.id, quantity }] : []
+  })
+  const totalSelected = lineItems.reduce((sum, item) => sum + item.quantity, 0)
+  const totalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0) : 0
   const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0)
 
   const handleCheckout = () => {
-    const lineItems = ticketTypes
-      .map(tt => {
-        const qty = getClampedQty(tt)
-        return qty > 0 ? { ticket_type_id: tt.id, quantity: qty } : null
-      })
-      .filter(Boolean)
     if (lineItems.length > 0) onCheckout(lineItems)
   }
 
-  const selectionKey = JSON.stringify(ticketTypes.flatMap(tt => {
-    const quantity = getClampedQty(tt)
-    return quantity > 0 ? [{ ticket_type_id: tt.id, quantity }] : []
-  }))
+  const selectionKey = JSON.stringify(lineItems)
   useEffect(() => {
     onSelectionChange?.({ lineItems: JSON.parse(selectionKey), count: totalSelected, totalCents })
   }, [onSelectionChange, selectionKey, totalSelected, totalCents])
@@ -69,15 +65,22 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
       {primaryAction?.kind === 'notify' && <button type="button" className="btn-primary event-buy mb-4 min-h-12 w-full" onClick={onPrimaryAction}>{t(primaryAction.labelKey)}</button>}
       <div className="space-y-3">
         {ticketTypes.map(tt => {
+          const saleUnavailable = isTicketSaleUnavailable(tt)
           const available = remainingTickets(tt) ?? 0
           const soldOut = getMaxQty(tt) === 0
           const maxQty = getMaxQty(tt)
-          const qty = getClampedQty(tt)
+          const qty = saleUnavailable ? getQty(tt.id) : getClampedQty(tt)
           const basePrice = ticketPriceCents(tt)
           const currentPrice = ticketAllInCents(tt)
           const feeCents = ticketServiceFeeCents(tt)
           const regularPrice = Number.isSafeInteger(tt.regular_all_in_price_cents) ? tt.regular_all_in_price_cents : tt.price_cents
           const schedule = tt.pricing_schedule
+          const opensAt = nextSalesOpening([tt])
+          let unavailableLabel = t('buyer.TicketTypesSection.salesUnavailable')
+          if (!saleUnavailable && available <= 0) unavailableLabel = t('events.soldOut')
+          else if (opensAt) unavailableLabel = t('buyer.TicketTypesSection.opensOn', {
+            date: formatEventDate(opensAt, schedule?.timezone, { month: 'short', year: undefined }),
+          })
           const activeTier = schedule ? schedule.active_tier : tt.active_tier
           const hasDiscount = activeTier && basePrice < tt.price_cents
           // The struck-through regular price already says what comes next when
@@ -115,8 +118,10 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                         {t('buyer.TicketTypesSection.multiNightPass', { count: tt.included_events.length })}
                       </span>
                     )}
-                    {soldOut && (
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${nextSalesOpening([tt]) ? 'bg-amber-50 text-amber-900' : 'bg-neutral-100 text-neutral-700'}`}>{available <= 0 ? t('events.soldOut') : nextSalesOpening([tt]) ? t('buyer.TicketTypesSection.opensOn', { date: formatEventDate(nextSalesOpening([tt]), schedule?.timezone, { month: 'short', year: undefined }) }) : t('buyer.TicketTypesSection.salesUnavailable')}</span>
+                    {saleUnavailable && qty > 0 ? (
+                      <span role="status" className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</span>
+                    ) : soldOut && (
+                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${opensAt ? 'bg-amber-50 text-amber-900' : 'bg-neutral-100 text-neutral-700'}`}>{unavailableLabel}</span>
                     )}
                   </div>
                   {content.description && <p className="text-sm text-neutral-600 mt-0.5 break-words">{content.description}</p>}
@@ -223,7 +228,7 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                   </p>}
                 </div>
 
-                {!soldOut && (
+                {(!soldOut || (saleUnavailable && qty > 0)) && (
                   <div className="flex shrink-0 items-center gap-3 self-end">
                     <button
                       onClick={() => setQty(tt.id, qty - 1)}

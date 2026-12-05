@@ -393,6 +393,7 @@
   "checkout": {
     "title": "Checkout",
     "backToEvent": "Back to event",
+    "ticketSelectionUnavailable": "A selected ticket option is currently unavailable.",
     "yourInfo": "Your info",
     "payment": "Payment",
     "orderSummary": "Order summary",

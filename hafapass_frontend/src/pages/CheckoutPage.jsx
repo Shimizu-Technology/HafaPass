@@ -5,6 +5,7 @@ import useContentLanguage from '../hooks/useContentLanguage'
 import BuyerEventText from '../components/BuyerEventText'
 import BuyerTicketTypeText from '../components/BuyerTicketTypeText'
 import { formatMoneyCents } from '../utils/money'
+import { isTicketSaleUnavailable, TICKET_SELECTION_UNAVAILABLE } from '../utils/ticketPricing'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useAuth } from '@clerk/clerk-react'
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom'
@@ -44,6 +45,10 @@ export default function CheckoutPage() {
 
 function selectedTicketType(event, ticketTypeId) {
   return event?.ticket_types?.find(type => String(type.id) === String(ticketTypeId))
+}
+
+function hasUnavailableTicketSelection(event, lineItems) {
+  return lineItems?.some(item => isTicketSaleUnavailable(selectedTicketType(event, item.ticket_type_id)))
 }
 
 // Empty ticket_type_ids means a question applies to every ticket type.
@@ -316,6 +321,7 @@ function CheckoutContent({ buyerId }) {
   const pendingLanguageRequestRef = useRef(null)
   const failedLanguageRef = useRef(null)
   const [loading, setLoading] = useState(!navigationMatches || !initialEvent)
+  const [selectionRejectedFor, setSelectionRejectedFor] = useState(null)
   // Keep this checkout selection stable while a lazy confirmation route is loading.
   const [lineItems] = useState(() => navigationMatches ? location.state?.lineItems || null : null)
   const [catalogSelections, setCatalogSelections] = useState(() => navigationMatches ? location.state?.catalogSelections || {} : {})
@@ -747,6 +753,11 @@ function CheckoutContent({ buyerId }) {
             pendingAttemptKey = null
             if (waitingRoomRequired(err)) {
               returnToWaitingRoom(attempt.payload.line_items)
+              return
+            }
+            if (err.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
+              setSelectionRejectedFor(context.locationKey)
+              setLoading(false)
               return
             }
             rejectionContext.current = context
@@ -1325,6 +1336,10 @@ function CheckoutContent({ buyerId }) {
 
       const effectiveEvent = eventRef.current || event
       const effectiveCatalogSelections = catalogSelectionsRef.current
+      if (!existingAttempt && hasUnavailableTicketSelection(effectiveEvent, lineItems)) {
+        setSelectionRejectedFor(context.locationKey)
+        return
+      }
       if (!selectionMatchesEvent(effectiveEvent, lineItems, slug, effectiveCatalogSelections)) {
         if (lineItems?.length === 0 && hasInitialCatalogSelection) {
           setFormErrors({ catalog: t('buyer.Checkout.selectAtLeastOneItem') })
@@ -1526,6 +1541,10 @@ function CheckoutContent({ buyerId }) {
           returnToWaitingRoom(lineItems)
           return
         }
+        if (err.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
+          setSelectionRejectedFor(context.locationKey)
+          return
+        }
         if (err.response?.data?.code === 'attendee_grouping_changed') {
           invalidateEventSync({ clearVerified: true })
           setAttendees({})
@@ -1608,6 +1627,16 @@ function CheckoutContent({ buyerId }) {
           ? <button type="button" onClick={startNewCheckout} className="btn-primary mb-3">{t('buyer.Checkout.startANewCheckout')}</button>
           : <button type="button" onClick={retrySavedCheckout} className="btn-primary mb-3">{t('buyer.Checkout.retrySavedCheckout')}</button>}
         <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
+      </div>
+    </div>
+  )
+
+  if (!orderData && !getActiveCheckout(slug) && !getCheckoutAttempt(slug)
+    && (selectionRejectedFor === location.key || hasUnavailableTicketSelection(event, lineItems))) return (
+    <div className="max-w-2xl mx-auto px-4 py-16">
+      <div className="card p-8 text-center">
+        <p role="alert" className="text-red-600 mb-4">{t('checkout.ticketSelectionUnavailable')}</p>
+        <Link to={reselectPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
       </div>
     </div>
   )

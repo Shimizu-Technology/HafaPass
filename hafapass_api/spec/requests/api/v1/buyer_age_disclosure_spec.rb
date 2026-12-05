@@ -494,7 +494,7 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     end
   end
 
-  it "never leaks hidden included pass night metadata on public endpoints while checkout keeps complete pair scope" do
+  it "never leaks hidden included pass night metadata on public reads or a checkout refusal" do
     hidden_night = create(
       :event,
       :published,
@@ -516,12 +516,13 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     expect(show_body).not_to include("Secret Held Afterparty")
     expect(response.parsed_body.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([night_two.id])
     expect(response.parsed_body.fetch("ticket_types").sole.fetch("included_events").map { |e| e["id"] }).to contain_exactly(night_one.id, night_two.id)
+    expect(response.parsed_body.fetch("ticket_types").sole).to include("on_sale" => false, "sale_unavailable_reason" => "ticket_selection_unavailable")
 
     get "/api/v1/events"
     expect(response).to have_http_status(:ok)
     expect(response.body).not_to include("Secret Held Afterparty")
 
-    # Submitting only the visible pair fails closed because checkout preserves the complete pair scope.
+    # A checked acknowledgement of the visible pair cannot bypass a paused sale.
     visible_entry = response.parsed_body.fetch("events").find { |e| e["id"] == pass_event.id }.dig("age_disclosure", "entries").sole
     post "/api/v1/orders", params: {
       event_id: pass_event.id,
@@ -537,7 +538,8 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
       }
     }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body).to include("code" => "age_confirmation_refresh_required")
+    expect(response.parsed_body).to eq("code" => "ticket_selection_unavailable",
+      "error" => "A selected ticket option is currently unavailable.", "checkout_recovery_required" => false)
   end
 
   it "renders truthful changed-rule, relaxed historical, and localized mail/PDF outputs without blanket no-refund claims" do
@@ -1086,8 +1088,9 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("age_disclosure", "entries").map { |e| e["admission_event_id"] }).to eq([proof_night.id])
     expect(response.parsed_body.fetch("ticket_types").sole.fetch("included_events").map { |e| e["id"] }).to eq([proof_night.id])
+    expect(response.parsed_body.fetch("ticket_types").sole).to include("on_sale" => true)
 
-    # Locked checkout still enforces complete eligible scope (proof + draft restricted nights fail closed with 422 when omitted).
+    # A buyer's proof parameter cannot change the trusted visibility context.
     post "/api/v1/orders", params: {
       event_id: pass_event.id,
       checkout_key: "2" * 64,
@@ -1096,6 +1099,7 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
       line_items: [{ ticket_type_id: pass_type.id, quantity: 1 }],
       terms_accepted: true,
       terms_version: buyer_terms_version,
+      live_money_proof: true,
       age_acknowledgement: {
         confirmed: true,
         scope: [{
@@ -1108,7 +1112,8 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
       }
     }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body).to include("code" => "age_confirmation_refresh_required")
+    expect(response.parsed_body).to eq("code" => "ticket_selection_unavailable",
+      "error" => "A selected ticket option is currently unavailable.", "checkout_recovery_required" => false)
   end
 
   describe "cold public catalog cache fill with due fee-change activation and checkout lock safety" do
