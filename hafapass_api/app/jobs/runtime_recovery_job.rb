@@ -324,43 +324,46 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   def pending_confirmation_deliveries_scope(now:)
-    failed_retry_sql, extra_binds = pending_failed_confirmation_retry_sql
-    MessageDelivery.where(
-      "(message_deliveries.send_lease_expires_at > :now) OR " \
-      "(message_deliveries.template <> :guest_challenge_template " \
-      "AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = '') " \
-      "AND message_deliveries.content_replay_blocked_at IS NULL AND message_deliveries.content_replay_block_reason IS NULL " \
-      "AND message_deliveries.attempts < 5 " \
-      "AND NOT ((message_deliveries.provider_outcome_unknown OR (message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
-      "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= :replay_cutoff) " \
-      "AND (message_deliveries.status = :queued_status OR (" \
-      "message_deliveries.status = :failed_status " \
-      "AND COALESCE(message_deliveries.failed_at, message_deliveries.updated_at, message_deliveries.created_at) > :failed_retry_cutoff " \
-      "AND message_deliveries.created_at > :failed_max_age_cutoff " \
-      "AND (#{failed_retry_sql}))))",
-      {
-        now: now,
-        queued_status: MessageDelivery.statuses.fetch("queued"),
-        failed_status: MessageDelivery.statuses.fetch("failed"),
-        guest_challenge_template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
-        replay_cutoff: now - MessageDelivery::PROVIDER_REPLAY_WINDOW,
-        failed_retry_cutoff: now - PrivacyRequestProcessor::CONFIRMATION_FAILED_RETRY_HORIZON,
-        failed_max_age_cutoff: now - PrivacyRequestProcessor::CONFIRMATION_FAILED_MAX_AGE
-      }.merge(extra_binds)
-    )
+    active_lease = MessageDelivery.where("message_deliveries.send_lease_expires_at > ?", now)
+
+    eligible_base = MessageDelivery
+      .where("message_deliveries.template <> ?", PrivacyRequest::GUEST_CHALLENGE_TEMPLATE)
+      .where("message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = ''")
+      .where(content_replay_blocked_at: nil, content_replay_block_reason: nil)
+      .where("message_deliveries.attempts < 5")
+      .where(
+        "NOT ((message_deliveries.provider_outcome_unknown OR " \
+        "(message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
+        "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= ?)",
+        now - MessageDelivery::PROVIDER_REPLAY_WINDOW
+      )
+
+    scope = active_lease.or(eligible_base.where(status: :queued))
+    failed_deliveries = pending_failed_confirmation_deliveries_scope(eligible_base, now: now)
+    failed_deliveries ? scope.or(failed_deliveries) : scope
   end
 
-  def pending_failed_confirmation_retry_sql
+  def pending_failed_confirmation_deliveries_scope(base_scope, now:)
+    failed_in_horizon = base_scope
+      .where(status: :failed)
+      .where(
+        "COALESCE(message_deliveries.failed_at, message_deliveries.updated_at, message_deliveries.created_at) > ?",
+        now - PrivacyRequestProcessor::CONFIRMATION_FAILED_RETRY_HORIZON
+      )
+      .where("message_deliveries.created_at > ?", now - PrivacyRequestProcessor::CONFIRMATION_FAILED_MAX_AGE)
+
     adapter = MessageDeliveryJob.queue_adapter
     if PrivacyRequestProcessor.solid_queue_message_delivery_adapter?
-      [PrivacyRequestProcessor.live_solid_queue_delivery_jobs_sql("message_deliveries.id"), {}]
+      live_jobs = PrivacyRequestProcessor.live_solid_queue_delivery_jobs
+        .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(message_deliveries.id)")
+      failed_in_horizon.where("EXISTS (?)", live_jobs.select(1))
     elsif adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter)
       ids = PrivacyRequestProcessor.pending_test_adapter_delivery_ids
-      ids.any? ? ["message_deliveries.id IN (:pending_retry_ids)", { pending_retry_ids: ids }] : ["FALSE", {}]
+      ids.any? ? failed_in_horizon.where(id: ids) : nil
     elsif defined?(ActiveJob::QueueAdapters::InlineAdapter) && adapter.is_a?(ActiveJob::QueueAdapters::InlineAdapter)
-      ["FALSE", {}]
+      nil
     else
-      ["TRUE", {}]
+      failed_in_horizon
     end
   end
 

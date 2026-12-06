@@ -59,25 +59,15 @@ class PrivacyRequestProcessor
       MessageDeliveryJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
   end
 
-  def self.live_solid_queue_delivery_jobs_sql(delivery_id_sql = "message_deliveries.id")
-    <<~SQL.squish
-      EXISTS (
-        SELECT 1 FROM solid_queue_jobs
-        WHERE solid_queue_jobs.class_name = 'MessageDeliveryJob'
-          AND solid_queue_jobs.finished_at IS NULL
-          AND solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(#{delivery_id_sql})
-          AND NOT EXISTS (
-            SELECT 1 FROM solid_queue_failed_executions
-            WHERE solid_queue_failed_executions.job_id = solid_queue_jobs.id
-          )
-          AND (
-            EXISTS (SELECT 1 FROM solid_queue_scheduled_executions WHERE solid_queue_scheduled_executions.job_id = solid_queue_jobs.id)
-            OR EXISTS (SELECT 1 FROM solid_queue_ready_executions WHERE solid_queue_ready_executions.job_id = solid_queue_jobs.id)
-            OR EXISTS (SELECT 1 FROM solid_queue_claimed_executions WHERE solid_queue_claimed_executions.job_id = solid_queue_jobs.id)
-            OR EXISTS (SELECT 1 FROM solid_queue_blocked_executions WHERE solid_queue_blocked_executions.job_id = solid_queue_jobs.id)
-          )
-      )
-    SQL
+  def self.live_solid_queue_delivery_jobs
+    SolidQueue::Job.where(class_name: "MessageDeliveryJob", finished_at: nil)
+      .where.not(id: SolidQueue::FailedExecution.select(:job_id))
+      .where(<<~SQL.squish)
+        EXISTS (SELECT 1 FROM solid_queue_scheduled_executions WHERE solid_queue_scheduled_executions.job_id = solid_queue_jobs.id)
+        OR EXISTS (SELECT 1 FROM solid_queue_ready_executions WHERE solid_queue_ready_executions.job_id = solid_queue_jobs.id)
+        OR EXISTS (SELECT 1 FROM solid_queue_claimed_executions WHERE solid_queue_claimed_executions.job_id = solid_queue_jobs.id)
+        OR EXISTS (SELECT 1 FROM solid_queue_blocked_executions WHERE solid_queue_blocked_executions.job_id = solid_queue_jobs.id)
+      SQL
   end
 
   def self.pending_test_adapter_delivery_ids
@@ -110,15 +100,8 @@ class PrivacyRequestProcessor
   def self.pending_delivery_retry_info(delivery, now: Time.current)
     adapter = MessageDeliveryJob.queue_adapter
     if solid_queue_message_delivery_adapter?
-      live_jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob", finished_at: nil)
+      live_jobs = live_solid_queue_delivery_jobs
         .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = ?::jsonb", [delivery.id].to_json)
-        .where.not(id: SolidQueue::FailedExecution.select(:job_id))
-        .where(<<~SQL.squish)
-          EXISTS (SELECT 1 FROM solid_queue_scheduled_executions WHERE solid_queue_scheduled_executions.job_id = solid_queue_jobs.id)
-          OR EXISTS (SELECT 1 FROM solid_queue_ready_executions WHERE solid_queue_ready_executions.job_id = solid_queue_jobs.id)
-          OR EXISTS (SELECT 1 FROM solid_queue_claimed_executions WHERE solid_queue_claimed_executions.job_id = solid_queue_jobs.id)
-          OR EXISTS (SELECT 1 FROM solid_queue_blocked_executions WHERE solid_queue_blocked_executions.job_id = solid_queue_jobs.id)
-        SQL
       return { pending: false, scheduled_at: nil } unless live_jobs.exists?
 
       scheduled_at = live_jobs
@@ -962,26 +945,34 @@ class PrivacyRequestProcessor
       .select(&:positive?).sort
   end
 
-  def confirmation_awaiting_delivery?(delivery, now: Time.current)
-    return false if delivery.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
-    return false if delivery.provider_id.present?
-    return false if delivery.content_replay_blocked? || delivery.provider_replay_expired?
-    return false unless delivery.attempts < 5
+  def confirmation_delivery_retry_candidate?(delivery)
+    delivery.template != PrivacyRequest::GUEST_CHALLENGE_TEMPLATE &&
+      delivery.provider_id.blank? &&
+      !delivery.content_replay_blocked? &&
+      !delivery.provider_replay_expired? &&
+      delivery.attempts < 5
+  end
+
+  def confirmation_awaiting_delivery?(delivery, now: Time.current, retry_info: nil)
+    return false unless confirmation_delivery_retry_candidate?(delivery)
 
     if delivery.queued?
       true
     elsif delivery.failed?
-      self.class.confirmation_retry_within_horizon?(delivery, now: now) &&
-        self.class.pending_delivery_retry_info(delivery, now: now)[:pending]
+      return false unless self.class.confirmation_retry_within_horizon?(delivery, now: now)
+
+      info = retry_info || self.class.pending_delivery_retry_info(delivery, now: now)
+      info[:pending]
     else
       false
     end
   end
 
-  def confirmation_retry_wait_until(delivery, now: Time.current)
+  def confirmation_retry_wait_until(delivery, now: Time.current, retry_info: nil)
     return delivery.send_lease_expires_at if delivery.active_send_lease?(now)
 
-    scheduled_at = self.class.pending_delivery_retry_info(delivery, now: now)[:scheduled_at]
+    info = retry_info || self.class.pending_delivery_retry_info(delivery, now: now)
+    scheduled_at = info[:scheduled_at]
     candidate = if scheduled_at && scheduled_at > now
       [scheduled_at, now + CONFIRMATION_CLEANUP_MIN_RETRY_BACKOFF].max
     elsif delivery.failed?
@@ -1118,12 +1109,23 @@ class PrivacyRequestProcessor
         protected_ids << confirmation.id
       elsif confirmation_already_anonymized?(confirmation)
         anonymized_ids << confirmation.id
-      elsif confirmation.active_send_lease?(now) || confirmation_awaiting_delivery?(confirmation, now: now)
+      elsif confirmation.active_send_lease?(now)
         in_flight_ids << confirmation.id
         candidate_retry_at = confirmation_retry_wait_until(confirmation, now: now)
         earliest_lease_expires_at = [earliest_lease_expires_at, candidate_retry_at].compact.min
       else
-        unredacted_ids << confirmation.id
+        retry_info = if confirmation.failed? &&
+            confirmation_delivery_retry_candidate?(confirmation) &&
+            self.class.confirmation_retry_within_horizon?(confirmation, now: now)
+          self.class.pending_delivery_retry_info(confirmation, now: now)
+        end
+        if confirmation_awaiting_delivery?(confirmation, now: now, retry_info: retry_info)
+          in_flight_ids << confirmation.id
+          candidate_retry_at = confirmation_retry_wait_until(confirmation, now: now, retry_info: retry_info)
+          earliest_lease_expires_at = [earliest_lease_expires_at, candidate_retry_at].compact.min
+        else
+          unredacted_ids << confirmation.id
+        end
       end
     end
 
