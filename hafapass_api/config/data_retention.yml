@@ -1371,6 +1371,7 @@
       "pii_columns": [
         "display_name",
         "email",
+        "contact_hold_digest",
         "member_id_digest",
         "registration_number_digest"
       ]
@@ -3853,6 +3854,8 @@
       "display_name": "pii",
       "email": "pii",
       "email_choice": "non-personal",
+      "contact_hold_state": "non-personal",
+      "contact_hold_digest": "pii",
       "source_scope": "non-personal",
       "member_id_digest": "pii",
       "registration_number_digest": "pii",

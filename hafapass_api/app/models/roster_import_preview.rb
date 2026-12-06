@@ -27,26 +27,62 @@ class RosterImportPreview < ApplicationRecord
   scope :past_roster_deadline, ->(at = Time.current) { where("roster_deadline_at <= ?", at) }
   scope :active, ->(at = Time.current) { where(status: "previewed", staging_purged_at: nil).where("expires_at > ?", at) }
 
-  # The organizer schedule update holds the event lock. Persist reductions
-  # so a subsequent extension cannot reopen staging after a shorter cutoff.
-  def self.shorten_deadlines_for!(event)
-    event_previews = where(event_id: event.id, organization_id: event.organization_id)
-    return unless event_previews.exists?
+  def self.including_pass_event_ids_for(event_id)
+    TicketTypeIncludedEvent
+      .joins(:ticket_type)
+      .where(included_event_id: event_id)
+      .distinct
+      .pluck("ticket_types.event_id")
+  end
 
-    event_end = RosterImports::Config.event_end_anchor(event)
-    return unless event_end
+  # The caller holds the parent event lock(s) (or Organization FOR UPDATE in
+  # EventLifecycle). Persist reductions so a subsequent extension cannot reopen
+  # staging or retention deadlines after a shorter cutoff.
+  def self.shorten_deadlines_for!(*events)
+    target_events = events.flatten.compact.uniq(&:id)
+    return if target_events.empty?
 
-    deadline = event_end + RosterImports::Config::ROSTER_DEADLINE_AFTER_EVENT
-    ids = event_previews.where("expires_at > ? OR roster_deadline_at > ?", event_end, deadline)
-      .order(:id).lock("FOR UPDATE").pluck(:id)
-    return if ids.empty?
+    org_by_event_id = target_events.each_with_object({}) { |ev, map| map[ev.id] = ev.organization_id }
+    event_ids_with_previews = where(event_id: org_by_event_id.keys).distinct.pluck(:event_id)
+    return if event_ids_with_previews.empty?
 
-    # A backdated schedule edit can precede preview creation. Keep the stored
-    # columns within their DB constraints and apply the exact cap at runtime.
-    where(id: ids).update_all(sanitize_sql_array([<<~SQL.squish, event_end, deadline]))
-      expires_at = LEAST(expires_at, GREATEST(?, created_at + interval '1 microsecond')),
-      roster_deadline_at = LEAST(roster_deadline_at, GREATEST(?, created_at + interval '1 microsecond'))
-    SQL
+    cutoffs_by_event_id = {}
+    event_ids_with_previews.each do |event_id|
+      # Re-read the event without stale association caches so effective_ends_at
+      # sees ticket-type/included-night updates committed inside this transaction.
+      fresh_event = Event.find_by(id: event_id, organization_id: org_by_event_id[event_id])
+      next unless fresh_event
+
+      event_end = RosterImports::Config.event_end_anchor(fresh_event)
+      next unless event_end
+
+      cutoffs_by_event_id[event_id] = [event_end, event_end + RosterImports::Config::ROSTER_DEADLINE_AFTER_EVENT]
+    end
+    return if cutoffs_by_event_id.empty?
+
+    conditions = cutoffs_by_event_id.map do |event_id, (event_end, deadline)|
+      sanitize_sql_array([
+        "(event_id = ? AND organization_id = ? AND (expires_at > ? OR roster_deadline_at > ?))",
+        event_id, org_by_event_id[event_id], event_end, deadline
+      ])
+    end
+
+    locked_pairs = where(conditions.join(" OR "))
+      .order(:id)
+      .lock("FOR UPDATE")
+      .pluck(:id, :event_id)
+    return if locked_pairs.empty?
+
+    locked_pairs.group_by(&:last).each do |event_id, pairs|
+      event_end, deadline = cutoffs_by_event_id.fetch(event_id)
+      preview_ids = pairs.map(&:first)
+      # A backdated schedule edit can precede preview creation. Keep the stored
+      # columns within their DB constraints and apply the exact cap at runtime.
+      where(id: preview_ids).update_all(sanitize_sql_array([<<~SQL.squish, event_end, deadline]))
+        expires_at = LEAST(expires_at, GREATEST(?, created_at + interval '1 microsecond')),
+        roster_deadline_at = LEAST(roster_deadline_at, GREATEST(?, created_at + interval '1 microsecond'))
+      SQL
+    end
   end
 
   def effective_expires_at(event_end: RosterImports::Config.event_end_anchor(event))

@@ -2612,6 +2612,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.text "display_name"
     t.text "email"
     t.string "email_choice", default: "none", null: false
+    t.string "contact_hold_state", default: "unknown", null: false
+    t.string "contact_hold_digest", limit: 64
     t.string "source_scope", null: false
     t.string "member_id_digest", limit: 64
     t.string "registration_number_digest", limit: 64
@@ -2622,6 +2624,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.index ["event_id", "source_scope", "registration_number_digest"], name: "index_roster_import_rows_on_event_source_and_reg_digest", where: "(registration_number_digest IS NOT NULL)"
     t.index ["roster_import_preview_id", "outcome"], name: "index_roster_import_rows_on_preview_and_outcome"
     t.index ["roster_import_preview_id", "row_number"], name: "index_roster_import_rows_on_preview_and_row_number", unique: true
+    t.check_constraint "contact_hold_digest IS NULL OR char_length(contact_hold_digest::text) = 64", name: "roster_import_rows_contact_hold_digest_length"
+    t.check_constraint "contact_hold_state::text = 'suppressed'::text AND contact_hold_digest IS NOT NULL AND email IS NULL OR contact_hold_state::text = 'absent'::text AND contact_hold_digest IS NULL AND email IS NULL OR contact_hold_state::text = 'present'::text AND contact_hold_digest IS NULL AND email IS NOT NULL OR contact_hold_state::text = 'unknown'::text AND contact_hold_digest IS NULL", name: "roster_import_rows_contact_hold_consistency"
+    t.check_constraint "contact_hold_state::text = ANY (ARRAY['unknown'::character varying::text, 'absent'::character varying::text, 'present'::character varying::text, 'suppressed'::character varying::text])", name: "roster_import_rows_contact_hold_state_valid"
     t.check_constraint "duplicate_of_row_number IS NULL OR duplicate_of_row_number >= 1", name: "roster_import_rows_duplicate_row_positive"
     t.check_constraint "email_choice::text = ANY (ARRAY['use_email'::character varying::text, 'issue_without_email'::character varying::text, 'needs_resolution'::character varying::text, 'none'::character varying::text])", name: "roster_import_rows_email_choice_valid"
     t.check_constraint "member_id_digest IS NULL OR char_length(member_id_digest::text) = 64", name: "roster_import_rows_member_digest_length"

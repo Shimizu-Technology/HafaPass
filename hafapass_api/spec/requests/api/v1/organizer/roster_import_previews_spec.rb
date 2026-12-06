@@ -259,6 +259,118 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     end
   end
 
+  it "shortens pass-event preview deadlines when an included night changes dates, cancels, or is removed, and never reopens them" do
+    now = Time.current.change(usec: 0)
+    pass_event = create(:event, organization: organization,
+      starts_at: now + 1.hour, doors_open_at: now, ends_at: now + 2.hours, status: :published)
+    night_event = create(:event, organization: organization,
+      starts_at: now + 10.days, doors_open_at: now + 10.days - 1.hour, ends_at: now + 10.days + 4.hours, status: :published)
+    pass_tt = create(:ticket_type, event: pass_event, is_pass: true)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_tt, included_event: night_event, position: 0)
+
+    path = "/api/v1/organizer/events/#{pass_event.id}/roster_import_previews"
+    post path, params: {
+      csv_file: csv_upload("Name,Email,Status\nPass Athlete,pass@example.test,Confirmed\nExcluded,hidden-suppressed@example.test,Cancelled\n"),
+      source_scope: "gi",
+      mapping: { full_name_column: 0, email_column: 1, status_column: 2 }.to_json,
+      accepted_statuses: ["Confirmed"].to_json
+    }, headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.dig("preview", "server_time")).to be_present
+    expect(response.body).not_to include("contact_hold_digest", "hidden-suppressed@example.test")
+
+    preview = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
+    expect(preview.expires_at).to be > (now + 70.hours)
+    expect(preview.roster_deadline_at).to eq(night_event.ends_at + 14.days)
+
+    # 1. Shortening the included night event's dates persists the shorter cutoff on pass_event's preview
+    #    (pass_event is pass-only, so effective_ends_at drops to [pass_event.starts_at, night_event.ends_at].max == shorter_night_end)
+    shorter_night_end = (now + 1.hour).change(usec: 0)
+    put "/api/v1/organizer/events/#{night_event.id}", as: :json,
+      params: {
+        starts_at: (now + 30.minutes).iso8601,
+        doors_open_at: now.iso8601,
+        ends_at: shorter_night_end.iso8601,
+        change_reason: "Moved night earlier"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(preview.reload.expires_at).to eq(shorter_night_end)
+    expect(preview.roster_deadline_at).to eq(shorter_night_end + 14.days)
+
+    # Extending the included night back out AFTER the shortened cutoff MUST NOT reopen the preview or retention window
+    travel_to(shorter_night_end + 5.minutes) do
+      put "/api/v1/organizer/events/#{night_event.id}", as: :json,
+        params: {
+          starts_at: (now + 12.days).iso8601,
+          doors_open_at: (now + 12.days - 1.hour).iso8601,
+          ends_at: (now + 12.days + 4.hours).iso8601,
+          change_reason: "Moved night back out"
+        },
+        headers: auth_headers_for(owner)
+      expect(response).to have_http_status(:ok)
+
+      get "#{path}/#{preview.id}", headers: auth_headers_for(owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("rows" => [], "preview" => include("active" => false))
+      expect(Time.iso8601(response.parsed_body.dig("preview", "expires_at"))).to eq(shorter_night_end)
+      expect(Time.iso8601(response.parsed_body.dig("preview", "roster_deadline_at"))).to eq(shorter_night_end + 14.days)
+      expect(RosterImports::Purger.call(event_id: pass_event.id, dry_run: true).eligible_expired_previews).to eq(1)
+    end
+
+    # 2. Removing an included night via TicketTypesController#update persists the shorter cutoff and never reopens
+    pass_event_two = create(:event, organization: organization,
+      starts_at: now + 1.hour, doors_open_at: now, ends_at: now + 3.hours, status: :published)
+    night_two = create(:event, organization: organization,
+      starts_at: now + 8.days, doors_open_at: now + 8.days - 1.hour, ends_at: now + 8.days + 4.hours, status: :published)
+    create(:ticket_type, event: pass_event_two, is_pass: false)
+    pass_tt_two = create(:ticket_type, event: pass_event_two, is_pass: true)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_tt_two, included_event: night_two, position: 0)
+
+    post "/api/v1/organizer/events/#{pass_event_two.id}/roster_import_previews", params: {
+      csv_file: csv_upload("Name,Email\nPass Two,pass2@example.test\n"),
+      source_scope: "gi", mapping: { full_name_column: 0, email_column: 1 }.to_json, eligible_only_confirmed: "true"
+    }, headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview_two = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
+    expect(preview_two.roster_deadline_at).to eq(night_two.ends_at + 14.days)
+
+    put "/api/v1/organizer/events/#{pass_event_two.id}/ticket_types/#{pass_tt_two.id}", as: :json,
+      params: { included_event_ids: [] },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(preview_two.reload.expires_at).to eq(pass_event_two.ends_at)
+    expect(preview_two.roster_deadline_at).to eq(pass_event_two.ends_at + 14.days)
+
+    put "/api/v1/organizer/events/#{pass_event_two.id}/ticket_types/#{pass_tt_two.id}", as: :json,
+      params: { included_event_ids: [night_two.id] },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(preview_two.reload.expires_at).to eq(pass_event_two.ends_at)
+    expect(preview_two.roster_deadline_at).to eq(pass_event_two.ends_at + 14.days)
+
+    # 3. Cancelling an included night via EventLifecycle persists the shorter cutoff on pass_event's preview
+    pass_event_three = create(:event, organization: organization,
+      starts_at: now + 1.hour, doors_open_at: now, ends_at: now + 4.hours, status: :published)
+    night_three = create(:event, organization: organization,
+      starts_at: now + 9.days, doors_open_at: now + 9.days - 1.hour, ends_at: now + 9.days + 4.hours, status: :published)
+    create(:ticket_type, event: pass_event_three, is_pass: false)
+    pass_tt_three = create(:ticket_type, event: pass_event_three, is_pass: true)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_tt_three, included_event: night_three, position: 0)
+
+    post "/api/v1/organizer/events/#{pass_event_three.id}/roster_import_previews", params: {
+      csv_file: csv_upload("Name,Email\nPass Three,pass3@example.test\n"),
+      source_scope: "gi", mapping: { full_name_column: 0, email_column: 1 }.to_json, eligible_only_confirmed: "true"
+    }, headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview_three = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
+    expect(preview_three.roster_deadline_at).to eq(night_three.ends_at + 14.days)
+
+    EventLifecycle.call(event: night_three, action: :cancel, actor: owner, reason: "Night cancelled")
+    expect(preview_three.reload.expires_at).to eq(pass_event_three.ends_at)
+    expect(preview_three.roster_deadline_at).to eq(pass_event_three.ends_at + 14.days)
+  end
+
   it "does not return rows when a preview becomes inactive before the create response" do
     allow(RosterImports::PreviewBuilder).to receive(:call).and_wrap_original do |call, **args|
       call.call(**args).tap do |preview|

@@ -111,8 +111,22 @@ module RosterImports
         affected_previews = previews.select { |preview| preview.status == "previewed" || changed_preview_ids.include?(preview.id) }
         next if affected_previews.empty?
 
-        if LegalHoldGuard.subject_scope_held?(organization: organization, event: event,
-            user_id: privacy_case&.user_id, order_id: privacy_case&.order_id, rows: rows)
+        case_emails = if privacy_case
+          (Array(privacy_case.verified_emails) + [privacy_case.requester_email]).compact
+        else
+          []
+        end
+
+        if LegalHoldGuard.subject_scope_held?(
+          organization: organization,
+          event: event,
+          organization_id: entry.fetch(:organization_id),
+          event_id: entry.fetch(:event_id),
+          user_id: privacy_case&.user_id,
+          order_id: privacy_case&.order_id,
+          emails: case_emails,
+          rows: rows
+        )
           raise Error, "Restore erasure is blocked by an active hold"
         end
 

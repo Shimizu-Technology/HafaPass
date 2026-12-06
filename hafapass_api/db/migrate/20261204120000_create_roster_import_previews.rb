@@ -70,6 +70,8 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.1]
       t.text :display_name
       t.text :email
       t.string :email_choice, null: false, default: "none"
+      t.string :contact_hold_state, null: false, default: "unknown"
+      t.string :contact_hold_digest, limit: 64
       t.string :source_scope, null: false
       t.string :member_id_digest, limit: 64
       t.string :registration_number_digest, limit: 64
@@ -80,6 +82,9 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.1]
       t.check_constraint "row_number >= 1", name: "roster_import_rows_row_number_positive"
       t.check_constraint "outcome::text = ANY (ARRAY['ready'::character varying::text, 'repeated'::character varying::text, 'excluded'::character varying::text, 'review'::character varying::text, 'invalid'::character varying::text])", name: "roster_import_rows_outcome_valid"
       t.check_constraint "email_choice::text = ANY (ARRAY['use_email'::character varying::text, 'issue_without_email'::character varying::text, 'needs_resolution'::character varying::text, 'none'::character varying::text])", name: "roster_import_rows_email_choice_valid"
+      t.check_constraint "contact_hold_state::text = ANY (ARRAY['unknown'::character varying::text, 'absent'::character varying::text, 'present'::character varying::text, 'suppressed'::character varying::text])", name: "roster_import_rows_contact_hold_state_valid"
+      t.check_constraint "contact_hold_digest IS NULL OR char_length(contact_hold_digest) = 64", name: "roster_import_rows_contact_hold_digest_length"
+      t.check_constraint "(contact_hold_state::text = 'suppressed'::text AND contact_hold_digest IS NOT NULL AND email IS NULL) OR (contact_hold_state::text = 'absent'::text AND contact_hold_digest IS NULL AND email IS NULL) OR (contact_hold_state::text = 'present'::text AND contact_hold_digest IS NULL AND email IS NOT NULL) OR (contact_hold_state::text = 'unknown'::text AND contact_hold_digest IS NULL)", name: "roster_import_rows_contact_hold_consistency"
       t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_rows_source_scope_valid"
       t.check_constraint "member_id_digest IS NULL OR char_length(member_id_digest) = 64", name: "roster_import_rows_member_digest_length"
       t.check_constraint "registration_number_digest IS NULL OR char_length(registration_number_digest) = 64", name: "roster_import_rows_reg_digest_length"
@@ -102,11 +107,41 @@ class CreateRosterImportPreviews < ActiveRecord::Migration[8.1]
   def down
     lock_referenced_tables!("ACCESS EXCLUSIVE")
 
-    drop_table :roster_import_rows
-    drop_table :roster_import_previews
+    safety_assured do
+      lock_targets = []
+      lock_targets << "roster_import_previews" if table_exists?(:roster_import_previews)
+      lock_targets << "roster_import_rows" if table_exists?(:roster_import_rows)
+      execute "LOCK TABLE #{lock_targets.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT" if lock_targets.any?
+      execute "LOCK TABLE audit_logs IN SHARE MODE NOWAIT" if table_exists?(:audit_logs)
+    end
+
+    if unsafe_to_roll_back?
+      raise ActiveRecord::IrreversibleMigration,
+        "Cannot roll back roster import schema after roster previews, staged rows, or roster lifecycle audit evidence exist (dropping tables would destroy retained records or reuse audited IDs on re-migration)."
+    end
+
+    drop_table :roster_import_rows if table_exists?(:roster_import_rows)
+    drop_table :roster_import_previews if table_exists?(:roster_import_previews)
   end
 
   private
+
+  def unsafe_to_roll_back?
+    return true if table_exists?(:roster_import_rows) && select_value("SELECT 1 FROM roster_import_rows LIMIT 1").present?
+    return true if table_exists?(:roster_import_previews) && select_value("SELECT 1 FROM roster_import_previews LIMIT 1").present?
+
+    if table_exists?(:audit_logs)
+      audit_present = select_value(<<~SQL.squish).present?
+        SELECT 1 FROM audit_logs
+        WHERE action LIKE 'roster_import.%'
+           OR auditable_type IN ('RosterImportPreview', 'RosterImportRow')
+        LIMIT 1
+      SQL
+      return true if audit_present
+    end
+
+    false
+  end
 
   def lock_referenced_tables!(mode)
     # Acquire parent FK locks in docs/LOCKING.md Rank 0 -> 1 -> 2 order

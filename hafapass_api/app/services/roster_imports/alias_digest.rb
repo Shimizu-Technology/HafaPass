@@ -26,6 +26,13 @@ module RosterImports
         compute(event_id: event_id, kind: "registration_number", scope: scope, value: normalized)
       end
 
+      def contact_hold_email(event_id:, raw_value:)
+        normalized = normalize_contact_email(raw_value)
+        return nil if normalized.nil?
+
+        compute(event_id: event_id, kind: "contact_hold_email", scope: nil, value: normalized)
+      end
+
       def normalize_identifier(raw_value)
         return nil if raw_value.nil?
 
@@ -33,6 +40,15 @@ module RosterImports
         return nil if text.empty?
 
         text.unicode_normalize(:nfc)
+      end
+
+      def normalize_contact_email(raw_value)
+        return nil if raw_value.nil?
+
+        text = raw_value.to_s.strip.downcase
+        return nil if text.empty?
+
+        text
       end
 
       private

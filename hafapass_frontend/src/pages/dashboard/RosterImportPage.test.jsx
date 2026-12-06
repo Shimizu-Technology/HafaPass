@@ -937,4 +937,226 @@ describe('RosterImportPage', () => {
     expect(screen.queryByText('Old Review Athlete')).not.toBeInTheDocument()
     expect(screen.queryByText(/Marked 2 row\(s\)/i)).not.toBeInTheDocument()
   })
+
+  it.each([
+    { label: '401 Unauthorized', status: 401, data: { error: 'Session expired.' } },
+    { label: '403 Forbidden', status: 403, data: { error: 'Permission revoked.' } },
+    { label: '404 Not Found', status: 404, data: { error: 'Roster preview not found' } },
+    { label: '409 preview_not_active', status: 409, data: { error: 'This preview has expired or been invalidated.', code: 'preview_not_active' } },
+  ])('clears private rows and stale selection promptly when no-email PATCH fails with $label', async ({ status, data }) => {
+    const user = userEvent.setup()
+    const preview77 = {
+      id: 77,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 2, ready: 1, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const rows77 = [
+      { id: 1, row_number: 1, outcome: 'ready', display_name: 'Private Ready Athlete', email: 'ready@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false },
+      { id: 2, row_number: 2, outcome: 'review', reason_code: 'missing_email', display_name: 'Private Review Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+    ]
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [preview77] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        return Promise.resolve({ data: { preview: preview77, rows: rows77, pagination: { page: 1, per_page: 50, total_count: 2, total_pages: 1 } } })
+      }
+      return baseGet(url, config)
+    })
+    apiClient.patch.mockRejectedValueOnce({ response: { status, data } })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Review Athlete')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 2' }))
+    expect(screen.getByRole('button', { name: /Issue selected without email \(1\)/i })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: /Issue selected without email \(1\)/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(data.error)
+    expect(screen.queryByText('Private Ready Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText('Private Review Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText(/2\. Review staged preview/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Issue selected without email/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Discard preview/i })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { label: '401 Unauthorized', status: 401, data: { error: 'Session expired.' } },
+    { label: '403 Forbidden', status: 403, data: { error: 'Permission revoked.' } },
+    { label: '404 Not Found', status: 404, data: { error: 'Roster preview not found' } },
+    { label: '409 preview_not_active', status: 409, data: { error: 'This preview has expired or already been invalidated.', code: 'preview_not_active' } },
+  ])('clears private rows and stale controls promptly when discard DELETE fails with $label', async ({ status, data }) => {
+    const user = userEvent.setup()
+    const preview77 = {
+      id: 77,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const rows77 = [
+      { id: 2, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'Private Discard Target', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+    ]
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [preview77] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        return Promise.resolve({ data: { preview: preview77, rows: rows77, pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 } } })
+      }
+      return baseGet(url, config)
+    })
+    apiClient.delete.mockRejectedValueOnce({ response: { status, data } })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Discard Target')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 1' }))
+    await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(data.error)
+    expect(screen.queryByText('Private Discard Target')).not.toBeInTheDocument()
+    expect(screen.queryByText(/2\. Review staged preview/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Discard preview/i })).not.toBeInTheDocument()
+  })
+
+  it('preserves ordinary recoverable PATCH/discard errors, reconciles filter state, and fences late cross-account failures', async () => {
+    const user = userEvent.setup()
+    const preview77 = {
+      id: 77,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const rows77 = [
+      { id: 2, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'Recoverable Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+    ]
+    const pendingFilterGet = createDeferred()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [preview77] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        if (config?.params?.outcome === 'ready') return pendingFilterGet.promise
+        return Promise.resolve({ data: { preview: preview77, rows: rows77, pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 } } })
+      }
+      return baseGet(url, config)
+    })
+
+    const { rerender } = renderRosterImport()
+    expect(await screen.findByText('Recoverable Athlete')).toBeInTheDocument()
+
+    // 1. Recoverable 500 on PATCH keeps private rows & selection visible
+    apiClient.patch.mockRejectedValueOnce({ response: { status: 500, data: { error: 'Temporary server error.' } } })
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 1' }))
+    await user.click(screen.getByRole('button', { name: /Issue selected without email \(1\)/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Temporary server error.')
+    expect(screen.getByText('Recoverable Athlete')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
+
+    // 2. Recoverable 409 legal_hold on Discard after an aborted filter click keeps rows and reconciles filter back to 'all'
+    apiClient.delete.mockRejectedValueOnce({
+      response: { status: 409, data: { error: 'This preview cannot be discarded while retention holds apply.', code: 'legal_hold' } },
+    })
+    await user.click(screen.getByRole('button', { name: /^ready$/i }))
+    await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This preview cannot be discarded while retention holds apply.')
+    expect(screen.getByText('Recoverable Athlete')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^All \(1\)$/i })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeEnabled()
+
+    // 3. Late 403/preview_not_active rejection after account switch never leaks cross-account alert
+    const delayedDelete = createDeferred()
+    apiClient.delete.mockReturnValueOnce(delayedDelete.promise)
+    await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+
+    mockIdentity = { ...mockIdentity, accountKey: 'user:other', organizationId: '99' }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/organizations') return Promise.resolve({ data: [{ id: 99, name: 'Org 99', role: 'owner' }] })
+      if (url === '/organizer/events/11') return Promise.resolve({ data: { id: 11, title: 'Org 99 Clean Event', permissions: { manage_attendees: true } } })
+      return Promise.resolve({ data: { intake_enabled: true, previews: [] } })
+    })
+    rerender(
+      <MemoryRouter initialEntries={['/dashboard/events/11/roster-import']}>
+        <Routes>
+          <Route path="/dashboard/events/:id/roster-import" element={<RosterImportPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    expect(await screen.findByRole('heading', { name: 'Org 99 Clean Event' })).toBeInTheDocument()
+
+    await act(async () => {
+      delayedDelete.reject({ response: { status: 403, data: { error: 'Org 1 revoked' } } })
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('Org 1 revoked')).not.toBeInTheDocument()
+    expect(screen.queryByText('Recoverable Athlete')).not.toBeInTheDocument()
+  })
+
+  it('clears private rows on the server-clock expiry deadline even when client clock is skewed', async () => {
+    vi.useFakeTimers()
+    try {
+      // Skew client clock 1 hour AHEAD of server clock
+      vi.setSystemTime(new Date('2026-12-06T11:00:00Z'))
+      const serverTime = '2026-12-06T10:00:00Z'
+      const expiresAt = '2026-12-06T10:00:10Z' // 10 seconds left on server clock
+
+      const previewTimed = {
+        id: 91,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: serverTime,
+        expires_at: expiresAt,
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const rowsTimed = [
+        { id: 301, row_number: 1, outcome: 'ready', display_name: 'Timed Private Athlete', email: 'timed@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false },
+      ]
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [previewTimed] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/91') {
+          return Promise.resolve({ data: { preview: previewTimed, rows: rowsTimed, pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 } } })
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Still visible at t=0 and t=9s despite client clock being 1 hour ahead of expires_at!
+      expect(screen.getByText('Timed Private Athlete')).toBeInTheDocument()
+      await act(async () => {
+        vi.advanceTimersByTime(9_000)
+        await Promise.resolve()
+      })
+      expect(screen.getByText('Timed Private Athlete')).toBeInTheDocument()
+
+      // At t=10s (server expiry reached), private rows and preview clear promptly with truthful alert
+      await act(async () => {
+        vi.advanceTimersByTime(1_000)
+        await Promise.resolve()
+      })
+      expect(screen.queryByText('Timed Private Athlete')).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent(/This preview has expired/i)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

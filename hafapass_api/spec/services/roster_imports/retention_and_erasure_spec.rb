@@ -657,12 +657,34 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         expect(RosterImports::IndividualEraser.call(**erasure).erased_row_count).to eq(4)
       end
 
-      it "defers an exact no-contact match while a buyer email hold cannot be ruled out" do
+      it "erases a known absent no-contact row despite unrelated cross-tenant buyer email holds while deferring historical unknown rows" do
         bind_official_case("0010")
+        unknown_preview = alias_preview("Linked Athlete,,0010,")
+        unknown_row = unknown_preview.rows.first
+        unknown_row.update_columns(email: nil, contact_hold_state: "unknown", contact_hold_digest: nil)
+
+        hold = LegalHold.place!(scope_type: "buyer_email", scope_value: "unrelated-other-tenant@example.test",
+          reason: "Synthetic unrelated cross-tenant buyer email hold", actor: admin)
+
+        # Historical unknown row (unknown contact history) conservatively defers while any buyer_email hold exists
+        expect_erasure_refusal("legal_hold", unknown_preview)
+        unknown_preview.destroy!
+
+        # Known absent source contact is NOT blocked by the unrelated cross-tenant buyer_email hold
         missing = alias_preview("Linked Athlete,,0010,")
-        LegalHold.place!(scope_type: "buyer_email", scope_value: "held@example.test",
-          reason: "Synthetic hold with no staged contact", actor: admin)
-        expect_erasure_refusal("legal_hold", missing)
+        missing_row = missing.rows.first
+        expect(missing_row.contact_hold_state).to eq("absent")
+        expect(missing_row.contact_hold_digest).to be_nil
+
+        result = RosterImports::IndividualEraser.call(**erasure)
+        expect(result.erased_row_count).to eq(1)
+        expect(RosterImportRow.exists?(missing_row.id)).to be(false)
+
+        # Releasing the hold allows erasing a historical unknown row as well
+        unknown_after_release = alias_preview("Linked Athlete,,0010,")
+        unknown_after_release.rows.update_all(email: nil, contact_hold_state: "unknown", contact_hold_digest: nil)
+        hold.release!(actor: admin)
+        expect(RosterImports::IndividualEraser.call(**erasure).erased_row_count).to eq(1)
       end
     end
 
@@ -1244,6 +1266,234 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       hold.release!(actor: admin)
 
       expect(preview.rows.count).to eq(1)
+    end
+
+    it "distinguishes absent, suppressed, and unknown contacts across discard, purge, erasure, inactive discard, and restore replay" do
+      # 1. Mixed preview: ready row + excluded row with suppressed contact + excluded no-email row + invalid-email row
+      mixed_csv = <<~CSV
+        Name,Email,MemberID,Status
+        Included Athlete,included@example.test,M100,Confirmed
+        Excluded Contact,excluded-contact@example.test,M101,Cancelled
+        Excluded NoEmail,,M102,Cancelled
+        Invalid Email Athlete,bad-contact@localhost,M103,Confirmed
+        No Email Athlete,,M104,Confirmed
+      CSV
+      mixed_preview = build_preview(
+        target_event: event,
+        csv: mixed_csv,
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2", status_column: "3" },
+        accepted_statuses: ["Confirmed"]
+      )
+
+      rows_by_num = mixed_preview.rows.order(:row_number).index_by(&:row_number)
+      expect(rows_by_num[1]).to have_attributes(email: "included@example.test", contact_hold_state: "present", contact_hold_digest: nil)
+      expect(rows_by_num[2]).to have_attributes(email: nil, contact_hold_state: "suppressed")
+      expect(rows_by_num[2].contact_hold_digest).to eq(
+        RosterImports::AliasDigest.contact_hold_email(event_id: event.id, raw_value: "excluded-contact@example.test")
+      )
+      expect(rows_by_num[3]).to have_attributes(email: nil, contact_hold_state: "absent", contact_hold_digest: nil)
+      expect(rows_by_num[4]).to have_attributes(email: nil, contact_hold_state: "suppressed")
+      expect(rows_by_num[4].contact_hold_digest).to eq(
+        RosterImports::AliasDigest.contact_hold_email(event_id: event.id, raw_value: "bad-contact@localhost")
+      )
+      expect(rows_by_num[5]).to have_attributes(email: nil, contact_hold_state: "absent", contact_hold_digest: nil)
+
+      # Verify raw suppressed emails are never stored in DB columns
+      raw_emails = ActiveRecord::Base.connection.select_values(
+        "SELECT email FROM roster_import_rows WHERE roster_import_preview_id = #{mixed_preview.id} AND row_number IN (2, 3, 4, 5)"
+      )
+      expect(raw_emails).to all(be_nil)
+
+      # 2. Unrelated cross-tenant buyer_email hold MUST NOT block no-email erasure, discard, or purge
+      unrelated_hold = LegalHold.place!(
+        scope_type: "buyer_email",
+        scope_value: "cross-tenant-unrelated@other-org.test",
+        reason: "Unrelated buyer email hold on another tenant",
+        actor: admin
+      )
+
+      expect(RosterImports::LegalHoldGuard.preview_held?(organization: organization, event: event, preview: mixed_preview)).to be(false)
+
+      # Exact no-email erasure (no email column mapped at all) succeeds under unrelated cross-tenant hold
+      no_email_col_preview = build_preview(
+        target_event: event,
+        csv: "Name,MemberID\nNo Col Athlete,M200\n",
+        mapping: { name_mode: "full", full_name_column: "0", member_id_column: "1" }
+      )
+      expect(no_email_col_preview.rows.first).to have_attributes(email: nil, contact_hold_state: "absent", contact_hold_digest: nil)
+
+      no_email_case = PrivacyRequest.create!(
+        kind: "deletion", status: "verified", user: guardian,
+        requester_email: guardian.email, verified_emails: [guardian.email],
+        verified_at: base_time, verified_by: admin
+      )
+      bind_privacy_case(
+        privacy_request: no_email_case, target_event: event,
+        reference_type: "member_id", reference_value: "M200",
+        verification_basis: "official_registry_verified"
+      )
+      erased_no_col = RosterImports::IndividualEraser.call(
+        event: event, privacy_request_id: no_email_case.id,
+        reference_type: "member_id", reference_value: "M200", actor: admin
+      )
+      expect(erased_no_col.erased_row_count).to eq(1)
+      # Never audit raw contacts or keyed contact_hold_digest
+      erasure_audits = AuditLog.where(action: "roster_import.staged_rows_erased").pluck(:metadata).to_json
+      expect(erasure_audits).not_to include("contact_hold_digest", "excluded-contact@example.test", "bad-contact@localhost")
+
+      # 3. Same-email hold matching suppressed excluded contact blocks discard, purge, and individual erasure
+      excluded_hold = LegalHold.place!(
+        scope_type: "buyer_email",
+        scope_value: "excluded-contact@example.test",
+        reason: "Exact hold on suppressed excluded contact",
+        actor: admin
+      )
+      expect {
+        RosterImports::PreviewDiscarder.call(
+          organization: organization, event: event, preview: mixed_preview, actor: owner, at: base_time + 1.hour
+        )
+      }.to raise_error(RosterImports::PreviewDiscarder::Error) do |error|
+        expect(error.code).to eq("legal_hold")
+        expect(error.message).not_to include("excluded-contact@example.test", "buyer_email", "unknown")
+      end
+
+      purge_held = RosterImports::Purger.call(event_id: event.id, at: base_time + 73.hours, dry_run: false)
+      expect(purge_held.deferred_scopes).to include(include(preview_id: mixed_preview.id, reason_code: "legal_hold"))
+      expect(mixed_preview.reload.rows.count).to eq(5)
+
+      excluded_case = PrivacyRequest.create!(
+        kind: "deletion", status: "verified", user: guardian,
+        requester_email: guardian.email, verified_emails: [guardian.email],
+        verified_at: base_time, verified_by: admin
+      )
+      bind_privacy_case(
+        privacy_request: excluded_case, target_event: event,
+        reference_type: "member_id", reference_value: "M101",
+        verification_basis: "official_registry_verified"
+      )
+      expect {
+        RosterImports::IndividualEraser.call(
+          event: event, privacy_request_id: excluded_case.id,
+          reference_type: "member_id", reference_value: "M101", actor: admin
+        )
+      }.to raise_error(RosterImports::IndividualEraser::Error) { |e| expect(e.code).to eq("legal_hold") }
+
+      # 4. Inactive discard evaluates preview_not_active BEFORE legal hold (no global oracle on inactive previews)
+      expect {
+        RosterImports::PreviewDiscarder.call(
+          organization: organization, event: event, preview: mixed_preview, actor: owner, at: base_time + 73.hours
+        )
+      }.to raise_error(RosterImports::PreviewDiscarder::Error) { |e| expect(e.code).to eq("preview_not_active") }
+
+      # Releasing matching excluded hold while unrelated cross-tenant hold remains allows erasing excluded row and discarding/purging!
+      excluded_hold.release!(actor: admin)
+      excluded_erasure = RosterImports::IndividualEraser.call(
+        event: event, privacy_request_id: excluded_case.id,
+        reference_type: "member_id", reference_value: "M101", actor: admin
+      )
+      expect(excluded_erasure.erased_row_count).to eq(1)
+
+      # 5. Historical unknown row conservatively held while unrelated buyer_email hold exists, unblocked after release
+      unknown_preview = build_preview(
+        target_event: event,
+        csv: "Name,MemberID\nHistorical Athlete,M300\n",
+        mapping: { name_mode: "full", full_name_column: "0", member_id_column: "1" }
+      )
+      unknown_preview.rows.update_all(email: nil, contact_hold_state: "unknown", contact_hold_digest: nil)
+      expect {
+        RosterImports::PreviewDiscarder.call(
+          organization: organization, event: event, preview: unknown_preview, actor: owner, at: base_time + 1.hour
+        )
+      }.to raise_error(RosterImports::PreviewDiscarder::Error) do |error|
+        expect(error.code).to eq("legal_hold")
+        expect(error.message).not_to include("cross-tenant-unrelated@other-org.test", "unknown")
+      end
+
+      # 6. Restore replay: verified committed no-email & excluded erasures replay cleanly under unrelated hold,
+      #    while authentic related holds (suppressed contact match, case email, or event/org/user/order hold) refuse!
+      restore_preview = build_preview(
+        target_event: event,
+        csv: "Name,Email,MemberID,Status\nRestore NoEmail,,M400,Confirmed\nRestore Excluded,restore-excluded@example.test,M401,Cancelled\n",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2", status_column: "3" },
+        accepted_statuses: ["Confirmed"]
+      )
+      no_email_restore_row = restore_preview.rows.find_by!(row_number: 1)
+      excluded_restore_row = restore_preview.rows.find_by!(row_number: 2)
+
+      restore_no_email_case = PrivacyRequest.create!(
+        kind: "deletion", status: "verified", user: guardian,
+        requester_email: guardian.email, verified_emails: [guardian.email],
+        verified_at: base_time, verified_by: admin
+      )
+      restore_solo_user = create(:user, email: "restore-solo@example.test")
+      restore_excluded_case = PrivacyRequest.create!(
+        kind: "deletion", status: "verified", user: restore_solo_user,
+        requester_email: restore_solo_user.email, verified_emails: [restore_solo_user.email],
+        verified_at: base_time, verified_by: admin
+      )
+
+      no_email_evidence = [{
+        erasure_operation_id: SecureRandom.uuid,
+        organization_id: organization.id,
+        event_id: event.id,
+        privacy_request_id: restore_no_email_case.id,
+        erased_row_ids: [no_email_restore_row.id],
+        invalidated_preview_ids: [restore_preview.id]
+      }]
+      excluded_evidence = [{
+        erasure_operation_id: SecureRandom.uuid,
+        organization_id: organization.id,
+        event_id: event.id,
+        privacy_request_id: restore_excluded_case.id,
+        erased_row_ids: [excluded_restore_row.id],
+        invalidated_preview_ids: [restore_preview.id]
+      }]
+
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_INTAKE_ENABLED").and_return("false")
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("false")
+      db_name = ActiveRecord::Base.connection.select_value("SELECT current_database()")
+
+      # Unrelated cross-tenant hold does NOT block restore replay of verified no-email erasure
+      expect(RosterImports::RestoreReconciliation.replay!(no_email_evidence, expected_database: db_name)).to eq(1)
+      expect(RosterImportRow.exists?(no_email_restore_row.id)).to be(false)
+
+      # Authentic hold on suppressed excluded email DOES block restore replay
+      authentic_hold = LegalHold.place!(
+        scope_type: "buyer_email",
+        scope_value: "restore-excluded@example.test",
+        reason: "Authentic hold on restored suppressed contact",
+        actor: admin
+      )
+      expect {
+        RosterImports::RestoreReconciliation.replay!(excluded_evidence, expected_database: db_name)
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
+      expect(RosterImportRow.exists?(excluded_restore_row.id)).to be(true)
+
+      # Authentic hold on privacy case email ALSO blocks restore replay
+      authentic_hold.release!(actor: admin)
+      case_email_hold = LegalHold.place!(
+        scope_type: "buyer_email",
+        scope_value: restore_solo_user.email,
+        reason: "Authentic hold on privacy case verified email",
+        actor: admin
+      )
+      expect {
+        RosterImports::RestoreReconciliation.replay!(excluded_evidence, expected_database: db_name)
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
+      case_email_hold.release!(actor: admin)
+
+      # Once authentic holds are released (even while unrelated cross-tenant hold stays active), replay succeeds!
+      expect(RosterImports::RestoreReconciliation.replay!(excluded_evidence, expected_database: db_name)).to eq(1)
+      expect(RosterImportRow.exists?(excluded_restore_row.id)).to be(false)
+
+      # Release unrelated hold and confirm historical unknown preview can now be discarded
+      unrelated_hold.release!(actor: admin)
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_INTAKE_ENABLED").and_return("true")
+      expect(
+        RosterImports::PreviewDiscarder.call(
+          organization: organization, event: event, preview: unknown_preview, actor: owner, at: base_time + 1.hour
+        ).status
+      ).to eq("invalidated")
     end
   end
 end

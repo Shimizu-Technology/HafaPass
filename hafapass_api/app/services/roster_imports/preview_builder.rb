@@ -249,6 +249,7 @@ module RosterImports
           reason_code: name_error,
           display_name: nil,
           email: nil,
+          raw_email: raw_email,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -263,6 +264,7 @@ module RosterImports
           reason_code: "control_characters",
           display_name: display_name,
           email: nil,
+          raw_email: raw_email,
           email_choice: "none",
           member_id_digest: nil,
           registration_number_digest: nil
@@ -280,6 +282,7 @@ module RosterImports
             reason_code: reason,
             display_name: display_name,
             email: nil,
+            raw_email: raw_email,
             email_choice: "none",
             member_id_digest: member_digest,
             registration_number_digest: reg_digest
@@ -312,6 +315,7 @@ module RosterImports
           reason_code: "conflicting_aliases",
           display_name: display_name,
           email: valid_email,
+          raw_email: raw_email,
           email_choice: valid_email ? "use_email" : "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -332,6 +336,7 @@ module RosterImports
           reason_code: "duplicate_member_id",
           display_name: display_name,
           email: valid_email,
+          raw_email: raw_email,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -350,6 +355,7 @@ module RosterImports
           reason_code: "duplicate_registration_number",
           display_name: display_name,
           email: valid_email,
+          raw_email: raw_email,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -370,6 +376,7 @@ module RosterImports
             reason_code: "possible_duplicate_name_email",
             display_name: display_name,
             email: valid_email,
+            raw_email: raw_email,
             email_choice: "use_email",
             member_id_digest: member_digest,
             registration_number_digest: reg_digest,
@@ -390,6 +397,7 @@ module RosterImports
           reason_code: email_error,
           display_name: display_name,
           email: nil,
+          raw_email: raw_email,
           email_choice: "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -402,6 +410,7 @@ module RosterImports
           reason_code: nil,
           display_name: display_name,
           email: valid_email,
+          raw_email: raw_email,
           email_choice: "use_email",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -540,8 +549,9 @@ module RosterImports
       raw_row[col_index]
     end
 
-    def build_row_attrs(row_number:, outcome:, reason_code:, display_name:, email:, email_choice:,
+    def build_row_attrs(row_number:, outcome:, reason_code:, display_name:, email:, raw_email:, email_choice:,
       member_id_digest:, registration_number_digest:, duplicate_of_row_number: nil)
+      contact_hold_state, contact_hold_digest = contact_hold_evidence(raw_email: raw_email, staged_email: email)
       {
         event_id: event.id,
         row_number: row_number,
@@ -550,11 +560,23 @@ module RosterImports
         display_name: display_name,
         email: email,
         email_choice: email_choice,
+        contact_hold_state: contact_hold_state,
+        contact_hold_digest: contact_hold_digest,
         source_scope: source_scope,
         member_id_digest: member_id_digest,
         registration_number_digest: registration_number_digest,
         duplicate_of_row_number: duplicate_of_row_number
       }
+    end
+
+    def contact_hold_evidence(raw_email:, staged_email:)
+      return ["present", nil] if staged_email.present?
+
+      normalized_source = AliasDigest.normalize_contact_email(raw_email)
+      return ["absent", nil] if normalized_source.nil?
+
+      digest = safe_digest { AliasDigest.contact_hold_email(event_id: event.id, raw_value: normalized_source) }
+      ["suppressed", digest]
     end
 
     def persist_preview!(parsed_mapping, staged_rows)
@@ -630,6 +652,8 @@ module RosterImports
             display_name: attrs[:display_name],
             email: attrs[:email],
             email_choice: attrs[:email_choice],
+            contact_hold_state: attrs[:contact_hold_state],
+            contact_hold_digest: attrs[:contact_hold_digest],
             source_scope: attrs[:source_scope],
             member_id_digest: attrs[:member_id_digest],
             registration_number_digest: attrs[:registration_number_digest],

@@ -40,8 +40,25 @@ const OUTCOME_BADGES = {
   invalid: 'bg-rose-50 text-rose-700 border-rose-200',
 }
 
+const MAX_EXPIRY_TIMER_MS = 2_147_483_647
+const EXPIRY_CLEARED_MESSAGE = 'This preview has expired. Staged rows were cleared from view; upload a fresh CSV to preview again.'
+const INACTIVE_PREVIEW_MESSAGE = 'This preview has expired or been invalidated. Staged rows were cleared from view; upload a fresh CSV to preview again.'
+
 const errorMessage = (error, fallback) =>
   error.response?.data?.errors?.join(', ') || error.response?.data?.error || fallback
+
+const isTerminalPreviewError = error =>
+  [401, 403, 404].includes(error.response?.status) ||
+  error.response?.data?.code === 'preview_not_active'
+
+const computeExpiryDeadlineMs = nextPreview => {
+  if (!nextPreview || nextPreview.active === false || !nextPreview.expires_at) return null
+  const expiresAtMs = Date.parse(nextPreview.expires_at)
+  if (Number.isNaN(expiresAtMs)) return null
+  const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : Date.now()
+  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - Date.now() : expiresAtMs - serverNowMs
+  return Date.now() + remainingMs
+}
 
 function RosterImportSession({ eventId, identity }) {
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${eventId}/roster-import`)
@@ -86,6 +103,7 @@ function RosterImportSession({ eventId, identity }) {
 
   // Server preview & rows
   const [preview, setPreview] = useState(null)
+  const [previewExpiryDeadlineMs, setPreviewExpiryDeadlineMs] = useState(null)
   const [rows, setRows] = useState([])
   const [outcomeFilter, setOutcomeFilter] = useState('all')
   const [page, setPage] = useState(1)
@@ -162,6 +180,7 @@ function RosterImportSession({ eventId, identity }) {
     pageRef.current = 1
     loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
     setPreview(null)
+    setPreviewExpiryDeadlineMs(null)
     setRows([])
     setOutcomeFilter('all')
     setPage(1)
@@ -169,6 +188,15 @@ function RosterImportSession({ eventId, identity }) {
     setPagination({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
     setSelectedRowIds([])
   }, [abortAllPendingRequests, clearLocalFileState])
+
+  const reconcileLoadedView = useCallback(previewId => {
+    if (activePreviewIdRef.current === previewId && loadedViewRef.current.previewId === previewId) {
+      outcomeFilterRef.current = loadedViewRef.current.filter
+      pageRef.current = loadedViewRef.current.page
+      setOutcomeFilter(loadedViewRef.current.filter)
+      setPage(loadedViewRef.current.page)
+    }
+  }, [])
 
   // Clear local file, mapping, and all in-flight request state when closing/leaving/remounting the page
   useEffect(() => {
@@ -211,11 +239,23 @@ function RosterImportSession({ eventId, identity }) {
       }
       const nextPreview = response.data.preview
       if (nextPreview && nextPreview.id !== previewId) return false
-      const nextRows = nextPreview?.active === false ? [] : (response.data.rows || [])
+      if (nextPreview?.active === false) {
+        clearPrivateState()
+        setActionError(INACTIVE_PREVIEW_MESSAGE)
+        return false
+      }
+      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview)
+      if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
+        clearPrivateState()
+        setActionError(EXPIRY_CLEARED_MESSAGE)
+        return false
+      }
+      const nextRows = response.data.rows || []
       const nextView = { previewId, filter, page: nextPage }
       loadedViewRef.current = nextView
       setLoadedView(nextView)
       setPreview(nextPreview)
+      setPreviewExpiryDeadlineMs(nextDeadlineMs)
       setRows(nextRows)
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
       if (preserveSelection) {
@@ -234,19 +274,14 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== previewId) {
         return false
       }
-      if ([401, 403, 404].includes(error.response?.status)) {
+      if (isTerminalPreviewError(error)) {
         loadingRowsRef.current = false
         setLoadingRows(false)
         clearPrivateState()
         setActionError(errorMessage(error, 'Could not load preview rows.'))
         return false
       }
-      if (loadedViewRef.current.previewId === previewId) {
-        outcomeFilterRef.current = loadedViewRef.current.filter
-        pageRef.current = loadedViewRef.current.page
-        setOutcomeFilter(loadedViewRef.current.filter)
-        setPage(loadedViewRef.current.page)
-      }
+      reconcileLoadedView(previewId)
       setActionError(errorMessage(error, 'Could not load preview rows.'))
       return false
     } finally {
@@ -257,7 +292,7 @@ function RosterImportSession({ eventId, identity }) {
       }
       request.release()
     }
-  }, [abortPendingRowRequests, beginRequest, clearPrivateState, eventId])
+  }, [abortPendingRowRequests, beginRequest, clearPrivateState, eventId, reconcileLoadedView])
 
   const fetchInitial = useCallback(async () => {
     abortAllPendingRequests()
@@ -275,14 +310,16 @@ function RosterImportSession({ eventId, identity }) {
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
       const activePreview = (previewsRes.data.previews || []).find(p => p.active)
+      const activeDeadlineMs = computeExpiryDeadlineMs(activePreview)
       const nextEpoch = ++previewEpochRef.current
-      if (activePreview) {
+      if (activePreview && (activeDeadlineMs === null || activeDeadlineMs > Date.now())) {
         activePreviewIdRef.current = activePreview.id
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
         loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
         setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(activePreview)
+        setPreviewExpiryDeadlineMs(activeDeadlineMs)
         setOutcomeFilter('all')
         setPage(1)
         await loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch })
@@ -293,6 +330,7 @@ function RosterImportSession({ eventId, identity }) {
         loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
         setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(null)
+        setPreviewExpiryDeadlineMs(null)
         setRows([])
         setSelectedRowIds([])
       }
@@ -309,6 +347,49 @@ function RosterImportSession({ eventId, identity }) {
   }, [abortAllPendingRequests, beginRequest, clearPrivateState, eventId, loadPreviewRows])
 
   useEffect(() => { fetchInitial() }, [fetchInitial])
+
+  useEffect(() => {
+    if (!preview || preview.active === false || previewExpiryDeadlineMs === null) return undefined
+
+    const scheduledPreviewId = preview.id
+    let timeoutId = null
+
+    const expireIfDue = () => {
+      if (!mountedRef.current || !current()) return false
+      if (activePreviewIdRef.current !== scheduledPreviewId) return false
+      if (Date.now() < previewExpiryDeadlineMs) return false
+      clearPrivateState()
+      setActionError(EXPIRY_CLEARED_MESSAGE)
+      return true
+    }
+
+    const schedule = () => {
+      if (expireIfDue()) return
+      const remaining = Math.max(0, previewExpiryDeadlineMs - Date.now())
+      const delay = Math.min(remaining, MAX_EXPIRY_TIMER_MS)
+      timeoutId = window.setTimeout(() => {
+        timeoutId = null
+        schedule()
+      }, delay)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId)
+          timeoutId = null
+        }
+        schedule()
+      }
+    }
+
+    schedule()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      if (timeoutId !== null) window.clearTimeout(timeoutId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [clearPrivateState, current, preview, previewExpiryDeadlineMs])
 
   const handleFileChange = async e => {
     invalidatePendingNoEmailMutation()
@@ -451,11 +532,22 @@ function RosterImportSession({ eventId, identity }) {
         }
       )
       if (!mountedRef.current || !request.current() || submitSeq !== submitSeqRef.current) return
+      const nextPreview = response.data.preview
+      if (nextPreview?.active === false) {
+        clearPrivateState()
+        setActionError(INACTIVE_PREVIEW_MESSAGE)
+        return
+      }
+      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview)
+      if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
+        clearPrivateState()
+        setActionError(EXPIRY_CLEARED_MESSAGE)
+        return
+      }
       previewEpochRef.current += 1
       invalidatePendingNoEmailMutation()
       abortPendingRowRequests()
-      const nextPreview = response.data.preview
-      const nextRows = nextPreview?.active === false ? [] : (response.data.rows || [])
+      const nextRows = response.data.rows || []
       const nextView = { previewId: nextPreview?.id ?? null, filter: 'all', page: 1 }
       activePreviewIdRef.current = nextPreview?.id ?? null
       outcomeFilterRef.current = 'all'
@@ -463,6 +555,7 @@ function RosterImportSession({ eventId, identity }) {
       loadedViewRef.current = nextView
       setLoadedView(nextView)
       setPreview(nextPreview)
+      setPreviewExpiryDeadlineMs(nextDeadlineMs)
       setRows(nextRows)
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
       setOutcomeFilter('all')
@@ -472,6 +565,12 @@ function RosterImportSession({ eventId, identity }) {
       setNotice('Preview created. No tickets, inventory holds, or emails were created.')
     } catch (error) {
       if (!mountedRef.current || !request.current() || submitSeq !== submitSeqRef.current) return
+      if ([401, 403, 404].includes(error.response?.status)) {
+        clearPrivateState()
+        setActionError(errorMessage(error, 'Could not build participant preview.'))
+        return
+      }
+      if (activePreviewIdRef.current) reconcileLoadedView(activePreviewIdRef.current)
       setActionError(errorMessage(error, 'Could not build participant preview.'))
     } finally {
       if (pendingSubmitRef.current === request) pendingSubmitRef.current = null
@@ -499,6 +598,11 @@ function RosterImportSession({ eventId, identity }) {
       loadedViewRef.current.filter !== outcomeFilterRef.current ||
       loadedViewRef.current.page !== pageRef.current
     ) {
+      return
+    }
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+      clearPrivateState()
+      setActionError(EXPIRY_CLEARED_MESSAGE)
       return
     }
     const visibleRowIds = new Set(rows.map(r => r.id))
@@ -551,6 +655,12 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
+      if (isTerminalPreviewError(error)) {
+        clearPrivateState()
+        setActionError(errorMessage(error, 'Could not update no-email selection.'))
+        return
+      }
+      reconcileLoadedView(targetPreviewId)
       setActionError(errorMessage(error, 'Could not update no-email selection.'))
     } finally {
       if (pendingMutationRef.current === request) pendingMutationRef.current = null
@@ -567,7 +677,7 @@ function RosterImportSession({ eventId, identity }) {
   const handleDiscardPreview = async () => {
     if (!preview || discarding || !current()) return
     const targetPreviewId = preview.id
-    previewEpochRef.current += 1
+    const epoch = ++previewEpochRef.current
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
     abortPendingSubmit()
@@ -584,11 +694,23 @@ function RosterImportSession({ eventId, identity }) {
         `/organizer/events/${eventId}/roster_import_previews/${targetPreviewId}`,
         request.config
       )
-      if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current) return
+      if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current ||
+          epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
+        return
+      }
       clearPrivateState()
       setNotice('Preview discarded and staged rows cleared.')
     } catch (error) {
-      if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current) return
+      if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current ||
+          epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
+        return
+      }
+      if (isTerminalPreviewError(error)) {
+        clearPrivateState()
+        setActionError(errorMessage(error, 'Could not discard preview.'))
+        return
+      }
+      reconcileLoadedView(targetPreviewId)
       setActionError(errorMessage(error, 'Could not discard preview.'))
     } finally {
       if (pendingDiscardRef.current === request) pendingDiscardRef.current = null
@@ -599,6 +721,11 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleFilterChange = tab => {
     if (!preview || discarding) return
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+      clearPrivateState()
+      setActionError(EXPIRY_CLEARED_MESSAGE)
+      return
+    }
     setActionError('')
     outcomeFilterRef.current = tab
     pageRef.current = 1
@@ -610,6 +737,11 @@ function RosterImportSession({ eventId, identity }) {
 
   const handlePageChange = nextPage => {
     if (!preview || discarding) return
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+      clearPrivateState()
+      setActionError(EXPIRY_CLEARED_MESSAGE)
+      return
+    }
     setActionError('')
     pageRef.current = nextPage
     setPage(nextPage)
@@ -619,6 +751,11 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleToggleRowSelection = (rowId, checked) => {
     if (!preview || preview.active === false || discarding || !current()) return
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+      clearPrivateState()
+      setActionError(EXPIRY_CLEARED_MESSAGE)
+      return
+    }
     if (
       loadedViewRef.current.previewId !== preview.id ||
       loadedViewRef.current.filter !== outcomeFilterRef.current ||

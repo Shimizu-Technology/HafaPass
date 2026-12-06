@@ -84,6 +84,12 @@ RSpec.describe AuditSanitizer do
     expect(clean).to include("tin_last_four" => "6789", "amount_cents" => 1500)
   end
 
+  it "redacts keyed roster contact hold digests" do
+    digest = "a" * 64
+    clean = described_class.call({ contact_hold_digest: digest, nested: { contact_hold_digest: digest } })
+    expect(clean).to eq("contact_hold_digest" => "[redacted]", "nested" => { "contact_hold_digest" => "[redacted]" })
+  end
+
   it "removes verification URL credentials, query and fragment, including nested diffs" do
     clean = described_class.call({ verification_link: { before: "https://example.com/id?token=private#private",
       after: "https://user:pass@example.com/new?x=private" } })

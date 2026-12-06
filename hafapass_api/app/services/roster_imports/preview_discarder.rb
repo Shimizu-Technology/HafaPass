@@ -42,19 +42,19 @@ module RosterImports
 
         now = at || Time.current
 
-        if LegalHoldGuard.preview_held?(organization: locked_org, event: locked_event, preview: locked_preview)
-          raise Error.new(
-            "This preview is covered by an active legal hold and cannot be discarded.",
-            code: "legal_hold",
-            status: :conflict
-          )
-        end
-
         event_end = Config.event_end_anchor(locked_event)
         unless locked_preview.active?(at: now, event_end: event_end)
           raise Error.new(
             "This preview has expired or already been invalidated.",
             code: "preview_not_active",
+            status: :conflict
+          )
+        end
+
+        if LegalHoldGuard.preview_held?(organization: locked_org, event: locked_event, preview: locked_preview)
+          raise Error.new(
+            "This preview cannot be discarded while retention holds apply.",
+            code: "legal_hold",
             status: :conflict
           )
         end

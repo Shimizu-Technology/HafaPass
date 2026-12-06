@@ -245,6 +245,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       },
       expires_at: preview.effective_expires_at(event_end: event_end),
       roster_deadline_at: preview.effective_roster_deadline_at(event_end: event_end),
+      server_time: at,
       staging_purged_at: preview.staging_purged_at,
       invalidated_at: preview.invalidated_at,
       invalidation_reason: preview.invalidation_reason,
