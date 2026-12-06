@@ -41,6 +41,7 @@ const WaiverSignPage = lazy(() => import('./pages/WaiverSignPage'))
 const EventStaffPage = lazy(() => import('./pages/dashboard/EventStaffPage'))
 const PromoCodesPage = lazy(() => import('./pages/dashboard/PromoCodesPage'))
 const GuestListPage = lazy(() => import('./pages/dashboard/GuestListPage'))
+const RosterImportPage = lazy(() => import('./pages/dashboard/RosterImportPage'))
 const RefundsPage = lazy(() => import('./pages/dashboard/RefundsPage'))
 const PayoutStatementPage = lazy(() => import('./pages/dashboard/PayoutStatementPage'))
 const AttendeesPage = lazy(() => import('./pages/dashboard/AttendeesPage'))
@@ -131,6 +132,7 @@ function App() {
           <Route path="/dashboard/events/:id/analytics" element={<ProtectedRoute><EventAnalyticsPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/promo-codes" element={<ProtectedRoute><PromoCodesPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/guest-list" element={<ProtectedRoute><GuestListPage /></ProtectedRoute>} />
+          <Route path="/dashboard/events/:id/roster-import" element={<ProtectedRoute><RosterImportPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/refunds" element={<ProtectedRoute><RefundsPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/statement" element={<ProtectedRoute><PayoutStatementPage /></ProtectedRoute>} />
           <Route path="/dashboard/events/:id/attendees" element={<ProtectedRoute><AttendeesPage /></ProtectedRoute>} />
