@@ -8,7 +8,7 @@ EncryptionConfiguration.keys(environment: Rails.env)&.each do |name, value|
 end
 
 Rails.application.config.after_initialize do
-  if ActiveModel::Type::Boolean.new.cast(ENV["HAFAPASS_ENCRYPTED_DELIVERY_WRITES"]) &&
+  if EncryptionConfiguration.encrypted_delivery_writes_enabled? &&
       !EncryptionConfiguration.usable?(environment: Rails.env)
     raise "Active Record encryption keys must be usable when HAFAPASS_ENCRYPTED_DELIVERY_WRITES is enabled"
   end

@@ -20,4 +20,31 @@ RSpec.describe EncryptionConfiguration do
       expect(described_class.keys(environment: "staging", env: env.merge(key => ""))).to be_nil
     end
   end
+
+  describe ".encrypted_delivery_writes_enabled?" do
+    let(:env_key) { described_class::ENCRYPTED_DELIVERY_WRITES_ENV }
+
+    it "enables encrypted delivery writes only for explicit allow-listed truthy values" do
+      %w[true TRUE 1 yes on].each do |value|
+        expect(described_class.encrypted_delivery_writes_enabled?(env: { env_key => value })).to be(true),
+          "expected #{value.inspect} to enable encrypted delivery writes"
+        expect(MessageDelivery.encrypted_writes_enabled?(env: { env_key => value })).to be(true),
+          "expected MessageDelivery.encrypted_writes_enabled? to treat #{value.inspect} as enabled"
+      end
+
+      expect(described_class.encrypted_delivery_writes_enabled?(env: { env_key => "  True \n" })).to be(true)
+    end
+
+    it "fails closed to false for falsy, blank, nil, and arbitrary rollback/typo values" do
+      ["false", "False", "0", "no", "off", "disabled", "", nil, "typo"].each do |value|
+        expect(described_class.encrypted_delivery_writes_enabled?(env: { env_key => value })).to be(false),
+          "expected #{value.inspect} to disable encrypted delivery writes"
+        expect(MessageDelivery.encrypted_writes_enabled?(env: { env_key => value })).to be(false),
+          "expected MessageDelivery.encrypted_writes_enabled? to treat #{value.inspect} as disabled"
+      end
+
+      expect(described_class.encrypted_delivery_writes_enabled?(env: {})).to be(false)
+      expect(MessageDelivery.encrypted_writes_enabled?(env: {})).to be(false)
+    end
+  end
 end

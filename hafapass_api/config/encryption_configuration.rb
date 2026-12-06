@@ -3,9 +3,15 @@
 require "digest"
 
 module EncryptionConfiguration
+  ENCRYPTED_DELIVERY_WRITES_ENV = "HAFAPASS_ENCRYPTED_DELIVERY_WRITES"
+  TRUTHY_FLAG_VALUES = %w[1 true yes on].freeze
   KEY_SUFFIXES = %w[PRIMARY_KEY DETERMINISTIC_KEY KEY_DERIVATION_SALT].freeze
   REQUIRED_ENV_KEYS = KEY_SUFFIXES.map { |suffix| "ACTIVE_RECORD_ENCRYPTION_#{suffix}" }.freeze
   LOCAL_FALLBACK_VALUES = KEY_SUFFIXES.map { |suffix| Digest::SHA256.hexdigest("hafapass-local-only-#{suffix}") }.freeze
+
+  def self.encrypted_delivery_writes_enabled?(env: ENV)
+    TRUTHY_FLAG_VALUES.include?(env[ENCRYPTED_DELIVERY_WRITES_ENV].to_s.strip.downcase)
+  end
 
   def self.keys(environment:, env: ENV)
     # Staging may run without tax collection configured. Do not substitute

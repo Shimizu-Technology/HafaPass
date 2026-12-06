@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require_relative "../../config/encryption_configuration"
 
 class MessageDelivery < ApplicationRecord
   belongs_to :audience_mailing, optional: true
@@ -29,7 +30,7 @@ class MessageDelivery < ApplicationRecord
   }
 
   CONTENT_REPLAY_BLOCK_REASONS = %w[privacy_redacted content_purged].freeze
-  ENCRYPTED_WRITES_ENV = "HAFAPASS_ENCRYPTED_DELIVERY_WRITES"
+  ENCRYPTED_WRITES_ENV = EncryptionConfiguration::ENCRYPTED_DELIVERY_WRITES_ENV
   CONTENT_ATTRIBUTES = %w[
     outbound_payload
     encrypted_outbound_payload
@@ -74,7 +75,7 @@ class MessageDelivery < ApplicationRecord
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze
 
   def self.encrypted_writes_enabled?(env: ENV)
-    ActiveModel::Type::Boolean.new.cast(env[ENCRYPTED_WRITES_ENV]) == true
+    EncryptionConfiguration.encrypted_delivery_writes_enabled?(env: env)
   end
 
   def self.encryption_usable?(env: ENV, environment: Rails.env)
