@@ -190,12 +190,14 @@ class AdminPayoutDueList
     "return_organizer_fees" if account.due_cents.negative?
   end
 
-  # Settling is due with the transfer; an open invoice is due on its own date.
+  # Settling is due with the transfer; an open invoice is due on its own
+  # date, and upcoming only before it.
   def fee_due(schedule, step, fees)
     due_on = step == "collect_organizer_fees" ? fees[:next_invoice_due_on] : schedule.transfer_due_on
     return [nil, "none"] unless due_on
     return [due_on, "overdue"] if schedule.today > due_on
+    return [due_on, "upcoming"] if step == "collect_organizer_fees" && schedule.today < due_on
 
-    [due_on, step == "collect_organizer_fees" ? "upcoming" : "due"]
+    [due_on, "due"]
   end
 end

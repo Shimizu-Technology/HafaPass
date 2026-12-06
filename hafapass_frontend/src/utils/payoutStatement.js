@@ -44,8 +44,10 @@ export function statusSummary(data) {
       // Organizer fees still due (for example on an invoice) are not part of
       // the payout balance, so "nothing is owed" would be wrong.
       const feesDue = data.organizer_fees?.totals?.due_cents || 0
-      if (feesDue > 0) {
+      if (feesDue !== 0) {
         const paid = totals.transferred_cents > 0 ? `Your payouts for this event are complete: ${money(totals.transferred_cents)} in total. ` : 'This event is closed and no payout is due. '
+        // Negative: paid more in organizer fees than was charged.
+        if (feesDue < 0) return `${paid}HåfaPass owes you ${money(-feesDue)} in overpaid organizer fees; see below.`
         return `${paid}${money(feesDue)} in HåfaPass organizer fees is still due; see below.`
       }
       return totals.transferred_cents > 0 ? `Everything for this event has been paid: ${money(totals.transferred_cents)} in total.` : 'This event is closed. Nothing is owed.'

@@ -184,6 +184,19 @@ RSpec.describe "Admin organizer fees", type: :request do
       "due_on" => "2027-02-16"))
     row = due_row.call
     expect(row).to include("next_step" => "collect_organizer_fees", "due_on" => "2027-02-16", "due_state" => "upcoming")
+    # Upcoming only before its due date; due (and in "due now") on it; overdue after.
+    due_now = lambda do
+      get "/api/v1/admin/payout_schedule", headers: admin_headers, params: { filter: "due_now" }
+      json.fetch("transfers").find { |candidate| candidate.dig("event", "id") == event.id }
+    end
+    travel_to(guam(2027, 2, 15, 10))
+    expect(due_row.call).to include("due_state" => "upcoming")
+    expect(due_now.call).to be_nil
+    travel_to(guam(2027, 2, 16, 10))
+    expect(due_row.call).to include("due_state" => "due", "overdue_business_days" => 0)
+    expect(due_now.call).to include("next_step" => "collect_organizer_fees")
+    travel_to(guam(2027, 2, 17, 10))
+    expect(due_now.call).to include("due_state" => "overdue")
 
     post "#{base}/collections", headers: admin_headers.merge("Idempotency-Key" => "invoice-payment-0002"),
       params: { amount_cents: 400, reference: "Check 1043", invoice_reference: "INV-2027-002" }

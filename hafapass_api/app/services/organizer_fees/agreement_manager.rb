@@ -9,9 +9,14 @@ module OrganizerFees
   #
   # Assent is bound to the terms it was given for: a save that changes a term
   # without new assent evidence clears the recorded assent, so activation
-  # needs fresh assent. Activation names the draft revision the approver
-  # reviewed and is refused if the draft changed since, and it rechecks the
-  # assisted days against the event's dates as they are now.
+  # needs fresh assent. The evidence is the assent reference: a term change
+  # keeps assent only with a new reference in the same save, and a new assent
+  # time alone is refused rather than left pointing at the earlier
+  # reference. Every audit entry records the reference and who recorded it,
+  # so a replaced or cleared reference stays on record. Activation names the
+  # draft revision the approver reviewed and is refused if the draft changed
+  # since, and it rechecks the assisted days against the event's dates as
+  # they are now.
   #
   # Locks (docs/LOCKING.md, "Organizer fees"): organization FOR NO KEY UPDATE
   # → event FOR NO KEY UPDATE → agreement, like the other payout paths.
@@ -49,9 +54,16 @@ module OrganizerFees
         before = snapshot(agreement)
         agreement.assign_attributes(normalized_attributes)
         assent_cleared = false
+        terms_changed = (agreement.changed & OrganizerFeeAgreement::TERMS).any?
+        new_reference = agreement.organizer_assent_reference_changed?
+        if terms_changed && !new_reference && agreement.organizer_assent_reference.present? &&
+            agreement.organizer_assent_at_changed?
+          raise AgreementError, "The terms changed: record the organizer's assent reference for the new terms " \
+            "with its time, or clear the assent"
+        end
         if (agreement.changed & ASSENT).any?
           agreement.assent_recorded_by_user_id = actor.id
-        elsif (agreement.changed & OrganizerFeeAgreement::TERMS).any? && agreement.organizer_assent_at_was.present?
+        elsif terms_changed && agreement.organizer_assent_at_was.present?
           agreement.assign_attributes(organizer_assent_at: nil, organizer_assent_reference: nil,
             assent_recorded_by_user_id: nil)
           assent_cleared = true
@@ -183,7 +195,8 @@ module OrganizerFees
 
     def snapshot(agreement)
       agreement.attributes.slice("status", "cash_ticket_fee_cents", "assisted_day_rate_cents", "invoice_due_days",
-        "terms_revision", "covered_sales_starts_at", "covered_sales_ends_at", "organizer_assent_at")
+        "terms_revision", "covered_sales_starts_at", "covered_sales_ends_at", "organizer_assent_at",
+        "organizer_assent_reference", "assent_recorded_by_user_id")
         .merge("assisted_days" => agreement.assisted_dates.map(&:iso8601))
     end
 

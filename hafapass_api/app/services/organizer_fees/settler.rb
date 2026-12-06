@@ -112,13 +112,17 @@ module OrganizerFees
 
         replay = account.entries.find { |entry| entry.kind == "invoice" && entry.invoice_reference == reference }
         if replay
-          requested = options[:amount_cents].to_s.strip
-          if requested.present? && requested != replay.amount_cents.to_s
+          if amount_requested? && amount_option(default: nil) != replay.amount_cents
             raise ConflictError, "Invoice #{reference} was already recorded for #{money(replay.amount_cents)}"
           end
           next account
         end
 
+        # Like settlement: while the event still sells, card proceeds that
+        # arrive before it closes would cover the fee.
+        unless event.completed? || event.cancelled?
+          raise SettlementError, "Complete the event before invoicing organizer fees"
+        end
         unless account.assessment_current? && account.blockers.empty?
           raise SettlementError, "Settle organizer fees before invoicing the remainder"
         end
@@ -191,7 +195,8 @@ module OrganizerFees
 
         account = Account.new(event, agreement: agreement)
         if replayed?(account, key, kind: "collection", reference: reference, reason: note,
-          invoice_reference: invoice_reference, balance_adjustment_id: adjustment_id&.to_i)
+          invoice_reference: invoice_reference, balance_adjustment_id: adjustment_id&.to_i,
+          metadata: { received_on: received_on })
           next account
         end
 
@@ -290,8 +295,10 @@ module OrganizerFees
           raise SettlementError, "That decision belongs to another return"
         end
 
+        # Uncapped: the count caps an order's exclusions at what it sold, so
+        # the capped figure would hide units this decision cannot claim.
         order = account.count.orders.find { |item| item.order_id == pending[:order_id] }
-        left = order.sold_units - order.excluded_units + replaced&.excluded_units.to_i
+        left = [order.sold_units - order.selected_units - order.reconciled_units + replaced&.excluded_units.to_i, 0].max
         if units.to_i > left
           raise SettlementError, "The order has #{left} paid #{"ticket".pluralize(left)} not already returned"
         end
@@ -440,22 +447,27 @@ module OrganizerFees
 
     # A retry with the same key returns the account unchanged. The key binds
     # the whole request: the same key with a different action, line, cited
-    # adjustment, invoice, reference, reason or amount is refused, never
-    # answered with the earlier result. An omitted amount matches the amount
-    # first posted (the default it resolved to).
-    def replayed?(account, key, kind:, **expected)
+    # adjustment, invoice, reference, reason, receipt date or amount is
+    # refused, never answered with the earlier result. An omitted amount
+    # matches the amount first posted (the default it resolved to); amounts
+    # compare as parsed cents, so "0050" replays "50".
+    def replayed?(account, key, kind:, metadata: {}, **expected)
       entry = account.entries.find { |candidate| candidate.idempotency_key == key }
       return false unless entry
 
-      requested = options[:amount_cents].to_s.strip
-      if entry.kind == kind && requested.present? && requested != entry.amount_cents.to_s
+      if entry.kind == kind && amount_requested? && amount_option(default: nil) != entry.amount_cents
         raise ConflictError, "Idempotency key was already used for a different amount"
       end
-      if entry.kind != kind || expected.any? { |attribute, value| entry.public_send(attribute) != value }
+      if entry.kind != kind || expected.any? { |attribute, value| entry.public_send(attribute) != value } ||
+          metadata.any? { |field, value| entry.metadata.to_h[field.to_s] != value }
         raise ConflictError, "Idempotency key was already used for a different request"
       end
 
       true
+    end
+
+    def amount_requested?
+      options[:amount_cents].to_s.strip.present?
     end
 
     def key_option

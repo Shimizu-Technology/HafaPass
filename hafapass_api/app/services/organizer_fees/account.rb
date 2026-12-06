@@ -178,10 +178,14 @@ module OrganizerFees
     # PayoutCreator's guard for an event with active organizer fees: no
     # payout leaves while the assessment is out of date, a fee blocker is
     # open, or fees that this event's proceeds could cover are not deducted.
-    def payout_blocker(schedule = PayoutSchedule.for(event))
+    # At submission, the payout being submitted is already reserved; pass it
+    # as pending_payout so its own amount still counts as proceeds, exactly
+    # as when it was reserved.
+    def payout_blocker(schedule = PayoutSchedule.for(event), pending_payout: nil)
       return unless chargeable?
-      return if blockers.empty? && assessment_current? &&
-        !(uninvoiced_due_cents.positive? && schedule.owed_cents.positive?)
+
+      owed = schedule.owed_cents + (pending_payout&.amount_cents || 0)
+      return if blockers.empty? && assessment_current? && !(uninvoiced_due_cents.positive? && owed.positive?)
 
       "Settle organizer fees before paying out this event"
     end

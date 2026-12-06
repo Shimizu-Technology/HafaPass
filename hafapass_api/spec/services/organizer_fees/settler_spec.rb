@@ -347,6 +347,48 @@ RSpec.describe OrganizerFees::Settler do
     end
   end
 
+  describe "the reserve and organizer fees" do
+    it "re-holds a reversed reserve after fees were deducted, up to what HåfaPass still holds" do
+      agreement!
+      cash_sale!(10)
+      record_card_sale!(event, ticket_type: card_type, quantity: 40)
+      complete_event!
+      hold = PayoutReserves.hold!(event: event, actor: admin)
+      settle!
+      # Reversed the way Admin → Balance adjustments reverses a hold.
+      organization.balance_adjustments.create!(event: event, kind: "reserve_release", amount_cents: 6794,
+        currency: "usd", status: :posted, reason: "Reversal of adjustment #{hold.id}", effective_at: Time.current,
+        reversal_of: hold, created_by_user: admin, reversed_by_user: admin)
+      hold.update!(status: :reversed, reversed_by_user: admin)
+
+      schedule = PayoutSchedule.for(event)
+      expect(schedule.next_step).to eq("hold_reserve")
+      expect(schedule.suggested_reserve_cents).to eq(6794)
+      expect(schedule.owed_cents).to eq(67_940 - 45_500)
+      expect { PayoutReserves.hold!(event: event, actor: admin, amount_cents: 67_940 - 45_500 + 1) }
+        .to raise_error(PayoutReserves::ReserveError, /cannot be more than the \$224\.40 HåfaPass still holds/)
+      expect(PayoutReserves.hold!(event: event, actor: admin).amount_cents).to eq(-6794)
+      expect(PayoutSchedule.for(event).owed_cents).to eq(67_940 - 45_500 - 6794)
+    end
+
+    it "adds back only the cited part of a manual debit cited as a fee collection" do
+      record_card_sale!(event, ticket_type: card_type, quantity: 40) # $679.40 net
+      cited = manual_debit!(45_000)
+      manual_debit!(500)
+      agreement!(activate: false)
+      described_class.record_collection!(event: event, actor: admin, amount_cents: 40_000, reference: "Manual settlement",
+        balance_adjustment_id: cited.id, idempotency_key: "copa-partly-cited")
+      complete_event!
+
+      schedule = PayoutSchedule.for(event)
+      expect(schedule.custodial_net_cents).to eq(67_940 - 45_000 - 500)
+      expect(schedule.cited_fee_debit_cents).to eq(40_000)
+      expect(schedule.reserve_base_cents).to eq(67_940 - 5_000 - 500)
+      expect(schedule.suggested_reserve_cents).to eq(6244)
+      expect(PayoutReserves.hold!(event: event, actor: admin).amount_cents).to eq(-6244)
+    end
+  end
+
   describe "changes after settlement" do
     it "credits a later selected-ticket return and returns the overcharge to this event's proceeds" do
       agreement!(assisted_days: [])
@@ -363,7 +405,7 @@ RSpec.describe OrganizerFees::Settler do
       expect(account.payout_blocker).to eq("Settle organizer fees before paying out this event")
       create(:connected_account, organization: organization)
       expect { PayoutCreator.call(settlement: first, actor: admin, idempotency_key: "stale-fees") }
-        .to raise_error(PayoutCreator::PayoutError)
+        .to raise_error(PayoutCreator::PayoutError, "Settle organizer fees before paying out this event")
 
       result = settle!
       expect(result.totals).to include(charged_cents: 200, credited_cents: 50, deducted_cents: 150, due_cents: 0)
@@ -453,6 +495,44 @@ RSpec.describe OrganizerFees::Settler do
       OrganizerFees::AgreementManager.activate!(event: event, actor: admin,
         approval_reference: "Leon activation approval email, Dec 12 2026", reviewed_revision: agreement.revision)
       expect(agreement.reload).to be_status_active
+    end
+
+    it "keeps assent across a term change only with a new assent reference, and audits every reference" do
+      agreement = agreement!(activate: false)
+      first_reference = agreement.organizer_assent_reference
+      # A new assent time alone would leave the earlier reference standing for the new terms.
+      expect do
+        OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin,
+          attributes: { cash_ticket_fee_cents: 100, organizer_assent_at: "2026-12-11T09:00" })
+      end.to raise_error(OrganizerFees::AgreementManager::AgreementError, /assent reference for the new terms/)
+      expect(agreement.reload).to have_attributes(cash_ticket_fee_cents: 50, organizer_assent_reference: first_reference)
+
+      other_admin = create(:user, :admin)
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: other_admin, attributes: {
+        cash_ticket_fee_cents: 100, organizer_assent_at: "2026-12-11T09:00",
+        organizer_assent_reference: "Second reply email agreeing to $1.00"
+      })
+      expect(agreement.reload).to have_attributes(cash_ticket_fee_cents: 100,
+        organizer_assent_reference: "Second reply email agreeing to $1.00", assent_recorded_by_user_id: other_admin.id)
+      replaced = AuditLog.where(action: "organizer_fees.agreement_saved").order(:id).last
+      expect(replaced.before_data).to include("organizer_assent_reference" => first_reference,
+        "assent_recorded_by_user_id" => admin.id)
+      expect(replaced.after_data).to include("organizer_assent_reference" => "Second reply email agreeing to $1.00",
+        "assent_recorded_by_user_id" => other_admin.id)
+
+      # A reference-only edit is on record both ways.
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin,
+        attributes: { organizer_assent_reference: "Second reply email, Dec 11 2026" })
+      edited = AuditLog.where(action: "organizer_fees.agreement_saved").order(:id).last
+      expect(edited.before_data["organizer_assent_reference"]).to eq("Second reply email agreeing to $1.00")
+      expect(edited.after_data["organizer_assent_reference"]).to eq("Second reply email, Dec 11 2026")
+
+      # Clearing assent after a term change keeps the cleared reference in the audit.
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: { invoice_due_days: 30 })
+      cleared = AuditLog.where(action: "organizer_fees.agreement_saved").order(:id).last
+      expect(cleared.metadata).to include("assent_cleared" => true)
+      expect(cleared.before_data).to include("organizer_assent_reference" => "Second reply email, Dec 11 2026")
+      expect(cleared.after_data).to include("organizer_assent_reference" => nil, "assent_recorded_by_user_id" => nil)
     end
 
     it "refuses to activate a draft that changed after review, or whose assisted days left the event's dates" do
@@ -618,6 +698,9 @@ RSpec.describe OrganizerFees::Settler do
         .not_to change(OrganizerFeeEntry, :count)
       expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001") }
         .not_to change(OrganizerFeeEntry, :count)
+      # Amounts compare as parsed cents, the way the first request was read.
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: "0300") }
+        .not_to change(OrganizerFeeEntry, :count)
       expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: 400) }
         .to raise_error(described_class::ConflictError, "Invoice INV-A-001 was already recorded for $3.00")
 
@@ -628,6 +711,7 @@ RSpec.describe OrganizerFees::Settler do
       void.call
       expect { void.call }.not_to change(OrganizerFeeEntry, :count)
       expect { void.call(amount_cents: nil) }.not_to change(OrganizerFeeEntry, :count)
+      expect { void.call(amount_cents: " 0100 ") }.not_to change(OrganizerFeeEntry, :count)
       expect { void.call(amount_cents: 50) }.to raise_error(described_class::ConflictError, /different amount/)
       expect { void.call(reason: "A different reason entirely") }.to raise_error(described_class::ConflictError, /different request/)
       expect { void.call(invoice_reference: "INV-A-001") }.to raise_error(described_class::ConflictError, /different request/)
@@ -676,6 +760,21 @@ RSpec.describe OrganizerFees::Settler do
             refund: other_order.refunds.sole, excluded_units: 1, reason: "Wrong event's return")
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /return on its agreement's event/)
+    end
+
+    it "invoices nothing new while the event is still selling" do
+      agreement!(assisted_days: [])
+      described_class.correct!(event: event, actor: admin, kind: "charge", line: "cash_ticket_fee", amount_cents: 300,
+        reason: "Six cash tickets found in the drawer log", idempotency_key: "copa-open-charge")
+      expect(account).to be_assessment_current
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-OPEN-1") }
+        .to raise_error(described_class::SettlementError, "Complete the event before invoicing organizer fees")
+      expect(account.invoices).to eq([])
+
+      complete_event!
+      settle!
+      expect(described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-OPEN-1").totals)
+        .to include(invoice_open_cents: 300)
     end
 
     it "invoices only after the reserve is decided while the event has card proceeds" do
@@ -769,12 +868,93 @@ RSpec.describe OrganizerFees::Settler do
       agreement!(assisted_days: [])
       order = cash_sale!(2)
       cash_return!(order, amount: 500)
-      # Shaped like an add-on-only cash sale: nothing on it is a paid ticket.
+      # A ticket discounted to $0 is not a paid ticket.
       order.order_items.update_all("discount_cents = subtotal_cents")
       count = OrganizerFees::CashTicketCount.call(event.organizer_fee_agreement.reload)
       expect(count.amount_only_returns).to eq([])
       expect(count.blockers).to eq([])
       expect(count.orders.find { |item| item.order_id == order.id }).to have_attributes(units: 0, status: "counted")
+    end
+
+    it "counts no units for a positive-priced add-on, and needs no decision for a return on an add-on-only sale" do
+      agreement!(assisted_days: [])
+      towel = create(:catalog_item, event: event, name: "Copa towel", price_cents: 800)
+      mixed = cash_sale!(3)
+      mixed.order_items.create!(catalog_item: towel, item_kind: :add_on, name: towel.name, unit_price_cents: 800,
+        quantity: 2, subtotal_cents: 1600, discount_cents: 0, fee_cents: 0, tax_cents: 0,
+        organizer_proceeds_cents: 1600, organizer_fee_cents: 0, currency: "usd")
+      add_on_only = cash_sale!(2)
+      cash_return!(add_on_only, amount: 500)
+      # Shaped like an add-on-only cash sale: its lines are paid add-ons.
+      add_on_only.order_items.update_all(item_kind: OrderItem.item_kinds[:add_on], ticket_type_id: nil,
+        catalog_item_id: towel.id)
+
+      count = OrganizerFees::CashTicketCount.call(event.organizer_fee_agreement.reload)
+      expect(count.amount_only_returns).to eq([])
+      expect(count.blockers).to eq([])
+      by_order = count.orders.index_by(&:order_id)
+      expect(by_order.fetch(mixed.id)).to have_attributes(sold_units: 3, units: 3, status: "counted")
+      expect(by_order.fetch(add_on_only.id)).to have_attributes(sold_units: 0, units: 0, status: "counted")
+      complete_event!
+      expect(settle!.totals).to include(charged_cents: 150)
+    end
+
+    it "blocks when return decisions and selected returns add up to more tickets than the sale had" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(3)
+      cash_return!(order, amount: 500, key: "amount-only")
+      refund = order.refunds.succeeded.sole
+      original = described_class.reconcile_return!(event: event, actor: admin, refund_id: refund.id, excluded_units: 2,
+        reason: "Drawer note: two tickets returned").count.reconciled_returns.sole
+      # The amount-only return left every ticket active, so two can still be
+      # selected and returned.
+      cash_return!(order, tickets: order.tickets.order(:id).first(2), key: "selected")
+
+      count = account.count
+      expect(count.orders.find { |item| item.order_id == order.id })
+        .to have_attributes(sold_units: 3, selected_units: 2, reconciled_units: 2, excluded_units: 3, units: 0,
+          status: "returns_exceed_sold")
+      expect(count.blockers).to eq(["Correct the return decisions on 1 cash order that return more tickets than it " \
+        "sold before issuing organizer fees"])
+      expect(account.payout_blocker).to eq("Settle organizer fees before paying out this event")
+      complete_event!
+      expect { settle! }.to raise_error(described_class::SettlementError, /return more tickets than it sold/)
+
+      correct = ->(replaces, units) do
+        described_class.reconcile_return!(event: event, actor: admin, refund_id: refund.id, excluded_units: units,
+          reason: "Recount of the drawer note", replaces_reconciliation_id: replaces)
+      end
+      expect { correct.call(original[:reconciliation_id], 2) }
+        .to raise_error(described_class::SettlementError, "The order has 1 paid ticket not already returned")
+      zero = correct.call(original[:reconciliation_id], 0)
+      expect(zero.blockers).to eq([])
+      one = correct.call(zero.count.reconciled_returns.sole[:reconciliation_id], 1)
+      expect(one.count.orders.find { |item| item.order_id == order.id })
+        .to have_attributes(excluded_units: 3, units: 0, status: "partly_returned")
+      expect(settle!.totals).to include(charged_cents: 0)
+    end
+
+    it "rechecks organizer fees when the payout is submitted and releases a reservation they now block" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(4)
+      record_card_sale!(event, ticket_type: card_type, quantity: 10)
+      complete_event!
+      PayoutReserves.hold!(event: event, actor: admin)
+      settle!
+      settlement = finalize!
+      create(:connected_account, organization: organization)
+      # A cash return recorded by amount only commits after the reservation
+      # released its locks and before the submission takes them.
+      allow_any_instance_of(PayoutCreator).to receive(:reserve!).and_wrap_original do |original, *args|
+        original.call(*args).tap { cash_return!(order, amount: 500, key: "between") }
+      end
+      expect { PayoutCreator.call(settlement: settlement, actor: admin, idempotency_key: "fees-changed-1") }
+        .to raise_error(PayoutCreator::PayoutError, "Settle organizer fees before paying out this event")
+      payout = Payout.find_by!(idempotency_key: "fees-changed-1")
+      expect(payout).to have_attributes(status: "failed", failure_code: "organizer_fees_changed")
+      expect(PayoutGateway).not_to have_received(:submit)
+      expect(AuditLog.where(auditable: payout, action: "payout.submission_requested")).to be_empty
+      expect(PayoutSchedule.for(event).in_flight_cents).to eq(0)
     end
 
     it "validates when a payment was received" do
@@ -788,6 +968,17 @@ RSpec.describe OrganizerFees::Settler do
       expect { collect.call("2027-01-31") }.to raise_error(described_class::SettlementError, /cannot be in the future/)
       expect { collect.call("123-45-6789") }.to raise_error(described_class::SettlementError, BackupWithholding::TIN_WARNING)
       expect(collect.call("2027-01-29").entries.last.metadata).to include("received_on" => "2027-01-29")
+
+      # The receipt date is part of the request a key binds.
+      keyed = ->(received_on) do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 3002",
+          received_on: received_on, idempotency_key: "received-replay-1")
+      end
+      keyed.call("2027-01-28")
+      expect { keyed.call("2027-01-28") }.not_to change(OrganizerFeeEntry, :count)
+      expect { keyed.call("2027-01-27") }.to raise_error(described_class::ConflictError, /different request/)
+      expect { keyed.call(nil) }.to raise_error(described_class::ConflictError, /different request/)
+      expect(account.entries.last.metadata).to include("received_on" => "2027-01-28")
     end
   end
 end

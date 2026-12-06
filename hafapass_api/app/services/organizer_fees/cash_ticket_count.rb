@@ -17,11 +17,15 @@ module OrganizerFees
   # did not fully return (an amount-only partial return) has no ticket-unit
   # evidence, so it is never guessed either way. It is a blocker until finance
   # records how many units it returned (OrganizerFeeUnitReconciliation, audited),
-  # and so is an open offline cash pack (drawer not closed out).
+  # and so is an open offline cash pack (drawer not closed out). Return
+  # evidence that adds up to more tickets than an order sold (finance's
+  # decisions plus ticket-selected returns) conflicts, so it blocks too until
+  # finance corrects a decision; it is never silently capped.
   class CashTicketCount
     SETTLED_STATUSES = %w[completed partially_refunded refunded].freeze
 
-    OrderCount = Data.define(:order_id, :sold_at, :sold_units, :excluded_units, :units, :status, :offline)
+    OrderCount = Data.define(:order_id, :sold_at, :sold_units, :selected_units, :reconciled_units, :excluded_units,
+      :units, :status, :offline)
     Result = Data.define(:units, :orders, :blockers, :amount_only_returns, :reconciled_returns, :open_pack_ids)
 
     def self.call(agreement)
@@ -39,6 +43,11 @@ module OrganizerFees
       if amount_only_returns.any?
         blockers << "Reconcile #{amount_only_returns.size} partial cash #{"return".pluralize(amount_only_returns.size)} " \
           "recorded by amount only (no tickets selected) before issuing organizer fees"
+      end
+      over = counts.count { |order| order.status == "returns_exceed_sold" }
+      if over.positive?
+        blockers << "Correct the return decisions on #{over} cash #{"order".pluralize(over)} that return more " \
+          "tickets than #{over == 1 ? "it" : "they"} sold before issuing organizer fees"
       end
       if open_pack_ids.any?
         blockers << "Close out #{open_pack_ids.size} open offline cash #{"drawer".pluralize(open_pack_ids.size)} " \
@@ -154,18 +163,22 @@ module OrganizerFees
         return order_count(order, time, sold, sold, voided ? "voided" : "fully_returned", offline)
       end
 
-      returned = [selected_units(refunds, eligible) + reconciled_units(refunds), sold].min
+      selected = selected_units(refunds, eligible)
+      reconciled = reconciled_units(refunds)
       unresolved = sold.positive? && refunds.any? do |refund|
         !selections_by_refund.key?(refund.id) && !reconciliations_by_refund.key?(refund.id)
       end
       status = if unresolved
         "amount_only_return"
-      elsif returned.positive?
+      elsif selected + reconciled > sold
+        "returns_exceed_sold"
+      elsif (selected + reconciled).positive?
         "partly_returned"
       else
         "counted"
       end
-      order_count(order, time, sold, returned, status, offline)
+      order_count(order, time, sold, [selected + reconciled, sold].min, status, offline,
+        selected: selected, reconciled: reconciled)
     end
 
     # Exact ticket units the completed ticket-selected refunds returned, per
@@ -193,9 +206,12 @@ module OrganizerFees
       end
     end
 
-    def order_count(order, time, sold, excluded, status, offline)
-      OrderCount.new(order_id: order.id, sold_at: time, sold_units: sold, excluded_units: excluded,
-        units: [sold - excluded, 0].max, status: status, offline: offline)
+    # excluded_units is capped at what the order sold; selected_units and
+    # reconciled_units are the uncapped evidence behind it.
+    def order_count(order, time, sold, excluded, status, offline, selected: 0, reconciled: 0)
+      OrderCount.new(order_id: order.id, sold_at: time, sold_units: sold, selected_units: selected,
+        reconciled_units: reconciled, excluded_units: excluded, units: [sold - excluded, 0].max, status: status,
+        offline: offline)
     end
   end
 end

@@ -37,6 +37,15 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     expect(ActiveRecord::Base.connection_pool.stat[:busy]).to be <= 1
   end
 
+  # An example that fails mid-race must not leave a worker holding locks
+  # (NonTransactionalCleanup would then time out on TRUNCATE).
+  def finish!(*threads)
+    threads.compact.each do |thread|
+      thread.kill if thread.alive?
+      thread.join(5)
+    end
+  end
+
   it "refuses an organizer fee adjustment committed without the fee entry that accounts for it" do
     expect do
       organization.balance_adjustments.create!(event: event, kind: "organizer_fee_deduction", amount_cents: -100,
@@ -64,6 +73,8 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     expect(results).to all(include(deducted_cents: 45_000, due_cents: 0))
     expect(OrganizerFeeEntry.where(kind: "deduction").count).to eq(1)
     expect(BalanceAdjustment.where(kind: "organizer_fee_deduction").sum(:amount_cents)).to eq(-45_000)
+  ensure
+    finish!(*threads)
   end
 
   it "settles while an order lifecycle step holds the event and writes its audit" do
@@ -112,6 +123,8 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     expect(paid).to eq(59_900 - 45_000)
     expect(OrganizerFeeEntry.where(kind: "deduction").count).to eq(1)
     expect(PayoutSchedule.for(event.reload).owed_cents).to eq(0)
+  ensure
+    finish!(settle, pay)
   end
 
   it "holds another event's payout on the organization lock while a deduction is pending" do
@@ -127,6 +140,8 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     other_settlement = other.settlements.order(:version).last
     reached = Queue.new
     release = Queue.new
+    settle_pid = Queue.new
+    pay_pid = Queue.new
     # Checkpoint: the assessment is posted and the deduction is about to be,
     # with the organization → event → agreement locks held.
     allow_any_instance_of(described_class).to receive(:deduct!).and_wrap_original do |original, *args|
@@ -135,7 +150,8 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
       original.call(*args)
     end
     settle = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+        settle_pid << connection.select_value("SELECT pg_backend_pid()")
         described_class.settle!(event: Event.find(event.id), actor: User.find(admin.id)).totals
       end
     rescue StandardError => error
@@ -145,7 +161,8 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     end
     expect(reached.pop(timeout: 30)).to be(true)
     pay = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+        pay_pid << connection.select_value("SELECT pg_backend_pid()")
         PayoutCreator.call(settlement: Settlement.find(other_settlement.id), actor: User.find(admin.id),
           idempotency_key: "other-event-payout").amount_cents
       end
@@ -154,10 +171,25 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     ensure
       ActiveRecord::Base.connection_pool.release_connection
     end
-    expect(pay.join(1)).to be_nil
+    # The payout's connection is waiting on the settlement's transaction:
+    # the only lock they share is the organization row (different events).
+    holder = settle_pid.pop(timeout: 30) || raise("settlement never started")
+    waiter = pay_pid.pop(timeout: 30) || raise("payout never started")
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    until ActiveRecord::Base.connection.select_value(
+      "SELECT #{holder.to_i} = ANY(pg_blocking_pids(#{waiter.to_i}))"
+    )
+      raise "payout never waited on the settlement's organization lock" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.02
+    end
+    expect(pay).to be_alive
     release << true
     expect(settle.join(30)&.value).to include(deducted_cents: 45_000, due_cents: 0)
     expect(pay.join(30)&.value).to eq(9_900)
     expect(OrganizerFeeEntry.where(kind: "deduction").count).to eq(1)
+  ensure
+    release&.push(true)
+    finish!(settle, pay)
   end
 end

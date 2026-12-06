@@ -52,18 +52,21 @@ class PayoutReserves
       if (blocker = schedule.money_blocker)
         raise ReserveError, "#{blocker} before holding the reserve"
       end
-      # Fees deducted before the reserve would let the reserve take the
-      # balance below zero; the reserve always comes first.
-      if schedule.organizer_fee_adjustment_cents.nonzero?
-        raise ReserveError, "Organizer fees were already deducted from this event; hold the reserve before settling fees"
-      end
 
+      # The reserve is worked out on proceeds before organizer fees, but a
+      # hold placed after fees were taken (for example re-holding a reversed
+      # reserve) can only hold what is still there, never take the balance
+      # below zero.
       net = schedule.reserve_base_cents
       suggested = schedule.suggested_reserve_cents
       amount = requested_amount(suggested)
       raise ReserveError, "There are no platform-held proceeds to reserve" unless net.positive?
       raise ReserveError, "Reserve must be a positive amount" unless amount.positive?
       raise ReserveError, "Reserve cannot be more than the event's net proceeds held by HåfaPass" if amount > net
+      if amount > schedule.owed_cents
+        raise ReserveError, "Reserve cannot be more than the #{money([schedule.owed_cents, 0].max)} " \
+          "HåfaPass still holds for this event after organizer fees and adjustments"
+      end
 
       release_on = schedule.standard_release_on
       reason = "Chargeback reserve: #{percent_label(amount, net)} of #{money(net)} net proceeds held by HåfaPass, " \

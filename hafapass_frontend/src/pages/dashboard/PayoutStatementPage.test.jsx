@@ -172,6 +172,10 @@ describe('PayoutStatementPage', () => {
       .toBe('This event is closed and no payout is due. $450.00 in HåfaPass organizer fees is still due; see below.')
     expect(statusSummary({ ...closed, totals: { ...closed.totals, transferred_cents: 1000 }, organizer_fees: { totals: { due_cents: 400 } } }))
       .toBe('Your payouts for this event are complete: $10.00 in total. $4.00 in HåfaPass organizer fees is still due; see below.')
+    // Charged $4.00, paid $5.00 directly.
+    expect(statusSummary({ ...closed, organizer_fees: { totals: { due_cents: -100 } } }))
+      .toBe('This event is closed and no payout is due. HåfaPass owes you $1.00 in overpaid organizer fees; see below.')
+    expect(statusSummary({ ...closed, organizer_fees: { totals: { due_cents: 0 } } })).toBe('This event is closed. Nothing is owed.')
   })
 
   it('shows no organizer fee section without an active agreement', async () => {

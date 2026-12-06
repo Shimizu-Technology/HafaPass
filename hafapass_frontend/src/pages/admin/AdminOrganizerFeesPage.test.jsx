@@ -145,6 +145,8 @@ describe('AdminOrganizerFeesPage', () => {
     await user.click(actions.getByRole('button', { name: 'Record invoice' }))
     expect(apiClient.post).toHaveBeenCalledWith('/admin/organizer_fees/9/invoice', { invoice_reference: 'INV-2027-001' }, expect.anything())
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2))
+    // Cleared once recorded, so a later remainder is not sent under the old number.
+    expect(actions.getByLabelText('Invoice number')).toHaveValue('')
     // The first amount field belongs to the payment form; the correction has its own.
     await user.type(actions.getAllByLabelText('Amount ($)')[0], '156.00')
     await user.type(actions.getByLabelText('Reference (check number, receipt)'), 'Check 1042')
@@ -187,6 +189,62 @@ describe('AdminOrganizerFeesPage', () => {
     await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
     const third = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/collections'))[2]
     expect(third[2].headers['Idempotency-Key']).not.toBe(first[2].headers['Idempotency-Key'])
+  })
+
+  it('keeps the invoice number after a failed invoice so it can be retried', async () => {
+    const user = userEvent.setup()
+    const owed = { ...active, assessment_current: true, payout_blocker: null, totals: { ...zero, charged_cents: 400, due_cents: 400, uninvoiced_due_cents: 400 } }
+    apiClient.get.mockResolvedValue({ data: owed })
+    apiClient.post.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }))
+    mount()
+    const actions = within(await screen.findByRole('region', { name: 'Invoices, payments and corrections' }))
+    await user.type(actions.getByLabelText('Invoice number'), 'INV-2027-002')
+    await user.click(actions.getByRole('button', { name: 'Record invoice' }))
+    await screen.findByRole('alert')
+    expect(actions.getByLabelText('Invoice number')).toHaveValue('INV-2027-002')
+  })
+
+  // A confirmed write clears only a form that still holds what was sent, so
+  // a payment typed while the first one was pending is not erased.
+  it('keeps edits made while a payment, withdrawal or correction was pending', async () => {
+    const user = userEvent.setup()
+    const owed = { ...active, assessment_current: true, payout_blocker: null,
+      totals: { ...zero, charged_cents: 45600, deducted_cents: 30000, due_cents: 15600, invoiced_cents: 15600, invoice_open_cents: 15600 },
+      invoices: [{ reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 15600, open_cents: 15600 }] }
+    apiClient.get.mockResolvedValue({ data: owed })
+    const pending = []
+    apiClient.post.mockImplementation(() => new Promise(resolve => { pending.push(() => resolve({ data: owed })) }))
+    mount()
+    const actions = within(await screen.findByRole('region', { name: 'Invoices, payments and corrections' }))
+
+    const payment = actions.getByRole('button', { name: 'Record payment' }).parentElement
+    await user.type(within(payment).getByLabelText('Amount ($)'), '56.00')
+    await user.type(within(payment).getByLabelText('Reference (check number, receipt)'), 'Check 1043')
+    await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
+    await user.clear(within(payment).getByLabelText('Reference (check number, receipt)'))
+    await user.type(within(payment).getByLabelText('Reference (check number, receipt)'), 'Check 1044')
+    pending.shift()()
+    await screen.findByText('Payment recorded.')
+    expect(within(payment).getByLabelText('Amount ($)')).toHaveValue(56)
+    expect(within(payment).getByLabelText('Reference (check number, receipt)')).toHaveValue('Check 1044')
+
+    const withdrawal = actions.getByRole('button', { name: 'Withdraw' }).parentElement
+    await user.type(within(withdrawal).getByLabelText('Amount ($)'), '10.00')
+    await user.type(within(withdrawal).getByLabelText('Reason'), 'Organizer disputed a late fee')
+    await user.click(within(withdrawal).getByRole('button', { name: 'Withdraw' }))
+    await user.type(within(withdrawal).getByLabelText('Reason'), ' twice')
+    pending.shift()()
+    await screen.findByText('Invoice reduced.')
+    expect(within(withdrawal).getByLabelText('Reason')).toHaveValue('Organizer disputed a late fee twice')
+
+    const correction = actions.getByRole('button', { name: 'Record correction' }).parentElement
+    await user.type(within(correction).getByLabelText('Amount ($)'), '5.00')
+    await user.type(within(correction).getByLabelText('Reason'), 'Support package discounted')
+    await user.click(within(correction).getByRole('button', { name: 'Record correction' }))
+    await user.type(within(correction).getByLabelText('Reason'), ' again')
+    pending.shift()()
+    await screen.findByText('Correction recorded.')
+    expect(within(correction).getByLabelText('Reason')).toHaveValue('Support package discounted again')
   })
 
   it('clears the withdrawal and correction forms after a confirmed write', async () => {

@@ -169,9 +169,30 @@ class PayoutSchedule
   # The base for the chargeback reserve: custodial net with organizer fee
   # deductions and credits added back, because the reserve is worked out on
   # card proceeds before those fees (OrganizerFees::Settler deducts only
-  # after the reserve is decided).
+  # after the reserve is decided). A manual debit finance cited as a fee
+  # collection is a fee taken from proceeds too, so the part it cites is
+  # added back; the rest of that debit, and uncited debits, are not.
   def reserve_base_cents
-    custodial_net_cents - organizer_fee_adjustment_cents
+    custodial_net_cents - organizer_fee_adjustment_cents + cited_fee_debit_cents
+  end
+
+  # The cited part of manual debits in this result that organizer fee
+  # collections cite. A collection is never more than the debit it cites
+  # (OrganizerFees::Settler), and each debit is cited at most once.
+  def cited_fee_debit_cents
+    @cited_fee_debit_cents ||= begin
+      debits = result.items.select do |item|
+        item[:kind] == "adjustment" && item[:source_type] == "BalanceAdjustment" &&
+          item[:metadata].to_h.with_indifferent_access[:adjustment_kind] == "manual_debit"
+      end.to_h { |item| [item[:source_id], -item[:amount_cents]] }
+      if debits.empty?
+        0
+      else
+        OrganizerFeeEntry.where(event_id: event.id, kind: "collection", balance_adjustment_id: debits.keys)
+          .pluck(:balance_adjustment_id, :amount_cents)
+          .sum { |adjustment_id, amount| [amount, debits.fetch(adjustment_id)].min.clamp(0..) }
+      end
+    end
   end
 
   # Organizer fee deductions (negative) and credits (positive) on this event,
