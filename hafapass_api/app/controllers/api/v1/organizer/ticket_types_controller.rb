@@ -69,6 +69,10 @@ module Api
               end
 
               @ticket_type.lock!
+              if @ticket_type.event_id != @event.id
+                @ticket_type.errors.add(:event, "changed. Refresh and try again.")
+                raise ActiveRecord::Rollback
+              end
               if !included_ids_param.nil?
                 existing_events = current_existing_ids.any? ? Event.where(id: current_existing_ids).to_a : []
                 unless authorized_for_included_events?(included_events + existing_events)
@@ -100,12 +104,20 @@ module Api
           # from a later callback or restrict_with_error would otherwise
           # commit the rows earlier dependent: :destroy associations deleted.
           destroyed = false
-          TicketType.transaction do
-            @event.organization.lock!("FOR KEY SHARE")
-            @event.lock!("FOR NO KEY UPDATE")
-            @ticket_type.lock!
-            destroyed = @ticket_type.destroy
-            raise ActiveRecord::Rollback unless destroyed
+          Passes::Locking.with_lock_retry do
+            @ticket_type.errors.clear
+            destroyed = false
+            TicketType.transaction do
+              @event.organization.lock!("FOR KEY SHARE")
+              Passes::Locking.lock_events_for_line_items!(event: @event, line_items: [{ ticket_type_id: @ticket_type.id }])
+              @ticket_type.lock!
+              if @ticket_type.event_id != @event.id
+                @ticket_type.errors.add(:event, "changed. Refresh and try again.")
+                raise ActiveRecord::Rollback
+              end
+              destroyed = @ticket_type.destroy
+              raise ActiveRecord::Rollback unless destroyed
+            end
           end
           if destroyed
             head :no_content
@@ -206,6 +218,10 @@ module Api
           added_ids = desired_ids - existing_by_event_id.keys
 
           if added_ids.any?
+            if ticket_type.registration_kind?
+              ticket_type.errors.add(:kind, "cannot be a multi-night pass")
+              return false
+            end
             if !ticket_type.is_pass? &&
                 (ticket_type.quantity_sold.positive? || ticket_type.tickets.exists? || ticket_type.inventory_holds.active.exists?)
               ticket_type.errors.add(:base, "A ticket type with existing sales or active holds cannot be converted into a multi-night pass")
@@ -254,7 +270,7 @@ module Api
 
         def ticket_type_params
           params.permit(
-            :name, :description, :price_cents, :quantity_available,
+            :name, :description, :price_cents, :quantity_available, :kind,
             :max_per_order, :max_per_buyer, :door_allocation, :sales_start_at, :sales_end_at, :sort_order,
             :admissions_per_night, :pass_transfer_cap, :attendee_info_mode, :door_check_mode, :door_alert_label, :door_instructions, :scanner_show_buyer, :visibility
           )
@@ -280,6 +296,7 @@ module Api
             current_price_cents: tt.current_price_cents,
             quantity_available: tt.quantity_available,
             quantity_sold: tt.quantity_sold,
+            kind: tt.kind,
             available_quantity: tt.available_quantity,
             door_allocation: tt.door_allocation,
             door_sold_quantity: tt.door_sold_quantity,

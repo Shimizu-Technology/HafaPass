@@ -9,12 +9,14 @@ class Event < ApplicationRecord
   # Source identity is transient, supplied by the clone operation before save.
   attr_accessor :audit_clone_source, :audit_sales_note
   before_save :stamp_suspension_lifted_at
+  before_save :assign_registration_external_id, if: :will_save_change_to_registration_only?
   before_update :advance_age_rule_version, if: -> { will_save_change_to_age_restriction? && !will_save_change_to_age_rule_version? }
+  before_destroy :lock_pass_destroy_context, prepend: true
   after_update :audit_sales_suspension_change
 
   audits_operations :event,
     fields: %w[organization_id organizer_profile_id venue_id starts_at ends_at doors_open_at timezone
-      category age_restriction max_capacity fee_policy buyer_fee_percent is_featured show_attendees online_door_card_enabled
+      category age_restriction max_capacity fee_policy buyer_fee_percent is_featured show_attendees online_door_card_enabled registration_only
       transfers_enabled re_entry_mode re_entry_max_count re_entry_cutoff_time
       re_entry_cooldown_minutes recurrence_parent_id recurrence_rule recurrence_end_date supported_locales],
     observe: %w[title slug description short_description cover_image_url venue_name venue_address venue_city
@@ -147,6 +149,7 @@ class Event < ApplicationRecord
   validates :re_entry_cutoff_time, format: { with: RE_ENTRY_CUTOFF_TIME_REGEX, message: "must be a 24-hour time (HH:MM)" }, allow_nil: true
   validate :re_entry_cooldown_required_for_cooldown_mode
   validate :capacity_covers_committed_inventory
+  validate { RegistrationClassification.new(self).validate_event }
   validate :fee_policy_matches_percent
   validate :supported_locales_are_known
   validate :localized_content_is_valid
@@ -194,6 +197,10 @@ class Event < ApplicationRecord
     where(status: [:published, :completed, :postponed, :cancelled], live_money_proof_candidate: false)
       .without_hidden_policy_hold.with_public_organizer
   }
+  scope :with_door, -> {
+    registration_events = where(id: EventSeriesMembership.registration.select(:event_id)).where.not(external_id: nil)
+    where(registration_only: false).where.not(id: registration_events.select(:id))
+  }
   scope :discoverable_base, ->(at = Time.current) {
     ineligible_statuses = Event.statuses.values_at(*INELIGIBLE_PASS_NIGHT_STATUSES)
     published
@@ -202,7 +209,7 @@ class Event < ApplicationRecord
       .where(policy_hold_at: nil)
       .where(sales_suspended_at: nil, organizer_sales_suspended_at: nil)
       .joins(:ticket_types)
-      .where(ticket_types: { visibility: "public" })
+      .merge(TicketType.publicly_listed)
       .where(<<~SQL.squish, at: at, ineligible_statuses: ineligible_statuses)
         (
           (
@@ -215,6 +222,7 @@ class Event < ApplicationRecord
                 INNER JOIN ticket_type_included_events event_ttie ON event_ttie.ticket_type_id = event_pass_tt.id
                 INNER JOIN events event_inc ON event_inc.id = event_ttie.included_event_id
                 WHERE event_pass_tt.event_id = events.id
+                  AND event_pass_tt.kind = 'admission'
                   AND event_pass_tt.is_pass = TRUE
                   AND event_inc.status NOT IN (:ineligible_statuses)
                   AND COALESCE(event_inc.ends_at, event_inc.starts_at) > :at
@@ -403,6 +411,8 @@ class Event < ApplicationRecord
   # Opens at doors_open_at when set, otherwise 4 hours before starts_at; closes
   # at ends_at (or 12 hours after starts_at when ends_at is unset).
   def admit_now_window
+    return if registration_without_door?
+
     return nil unless starts_at.present?
 
     opens_at = doors_open_at.presence || (starts_at - ADMIT_NOW_DEFAULT_LEAD_TIME)
@@ -922,6 +932,22 @@ class Event < ApplicationRecord
       .distinct
   end
 
+  def registration_event?
+    return true if registration_only?
+
+    if event_series_memberships.loaded?
+      event_series_memberships.any?(&:registration?)
+    else
+      event_series_memberships.registration.exists?
+    end
+  end
+
+  # A legacy series role alone still feeds the old reports and door flows.
+  # Classification persists independently of the organizer editing switch.
+  def registration_without_door?
+    registration_only? || (external_id.present? && event_series_memberships.registration.exists?)
+  end
+
   def eligible_pass_night?
     !cancelled? && !archived?
   end
@@ -1311,9 +1337,29 @@ class Event < ApplicationRecord
     errors.add(:doors_open_at, "must be at or before the start time") if starts_at && doors_open_at && doors_open_at > starts_at
   end
 
+  def lock_pass_destroy_context
+    included_ids = pass_included_events.pluck(:id)
+    locked = Event.where(id: [id, *included_ids].compact.uniq).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+    rechecked_ids = pass_included_events.pluck(:id)
+    return if (rechecked_ids - locked.keys).empty?
+
+    errors.add(:base, "Included events changed. Refresh and try again.")
+    throw :abort
+  end
+
+  def assign_registration_external_id
+    return unless registration_only? && external_id.blank?
+
+    self.external_id = (Event.where(id: id).pick(:external_id) if persisted?) || SecureRandom.uuid
+  end
+
   def capacity_covers_committed_inventory
     return if max_capacity.blank? || !persisted?
 
+    if will_save_change_to_max_capacity?
+      Event.where(id: id).lock("FOR NO KEY UPDATE").pick(:id)
+      EventSeatingConfiguration.lock_for_events!(id)
+    end
     committed = EventCapacity.committed_for(self, at: Time.current)
     errors.add(:max_capacity, "cannot be less than sold and actively held inventory") if max_capacity < committed
   end

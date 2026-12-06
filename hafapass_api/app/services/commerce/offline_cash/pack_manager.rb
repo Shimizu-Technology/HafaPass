@@ -89,11 +89,11 @@ module Commerce
 
         holds = event.inventory_allocations.box_office.where(sales_location: location, ticket_type_id: quantities.keys)
           .order(:id).lock.to_a.group_by(&:ticket_type_id)
-        types.flat_map do |type|
+        lines_by_type = types.flat_map do |type|
           remaining = quantities.fetch(type.id)
           # A fixed-price pack owns general admission inventory. Quantity-priced
           # tiers need their own reservations, and verification cannot run here.
-          unless !type.pass? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
+          unless !type.registration_kind? && !type.pass? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
               !type.event_seats.exists? && !type.pricing_tiers.exists? &&
               (type.door_allocation.nil? || remaining <= type.door_cap_remaining)
             raise Invalid
@@ -112,6 +112,8 @@ module Commerce
 
           lines
         end
+        RegistrationStockHistory.stamp!(events: [event], types: types)
+        lines_by_type
       end
       private_class_method :reserve!
 

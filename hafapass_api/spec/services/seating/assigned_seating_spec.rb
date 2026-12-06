@@ -48,6 +48,47 @@ RSpec.describe "Assigned seating lifecycle" do
     expect(map.to_json).not_to include("buyer_email", "attendee_name")
   end
 
+  it "refuses to replace seating with team entries before writing any configuration rows" do
+    configuration = activate!
+    allow(RegistrationClassification).to receive(:enabled?).with(organization.id).and_return(true)
+    allow(RegistrationClassification).to receive(:drained_at).and_return(1.hour.ago)
+    event.update!(registration_only: true, doors_open_at: nil)
+    team = create(:ticket_type, event: event, kind: "registration", quantity_available: 4)
+    original_seat_ids = configuration.event_seats.ids
+    original_zone_ids = configuration.event_price_zones.ids
+    writes = []
+    subscriber = ->(*args) do
+      sql = args.last.fetch(:sql)
+      writes << sql if sql.match?(/\A(?:INSERT|UPDATE|DELETE)\b/i)
+    end
+
+    expect {
+      ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") do
+        Seating::ConfigurationActivator.call(event: event, venue_layout: layout,
+          zone_ticket_types: { zone.id => team.id }, actor: actor)
+      end
+    }.to raise_error(Seating::ConfigurationActivator::ConfigurationError, /team-entry products/i)
+    expect(writes).to be_empty
+    expect(configuration.reload).to be_status_active
+    expect(configuration.event_seats.ids).to match_array(original_seat_ids)
+    expect(configuration.event_price_zones.ids).to match_array(original_zone_ids)
+    expect(team.reload.quantity_available).to eq(4)
+  end
+
+  it "rejects a direct seat assignment using a type loaded before it became a team entry" do
+    configuration = create(:event_seating_configuration, event: event, venue_layout: layout)
+    stale_type = TicketType.find(ticket_type.id)
+    allow(RegistrationClassification).to receive(:enabled?).with(organization.id).and_return(true)
+    allow(RegistrationClassification).to receive(:drained_at).and_return(1.hour.ago)
+    event.update!(registration_only: true, doors_open_at: nil)
+    ticket_type.update!(kind: "registration")
+
+    seat = configuration.event_seats.build(venue_seat: standard_one, ticket_type: stale_type)
+    expect(seat.save).to be(false)
+    expect(seat.errors[:ticket_type].join).to match(/team-entry products/i)
+    expect(configuration.event_seats).not_to exist
+  end
+
   it "shows switched-off seats as unavailable with no type or price, even with a code, but in full to staff" do
     configuration = activate!
     ticket_type.update!(visibility: "off")

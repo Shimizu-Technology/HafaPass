@@ -16,7 +16,7 @@ module Api
 
         def index
           events = OrganizationAuthorization.accessible_events(user: current_user, organization: current_organization)
-            .includes(:organization, :organizer_profile, :event_seating_configuration, :pass_inclusions,
+            .includes(:organization, :organizer_profile, :event_seating_configuration, :pass_inclusions, :event_series_memberships,
               ticket_types: [:waitlist_offers, { ticket_type_included_events: :included_event },
                 { pricing_tiers: [:inventory_holds, :waitlist_offers,
                 :active_precheckout_seat_holds] }, { inventory_holds: :order }, { tickets: :order },
@@ -207,12 +207,34 @@ module Api
         end
 
         def destroy
-          unless @event.draft?
-            return render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
-              status: :unprocessable_entity
+          not_draft = false
+          destroyed = false
+          Passes::Locking.with_lock_retry do
+            @event.errors.clear
+            not_draft = false
+            destroyed = false
+            Event.transaction do
+              @event.organization.lock!("FOR KEY SHARE")
+              locked = Passes::Locking.lock_events!([@event, *@event.pass_included_events.to_a])
+              rechecked_ids = @event.pass_included_events.pluck(:id)
+              if (rechecked_ids - locked.map(&:id)).any?
+                raise Passes::Locking::LockSetChanged, "Pass included events changed while acquiring event locks"
+              end
+              @event.reload
+              unless @event.draft?
+                not_draft = true
+                raise ActiveRecord::Rollback
+              end
+
+              destroyed = @event.destroy
+              raise ActiveRecord::Rollback unless destroyed
+            end
           end
 
-          if @event.destroy
+          if not_draft
+            render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
+              status: :unprocessable_entity
+          elsif destroyed
             head :no_content
           else
             render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
@@ -367,7 +389,7 @@ module Api
           render json: {
             created_count: created.size,
             warnings: copies.flat_map(&:warnings).uniq,
-            events: created.map { |e| event_json(e, include_ticket_types: true) }
+            events: created.map { |e| event_json(e.reload, include_ticket_types: true) }
           }, status: :created
         rescue ActiveRecord::RecordNotUnique => e
           if PublicSlug.conflict?(e)
@@ -820,7 +842,7 @@ module Api
             :title, :slug, :description, :short_description, :cover_image_url,
             :venue_id, :venue_name, :venue_address, :venue_city,
             :starts_at, :ends_at, :doors_open_at, :timezone,
-            :category, :age_restriction, :max_capacity,
+            :category, :age_restriction, :max_capacity, :registration_only,
             :recurrence_rule, :recurrence_end_date, :show_attendees,
             :fee_policy, :buyer_fee_percent, :transfers_enabled,
             :re_entry_mode, :re_entry_max_count, :re_entry_cutoff_time, :re_entry_cooldown_minutes,
@@ -936,6 +958,10 @@ module Api
             title: event.title,
             slug: event.slug,
             custom_slug: event.custom_slug,
+            registration_only: event.registration_only?,
+            registration_event: event.registration_event?,
+            registration_classification_enabled: !!RegistrationClassification.enabled?(event.organization_id),
+            registration_external_id: event.external_id,
             slug_follows_title: event.slug_follows_title?,
             ever_published: event.ever_published?,
             description: event.description,
@@ -1047,6 +1073,7 @@ module Api
                 sales_pause_reason: visible_pause_reason(tt),
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
+                kind: tt.kind,
                 door_allocation: tt.door_allocation,
                 door_sold_quantity: tt.door_sold_quantity,
                 door_held_quantity: tt.door_held_quantity,

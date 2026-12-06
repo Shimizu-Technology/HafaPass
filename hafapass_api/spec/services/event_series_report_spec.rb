@@ -267,7 +267,8 @@ RSpec.describe EventSeriesReport, type: :service do
       series.event_series_memberships.create!(event: night_one, role: :regular_night, position: 0)
       series.event_series_memberships.create!(event: championship_night, role: :championship_night, position: 1)
       series.event_series_memberships.create!(event: pass_event, role: :pass_sale, position: 2)
-      series.event_series_memberships.create!(event: registration_event, role: :registration, position: 3)
+      # The report also covers legacy registration roles written before classification.
+      EventSeriesMembership.insert!({ event_id: registration_event.id, event_series_id: series.id, role: :registration, position: 3 })
 
       # Night 1:
       # 1) Online Stripe order with discount + buyer-paid fee + organizer-borne processing + partial refund

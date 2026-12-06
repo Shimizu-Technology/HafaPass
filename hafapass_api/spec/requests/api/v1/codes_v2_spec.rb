@@ -201,5 +201,29 @@ RSpec.describe "Codes v2: hidden ticket types, access codes and scoped promo cod
       post "/api/v1/promo_codes/validate", params: { event_id: event.id, code: "old", subtotal_cents: 5_000 }.to_json, headers: headers
       expect(response.parsed_body).to include("valid" => true, "discount_cents" => 500, "description" => "10% off")
     end
+
+    it "omits team entries from code scope, price and ticket usage even if old code links survive" do
+      public_team = create(:ticket_type, event: event, price_cents: 15_000)
+      hidden_team = create(:ticket_type, event: event, price_cents: 20_000, visibility: "hidden")
+      promo = access_code(types: [vip, ga, public_team, hidden_team], discount_type: "percentage",
+        discount_value: 20, discount_scope: "ticket", usage_unit: "tickets", max_uses: 2)
+      # Simulate existing links after classification while keeping the legacy
+      # event itself public. Checkout's authorized write guard stays in force.
+      TicketType.where(id: [public_team.id, hidden_team.id]).update_all(kind: "registration")
+
+      expect(validate("VIP", [[hidden_team, 1]])).to eq("valid" => false,
+        "error" => "This code does not apply to the selected tickets")
+      ordinary = validate("VIP", [[vip, 1], [ga, 1]])
+      expect(ordinary).to include("valid" => true, "discount_cents" => 2_500,
+        "ticket_type_ids" => [ga.id, vip.id])
+      expect(validate(promo.code, [[vip, 1], [ga, 1], [public_team, 1], [hidden_team, 1]])).to eq(ordinary)
+
+      expect {
+        checkout([[hidden_team, 1], [ga, 1]], promo_code: promo.code, checkout_key: "a" * 64)
+      }.not_to change { [Order.count, InventoryHold.count] }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => I18n.t("checkout.team_entry_unavailable"),
+        "checkout_recovery_required" => false)
+    end
   end
 end

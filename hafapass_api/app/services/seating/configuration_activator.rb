@@ -17,27 +17,31 @@ module Seating
 
     def call
       EventSeatingConfiguration.transaction do
-        event.lock!
+        event.lock!("FOR NO KEY UPDATE")
         validate_configuration!
-        existing = event.event_seating_configuration
-        if existing && replacement_history?(existing)
-          raise ConfigurationError, "A seating configuration with sales or operational history cannot be replaced"
-        end
-        if existing
-          existing.event_seats.destroy_all
-          existing.destroy!
-        end
-
-        configuration = event.create_event_seating_configuration!(venue_layout: venue_layout, status: :draft)
         layout_zone_ids = venue_layout.seating_price_zones.pluck(:id).sort
         unless zone_ticket_types.keys.sort == layout_zone_ids
           raise ConfigurationError, "Map every layout price zone to a ticket type"
         end
         zones = venue_layout.seating_price_zones.where(id: layout_zone_ids).index_by(&:id)
 
-        ticket_types = event.ticket_types.where(id: zone_ticket_types.values).index_by(&:id)
-        raise ConfigurationError, "Every mapped ticket type must belong to this event" unless ticket_types.length == zone_ticket_types.values.uniq.length
+        mapped_type_ids = zone_ticket_types.values.uniq
+        ticket_types = event.ticket_types.where(id: mapped_type_ids).order(:id).lock.index_by(&:id)
+        raise ConfigurationError, "Every mapped ticket type must belong to this event" unless ticket_types.length == mapped_type_ids.length
+        if ticket_types.values.any?(&:registration_kind?)
+          raise ConfigurationError, "Assigned seating cannot be activated for team-entry products"
+        end
 
+        existing = EventSeatingConfiguration.lock_for_events!(event.id).first
+        if existing
+          if replacement_history?(existing)
+            raise ConfigurationError, "A seating configuration with sales or operational history cannot be replaced"
+          end
+          existing.event_seats.destroy_all
+          existing.destroy!
+        end
+
+        configuration = event.create_event_seating_configuration!(venue_layout: venue_layout, status: :draft)
         zone_ticket_types.each do |zone_id, ticket_type_id|
           configuration.event_price_zones.create!(seating_price_zone: zones.fetch(zone_id), ticket_type: ticket_types.fetch(ticket_type_id))
         end

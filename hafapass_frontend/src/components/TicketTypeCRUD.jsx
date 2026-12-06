@@ -52,7 +52,7 @@ const VISIBILITY_OPTIONS = [
   ['off', 'Off — not sold'],
 ]
 const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
-const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
+const EMPTY_FORM = { kind: 'admission', name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
   admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
 
 function TicketTypeForm({
@@ -60,6 +60,7 @@ function TicketTypeForm({
   editingTicketType = null,
   eventId,
   assignedSeating = false,
+  canClassifyRegistration = false,
   beginRequest,
   onSave,
   onCancel,
@@ -70,6 +71,7 @@ function TicketTypeForm({
 }) {
   const { t } = useTranslation()
   const [form, setForm] = useState(() => initial || { ...EMPTY_FORM, quantity_available: Number.isInteger(defaultQuantity) && defaultQuantity > 0 ? String(defaultQuantity) : '' })
+  const teamEntry = form.kind === 'registration'
   const wasPass = Boolean(editingTicketType?.is_pass)
   const hasSales = Number(editingTicketType?.quantity_sold || 0) > 0
   const lockedEventIds = wasPass && hasSales
@@ -264,6 +266,8 @@ function TicketTypeForm({
       payload.admissions_per_night = 1
       payload.pass_transfer_cap = 0
     }
+    if (canClassifyRegistration) payload.kind = form.kind
+    if (teamEntry) payload.door_allocation = null
     onSave(payload)
   }
 
@@ -287,8 +291,19 @@ function TicketTypeForm({
         </div>
       </div>
 
+      {canClassifyRegistration && <div>
+        <label htmlFor="ticket-type-kind" className="block text-sm font-medium text-neutral-700 mb-1">{t('registrationSetup.ticketKind')}</label>
+        <select id="ticket-type-kind" className="input" value={form.kind} disabled={saving} onChange={event => {
+          const kind = event.target.value
+          setForm(previous => ({ ...previous, kind, door_allocation: kind === 'registration' ? '' : previous.door_allocation }))
+        }}>
+          <option value="admission">{t('registrationSetup.admissionKind')}</option>
+          <option value="registration" disabled={isPass || wasPass}>{t('registrationSetup.teamEntryKind')}</option>
+        </select>
+        {teamEntry && <p className="mt-1 text-xs text-neutral-600">{t('registrationSetup.teamCheckoutUnavailable')}</p>}
+      </div>}
       {/* Multi-Night Pass Builder */}
-      <div className="rounded-xl border border-neutral-200 bg-white p-3.5 space-y-3">
+      {!teamEntry && <div className="rounded-xl border border-neutral-200 bg-white p-3.5 space-y-3">
         <div className="flex items-start gap-2.5">
           <input
             id="ticket-type-is-pass"
@@ -440,7 +455,7 @@ function TicketTypeForm({
             )}
           </div>
         )}
-      </div>
+      </div>}
 
       <div>
         <label htmlFor="ticket-type-visibility" className="block text-sm font-medium text-neutral-700 mb-1">Who can buy online</label>
@@ -468,11 +483,11 @@ function TicketTypeForm({
             </select>
             <p id="ticket-type-attendee-info-help" className="mt-1 text-xs text-neutral-500">Asking for names prints each attendee&apos;s name on their own ticket, so door staff can see who each ticket is for.</p>
           </div>
-          <div>
+          {!teamEntry && <div>
             <label htmlFor="ticket-type-door-allocation" className="block text-sm font-medium text-neutral-700 mb-1">Door allocation</label>
             <input id="ticket-type-door-allocation" type="number" min="0" step="1" value={form.door_allocation} onChange={e => setForm(f => ({ ...f, door_allocation: e.target.value }))} className="input" placeholder="No separate cap" disabled={saving} />
             <p className="mt-1 text-xs text-neutral-500">Optional cap for sales at the venue. Leave blank to use the remaining ticket inventory.</p>
-          </div>
+          </div>}
           <div>
             <p className="text-xs text-neutral-500 mb-2">Optional sales dates in {eventTimezone || 'Pacific/Guam'}.</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -500,7 +515,7 @@ function TicketTypeForm({
           <p className="text-xs text-neutral-500">Blank purchase limits add no separate cap; event capacity and remaining ticket inventory still apply.</p>
         </div>
       </details>
-      <DoorScannerSettings form={form} setForm={setForm} ticketTypeId={editingTicketType?.id} questions={scannerQuestions} saving={saving} />
+      {!teamEntry && <DoorScannerSettings form={form} setForm={setForm} ticketTypeId={editingTicketType?.id} questions={scannerQuestions} saving={saving} />}
       <div className="flex gap-2 justify-end">
         <button type="button" onClick={onCancel} disabled={saving} className="min-h-12 px-3 py-1.5 text-base text-neutral-700 hover:text-neutral-900">Cancel</button>
         <button type="submit" disabled={saving} className="btn-primary min-h-12 text-base px-4 py-1.5">
@@ -511,7 +526,7 @@ function TicketTypeForm({
   )
 }
 
-function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], onRefresh, remainingCapacity, eventTimezone = 'Pacific/Guam', assignedSeating = false, beginRequest: parentBeginRequest, identity, resourcePath }) {
+function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], onRefresh, remainingCapacity, eventTimezone = 'Pacific/Guam', assignedSeating = false, canClassifyRegistration = false, beginRequest: parentBeginRequest, identity, resourcePath }) {
   const { current, beginRequest } = useInventoryRequests(identity, resourcePath, parentBeginRequest)
   const busy = useRef(false)
   const storageKey = `hafapass:pending-ticket-types:${identity.owner}:${identity.organizationId}:${eventId}`
@@ -692,6 +707,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
           <TicketTypeForm
             eventId={eventId}
             assignedSeating={assignedSeating}
+            canClassifyRegistration={canClassifyRegistration}
             beginRequest={beginRequest}
             onSave={handleCreate}
             onCancel={() => setShowForm(false)}
@@ -717,10 +733,12 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                 <TicketTypeForm
                   eventId={eventId}
                   assignedSeating={assignedSeating}
+                  canClassifyRegistration={canClassifyRegistration}
                   beginRequest={beginRequest}
                   editingTicketType={tt}
                   scannerQuestions={scannerQuestions}
                   initial={{
+                    kind: tt.kind || 'admission',
                     name: tt.name,
                     description: tt.description || '',
                     price: (tt.price_cents / 100).toFixed(2),
@@ -750,6 +768,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     <div className="min-w-0 sm:flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{tt.name}</p>
+                        {tt.kind === 'registration' && <span className="text-xs text-neutral-600">{t('registrationSetup.teamEntryKind')}</span>}
                         {VISIBILITY_BADGES[tt.visibility] && (
                           <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-950">
                             {VISIBILITY_BADGES[tt.visibility]}

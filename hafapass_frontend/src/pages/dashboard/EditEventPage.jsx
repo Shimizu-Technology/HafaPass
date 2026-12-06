@@ -45,6 +45,7 @@ const eventForm = e => ({
   starts_at: toEventLocalInput(e.starts_at, e.timezone),
   ends_at: toEventLocalInput(e.ends_at, e.timezone),
   doors_open_at: toEventLocalInput(e.doors_open_at, e.timezone),
+  registration_only: e.registration_only === true,
   max_capacity: e.max_capacity ? String(e.max_capacity) : '',
   cover_image_url: e.cover_image_url || '',
   page_customization: e.page_customization || {},
@@ -90,6 +91,7 @@ function UrgentNoticeCheckbox({ checked, onChange, disabled }) {
 }
 
 function EditEventSession({ id, identity }) {
+  const { t } = useTranslation()
   const { state } = useLocation()
   const [recurrenceWarnings, setRecurrenceWarnings] = useState([])
   const { current, beginRequest } = useOrganizerRequests(identity, `/dashboard/events/${id}/edit`)
@@ -145,6 +147,7 @@ function EditEventSession({ id, identity }) {
     starts_at: '',
     ends_at: '',
     doors_open_at: '',
+    registration_only: false,
     max_capacity: '',
     cover_image_url: '',
     page_customization: {},
@@ -357,6 +360,8 @@ function EditEventSession({ id, identity }) {
         venue_city: form.venue_city.trim(),
         timezone: event?.timezone || 'Pacific/Guam',
         ...scheduleChanges,
+        ...(event?.registration_classification_enabled && form.registration_only !== savedForm.registration_only
+          ? { registration_only: form.registration_only } : {}),
         max_capacity: form.max_capacity ? Number(form.max_capacity) : null,
         cover_image_url: form.cover_image_url.trim() || null,
         ...(JSON.stringify(form.page_customization) !== JSON.stringify(savedForm.page_customization) ? { page_customization: form.page_customization } : {}),
@@ -804,11 +809,20 @@ function EditEventSession({ id, identity }) {
               <input id="ends_at" aria-invalid={Boolean(formErrors.ends_at)} aria-describedby={formErrors.ends_at ? 'ends_at-error' : undefined} type="datetime-local" value={form.ends_at} onChange={(e) => updateField('ends_at', e.target.value)} className={`input ${formErrors.ends_at ? 'input-error' : ''}`} disabled={submitting} />
               {formErrors.ends_at && <p id="ends_at-error" className="mt-1 text-sm text-red-600">{formErrors.ends_at}</p>}
             </div>
-            <div>
+            {event?.registration_classification_enabled && <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-neutral-700">
+              <input type="checkbox" checked={form.registration_only} disabled={submitting}
+                onChange={e => {
+                  const registrationOnly = e.target.checked
+                  setForm(previous => ({ ...previous, registration_only: registrationOnly, doors_open_at: registrationOnly ? '' : previous.doors_open_at }))
+                  setFormErrors(previous => ({ ...previous, doors_open_at: null }))
+                }} />
+              {t('registrationSetup.registrationOnly')}
+            </label>}
+            {(!form.registration_only || form.doors_open_at) && <div>
               <label htmlFor="doors_open_at" className="block text-sm font-medium text-neutral-700 mb-1">Doors open at</label>
               <input id="doors_open_at" aria-invalid={Boolean(formErrors.doors_open_at)} aria-describedby={formErrors.doors_open_at ? 'doors_open_at-error' : undefined} type="datetime-local" value={form.doors_open_at} onChange={(e) => updateField('doors_open_at', e.target.value)} className={`input ${formErrors.doors_open_at ? 'input-error' : ''}`} disabled={submitting} />
               {formErrors.doors_open_at && <p id="doors_open_at-error" className="mt-1 text-sm text-red-600">{formErrors.doors_open_at}</p>}
-            </div>
+            </div>}
             {buyerVisibleChange && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
                 <label htmlFor="change_reason" className="block text-sm font-semibold text-amber-950">{changeReasonLabel} <span className="text-red-500">*</span></label>
@@ -1002,7 +1016,8 @@ function EditEventSession({ id, identity }) {
           <p>{inventoryError}</p>
           <button type="button" onClick={refreshInventory} className="mt-2 min-h-11 font-semibold underline underline-offset-2">Retry ticket list</button>
         </div>}
-        <TicketTypeCRUD beginRequest={beginRequest} remainingCapacity={remainingTicketCapacity} eventId={id} ticketTypes={event?.ticket_types || []} scannerQuestions={event?.scanner_questions || []} onRefresh={refreshInventory} eventTimezone={event?.timezone} assignedSeating={Boolean(event?.assigned_seating)} />
+        <TicketTypeCRUD beginRequest={beginRequest} remainingCapacity={remainingTicketCapacity} eventId={id} ticketTypes={event?.ticket_types || []} scannerQuestions={event?.scanner_questions || []} onRefresh={refreshInventory} eventTimezone={event?.timezone} assignedSeating={Boolean(event?.assigned_seating)}
+          canClassifyRegistration={event?.registration_classification_enabled === true && event?.registration_event === true} />
         {event && !event.assigned_seating && <InventoryHolds event={event} ticketTypes={event.ticket_types || []}
           beginRequest={beginRequest} onRefresh={refreshInventory} />}
       </section>}

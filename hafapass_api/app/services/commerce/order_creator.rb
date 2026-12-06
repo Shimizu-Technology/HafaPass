@@ -190,6 +190,9 @@ module Commerce
           end
         end
         validate_launch_scope!
+        if @source == "box_office" && event.registration_without_door?
+          raise CheckoutError, I18n.t("checkout.registration_door_sales_unavailable")
+        end
         at = Time.current.utc
         unless sales_open_under_lock?(at)
           if event.sales_blocker(at: at) == :pass_nights_cancelled
@@ -782,6 +785,10 @@ module Commerce
           raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
         end
 
+        if ticket_type.registration_kind?
+          raise CheckoutError, I18n.t("checkout.team_entry_unavailable")
+        end
+
         [ticket_type_id, ticket_type]
       end
       provisional_session = Seating::Credential.find_session(seat_hold_token) if seat_hold_token.present?
@@ -1194,7 +1201,9 @@ module Commerce
     def recheck_code_unlocks!(ticket_types, offer, at)
       return if @code_unlock_ids.blank? || @code_unlock_promo_id.nil?
 
-      promo = event.promo_codes.find_by(id: @code_unlock_promo_id)
+      # The ID is unique. Load the candidate and its current links from one
+      # snapshot without adding any locks ahead of the ranked promo lock.
+      promo = event.promo_codes.eager_load(:promo_code_ticket_types).where(id: @code_unlock_promo_id).to_a.first
       reason = if promo.nil? || !promo.access? || promo.code != PromoCode.normalize(@promo_code_input)
         "inactive"
       else
@@ -1204,7 +1213,7 @@ module Commerce
         @code_unlock_ids = []
         @code_refusal = code_refusal_for(reason, promo)
       elsif ticket_types.each_value.any? { |ticket_type| ticket_type.hidden? && offer&.ticket_type_id != ticket_type.id }
-        @code_unlock_ids = promo.promo_code_ticket_types.pluck(:ticket_type_id)
+        @code_unlock_ids = promo.scoped_ticket_type_ids
       end
       ticket_types.each do |ticket_type_id, ticket_type|
         next if buyer_may_see?(ticket_type, offer)
@@ -1344,6 +1353,13 @@ module Commerce
           quantity: selection[:quantity],
           expires_at: expires_at
         )
+      end
+
+      if selections.any? || catalog_selections.any? { |selection| selection[:catalog_item].inventory_quantity.present? }
+        locked_events = @locked_events_by_id&.values ||
+          [event, *Passes::Locking.included_events_for_line_items(event: event, line_items: line_items)]
+        committed_events = locked_events.select { |locked| locked.id == event.id || locked.eligible_pass_night? }
+        RegistrationStockHistory.stamp!(events: committed_events, types: selections.pluck(:ticket_type))
       end
 
       order.fee_components.create!(

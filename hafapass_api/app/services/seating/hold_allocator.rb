@@ -33,31 +33,57 @@ module Seating
       end
       raise HoldError, "Select at least one seat" if event_seat_ids.empty?
       raise HoldError, "This event is not currently on sale" unless event.sales_open?(at: at)
+      unless event.event_seating_configuration&.status_active?
+        raise HoldError, "Assigned seating is not active for this event"
+      end
 
       result = nil
       SeatHoldSession.transaction do
-        if waiting_room_required
-          Commerce::CheckoutLock.with_timeout do
-            event.organization.lock!("FOR KEY SHARE")
-            event.lock!("FOR NO KEY UPDATE")
+        # Rank 1 (organization FOR KEY SHARE only when waiting room applies) ->
+        # Rank 2 (event FOR NO KEY UPDATE) before Rank 5 (types -> config -> seats).
+        # Plain bearer and box-office holds take no organization lock.
+        Commerce::CheckoutLock.with_timeout do
+          event.organization.lock!("FOR KEY SHARE") if waiting_room_required
+          event.lock!("FOR NO KEY UPDATE")
+          if @public_checkout && CheckoutWaitingRooms::Admission.required?(event)
             CheckoutWaitingRooms::Admission.check!(event: event, token: @waiting_room_token)
           end
         end
-        configuration = event.event_seating_configuration&.lock!
-        raise HoldError, "Assigned seating is not active for this event" unless configuration&.status_active?
+        raise HoldError, "This event is not currently on sale" unless event.sales_open?(at: at)
 
-        seats = configuration.event_seats.where(id: event_seat_ids)
-          .includes(:ticket_type, venue_seat: { seating_row: :seating_section }).order(:id).lock.to_a
-        raise HoldError, "One or more seats are not part of this event" unless seats.length == event_seat_ids.length
+        # Share at least one type lock with every stock writer on a seated
+        # event, including general admission sales from other ticket types.
+        types = event.ticket_types.order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+        configuration = EventSeatingConfiguration.lock_for_events!(event.id).first
+        raise HoldError, "Assigned seating is not active for this event" unless configuration&.status_active?
+        # New and reparented types serialize on the configuration. Retry if the
+        # set changed before we acquired it, without a late ticket type lock.
+        if (event.ticket_types.ids - types.keys).any?
+          raise Commerce::CheckoutLock::Busy, Commerce::CheckoutLock::MESSAGE
+        end
+
+        selected = configuration.event_seats.where(id: event_seat_ids)
+        seats = selected.includes(venue_seat: { seating_row: :seating_section }).order(:id).lock.to_a
+        unless seats.length == event_seat_ids.length && seats.all? { |seat| types.key?(seat.ticket_type_id) }
+          raise HoldError, "One or more seats are not part of this event"
+        end
         # Same answer as a seat that does not exist, so holds cannot probe hidden types.
-        raise HoldError, "One or more seats are not part of this event" if seats.any? { |seat| locked?(seat.ticket_type) }
-        unless seats.all? { |seat| seat.ticket_type.on_sale?(at: at) }
+        raise HoldError, "One or more seats are not part of this event" if seats.any? { |seat| locked?(types.fetch(seat.ticket_type_id)) }
+        unless seats.all? { |seat| types.fetch(seat.ticket_type_id).on_sale?(at: at) }
           raise HoldError, "One or more selected seats are not on sale right now"
         end
 
-        SessionLifecycle.expire_stale!(event_seat_ids: event_seat_ids, at: at)
+        Commerce::CheckoutLock.with_timeout do
+          SessionLifecycle.expire_stale!(event_seat_ids: event_seat_ids, at: at)
+        end
         unavailable = seats.reject { |seat| selectable_after_lock?(seat) }
         raise HoldError, "One or more selected seats are no longer available" if unavailable.any?
+
+        quantities = seats.map(&:ticket_type_id).tally
+        if event.remaining_capacity(at: at) < seats.size ||
+            quantities.any? { |id, quantity| types.fetch(id).checkout_available_quantity(at: at) < quantity }
+          raise HoldError, "One or more selected seats are no longer available"
+        end
 
         validate_accessibility!(seats)
         token, digest = Credential.issue
@@ -69,13 +95,15 @@ module Seating
           expires_at: at + HOLD_DURATION
         )
         seats.each do |seat|
-          tier = seat.ticket_type.active_pricing_tier(at: at)
+          tier = types.fetch(seat.ticket_type_id).active_pricing_tier(at: at)
           session.seat_holds.create!(
             event_seat: seat,
             pricing_tier: tier,
-            unit_price_cents: tier&.price_cents || seat.ticket_type.price_cents
+            unit_price_cents: tier&.price_cents || types.fetch(seat.ticket_type_id).price_cents
           )
         end
+        RegistrationStockHistory.stamp!(events: [event],
+          types: types.values_at(*quantities.keys), at: session.created_at)
         Audit.record!(event: event, action: "seat_hold.created", session: session, actor: user,
           metadata: { source: source, event_seat_ids: event_seat_ids })
         result = Result.new(session: session, token: token)

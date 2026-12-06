@@ -15,7 +15,7 @@ module ScannerInvites
       # live authorization, device registration, and offline sync so suspending
       # an organizer or cancelling/archiving an event ends volunteer link access.
       def event_eligible_for_link?(event)
-        return false unless event
+        return false unless event && !event.registration_without_door?
 
         organization = event.organization
         profile = event.organizer_profile
@@ -278,6 +278,10 @@ module ScannerInvites
       end
 
       def ensure_eligible_event!(event)
+        if event.registration_without_door?
+          raise ForbiddenError, "Volunteer scanner links are unavailable for registration events."
+        end
+
         organization = event.organization
         profile = event.organizer_profile
         unless organization&.status_active? && profile.present? && !profile.verification_status_suspended?

@@ -62,6 +62,7 @@ module Passes
             qr_code: SecureRandom.uuid
           )
           child.issue_qr_code!
+          RegistrationStockHistory.stamp!(events: [included_event], at: child.created_at)
           created << child
         end
       end

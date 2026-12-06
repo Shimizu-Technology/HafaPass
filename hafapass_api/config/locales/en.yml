@@ -33,6 +33,9 @@ en:
     admit_now_waiver_required: "Waiver required — sell, then scan to verify the waiver at the door"
     pass_admission_unavailable: "There is no shared included night open for admission with your scanner access. Turn off 'Sell and admit now' to issue tickets for later check-in."
   hello: "Hello world"
+  checkout:
+    registration_door_sales_unavailable: "Registration events do not have door sales"
+    team_entry_unavailable: "Team-entry products are unavailable through ticket checkout"
   checkout_waiting_room:
     admission_required: "Enter the waiting room to continue checkout"
   activerecord:

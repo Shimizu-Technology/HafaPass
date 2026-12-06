@@ -29,6 +29,25 @@ RSpec.describe "Volunteer scanner invite links", type: :request do
     response
   end
 
+  it "rejects new and existing volunteer links once the event is classified, with editing off" do
+    allow(RegistrationClassification).to receive(:enabled?).and_return(false)
+    _link, token = ScannerInvites::Manager.create!(event: event, actor: owner)
+    volunteer = create(:user)
+    ScannerInvites::Manager.join!(token: token, user: volunteer)
+    expect(OrganizationAuthorization.accessible_events(user: volunteer, organization: organization)).to include(event)
+
+    series = create(:event_series, organization: organization)
+    EventSeriesMembership.insert!({ event_id: event.id, event_series_id: series.id, role: :registration, position: 0 })
+    event.update_columns(external_id: SecureRandom.uuid, doors_open_at: nil)
+
+    expect(ScannerInvites::Manager.event_eligible_for_link?(event)).to be(false)
+    expect(OrganizationAuthorization.accessible_events(user: volunteer, organization: organization)).not_to include(event)
+    expect { ScannerInvites::Manager.join!(token: token, user: create(:user)) }
+      .to raise_error(ScannerInvites::Manager::ForbiddenError, /unavailable for registration events/)
+    expect { ScannerInvites::Manager.create!(event: event, actor: create(:user, :admin)) }
+      .to raise_error(ScannerInvites::Manager::ForbiddenError, /permission/)
+  end
+
   describe "creating and listing links" do
     it "lets owners, org managers, event managers, and scanner leads create hashed single-event links" do
       res = create_link_via_api(params: { label: "Main Gate", max_uses: 15 })

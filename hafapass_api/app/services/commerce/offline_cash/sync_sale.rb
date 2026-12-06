@@ -50,6 +50,7 @@ module Commerce
           validate_sale_time!
           lines = @pack.lines.group_by { |line| line.fetch("ticket_type_id") }
           types = locked_ticket_types
+          raise Invalid if types.values.any?(&:registration_kind?)
           total = @quantities.sum do |id, quantity|
             draws = lines.fetch(id) { raise Invalid }
             original = draws.first
@@ -74,6 +75,7 @@ module Commerce
           else
             record_sale!(types, lines, coverage, details, total)
           end
+          RegistrationStockHistory.stamp!(events: [@event], types: types.values, at: @pack.created_at)
           audit!(order, details)
           CashSaleCreator::Result.new(order: order, replayed: existing.present?)
         end

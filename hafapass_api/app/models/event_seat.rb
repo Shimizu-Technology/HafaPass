@@ -22,6 +22,7 @@ class EventSeat < ApplicationRecord
 
   validates :venue_seat_id, uniqueness: { scope: :event_seating_configuration_id }
   validate :references_match_configuration
+  validate :ticket_type_matches_configuration
 
   delegate :display_label, :accessibility_kind, :companion_group, :obstructed_view, :view_note,
     to: :venue_seat
@@ -52,11 +53,26 @@ class EventSeat < ApplicationRecord
   private
 
   def references_match_configuration
-    return unless event_seating_configuration && venue_seat && ticket_type
+    return unless event_seating_configuration && venue_seat
     unless venue_seat.seating_row.seating_section.venue_layout_id == event_seating_configuration.venue_layout_id
       errors.add(:venue_seat, "must belong to the configured layout")
     end
-    unless ticket_type.event_id == event_seating_configuration.event_id
+  end
+
+  def ticket_type_matches_configuration
+    return unless event_seating_configuration && ticket_type
+
+    event_id = event_seating_configuration.event_id
+    type = ticket_type
+    if new_record? || will_save_change_to_ticket_type_id? || will_save_change_to_event_seating_configuration_id?
+      # Use the same event → type order as classification. Operational seat
+      # edits can already hold seat rows, so only take these locks for assignment.
+      Event.where(id: event_id).lock("FOR NO KEY UPDATE").pick(:id) if event_id
+      type = TicketType.where(event_id: event_id).lock.find_by(id: ticket_type_id) if ticket_type_id
+      errors.add(:ticket_type, "cannot assign seats to team-entry products") if type&.registration_kind?
+    end
+
+    unless type && type.event_id == event_id
       errors.add(:ticket_type, "must belong to the configured event")
     end
   end

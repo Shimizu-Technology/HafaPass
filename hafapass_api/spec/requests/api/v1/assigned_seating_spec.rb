@@ -55,22 +55,80 @@ RSpec.describe "Assigned seating APIs", type: :request do
     zone_id = layout.fetch("price_zones").first.fetch("id")
     post "/api/v1/organizer/events/#{event.id}/seating", headers: headers,
       params: { venue_layout_id: layout.fetch("id"), zone_ticket_types: { zone_id => ticket_type.id } }
-    event_seat_id = response.parsed_body.dig("sections", 0, "rows", 0, "seats", 0, "id")
+    seats = response.parsed_body.dig("sections", 0, "rows", 0, "seats").pluck("id")
+    event_seat_id = seats.first
 
     statements = []
-    ActiveSupport::Notifications.subscribed(->(*args) { statements << args.last[:sql] }, "sql.active_record") do
+    under_event_lock = []
+    recording_lock = false
+    recorder = lambda do |*_, payload|
+      sql = payload[:sql]
+      next if payload[:cached] || payload[:name] == "SCHEMA"
+
+      statements << sql
+      if sql.match?(/\ACOMMIT/i)
+        recording_lock = false
+      elsif recording_lock
+        under_event_lock << sql
+      elsif sql.match?(/FROM "events".*FOR (?:NO KEY )?UPDATE/i)
+        recording_lock = true
+      end
+    end
+    ActiveSupport::Notifications.subscribed(recorder, "sql.active_record") do
       post "/api/v1/events/#{event.slug}/seat_holds",
         params: { event_seat_ids: [event_seat_id], accessibility_attested: false }
     end
     expect(response).to have_http_status(:created)
-    expect(statements.grep(/FROM "(events|organizations)".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)).to be_empty
+    # Plain bearer holds take Rank 2 event FOR NO KEY UPDATE before Rank 5 ticket types, with no organization row lock.
+    expect(statements.grep(/FROM "organizations".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)).to be_empty
+    event_locks = statements.grep(/FROM "events".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)
+    expect(event_locks.length).to eq(1)
+    expect(event_locks.first).to match(/FOR NO KEY UPDATE/i)
+    event_lock_index = statements.index { |sql| sql.match?(/FROM "events".*FOR NO KEY UPDATE/i) }
+    type_lock_index = statements.index { |sql| sql.match?(/FROM "ticket_types".*FOR NO KEY UPDATE/i) }
+    expect(event_lock_index).to be < type_lock_index
+    expect(under_event_lock.length).to be_between(1, 40), "first bearer hold took #{under_event_lock.length} statements under event lock"
+
+    held_at = SeatHoldSession.last.created_at
+    expect(event.reload.first_stock_reserved_at).to eq(held_at)
+    expect(ticket_type.reload.first_stock_reserved_at).to eq(held_at)
+    expect(RegistrationStockHistory.historical_reservation_at(event)).to eq(held_at)
+    expect(SeatAuditEvent.where(event: event, action: "seat_hold.created")).to exist
     token = response.parsed_body.fetch("token")
     expect(token.length).to be >= 40
     expect(SeatHoldSession.last.token_digest).not_to eq(token)
 
+    # Once stamped, a subsequent bearer hold takes no organization lock and writes no event or ticket-type stamp updates.
+    second_statements = []
+    second_under_event_lock = []
+    recording_second = false
+    second_recorder = lambda do |*_, payload|
+      sql = payload[:sql]
+      next if payload[:cached] || payload[:name] == "SCHEMA"
+
+      second_statements << sql
+      if sql.match?(/\ACOMMIT/i)
+        recording_second = false
+      elsif recording_second
+        second_under_event_lock << sql
+      elsif sql.match?(/FROM "events".*FOR (?:NO KEY )?UPDATE/i)
+        recording_second = true
+      end
+    end
+    ActiveSupport::Notifications.subscribed(second_recorder, "sql.active_record") do
+      post "/api/v1/events/#{event.slug}/seat_holds",
+        params: { event_seat_ids: [seats.second], accessibility_attested: false }
+    end
+    expect(response).to have_http_status(:created)
+    expect(second_statements.grep(/FROM "organizations".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)).to be_empty
+    expect(second_statements.grep(/FROM "events".*FOR NO KEY UPDATE/i).length).to eq(1)
+    expect(second_statements.grep(/\bUPDATE "(events|ticket_types)"/i)).to be_empty
+    expect(second_under_event_lock.length).to be_between(1, 39), "repeat bearer hold took #{second_under_event_lock.length} statements under event lock"
+    expect(second_under_event_lock.length).to be < under_event_lock.length
+
     delete "/api/v1/events/#{event.slug}/seat_holds", params: { token: token }
     expect(response).to have_http_status(:ok)
-    expect(SeatHoldSession.last.reload).to be_status_released
+    expect(SeatHoldSession.find_by!(token_digest: Digest::SHA256.hexdigest(token))).to be_status_released
   end
 
   it "admits public seat holds and lets an active pre-enable hold finish checkout" do

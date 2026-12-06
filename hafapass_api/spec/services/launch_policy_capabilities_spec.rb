@@ -25,7 +25,7 @@ RSpec.describe LaunchCapabilities do
   end
 
   it "keeps all policy switches off under full scope and ignores their names in generic extras" do
-    expect(described_class::POLICY_SWITCHES).to eq(switches)
+    expect(described_class::POLICY_SWITCHES).to contain_exactly(*switches, "registration_classification")
     expect { described_class.validate! }.not_to raise_error
     expect(described_class.public_configuration.values_at(*switches)).to eq([false, false, false])
     expect(described_class.public_configuration.values_at(*described_class::FEATURES)).to all(be(true))

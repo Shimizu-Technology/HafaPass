@@ -146,8 +146,11 @@ module Api
           membership = @event_series.event_series_memberships.find_by(event_id: params[:event_id])
           return render json: { error: "Event is not in this series" }, status: :not_found unless membership
 
-          membership.destroy!
-          head :no_content
+          if membership.destroy
+            head :no_content
+          else
+            render json: { errors: membership.errors.full_messages }, status: :unprocessable_entity
+          end
         end
 
         private
@@ -235,6 +238,7 @@ module Api
             revenue_share_label: series.revenue_share_label,
             primary_share_label: series.primary_share_label,
             pass_night_refunds_enabled: series.pass_night_refunds_enabled,
+            registration_classification_enabled: !!RegistrationClassification.enabled?(series.organization_id),
             events_count: memberships.size,
             created_at: series.created_at,
             updated_at: series.updated_at

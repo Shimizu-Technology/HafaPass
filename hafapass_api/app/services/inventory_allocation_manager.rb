@@ -38,7 +38,9 @@ class InventoryAllocationManager
         if @allocation.sales_location.present? && !@event.find_box_office_location(@allocation.sales_location)
           raise Invalid, "Select a current box office location before adding tickets to this hold."
         end
-        raise Invalid, "Holds are available for general admission only." if type.event_seats.exists?
+        if type.registration_kind? || type.event_seats.exists?
+          raise Invalid, "Holds are available for general admission only."
+        end
 
         at = Time.current
         bounded = EventCapacity.remaining_for_events(events.select { |event| event.id == @event.id || event.eligible_pass_night? }, at: at)
@@ -46,7 +48,12 @@ class InventoryAllocationManager
           raise Invalid, "There are not enough tickets available for this hold."
         end
       end
-      @allocation.save!
+      saved = @allocation.save!
+      if delta.positive?
+        committed_events = events.select { |event| event.id == @event.id || event.eligible_pass_night? }
+        RegistrationStockHistory.stamp!(events: committed_events, types: [type])
+      end
+      saved
     end
   end
 

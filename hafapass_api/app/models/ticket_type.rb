@@ -7,7 +7,7 @@ class TicketType < ApplicationRecord
   busts_public_event_cache
 
   audits_operations :ticket_type,
-    fields: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
+    fields: %w[event_id kind price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
       attendee_info_mode door_check_mode scanner_show_buyer visibility admissions_per_night pass_transfer_cap],
     observe: %w[name description door_alert_label door_instructions]
 
@@ -19,15 +19,17 @@ class TicketType < ApplicationRecord
   belongs_to :event
   has_many :tickets, dependent: :restrict_with_error
   has_many :order_items, dependent: :restrict_with_error
-  before_destroy :lock_settled_inventory_allocations, prepend: true
-  has_many :inventory_allocations, dependent: :destroy
   has_many :inventory_holds, dependent: :restrict_with_error
-  has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   has_many :waitlist_offers, dependent: :restrict_with_error
   has_many :event_seats, dependent: :restrict_with_error
   has_many :seat_holds, through: :event_seats
+  # Destroy pass links before inventory allocations so link removal still reads
+  # settled allocations when preserving an included night's earliest stock stamp.
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
+  before_destroy :lock_settled_inventory_allocations, prepend: true
+  has_many :inventory_allocations, dependent: :destroy
+  has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   # Deleting a type a code names would widen a scoped code to every type, so
   # the organizer removes it from those codes first (kept_by_codes).
   has_many :promo_code_ticket_types
@@ -56,25 +58,32 @@ class TicketType < ApplicationRecord
   validates :door_allocation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :admissions_per_night, numericality: { only_integer: true, in: 1..10 }
   validates :pass_transfer_cap, numericality: { only_integer: true, in: 0..2_147_483_647 }
-  validate :admissions_per_night_unchanged_with_commitments, on: :update
 
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
   validates :visibility, inclusion: { in: VISIBILITIES }
 
-  scope :publicly_listed, -> { where(visibility: "public") }
+  KINDS = %w[admission registration].freeze
+  INVENTORY_SETUP_FIELDS = %w[event_id kind is_pass admissions_per_night quantity_available quantity_sold
+    door_allocation offline_overflow_quantity].freeze
+  validates :kind, inclusion: { in: KINDS }
+  validate { RegistrationClassification.new(self).validate_type }
+  after_save :assign_registration_external_id, if: -> { registration_kind? && saved_change_to_kind? }
+
+  scope :legacy_checkout, -> { where(kind: "admission") }
+  scope :publicly_listed, -> { legacy_checkout.where(visibility: "public") }
   validates :door_alert_label, length: { maximum: 120 }, allow_nil: true
   validates :door_instructions, length: { maximum: 400 }, allow_nil: true
   validates :scanner_show_buyer, inclusion: { in: [true, false] }
   normalizes :door_alert_label, :door_instructions, with: ->(value) { value.strip.presence }
-  validate :sold_quantity_within_capacity
-  validate :door_allocation_within_capacity
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
-  # Prepended so the check runs before any dependent: :destroy association
-  # deletes rows.
+  # Prepended callbacks run last-declared first: lock event(s) -> type first,
+  # then verify promo code links and settled allocations before dependent destroys.
   before_destroy :kept_by_codes, prepend: true
+  before_destroy :lock_destroy_context, prepend: true
+  after_destroy :preserve_seller_stock_history
 
   delegate :machine_translation_eligible?, to: :event
 
@@ -95,14 +104,20 @@ class TicketType < ApplicationRecord
     pass? ? admissions_per_night : 1
   end
 
-  def admissions_per_night_unchanged_with_commitments
-    return unless will_save_change_to_admissions_per_night?
+  def validate_inventory_setup(validation_errors)
+    sold_quantity_within_capacity(validation_errors)
+    door_allocation_within_capacity(validation_errors)
+    admissions_per_night_unchanged_with_commitments(validation_errors)
+  end
+
+  def admissions_per_night_unchanged_with_commitments(validation_errors)
+    return unless persisted? && will_save_change_to_admissions_per_night?
     # A released checkout can still receive a late capture and issue tickets
     # from its original order items.
-    return unless quantity_sold.positive? || tickets.exists? || order_items.exists? ||
+    return unless quantity_sold.to_i.positive? || tickets.exists? || order_items.exists? ||
       waitlist_offers.holding_inventory.exists? || inventory_allocations.exists?
 
-    errors.add(:admissions_per_night, :pass_inventory_committed)
+    validation_errors.add(:admissions_per_night, :pass_inventory_committed)
   end
   private :admissions_per_night_unchanged_with_commitments
 
@@ -210,8 +225,12 @@ class TicketType < ApplicationRecord
     [door_allocation - door_sold_quantity - door_held_quantity - inventory_allocations.sum(:offline_reserved_quantity), 0].max
   end
 
+  def registration_kind?
+    kind == "registration"
+  end
+
   def publicly_listed?
-    visibility == "public"
+    !registration_kind? && visibility == "public"
   end
 
   def hidden?
@@ -226,7 +245,7 @@ class TicketType < ApplicationRecord
   # nights is cancelled) is off sale until the organizer resumes it, even
   # when an access code unlocks it.
   def on_sale?(at: Time.current)
-    !switched_off? && sales_paused_at.nil? &&
+    !registration_kind? && !switched_off? && sales_paused_at.nil? &&
       (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
   end
@@ -257,6 +276,39 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def lock_destroy_context
+    persisted_event_id = event_id_in_database || event_id
+    included_ids = TicketTypeIncludedEvent.where(ticket_type_id: id).pluck(:included_event_id)
+    events = Event.where(id: [persisted_event_id, *included_ids].compact.uniq).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+    locked_type = TicketType.lock.find_by(id: id)
+    unless locked_type && locked_type.event_id == persisted_event_id
+      errors.add(:event, "changed. Refresh and try again.")
+      throw :abort
+    end
+
+    current_included_ids = TicketTypeIncludedEvent.where(ticket_type_id: id).pluck(:included_event_id)
+    if (current_included_ids - events.keys).any?
+      errors.add(:base, "Included events changed. Refresh and try again.")
+      throw :abort
+    end
+
+    seller = events[persisted_event_id]
+    if seller && seller.first_stock_reserved_at.nil? && !destroyed_by_association
+      type_history = RegistrationStockHistory.historical_reservation_at(locked_type)
+      if type_history
+        @pre_destroy_seller_id = seller.id
+        @pre_destroy_seller_history_at = [RegistrationStockHistory.historical_reservation_at(seller), type_history].compact.min
+      end
+    end
+  end
+
+  def preserve_seller_stock_history
+    return unless @pre_destroy_seller_id && @pre_destroy_seller_history_at && !destroyed_by_association
+
+    seller = Event.find_by(id: @pre_destroy_seller_id)
+    RegistrationStockHistory.stamp!(events: [seller], at: @pre_destroy_seller_history_at) if seller
+  end
 
   def kept_by_codes
     codes = PromoCode.joins(:promo_code_ticket_types).where(promo_code_ticket_types: { ticket_type_id: id })
@@ -321,14 +373,18 @@ class TicketType < ApplicationRecord
     end
   end
 
-  def sold_quantity_within_capacity
-    return if quantity_sold.blank? || quantity_available.blank?
+  def assign_registration_external_id
+    RegistrationClassification.assign_external_id!(event)
+  end
+
+  def sold_quantity_within_capacity(validation_errors)
+    return if quantity_sold.blank? || quantity_available.blank? || offline_overflow_quantity.nil?
 
     committed = quantity_sold
     committed += reserved_quantity(at: Time.current) if persisted?
     return if committed <= quantity_available + offline_overflow_quantity
 
-    errors.add(:quantity_available, "cannot be less than sold and actively held inventory")
+    validation_errors.add(:quantity_available, "cannot be less than sold and actively held inventory")
   end
 
   # A 1–49¢ ticket whose fees the organizer absorbs costs the buyer under
@@ -340,9 +396,9 @@ class TicketType < ApplicationRecord
     errors.add(:base, MINIMUM_CARD_TOTAL_MESSAGE)
   end
 
-  def door_allocation_within_capacity
+  def door_allocation_within_capacity(validation_errors)
     return if door_allocation.nil? || quantity_available.nil? || door_allocation <= quantity_available
 
-    errors.add(:door_allocation, "cannot exceed total ticket inventory")
+    validation_errors.add(:door_allocation, "cannot exceed total ticket inventory")
   end
 end

@@ -2327,6 +2327,14 @@
     "organizerStatus_other": "The waiting room is on. HåfaPass is admitting {{count}} buyers per second.",
     "organizerActive": "The checkout waiting room is on."
   },
+  "registrationSetup": {
+    "registrationOnly": "Registration-only event (no door)",
+    "ticketKind": "Product kind",
+    "admissionKind": "Admission",
+    "teamEntryKind": "Team entry",
+    "teamCheckoutUnavailable": "Team entries cannot be purchased through ticket checkout yet.",
+    "seriesRole": "Registration"
+  },
   "eventClone": {
     "passNightsUnlinked": "Some pass nights were not copied. Link the missing nights to the new pass before selling it.",
     "questionTargetsMissing": "A registration question was skipped because its ticket types no longer exist.",
