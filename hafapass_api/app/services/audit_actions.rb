@@ -1045,16 +1045,51 @@ class AuditActions
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
       tenant: true, event_required: true, include_event_title: false,
-      metadata: %w[source_scope total_rows ready_count repeated_count excluded_count review_count invalid_count
+      metadata: %w[source_scope total_rows ready_count repeated_count already_issued_count excluded_count review_count invalid_count
         choice updated_count revision without_contact_count cleared_row_count], actions: {
         "roster_import.preview_created" => "Previewed a private participant CSV.",
         "roster_import.no_email_resolved" => "Updated no-email resolution choices on a roster preview.",
         "roster_import.preview_discarded" => "Discarded a roster import preview."
       }
 
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true, include_event_title: false,
+      metadata: %w[ticket_type_id bulk_inventory_allocation_id late_inventory_allocation_id
+        roster_commit_run_id preview_id preview_revision total_eligible_rows
+        processed_count issued_count already_issued_count skipped_count failed_count
+        held_confirmation_count without_contact_count channel
+        roster_manual_request_id ticket_id], actions: {
+        "roster_issuance.configuration_saved" => "Saved participant roster issuance configuration.",
+        "roster_issuance.paused" => "Paused participant roster issuance for this event.",
+        "roster_issuance.resumed" => "Resumed participant roster issuance for this event.",
+        "roster_issuance.commit_queued" => "Queued a bulk participant ticket issuance run.",
+        "roster_issuance.commit_paused" => "Paused a bulk participant ticket issuance run.",
+        "roster_issuance.commit_resumed" => "Resumed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_cancelled" => "Cancelled a paused bulk participant ticket issuance run.",
+        "roster_issuance.commit_completed" => "Completed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_failed" => "Failed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_expired" => "Expired an unfinished bulk participant ticket issuance run.",
+        "roster_issuance.manual_issued" => "Issued a complimentary participant ticket manually."
+      }
+
+    # Organizer references, reasons, provider IDs, wire digests, and the
+    # credential-rotation flag stay in the private record only.
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true, include_event_title: false,
+      metadata: %w[roster_participant_ticket_id message_delivery_id previous_delivery_id replacement_delivery_id
+        reconcile_outcome manifest_generation delivery_lane suppressed], actions: {
+        "roster_mail.released" => "Released a held participant confirmation email.",
+        "roster_mail.recipient_corrected" => "Corrected a participant confirmation recipient.",
+        "roster_mail.unknown_replayed" => "Replayed a participant confirmation with an unknown provider outcome.",
+        "roster_mail.delivery_reconciled" => "Reconciled a participant confirmation delivery.",
+        "roster_mail.credentials_rotated" => "Rotated a participant's exposed ticket credentials.",
+        "roster_mail.replacement_authorized" => "Authorized a replacement participant confirmation."
+      }
+
     define registry, area: "privacy", audience: %w[admin_only],
       tenant: true, event_required: true,
-      metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count invalidated_preview_count], actions: {
+      metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count
+        invalidated_preview_count erased_participant_count erased_manual_request_count], actions: {
         "roster_import.retention_purged" => "Purged expired roster import staging records.",
         "roster_import.staged_rows_erased" => "Erased verified staged roster import rows for an individual privacy request."
       }

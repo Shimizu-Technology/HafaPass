@@ -165,7 +165,18 @@ class EmailService
     # ── Async Methods (use these from controllers) ──────────────────
     # These enqueue background jobs for better performance
 
+    def default_delivery_provider
+      delivery_provider
+    end
+
     def send_order_confirmation_async(order, requested_by: nil, template: "order_confirmation")
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held?
+      return nil if MessageDelivery.roster_placeholder_email?(order.buyer_email)
+
+      if order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+        GuestOrderAccess.issue!(order)
+      end
+
       delivery = create_delivery(order: order, event: order.event, requested_by: requested_by, template: template,
         recipient: order.buyer_email, idempotency_key: template == "order_confirmation" ? "order-confirmation/#{order.id}" : nil)
       MessageDeliveryJob.perform_later(delivery.id)
@@ -405,8 +416,12 @@ class EmailService
     end
 
     def send_ticket_email_async(ticket, requested_by: nil)
+      recipient = ticket&.attendee_email.to_s.strip
+      return nil if recipient.blank? || MessageDelivery.roster_placeholder_email?(recipient)
+      return nil if ticket.order&.roster_confirmation_held? || ticket.order&.roster_no_email?
+
       delivery = create_delivery(ticket: ticket, order: ticket.order, event: ticket.event, requested_by: requested_by,
-        template: "ticket_delivery", recipient: ticket.attendee_email)
+        template: "ticket_delivery", recipient: recipient)
       MessageDeliveryJob.perform_later(delivery.id)
       delivery
     rescue StandardError => e
@@ -415,13 +430,15 @@ class EmailService
     end
 
     def send_order_recovery_async(order_or_orders, truncated: false, idempotency_key: nil)
-      orders = Array(order_or_orders).compact
+      orders = Array(order_or_orders).compact.reject(&:roster_generic_recovery_blocked?)
       return nil if orders.empty?
 
       primary = orders.first
+      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
+
       metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
       metadata["truncated"] = true if truncated
-      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
       delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
         recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
       MessageDeliveryJob.perform_later(delivery.id) if delivery.queued?
@@ -603,6 +620,8 @@ class EmailService
     end
 
     def send_waiver_sign_link_async(link, requested_by: nil, resend: false)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       key = resend ? "waiver-sign-link/#{link.id}/resend/#{SecureRandom.uuid}" : "waiver-sign-link/#{link.id}"
       delivery = create_delivery(
         ticket: link.ticket,
@@ -623,6 +642,8 @@ class EmailService
     end
 
     def send_waiver_reminder_async(link, milestone:)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       delivery = create_delivery(
         ticket: link.ticket,
         order: link.order,
@@ -850,6 +871,7 @@ class EmailService
 
     # ── Order Confirmation ──────────────────────────────────────────
     def send_order_confirmation(order, delivery: nil)
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held? || MessageDelivery.roster_placeholder_email?(order.buyer_email)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = order.event
@@ -868,7 +890,7 @@ class EmailService
           "order_confirmation.subject"
         end
         [build_order_confirmation_html(order, event, tickets, pdfs: pdfs, current_details: current_details,
-          catalog_items: catalog_items, catalog_only: catalog_only),
+          catalog_items: catalog_items, catalog_only: catalog_only, delivery: delivery),
           safe_subject(t(key, event: event_title(event)))]
       end
 
@@ -877,6 +899,7 @@ class EmailService
     end
 
     def send_order_recovery(order, delivery: nil)
+      return nil if order.nil? || order.roster_generic_recovery_blocked?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       html = build_order_recovery_html(order)
@@ -909,7 +932,7 @@ class EmailService
         .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
         .preload(:event)
         .index_by(&:id)
-      orders = ids.filter_map { |id| by_id[id] }
+      orders = ids.filter_map { |id| by_id[id] }.reject(&:roster_generic_recovery_blocked?)
       return if orders.empty?
       return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
@@ -934,9 +957,9 @@ class EmailService
       recipient = delivery&.recipient.presence || order.buyer_email
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_event_cancelled_html(change, order, holder: holder)
+          build_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_event_change_html(change, order, holder: holder)
+          build_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "event_change", delivery: delivery, order_id: order.id)
@@ -951,9 +974,9 @@ class EmailService
       recipient = holder ? delivery.recipient : (delivery&.recipient.presence || order.buyer_email)
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_pass_event_cancelled_html(change, order, holder: holder)
+          build_pass_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_pass_event_change_html(change, order, holder: holder)
+          build_pass_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "pass_event_change", delivery: delivery, order_id: order.id)
@@ -977,6 +1000,8 @@ class EmailService
 
     # ── Individual Ticket Email ─────────────────────────────────────
     def send_ticket_email(ticket, delivery: nil)
+      recipient = delivery&.recipient.presence || ticket&.attendee_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient) || ticket&.order&.roster_confirmation_held?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = ticket.event
@@ -1197,13 +1222,15 @@ class EmailService
       url = if event.publicly_visible?
         "#{frontend_url}/events/#{ERB::Util.url_encode(event.slug)}"
       elsif order
-        order_access_url(order)
+        order_access_url(order, delivery: delivery)
       end
+      venue_line = [event.venue_name, format_event_date(event)].compact_blank.join(" · ")
       html = email_wrapper("Event reminder") do
         <<~HTML
           <h2 style="color:#1f2937">#{h(event.title)} is coming up</h2>
-          <p style="color:#6b7280">#{h(event.venue_name)} · #{h(format_event_date(event))}</p>
+          <p style="color:#6b7280">#{h(venue_line)}</p>
           #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{order && !event.publicly_visible? ? 'View your order' : 'View event'}</a></p>) : '<p>Contact the organizer for event details.</p>'}
+          #{event_venue_directions_html(event, include_address: true)}
         HTML
       end
       deliver(to: reminder.user.email, subject: safe_subject("Reminder: #{event.title}"), html: html,
@@ -1337,11 +1364,12 @@ class EmailService
 
     # ── Unified delivery method ─────────────────────────────────────
     def deliver(to:, subject:, html:, tag: nil, delivery: nil, attachments: nil, **log_meta)
-      return if to.to_s.strip.downcase.end_with?("@boxoffice.local")
+      recipient = delivery ? delivery.recipient : to
+      return if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
 
       sender_name = log_meta[:sender_name].to_s.gsub(/[\r\n<>"\\]/, " ").squish.first(80)
       from = sender_name.present? ? %("#{sender_name} via HåfaPass" <#{from_email}>) : from_email
-      params = { from: from, to: delivery ? delivery.recipient : to, subject: subject, html: html }
+      params = { from: from, to: recipient, subject: subject, html: html }
       # Ticket PDFs travel as provider-fetched URLs (see TicketEmailAttachments).
       params[:attachments] = attachments if attachments.present?
       params[:reply_to] = ENV["MAILER_REPLY_TO"].to_s.strip.presence || SiteSetting::DEFAULT_SUPPORT_EMAIL
@@ -1561,10 +1589,10 @@ class EmailService
       HTML
     end
 
-    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil)
+    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil, delivery: nil)
       catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id) if catalog_items.nil?
       catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty? if catalog_only.nil?
-      guest_order_url = order_access_url(order) if order.user_id.nil?
+      guest_order_url = order_access_url(order, delivery: delivery) if order.user_id.nil?
       ticket_rows = tickets.map do |ticket|
         <<~HTML
           <tr>
@@ -1695,6 +1723,7 @@ class EmailService
 
           #{catalog_section}
           #{tickets_section}
+          #{event_venue_directions_section_html(event)}
         HTML
       end
     end
@@ -1717,6 +1746,8 @@ class EmailService
               <a href="#{ticket_url(ticket)}" style="display: inline-block; background: linear-gradient(135deg, #e85a4f 0%, #d64545 100%); color: white; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 16px;">#{ht('ticket.view')}</a>
             </p>
 
+            #{event_venue_directions_html(event, include_address: true)}
+
             <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('ticket.entry_instructions')}</p>
             <p style="color: #9ca3af; font-size: 12px; margin: 16px 0 0;">#{h(SellerIdentity.for_event(event).line)}</p>
             #{pdf_attachment_note(pdfs)}
@@ -1725,10 +1756,10 @@ class EmailService
       end
     end
 
-    def build_event_cancelled_html(change, order, holder:)
+    def build_event_cancelled_html(change, order, holder:, delivery: nil)
       title = event_title(change.event)
       heading = t("event_cancelled.heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       body = email_wrapper(heading) do
         <<~HTML
           <h2 style="color:#1f2937">#{h(heading)}</h2>
@@ -1743,7 +1774,7 @@ class EmailService
     # One notice describes the newest change and any earlier ones it replaced:
     # before comes from the oldest change in the burst (or, for an order placed
     # partway through, the event as it was bought), after from the newest.
-    def build_event_change_html(change, order, holder:)
+    def build_event_change_html(change, order, holder:, delivery: nil)
       event = change.event
       title = event_title(event)
       burst = change.notice_burst_for(order)
@@ -1753,7 +1784,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1764,7 +1795,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << event_change_choice_html(order, change) unless holder
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = holder ? ht("event_change.view_tickets") : ht("event_change.review_order", reference: order.reference)
       body = email_wrapper(heading) do
         <<~HTML
@@ -1774,16 +1805,17 @@ class EmailService
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
     end
 
-    def build_pass_event_cancelled_html(change, order, holder: false)
+    def build_pass_event_cancelled_html(change, order, holder: false, delivery: nil)
       title = event_title(change.event)
       pass_title = event_title(order.event)
       heading = t("pass_event_change.cancelled_heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -1796,7 +1828,7 @@ class EmailService
       [body, safe_subject(t("pass_event_change.cancelled_subject", event: title))]
     end
 
-    def build_pass_event_change_html(change, order, holder: false)
+    def build_pass_event_change_html(change, order, holder: false, delivery: nil)
       event = change.event
       title = event_title(event)
       pass_title = event_title(order.event)
@@ -1807,7 +1839,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1818,7 +1850,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << ht("pass_event_change.informational_note", pass_event: pass_title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -1828,9 +1860,40 @@ class EmailService
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
+    end
+
+    def event_venue_directions_section_html(event)
+      inner = event_venue_directions_html(event, include_address: true)
+      return "" if inner.blank?
+
+      <<~HTML
+        <div style="margin-top: 24px; padding-top: 20px; border-top: 1px solid #e5e7eb;">
+          #{event.venue_name.present? ? %(<p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{h(event.venue_name)}</p>) : ""}
+          #{inner}
+        </div>
+      HTML
+    end
+
+    def event_venue_directions_html(event, include_address: true, include_notes: true)
+      public_loc = VenueDirections.public_location(event)
+      return "" unless public_loc
+
+      parts = []
+      if include_address && event.venue_address.present?
+        parts << %(<p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_address)}</p>)
+      end
+      if include_notes && public_loc.getting_there_notes.present?
+        notes = h(public_loc.getting_there_notes).gsub("\n", "<br>")
+        parts << %(<p style="color: #4b5563; margin: 6px 0 6px; font-size: 13px;"><strong>#{ht('getting_there')}</strong> #{notes}</p>)
+      end
+      if (directions_url = VenueDirections.google_maps_url(event, locale: I18n.locale))
+        parts << %(<p style="margin: 12px 0 0;"><a href="#{h(directions_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('get_directions')}</a></p>)
+      end
+      parts.join
     end
 
     def event_change_rows(before, after, zone)
@@ -1840,10 +1903,31 @@ class EmailService
           was: format_local_datetime(parse_change_time(before[key]), zone) || t("event_change.not_set"),
           now: format_local_datetime(parse_change_time(after[key]), zone) || t("event_change.not_set") }
       end
-      venue = ->(data) { EventChange::NOTICE_VENUE_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
       if changed.include?("venue")
-        rows << { key: "venue", label: t("event_change.labels.venue"),
-          was: venue.call(before).presence || t("event_change.not_set"), now: venue.call(after).presence || t("event_change.not_set") }
+        venue_text = ->(data) { EventChange::NOTICE_VENUE_ADDRESS_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
+        address_keys = EventChange::NOTICE_VENUE_ADDRESS_KEYS.select { |key| before.key?(key) && after.key?(key) }
+        if address_keys.any? { |key| before[key].to_s.strip != after[key].to_s.strip }
+          rows << { key: "venue", label: t("event_change.labels.venue"),
+            was: venue_text.call(before).presence || t("event_change.not_set"),
+            now: venue_text.call(after).presence || t("event_change.not_set") }
+        end
+
+        if before.key?("latitude") && after.key?("latitude") && before.key?("longitude") && after.key?("longitude")
+          before_coords = VenueDirections.formatted_coordinates(before["latitude"], before["longitude"])
+          after_coords = VenueDirections.formatted_coordinates(after["latitude"], after["longitude"])
+          if before_coords != after_coords
+            rows << { key: "map_pin", label: t("event_change.labels.map_pin"),
+              was: before_coords.presence || t("event_change.not_set"),
+              now: after_coords.presence || t("event_change.not_set") }
+          end
+        end
+
+        if before.key?("getting_there_notes") && after.key?("getting_there_notes") &&
+            before["getting_there_notes"].to_s.strip != after["getting_there_notes"].to_s.strip
+          rows << { key: "getting_there", label: t("event_change.labels.getting_there"),
+            was: before["getting_there_notes"].to_s.strip.presence || t("event_change.not_set"),
+            now: after["getting_there_notes"].to_s.strip.presence || t("event_change.not_set") }
+        end
       end
       rows
     end
@@ -2064,6 +2148,7 @@ class EmailService
             <p style="color: #6b7280; margin: 0 0 24px;">#{ht('waitlist.deadline')}</p>
 
             <a href="#{event_url}" style="display: inline-block; background: linear-gradient(135deg, #0e7c7b 0%, #14a3a1 100%); color: white; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 16px;">#{ht('waitlist.cta')}</a>
+            #{event_venue_directions_html(event, include_address: true)}
             #{footer}
           </div>
         HTML
@@ -2094,8 +2179,21 @@ class EmailService
       "#{frontend_url}/tickets/#{ticket.display_credential}"
     end
 
-    def order_access_url(order)
-      token = order.user_id.nil? ? GuestOrderAccess.issue!(order) : nil
+    def order_access_url(order, delivery: nil)
+      token = if order.user_id.nil?
+        # Never acquire an order row lock while holding the delivery lock
+        # (docs/LOCKING.md). Pre-lock preparation (checkout, release, resend,
+        # recovery, and MessageDeliveryJob's pre-lock access refresh) issues or
+        # extends guest access under the order lock beforehand; rendering under
+        # the delivery lock uses the read-only credential builder so concurrent
+        # erasure cannot deadlock. Outside a delivery lock, issue! preserves
+        # guest-link expiry extension (for example when an event is postponed).
+        if delivery&.rendering_under_delivery_lock
+          GuestOrderAccess.credential_for(order)
+        else
+          GuestOrderAccess.issue!(order)
+        end
+      end
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page
       # reads it, stores it and removes it from the address bar.

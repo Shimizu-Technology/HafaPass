@@ -21,6 +21,7 @@ class GuestListEntry < ApplicationRecord
 
   validate :ticket_type_matches_event
   validate :allocation_matches_ticket_type
+  validate :not_reserved_for_roster_issuance
 
   scope :unredeemed, -> { where(redeemed: false) }
   scope :redeemed, -> { where(redeemed: true) }
@@ -43,6 +44,15 @@ class GuestListEntry < ApplicationRecord
   def allocation_matches_ticket_type
     if inventory_allocation && inventory_allocation.ticket_type_id != ticket_type_id
       errors.add(:inventory_allocation, :invalid)
+    end
+  end
+
+  def not_reserved_for_roster_issuance
+    if ticket_type&.roster_reserved?
+      errors.add(:ticket_type, "is reserved for participant roster issuance and cannot be assigned to guest list entries")
+    end
+    if inventory_allocation&.roster_reserved?
+      errors.add(:inventory_allocation, "is reserved for participant roster issuance and cannot be assigned to guest list entries")
     end
   end
 

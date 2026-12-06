@@ -10,7 +10,7 @@ class AuditSanitizer
   TIN_KEY = /\A(?:tin|ssn|taxpayer_id|tax_id|tax_information_tin)\z/i
   UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
   MAX_TEXT_LENGTH = 500
-  RESTORE_RECORD_ID_KEYS = %w[erased_row_ids invalidated_preview_ids].freeze
+  RESTORE_RECORD_ID_KEYS = %w[erased_row_ids invalidated_preview_ids erased_participant_ids].freeze
 
   def self.call(value, key: nil, depth: 0)
     return REDACTED if depth > 12
