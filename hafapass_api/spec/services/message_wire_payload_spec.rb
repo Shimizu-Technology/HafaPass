@@ -129,7 +129,7 @@ RSpec.describe MessageWirePayload do
   it "has a database constraint against mismatched wire bytes and digest" do
     hydrate
     expect { delivery.update_columns(wire_body_digest: "0" * 64) }
-      .to raise_error(ActiveRecord::StatementInvalid, /message_deliveries_wire_digest_matches/)
+      .to raise_error(ActiveRecord::StatementInvalid, /message_deliveries_dual_wire_digest_valid/)
   end
 
   it "guards a direct prepared send against wire bytes that no longer represent the frozen payload" do

@@ -1,6 +1,8 @@
 require "rails_helper"
 
 RSpec.describe "Marketing dispatch lane", type: :job do
+  include ActiveSupport::Testing::TimeHelpers
+
   it "P7: serializes provider requests once without per-recipient re-enqueues", :email_rate_limit do
     allow(EmailRateSlot).to receive(:sleep) do |seconds|
       expect(seconds).to be >= 0
@@ -8,6 +10,30 @@ RSpec.describe "Marketing dispatch lane", type: :job do
     results = 4.times.map { |i| EmailRateSlot.dispatch! { i } }
     expect(results).to eq([0, 1, 2, 3])
     expect(EmailRateSlot).to have_received(:sleep).exactly(4).times
+  end
+
+  it "SF-1: defers a marketing send past a long 429 cooldown instead of sleeping on the shared worker" do
+    admin = create(:user, role: :admin)
+    mailing = AudienceMailing.create!(created_by: admin, subject: "Blast", body: "Shows", audience: "platform")
+    delivery = mailing.delivery("cooldown-subscriber@example.test")
+    delivery.save!
+    allow(EmailService).to receive(:configured?).and_return(true)
+    allow(EmailRateSlot).to receive(:sleep)
+    freeze_time do
+      EmailRateSlot.backoff!(seconds: 3600)
+      slot_before = EmailRateSlot.peek_available_at
+
+      expect { MessageDeliveryJob.perform_now(delivery.id) }.to have_enqueued_job(MessageDeliveryJob)
+        .with(delivery.id).at(3600.seconds.from_now)
+
+      expect(EmailRateSlot).not_to have_received(:sleep)
+      expect(EmailRateSlot.peek_available_at).to eq(slot_before)
+      expect(delivery.reload).to have_attributes(status: "queued", attempts: 0)
+    end
+
+    EmailRateSlot.delete_all
+    expect(EmailRateSlot.dispatch_or_defer!(max_wait: MessageDeliveryJob::MAX_INLINE_MARKETING_WAIT)).to be_nil
+    expect(EmailRateSlot).to have_received(:sleep).with(0.0)
   end
 
   it "B1: sends an order confirmation immediately with a marketing blast queued and backed off" do

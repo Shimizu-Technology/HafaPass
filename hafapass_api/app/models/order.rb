@@ -1,9 +1,47 @@
 class Order < ApplicationRecord
   ONLINE_DOOR_CARD_METHODS = %w[door_card_link door_card_keyed].freeze
   AGE_ACKNOWLEDGEMENT_STATUSES = %w[acknowledged not_collected exempt].freeze
+  ROSTER_SOURCES = %w[roster_import roster_manual].freeze
 
   def online_door_card?
     ONLINE_DOOR_CARD_METHODS.include?(payment_method)
+  end
+
+  def roster_order?
+    ROSTER_SOURCES.include?(source.to_s)
+  end
+
+  def roster_placeholder_email?
+    MessageDelivery.roster_placeholder_email?(buyer_email)
+  end
+
+  def public_buyer_email
+    roster_placeholder_email? ? nil : buyer_email
+  end
+
+  def roster_no_email?
+    roster_order? && (roster_placeholder_email? || roster_participant_ticket&.no_email? == true)
+  end
+
+  # Fails closed: any roster order with a real email stays held until a1.03
+  # explicitly marks its durable RosterParticipantTicket as confirmation_state="released".
+  # Purging staging previews/rows never clears this state and never unlocks generic sending.
+  def roster_confirmation_held?
+    return false unless roster_order?
+    return false if roster_no_email?
+
+    roster_participant_ticket&.confirmation_released? != true
+  end
+
+  def roster_generic_recovery_blocked?
+    return true if MessageDelivery.placeholder_email?(buyer_email)
+    return false unless roster_order?
+    return true if roster_no_email?
+
+    pt = roster_participant_ticket
+    return true unless pt&.confirmation_released? && pt.active_status?
+
+    false
   end
 
   after_create :audit_buyer_agreement
@@ -49,6 +87,7 @@ class Order < ApplicationRecord
   has_many :marketplace_funnel_events, dependent: :restrict_with_error
   has_one :seat_hold_session, dependent: :restrict_with_error
   has_many :unfulfilled_captures, dependent: :restrict_with_error
+  has_one :roster_participant_ticket, dependent: :restrict_with_error
   # Set once by the completion transaction; the database rejects another
   # order's payment, a classified payment and any later change.
   belongs_to :fulfilled_by_payment, class_name: "Payment", optional: true

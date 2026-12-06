@@ -135,6 +135,7 @@ module Wallet
         backgroundColor: "rgb(14, 124, 123)",
         relevantDate: event.starts_at&.iso8601,
         expirationDate: (event.ends_at || event.starts_at)&.iso8601,
+        locations: pass_locations(event, event_title: event_title),
         voided: state.voided?,
         eventTicket: {
           headerFields: [{ key: "status", label: state.label(:status), value: state.status_label, changeMessage: state.label(:status_change) }],
@@ -153,6 +154,9 @@ module Wallet
           backFields: [
             ({ key: "holder", label: state.label(:holder), value: ticket.attendee_name.to_s } if holder_details?),
             { key: "address", label: state.label(:address), value: event.venue_address.to_s },
+            if (public_notes = VenueDirections.public_location(event)&.getting_there_notes)
+              { key: "getting_there", label: state.label(:getting_there), value: public_notes }
+            end,
             if state.english_details_notice?
               { key: "language_notice", label: state.label(:english_details_notice_header),
                 value: state.label(:english_details_notice_body) }
@@ -166,6 +170,18 @@ module Wallet
 
     def holder_details?
       state.current_credential?
+    end
+
+    def pass_locations(event, event_title: event.title)
+      public_loc = VenueDirections.public_location(event)
+      return unless public_loc&.coordinates?
+
+      relevant_text = [event.venue_name, event_title].compact_blank.join(" — ").presence
+      [{
+        latitude: public_loc.latitude,
+        longitude: public_loc.longitude,
+        relevantText: relevant_text
+      }.compact]
     end
 
     # A pass without a current, admissible credential carries no barcode.

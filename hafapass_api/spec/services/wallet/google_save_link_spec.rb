@@ -91,4 +91,22 @@ RSpec.describe Wallet::GoogleSaveLink do
     expect(ticket_object.fetch("textModulesData").map { |entry| entry["id"] }).to eq(["status"])
     expect(ticket_object.dig("barcode", "value")).to eq(ticket.scan_credential)
   end
+
+  it "includes Google Wallet locations when event or venue coordinates exist" do
+    configure_google_wallet
+    venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
+    event = create(:event, :published, venue: venue, latitude: nil, longitude: nil)
+    event_class = Wallet::GoogleTicketObject.event_class(event)
+    expect(event_class[:locations]).to eq([{ latitude: 13.514321, longitude: 144.806543 }])
+
+    event.update!(latitude: 13.4765, longitude: 144.7501)
+    expect(Wallet::GoogleTicketObject.event_class(event)[:locations]).to eq([{ latitude: 13.4765, longitude: 144.7501 }])
+
+    unpinned = create(:event, :published, venue: nil, latitude: nil, longitude: nil)
+    expect(Wallet::GoogleTicketObject.event_class(unpinned)).not_to have_key(:locations)
+
+    tba_event = create(:event, :published, venue: venue, latitude: 13.514321, longitude: 144.806543)
+    tba_event.update!(venue_name: "TBA")
+    expect(Wallet::GoogleTicketObject.event_class(tba_event)).not_to have_key(:locations)
+  end
 end

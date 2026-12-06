@@ -234,4 +234,31 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(pass.dig("eventTicket", "auxiliaryFields")).to eq([])
     expect(pass.dig("eventTicket", "backFields").map { |field| field["key"] }).to eq(["address"])
   end
+
+  it "includes Apple Wallet locations when coordinates exist and omits them otherwise" do
+    configure_apple_wallet
+    ticket = wallet_ticket
+    without_coords = pass_json(described_class.call(ticket))
+    expect(without_coords).not_to have_key("locations")
+
+    ticket.event.update!(latitude: 13.514321, longitude: 144.806543,
+      getting_there_notes: "Park near Gate B.")
+    with_coords = pass_json(described_class.latest(WalletPass.apple.sole, authentication_token: nil))
+    expect(with_coords["locations"]).to eq([{
+      "latitude" => 13.514321,
+      "longitude" => 144.806543,
+      "relevantText" => "#{ticket.event.venue_name} — #{ticket.event.title}"
+    }])
+    expect(with_coords.dig("eventTicket", "backFields")).to include(
+      include("key" => "getting_there", "value" => "Park near Gate B.")
+    )
+
+    pinned_venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
+    ticket.event.update!(venue: pinned_venue, latitude: 13.514321, longitude: 144.806543,
+      getting_there_notes: "Secret gate")
+    ticket.event.update!(venue_name: "TBA")
+    tba_pass = pass_json(described_class.latest(WalletPass.apple.sole, authentication_token: nil))
+    expect(tba_pass).not_to have_key("locations")
+    expect(tba_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("getting_there")
+  end
 end

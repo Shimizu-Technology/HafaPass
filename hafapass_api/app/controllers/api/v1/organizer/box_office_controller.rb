@@ -525,7 +525,7 @@ module Api
             status: order.status,
             total_cents: order.total_cents,
             buyer_name: order.buyer_name,
-            buyer_email: order.buyer_email,
+            buyer_email: order.public_buyer_email,
             source: order.source,
             payment_method: order.payment_method,
             sales_location: order.sales_location.presence || Event::UNSPECIFIED_BOX_OFFICE_LOCATION,

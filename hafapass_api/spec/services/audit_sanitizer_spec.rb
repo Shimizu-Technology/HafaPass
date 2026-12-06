@@ -84,6 +84,12 @@ RSpec.describe AuditSanitizer do
     expect(clean).to include("tin_last_four" => "6789", "amount_cents" => 1500)
   end
 
+  it "redacts keyed roster contact hold digests" do
+    digest = "a" * 64
+    clean = described_class.call({ contact_hold_digest: digest, nested: { contact_hold_digest: digest } })
+    expect(clean).to eq("contact_hold_digest" => "[redacted]", "nested" => { "contact_hold_digest" => "[redacted]" })
+  end
+
   it "removes verification URL credentials, query and fragment, including nested diffs" do
     clean = described_class.call({ verification_link: { before: "https://example.com/id?token=private#private",
       after: "https://user:pass@example.com/new?x=private" } })
@@ -98,7 +104,20 @@ RSpec.describe AuditSanitizer do
   end
 
   it "preserves typed monetary and identity numbers while rejecting numeric tax fields" do
-    expect(described_class.call({ amount_cents: 123456789, event_id: 123456789, tax_id: 123456789 }))
-      .to eq("amount_cents" => 123456789, "event_id" => 123456789, "tax_id" => "[redacted]")
+    expect(described_class.call({
+      amount_cents: 123456789,
+      event_id: 123456789,
+      erased_row_ids: [123456789],
+      invalidated_preview_ids: [987654321],
+      unrelated_ids: [123456789],
+      tax_id: 123456789
+    })).to eq(
+      "amount_cents" => 123456789,
+      "event_id" => 123456789,
+      "erased_row_ids" => [123456789],
+      "invalidated_preview_ids" => [987654321],
+      "unrelated_ids" => ["[redacted]"],
+      "tax_id" => "[redacted]"
+    )
   end
 end

@@ -137,6 +137,28 @@ RSpec.describe "Buyer email language" do
       end
     end
 
+    it "keeps approved email strings containing escaped %%{...} literals while rejecting escaped real placeholders" do
+      Dir.mktmpdir do |root|
+        FileUtils.mkdir_p(File.join(root, "email_locales"))
+        FileUtils.mkdir_p(File.join(root, "locales"))
+        File.write(File.join(root, "email_locales/en.yml"), {
+          "emails" => {
+            "escaped_literal" => "Hello %{name} (%%{example})",
+            "escaped_real" => "Sold by %{seller}"
+          }
+        }.to_yaml)
+        File.write(File.join(root, "email_locales/ja.yml"), {
+          "emails" => {
+            "escaped_literal" => "こんにちは %{name} (%%{example})",
+            "escaped_real" => "販売元 %%{seller}"
+          }
+        }.to_yaml)
+
+        data = eval(File.read(loader), binding, File.join(root, "locales/emails.rb")) # rubocop:disable Security/Eval
+        expect(data[:ja]).to eq("emails" => { "escaped_literal" => "こんにちは %{name} (%%{example})" })
+      end
+    end
+
     it "keeps every committed translation compatible with the English copy" do
       english = YAML.safe_load_file(Rails.root.join("config/email_locales/en.yml"))
       flatten = lambda do |value, prefix = nil|
@@ -147,7 +169,8 @@ RSpec.describe "Buyer email language" do
         flatten.call(YAML.safe_load_file(path)).each do |key, value|
           next unless english_strings[key].is_a?(String) && value.is_a?(String)
 
-          expect(value.scan(/%\{\w+\}/).sort).to eq(english_strings[key].scan(/%\{\w+\}/).sort), "#{File.basename(path)} #{key}"
+          expect(value.scan(/%%|(%\{\w+\})/).flatten.compact.sort)
+            .to eq(english_strings[key].scan(/%%|(%\{\w+\})/).flatten.compact.sort), "#{File.basename(path)} #{key}"
         end
       end
     end

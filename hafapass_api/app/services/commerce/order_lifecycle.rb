@@ -91,7 +91,8 @@ module Commerce
       # receiving a signed webhook. Together with the exact amount and
       # currency it is the evidence a never-fulfilled classification needs.
       def complete!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil,
+        suppress_confirmation_email: false)
         if event_context_locked && !Order.connection.transaction_open?
           raise ArgumentError, "event_context_locked requires the caller's open transaction"
         end
@@ -108,12 +109,14 @@ module Commerce
           complete_with_audit!(order, payment: payment, webhook_event: webhook_event,
             provider_amount_cents: provider_amount_cents, provider_currency: provider_currency, wallet_type: wallet_type,
             late_completion: late_completion, event_context_locked: event_context_locked, provider_lookup: provider_lookup,
-            fresh_ticket_holds: fresh_ticket_holds, offline_cash_at: offline_cash_at)
+            fresh_ticket_holds: fresh_ticket_holds, offline_cash_at: offline_cash_at,
+            suppress_confirmation_email: suppress_confirmation_email)
         end
       end
 
       def complete_with_audit!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil,
+        suppress_confirmation_email: false)
         evidence = capture_evidence(webhook_event, provider_lookup, provider_amount_cents, provider_currency)
         completed_now = false
         completed_late = false
@@ -259,8 +262,22 @@ module Commerce
           mark_payment_succeeded!(payment)
           # The verified payment that fulfilled the order, recorded once so a
           # later distinct capture can be told apart without guessing.
-          order.update!(status: :completed, completed_at: offline_cash_at || Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
-            fulfilled_by_payment_id: payment&.id)
+          # Issue guest access in the same completion UPDATE (already under the
+          # order lock) so MessageDeliveryJob never locks orders while rendering
+          # and the checkout critical section stays within its SQL budget.
+          completion_attrs = {
+            status: :completed,
+            completed_at: offline_cash_at || Time.current,
+            expires_at: nil,
+            expired_at: nil,
+            wallet_type: wallet_type,
+            fulfilled_by_payment_id: payment&.id
+          }
+          if !(offline_cash_at || suppress_confirmation_email || order.roster_order?) &&
+              order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+            completion_attrs[:guest_access_expires_at] = GuestOrderAccess.default_expires_at(order)
+          end
+          order.update!(completion_attrs)
           # A night cancelled while this pass checkout was in flight was issued
           # no ticket; add the order's share to that night's refund run.
           Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_nights_missed)
@@ -271,7 +288,12 @@ module Commerce
             after_data: { status: order.status }, metadata: { payment_id: payment&.id, late_completion: completed_late || nil }.compact,
             **(webhook_event ? { source: "provider" } : {}))
           record_marketplace_purchase!(order, new_order: fresh_ticket_holds.present?)
-          EmailService.send_order_confirmation_async(order) unless offline_cash_at
+          if order.roster_order?
+            Event.where(id: order.event_id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+          end
+          unless offline_cash_at || suppress_confirmation_email || order.roster_order?
+            EmailService.send_order_confirmation_async(order)
+          end
           completed_now = true
           end
         end
@@ -800,10 +822,15 @@ module Commerce
         return if status.active_link.present?
 
         details = attendee.to_h
+        target_email = details["attendee_email"].to_s.strip.downcase.presence ||
+          parent_ticket.attendee_email.to_s.strip.downcase.presence ||
+          order.buyer_email.to_s.strip.downcase
+        return if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+
         Waivers::SigningLinks.issue!(
           ticket: parent_ticket,
           pass_admission_number: pass_admission_number,
-          recipient_email: details["attendee_email"].presence || parent_ticket.attendee_email.presence || order.buyer_email,
+          recipient_email: target_email,
           participant_name: details["attendee_name"].presence || parent_ticket.attendee_name,
           locale: order.locale,
           send_email: true
@@ -816,6 +843,9 @@ module Commerce
         details = attendee.to_h
         name = details["attendee_name"].presence
         email = details["attendee_email"].presence
+        if order.roster_order? && order.roster_placeholder_email?
+          return { attendee_name: name || order.buyer_name, attendee_email: nil, holder_email: nil }
+        end
         return {} unless name || email
 
         { attendee_name: name || order.buyer_name, attendee_email: email || order.buyer_email,
@@ -869,10 +899,15 @@ module Commerce
 
         return unless sign_later_entry
 
+        target_email = sign_later_entry["participant_email"].to_s.strip.downcase.presence ||
+          ticket.attendee_email.to_s.strip.downcase.presence ||
+          order.buyer_email.to_s.strip.downcase
+        return if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+
         Waivers::SigningLinks.issue!(
           ticket: ticket,
           pass_admission_number: pass_admission_number,
-          recipient_email: sign_later_entry["participant_email"],
+          recipient_email: target_email,
           participant_name: sign_later_entry["participant_name"],
           locale: order.locale,
           send_email: true

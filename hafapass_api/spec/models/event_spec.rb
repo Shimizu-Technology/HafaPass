@@ -43,6 +43,26 @@ RSpec.describe Event, type: :model do
       expect(ordered_event.update(live_money_proof_candidate: true)).to be(false)
       expect(ordered_event.errors[:live_money_proof_candidate]).to include("cannot change after the event has orders")
     end
+
+    it "prevents enabling online_door_card_enabled and live_money_proof_candidate together" do
+      proof_event = create(:event, live_money_proof_candidate: true)
+      expect(proof_event.update(online_door_card_enabled: true)).to be(false)
+      expect(proof_event.errors[:online_door_card_enabled]).to include(
+        "cannot be enabled on a live-money proof candidate"
+      )
+
+      online_door_event = create(:event, online_door_card_enabled: true)
+      expect(online_door_event.update(live_money_proof_candidate: true)).to be(false)
+      expect(online_door_event.errors[:live_money_proof_candidate]).to include(
+        "cannot be enabled while online door card sales are enabled"
+      )
+
+      # Defense in depth if both columns were forced true outside validations.
+      proof_event.reload
+      proof_event.update_columns(online_door_card_enabled: true)
+      expect(proof_event.online_door_card_available?).to be(false)
+      expect(proof_event.update(description: "Unrelated edit still allowed")).to be(true)
+    end
   end
 
   describe "slug generation" do

@@ -41,6 +41,9 @@ module WaitlistOffers
             unless selected.on_sale?(at: at)
               raise OfferError, "#{selected.name} is not currently on sale"
             end
+            if selected.roster_reserved?
+              raise OfferError, "#{selected.name} is reserved for participant roster issuance"
+            end
             night_ids = selected.ticket_type_included_events.pluck(:included_event_id)
             nights = locked_events.select { |night| night_ids.include?(night.id) && night.eligible_pass_night? }
             raise OfferError, "All included nights for this pass have been cancelled" if selected.pass? && nights.empty?
