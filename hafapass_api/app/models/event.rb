@@ -155,6 +155,8 @@ class Event < ApplicationRecord
   validate :valid_iana_timezone
   validate :chronological_event_times
   validate :live_money_candidate_flag_immutable_after_orders
+  validate :online_door_card_incompatible_with_live_money_proof_candidate,
+    if: -> { will_save_change_to_online_door_card_enabled? || will_save_change_to_live_money_proof_candidate? }
   validate :page_customization_is_valid, if: :will_save_change_to_page_customization?
   validate :cover_image_is_approved
   validate :box_office_locations_are_valid
@@ -1096,6 +1098,10 @@ class Event < ApplicationRecord
     publish_checklist(at: at).all? { |item| item[:complete] || !item[:required_to_publish] }
   end
 
+  def online_door_card_available?
+    online_door_card_enabled? && !live_money_proof_candidate?
+  end
+
   def live_money_proof_candidate_configured?
     types = ticket_types.to_a
     type = types.one? ? types.first : nil
@@ -1212,6 +1218,16 @@ class Event < ApplicationRecord
       errors.add(:live_money_proof_candidate, "can only change while the event is a draft")
     elsif orders.exists?
       errors.add(:live_money_proof_candidate, "cannot change after the event has orders")
+    end
+  end
+
+  def online_door_card_incompatible_with_live_money_proof_candidate
+    return unless online_door_card_enabled? && live_money_proof_candidate?
+
+    if will_save_change_to_live_money_proof_candidate? && !will_save_change_to_online_door_card_enabled?
+      errors.add(:live_money_proof_candidate, "cannot be enabled while online door card sales are enabled")
+    else
+      errors.add(:online_door_card_enabled, "cannot be enabled on a live-money proof candidate")
     end
   end
 

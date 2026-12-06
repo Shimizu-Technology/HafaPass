@@ -1033,7 +1033,8 @@ module Api
             re_entry_cooldown_minutes: event.re_entry_cooldown_minutes,
             re_entry_rollover_hour: event.re_entry_rollover_hour,
             assigned_seating: event.assigned_seating?,
-            online_door_card_enabled: event.online_door_card_enabled? && !event.live_money_proof_candidate?,
+            live_money_proof_candidate: event.live_money_proof_candidate?,
+            online_door_card_enabled: event.online_door_card_available?,
             box_office_locations: event.effective_box_office_locations,
             box_office_admit_window: event.admit_now_window&.then { |window|
               now = Time.current
