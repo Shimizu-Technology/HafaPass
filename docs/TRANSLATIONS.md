@@ -535,13 +535,28 @@ Retranslation and backfill:
   alone. Supports `LOCALES=ja` (or comma-separated target locales; defaults to
   non-English `HAFAPASS_ENABLED_LOCALES` and allows configured
   `HAFAPASS_LOCALE_PREVIEW_LOCALES` for allowlisted events), `EVENT_IDS=1,2`
-  (applied to both events and their ticket types), `LIMIT=N` (eligible
-  incomplete event units counted after eligibility and coverage filtering,
-  including ticket-only gaps under already-complete events), and `DRY_RUN=true`
-  (offline zero-request, zero-write estimate of eligible event units, records,
-  missing `(locale, field)` pairs, withheld contact-details fields, and source
-  token volume). Live runs stop immediately on the first out-of-credit or
-  rate-limit answer. `bin/rails translations:status` counts records by status.
+  (applied to both events and their ticket types, reporting any skipped
+  requested event IDs with their reason such as `not_found`,
+  `ineligible_status`, `outside_allowlist`, `fresh_pending`, `already_complete`,
+  or `limit_reached`), `LIMIT=N` (eligible incomplete event units counted after
+  eligibility and coverage filtering, including ticket-only gaps under
+  already-complete events), and `DRY_RUN=true` (offline zero-request, zero-write
+  estimate of eligible events inspected, incomplete event units, records,
+  missing `(locale, field)` pairs, withheld contact-details fields, and
+  per-`(locale, field)` source text token volume excluding JSON/context
+  overhead; blank `DRY_RUN=` is rejected so an unset shell variable cannot
+  trigger a live run).
+  - Offline pre-Copa dry runs work under default `en`-only flags by passing
+    explicit target locales (`DRY_RUN=true LOCALES=ja bin/rails translations:backfill`,
+    which prints a note that `ja` is not currently enabled/previewed), or by
+    enabling target locales in the command environment
+    (`HAFAPASS_ENABLED_LOCALES=en,ja DRY_RUN=true bin/rails translations:backfill`).
+  - Live bounded-locale runs print `covered [<locales>] (status: untranslated;
+    other target locales pending)` when requested locales succeed while other
+    enabled target locales remain pending, and `translated` or `withheld` once a
+    record is globally resolved. Live runs stop immediately on the first
+    out-of-credit or rate-limit answer (persisting any earlier completed locales
+    before aborting). `bin/rails translations:status` counts records by status.
 
 ## PDFs
 

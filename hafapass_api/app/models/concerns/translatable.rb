@@ -70,7 +70,7 @@ module Translatable
 
   # True when the field has a current translation in `locale` (or every target).
   def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
-    targets = Array(locales).map(&:to_s)
+    targets = normalize_target_locales(locales)
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
     targets.any? && entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
       targets.all? { |locale| entry[locale].present? }
@@ -82,7 +82,7 @@ module Translatable
   end
 
   def translation_complete?(snapshot = translations, locales: nil)
-    targets = locales.nil? ? AppLocale.machine_translation_targets(machine_translation_event_id) : Array(locales).map(&:to_s).uniq
+    targets = target_locales_for_check(locales)
     return false if targets.empty?
 
     translatable_field_names.all? do |field|
@@ -93,7 +93,7 @@ module Translatable
   # True when every field is blank, currently withheld for its saved English,
   # or has a current translation for every locale in `locales` (or all targets).
   def translation_resolved?(snapshot = translations, locales: nil)
-    targets = locales.nil? ? AppLocale.machine_translation_targets(machine_translation_event_id) : Array(locales).map(&:to_s).uniq
+    targets = target_locales_for_check(locales)
     return false if targets.empty?
 
     translatable_field_names.all? do |field|
@@ -129,6 +129,16 @@ module Translatable
   end
 
   private
+
+  def target_locales_for_check(locales)
+    return AppLocale.machine_translation_targets(machine_translation_event_id) if locales.nil?
+
+    normalize_target_locales(locales)
+  end
+
+  def normalize_target_locales(locales)
+    Array(locales).map { |code| AppLocale.normalize(code) || code.to_s }.uniq
+  end
 
   def retranslation_too_soon?
     return false unless has_attribute?(:translation_requested_at) && translation_requested_at

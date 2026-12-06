@@ -179,7 +179,9 @@ RSpec.describe "translations:backfill" do
       incomplete_event = create(:event, :published, title: "Missing JA Event", short_description: "", description: "")
       incomplete_event.update_columns(translations: {}, translation_status: "untranslated")
 
-      expect { run_backfill("LOCALES" => "ja") }.to output(/Done\./).to_stdout
+      expect { run_backfill("LOCALES" => "ja") }.to output(
+        /#{Regexp.escape("TicketType##{ticket_gap.id} covered [ja] (status: untranslated; other target locales pending)")}.*#{Regexp.escape("Event##{incomplete_event.id} covered [ja] (status: untranslated; other target locales pending)")}.*Done\./m
+      ).to_stdout
 
       expect(gt_calls).to contain_exactly(
         { fields: { "name" => "New GA Tier", "description" => "Front lawn" }, context: TicketType.translation_context, locales: ["ja"] },
@@ -257,12 +259,90 @@ RSpec.describe "translations:backfill" do
       expect(rehearsal.reload.translations["title"]["ja"]).to eq("[ja] Rehearsal Fiesta")
       expect(other.reload.translations).to be_empty
     end
+
+    it "settles a live withheld-only record to withheld and does not re-select it on a second run" do
+      withheld_event = create(:event, :published, title: "Call (671) 555-0100", short_description: "", description: "")
+      withheld_event.update_columns(translations: {}, translation_status: "untranslated")
+
+      expect { run_backfill("LOCALES" => "ja", "EVENT_IDS" => withheld_event.id.to_s) }
+        .to output(/Selected: 1 event unit\(s\), 1 record\(s\).*Event##{withheld_event.id} withheld.*Done\./m).to_stdout
+
+      expect(gt_calls).to be_empty
+      expect(withheld_event.reload.translation_status).to eq("withheld")
+      expect(withheld_event.machine_translation_withheld?("title")).to be(true)
+
+      expect { run_backfill("LOCALES" => "ja", "EVENT_IDS" => withheld_event.id.to_s) }
+        .to output(/Selected: 0 event unit\(s\), 0 record\(s\).*Skipped requested event IDs: 1.*Event##{withheld_event.id}: already_complete.*Done\./m).to_stdout
+      expect(gt_calls).to be_empty
+    end
+
+    it "intersects the dispatch allowlist with explicit EVENT_IDS and reports skipped reasons in live runs" do
+      allowed = create(:event, :published, title: "Allowed Fiesta", short_description: "", description: "")
+      outside = create(:event, :published, title: "Outside Fiesta", short_description: "", description: "")
+      draft = create(:event, status: :draft, title: "Draft Fiesta", short_description: "", description: "")
+      complete = create(:event, :published, title: "Complete Fiesta", short_description: "", description: "")
+      pending_event = create(:event, :published, title: "Pending Fiesta", short_description: "", description: "")
+      [allowed, outside, draft, complete, pending_event].each do |record|
+        record.update_columns(translations: {}, translation_status: "untranslated")
+      end
+      mark_translated!(complete, locales: ["ja"])
+      pending_event.update_columns(translation_status: "pending", translation_requested_at: 1.minute.ago)
+
+      missing_id = Event.maximum(:id).to_i + 999
+      requested_ids = [allowed.id, outside.id, draft.id, complete.id, pending_event.id, missing_id].join(",")
+      allowlist_ids = [allowed.id, complete.id, pending_event.id].join(",")
+
+      expect {
+        run_backfill(
+          "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => allowlist_ids,
+          "LOCALES" => "ja",
+          "EVENT_IDS" => requested_ids
+        )
+      }.to output(
+        /Selected: 1 event unit\(s\), 1 record\(s\).*Skipped requested event IDs: 5.*Event##{outside.id}: outside_allowlist.*Event##{draft.id}: ineligible_status.*Event##{complete.id}: already_complete.*Event##{pending_event.id}: fresh_pending.*Event##{missing_id}: not_found.*Event##{allowed.id} translated.*Done\./m
+      ).to_stdout
+
+      expect(allowed.reload.translation_status).to eq("translated")
+      expect(outside.reload.translation_status).to eq("untranslated")
+      expect(draft.reload.translation_status).to eq("untranslated")
+      expect(pending_event.reload.translation_status).to eq("pending")
+    end
+
+    it "logs a clean skip if a record is deleted mid-run during live execution" do
+      doomed = create(:event, :published, title: "Doomed Fiesta", short_description: "", description: "")
+      survivor = create(:event, :published, title: "Survivor Fiesta", short_description: "", description: "")
+      [doomed, survivor].each { |r| r.update_columns(translations: {}, translation_status: "untranslated") }
+
+      allow(service).to receive(:translate) do |fields, locales:, **|
+        doomed.delete if fields["title"] == "Doomed Fiesta"
+        fake_translations(fields, locales)
+      end
+
+      expect { run_backfill("LOCALES" => "ja") }
+        .to output(/Event##{doomed.id} skipped \(deleted mid-run\).*Event##{survivor.id} translated.*Done\./m).to_stdout
+      expect(survivor.reload.translation_status).to eq("translated")
+    end
+
+    it "handles a mid-run deleted record cleanly when TranslationError is also raised" do
+      doomed = create(:event, :published, title: "Doomed Error Fiesta", short_description: "", description: "")
+      doomed.update_columns(translations: {}, translation_status: "untranslated")
+
+      allow(service).to receive(:translate) do
+        doomed.delete
+        raise GtTranslationService::TranslationError, "HTTP 503"
+      end
+
+      expect { run_backfill("LOCALES" => "ja") }
+        .to raise_error(SystemExit)
+        .and output(/Event##{doomed.id} failed: HTTP 503/).to_stdout
+        .and output(/1 record\(s\) need translation/).to_stderr
+    end
   end
 
   describe "DRY_RUN=true" do
     it "issues zero HTTP requests and zero DB writes offline without GT credentials and with HAFAPASS_MACHINE_TRANSLATION=false" do
       with_locales_enabled(%w[en ja], machine_translation: false)
-      event = create(:event, :published, title: "Sunset Fiesta", short_description: "Contact host@example.com", description: "")
+      event = create(:event, :published, title: "  Sunset Fiesta  ", short_description: "Contact host@example.com", description: "")
       ticket = create(:ticket_type, event: event, name: "VIP Pass", description: "Front row")
       complete_event = create(:event, :published, title: "Done Event", short_description: "", description: "")
       mark_translated!(complete_event, locales: ["ja"])
@@ -276,6 +356,7 @@ RSpec.describe "translations:backfill" do
 
       output = StringIO.new
       expect(GtTranslationService).not_to receive(:new)
+      expect(Net::HTTP).not_to receive(:start)
 
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
         env = ENV.to_h.except("GT_API_KEY", "GT_PROJECT_ID", "EVENT_IDS", "LIMIT")
@@ -289,6 +370,8 @@ RSpec.describe "translations:backfill" do
       expect(text).to include("Mode: DRY RUN (no HTTP requests, no database writes)")
       expect(text).to include("Machine translation dispatch: disabled (HAFAPASS_MACHINE_TRANSLATION=false, GT credentials missing)")
       expect(text).to include("Target locales: ja")
+      expect(text).not_to include("not currently enabled/previewed")
+      expect(text).to include("Eligible events inspected: 2")
       expect(text).to include("Eligible incomplete event units: 1")
       expect(text).to include("Eligible incomplete records: 2 (events: 1, ticket_types: 1)")
       # Missing pairs: event.title ("Sunset Fiesta"), ticket.name ("VIP Pass"), ticket.description ("Front row")
@@ -297,10 +380,86 @@ RSpec.describe "translations:backfill" do
       expect(text).to include("Withheld contact-details fields: 1")
       expected_tokens = ("Sunset Fiesta".length / 4.0).ceil + ("VIP Pass".length / 4.0).ceil + ("Front row".length / 4.0).ceil
       expected_chars = "Sunset Fiesta".length + "VIP Pass".length + "Front row".length
-      expect(text).to include("Estimated source tokens: #{expected_tokens} (#{expected_chars} chars)")
+      expect(text).to include("Estimated source tokens (per-(locale, field) text only, excluding JSON/context overhead): #{expected_tokens} (#{expected_chars} chars)")
       expect(event.reload.translations).to be_empty
       expect(ticket.reload.translations).to be_empty
       expect(draft.reload.translations).to be_empty
+    end
+
+    it "works offline under default production en-only flags when explicit LOCALES=ja is passed" do
+      with_locales_enabled(%w[en], machine_translation: false)
+      event = create(:event, :published, title: "Copa Guam", short_description: "Island championship", description: "")
+      ticket = create(:ticket_type, event: event, name: "Spectator Pass", description: "")
+      draft = create(:event, status: :draft, title: "Unpublished", short_description: "", description: "")
+
+      sql_writes = []
+      callback = lambda do |_name, _started, _finished, _unique_id, payload|
+        sql = payload[:sql].to_s
+        sql_writes << sql if sql.match?(/\A\s*(INSERT|UPDATE|DELETE)\b/i)
+      end
+
+      output = StringIO.new
+      expect(GtTranslationService).not_to receive(:new)
+      expect(Net::HTTP).not_to receive(:start)
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        env = ENV.to_h.except("GT_API_KEY", "GT_PROJECT_ID", "EVENT_IDS", "LIMIT", "HAFAPASS_LOCALE_PREVIEW_LOCALES", "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS")
+          .merge("DRY_RUN" => "true", "LOCALES" => "ja")
+        stub_const("ENV", env)
+        TranslationBackfill.new(env: ENV, output: output).run
+      end
+
+      text = output.string
+      expect(sql_writes).to be_empty
+      expect(gt_calls).to be_empty
+      expect(text).to include("Note: locale(s) ja not currently enabled/previewed; dry-run estimate only")
+      expect(text).to include("Eligible events inspected: 1")
+      expect(text).to include("Eligible incomplete event units: 1")
+      expect(text).to include("Eligible incomplete records: 2 (events: 1, ticket_types: 1)")
+      expect(text).to include("Missing (locale, field) pairs: 3")
+      expect(event.reload.translations).to be_empty
+      expect(ticket.reload.translations).to be_empty
+      expect(draft.reload.translations).to be_empty
+    end
+
+    it "reports skipped explicit EVENT_IDS with reasons in dry-run output" do
+      with_locales_enabled(%w[en ja], machine_translation: false)
+      ready = create(:event, :published, title: "Ready", short_description: "", description: "")
+      outside = create(:event, :published, title: "Outside", short_description: "", description: "")
+      draft = create(:event, status: :draft, title: "Draft", short_description: "", description: "")
+      complete = create(:event, :published, title: "Complete", short_description: "", description: "")
+      mark_translated!(complete, locales: ["ja"])
+      pending_event = create(:event, :published, title: "Pending", short_description: "", description: "")
+      pending_event.update_columns(translation_status: "pending", translation_requested_at: 2.minutes.ago)
+      missing_id = Event.maximum(:id).to_i + 999
+
+      output = StringIO.new
+      env = ENV.to_h.except("GT_API_KEY", "GT_PROJECT_ID", "LIMIT").merge(
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => [ready.id, complete.id, pending_event.id].join(","),
+        "DRY_RUN" => "true",
+        "LOCALES" => "ja",
+        "EVENT_IDS" => [ready.id, outside.id, draft.id, complete.id, pending_event.id, missing_id].join(",")
+      )
+      stub_const("ENV", env)
+      TranslationBackfill.new(env: ENV, output: output).run
+
+      text = output.string
+      expect(text).to include("Eligible events inspected: 3")
+      expect(text).to include("Eligible incomplete event units: 1")
+      expect(text).to include("Skipped requested event IDs: 5")
+      expect(text).to include("Event##{outside.id}: outside_allowlist")
+      expect(text).to include("Event##{draft.id}: ineligible_status")
+      expect(text).to include("Event##{complete.id}: already_complete")
+      expect(text).to include("Event##{pending_event.id}: fresh_pending")
+      expect(text).to include("Event##{missing_id}: not_found")
+    end
+
+    it "prints a helpful hint when LOCALES is omitted under default en-only flags" do
+      with_locales_enabled(%w[en], machine_translation: false)
+
+      expect { run_backfill("DRY_RUN" => "true") }
+        .to raise_error(SystemExit)
+        .and output(/pass LOCALES=ja/).to_stderr
     end
 
     it "accepts DRY_RUN=1 and respects LIMIT and EVENT_IDS" do
@@ -319,6 +478,7 @@ RSpec.describe "translations:backfill" do
 
       expect(output.string).to include("Eligible incomplete event units: 1")
       expect(output.string).to include("Missing (locale, field) pairs: 2")
+      expect(output.string).to include("Event##{event_b.id}: limit_reached")
       expect(gt_calls).to be_empty
     end
 
@@ -386,30 +546,34 @@ RSpec.describe "translations:backfill" do
       expect(second.reload.translation_status).to eq("translated")
     end
 
-    it "rejects invalid LOCALES, EVENT_IDS, LIMIT, and DRY_RUN inputs fast" do
+    it "rejects invalid LOCALES, EVENT_IDS, LIMIT, and DRY_RUN inputs fast with specific errors" do
       event = create(:event, :published)
 
       [
-        { "LOCALES" => "" },
-        { "LOCALES" => "en" },
-        { "LOCALES" => "fr" },
-        { "LOCALES" => "ch" },
-        { "LOCALES" => "ja," },
-        { "LOCALES" => "ko" },
-        { "EVENT_IDS" => "" },
-        { "EVENT_IDS" => "abc" },
-        { "EVENT_IDS" => "1,,2" },
-        { "EVENT_IDS" => "0" },
-        { "EVENT_IDS" => "-5" },
-        { "LIMIT" => "" },
-        { "LIMIT" => "0" },
-        { "LIMIT" => "-1" },
-        { "LIMIT" => "two" },
-        { "DRY_RUN" => "ture" }
-      ].each do |bad_env|
+        [{ "DRY_RUN" => "" }, /DRY_RUN must be true, false, 1, or 0/],
+        [{ "DRY_RUN" => "   " }, /DRY_RUN must be true, false, 1, or 0/],
+        [{ "DRY_RUN" => "maybe" }, /DRY_RUN must be true, false, 1, or 0/],
+        [{ "LOCALES" => "" }, /LOCALES must be a non-empty comma-separated list/],
+        [{ "LOCALES" => "en" }, /LOCALES cannot include English source locale/],
+        [{ "LOCALES" => "xx" }, /LOCALES contains unsupported locale\(s\): xx/],
+        [{ "LOCALES" => "ch" }, /LOCALES contains unsupported locale\(s\): ch/],
+        [{ "LOCALES" => "ja," }, /LOCALES must be a non-empty comma-separated list/],
+        [{ "LOCALES" => "ko" }, /Requested locale\(s\) ko are not allowed target locales/],
+        [{ "EVENT_IDS" => "" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "EVENT_IDS" => "abc" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "EVENT_IDS" => "1,,2" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "EVENT_IDS" => "0" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "EVENT_IDS" => "-5" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "EVENT_IDS" => "05" }, /EVENT_IDS must be a comma-separated list of positive integers/],
+        [{ "LIMIT" => "" }, /LIMIT must be a positive integer/],
+        [{ "LIMIT" => "0" }, /LIMIT must be a positive integer/],
+        [{ "LIMIT" => "-1" }, /LIMIT must be a positive integer/],
+        [{ "LIMIT" => "05" }, /LIMIT must be a positive integer/],
+        [{ "LIMIT" => "two" }, /LIMIT must be a positive integer/]
+      ].each do |bad_env, expected_message|
         expect { run_backfill(bad_env) }
           .to raise_error(SystemExit)
-          .and output(/.+/).to_stderr
+          .and output(expected_message).to_stderr
       end
 
       # Preview-only locale without HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS
@@ -430,6 +594,25 @@ RSpec.describe "translations:backfill" do
       }.to raise_error(SystemExit).and output(/not allowed target locales for selected event/).to_stderr
 
       expect(gt_calls).to be_empty
+    end
+
+    it "normalizes whitespace, case, and duplicate tokens in LOCALES, EVENT_IDS, and LIMIT" do
+      event_a = create(:event, :published, title: "Alpha", short_description: "", description: "")
+      event_b = create(:event, :published, title: "Beta", short_description: "", description: "")
+      [event_a, event_b].each { |r| r.update_columns(translations: {}, translation_status: "untranslated") }
+
+      expect {
+        run_backfill(
+          "LOCALES" => " ja , JA ",
+          "EVENT_IDS" => " #{event_a.id}, #{event_b.id},#{event_b.id} ",
+          "LIMIT" => " 3 "
+        )
+      }.to output(
+        /Target locales: ja\nEvent IDs filter: #{event_a.id}, #{event_b.id}\nLimit: 3 event unit\(s\)\nSelected: 2 event unit\(s\), 2 record\(s\).*Done\./m
+      ).to_stdout
+
+      expect(event_a.reload.translation_status).to eq("translated")
+      expect(event_b.reload.translation_status).to eq("translated")
     end
   end
 end

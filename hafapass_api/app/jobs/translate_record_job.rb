@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
 # Translates a record's changed organizer text and merges the results into its
-# `translations`, one locale at a time. Safe to run twice: only locales missing
-# a current translation are requested unless forced; a locale the service
-# does not return keeps its existing translation; and a result is only stored
-# if the English it was made from is still the saved text (a newer edit
-# queues its own job).
+# `translations`, one locale at a time. Supports an optional bounded `locales`
+# subset (intersected with the record's allowed target locales). Safe to run
+# twice: only locales missing a current translation are requested unless forced;
+# a locale the service does not return keeps its existing translation; partial
+# multi-locale results received before a later locale fails are persisted under
+# the same lock and digest guards before re-raising; and a result is only stored
+# if the English it was made from is still the saved text (a newer edit queues
+# its own job).
 class TranslateRecordJob < ApplicationJob
   queue_as :low
 
@@ -81,7 +84,7 @@ class TranslateRecordJob < ApplicationJob
     return allowed if locales.nil?
 
     requested = Array(locales).filter_map { |code| AppLocale.normalize(code) }.uniq - [AppLocale::DEFAULT]
-    allowed & requested
+    requested & allowed
   end
 
   def dispatch_allowed?(record, locales = nil)
@@ -103,7 +106,8 @@ class TranslateRecordJob < ApplicationJob
   # to the initial English and can finish even when another field changes.
   def request_translations(record, sources, force, requested_at, locales = nil)
     service = GtTranslationService.new
-    target_locales_for(record, locales).each_with_object({}) do |locale, results|
+    results = {}
+    target_locales_for(record, locales).each do |locale|
       allowed = record.class.uncached do
         record.reload
         dispatch_allowed?(record, locales)
@@ -126,9 +130,16 @@ class TranslateRecordJob < ApplicationJob
         (results[field] ||= {}).merge!(translated) if needed.key?(field)
       end
     end
+    results
+  rescue GtTranslationService::TranslationError
+    # Persist already-paid locale results before re-raising so retries and
+    # subsequent backfills do not re-request them, while leaving status
+    # unchanged for retry_on / settle / backfill error handling.
+    store(record, sources, results, requested_at, locales, update_status: false) if results.any?
+    raise
   end
 
-  def store(record, sources, results, requested_at, locales = nil)
+  def store(record, sources, results, requested_at, locales = nil, update_status: true)
     record.with_lock do
       unless dispatch_allowed?(record, locales)
         clear_pending(record, requested_at)
@@ -155,13 +166,15 @@ class TranslateRecordJob < ApplicationJob
       end
 
       attributes = { translations: merged }
-      if record.translation_requested_at == requested_at
-        attributes[:translation_status] = completion_status(record, current_fields, merged, locales: locales)
-      elsif record.translation_status != "pending" && record.translation_complete?(merged)
-        attributes[:translation_status] = "translated"
+      if update_status
+        if record.translation_requested_at == requested_at
+          attributes[:translation_status] = completion_status(record, current_fields, merged, locales: locales)
+        elsif record.translation_status != "pending" && record.translation_complete?(merged)
+          attributes[:translation_status] = "translated"
+        end
       end
       translations_changed = merged != record.translations
-      record.update_columns(attributes)
+      record.update_columns(attributes) if attributes.key?(:translation_status) || translations_changed
       PublicEventCache.bump_after_commit! if translations_changed
     end
   end

@@ -454,4 +454,77 @@ RSpec.describe TranslateRecordJob, type: :job do
     described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ko"])
     expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
   end
+
+  it "persists already-paid locale results before re-raising TranslationError and skips them on retry" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    ko_calls = 0
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      if locales == ["ko"]
+        ko_calls += 1
+        raise GtTranslationService::TranslationError, "HTTP 503" if ko_calls == 1
+      end
+
+      fake_translations(fields, locales)
+    end
+
+    # Direct perform call simulates backfill/worker catching TranslationError:
+    expect {
+      described_class.new.perform("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    }.to raise_error(GtTranslationService::TranslationError, "HTTP 503")
+
+    event.reload
+    expect(event.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translations["short_description"]).to include("ja" => "[ja] Music by the bay")
+    expect(event.translation_status).to eq("pending")
+
+    # Retry only requests ko because ja is already persisted and current:
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).twice.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translation_status).to eq("translated")
+    expect(event.translations["title"]).to include("ja" => "[ja] Sunset Fiesta", "ko" => "[ko] Sunset Fiesta")
+  end
+
+  it "persists already-paid locale results and settles as failed when retries exhaust on a later locale" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      raise GtTranslationService::TranslationError, "HTTP 503" if locales == ["ko"]
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    end
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).exactly(4).times.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translation_status).to eq("failed")
+  end
+
+  it "persists already-paid locale results and settles as unavailable when a later locale raises Unavailable" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      raise GtTranslationService::Unavailable, "HTTP 402" if locales == ["ko"]
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    end
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translation_status).to eq("unavailable")
+  end
 end

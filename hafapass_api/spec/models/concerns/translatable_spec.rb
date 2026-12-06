@@ -20,10 +20,25 @@ RSpec.describe Translatable do
       })
 
       expect(event.translation_complete?).to be(false)
+      expect(event.translation_complete?(locales: nil)).to be(false)
       expect(event.translation_complete?(locales: ["ja"])).to be(true)
       expect(event.translation_complete?(locales: :ja)).to be(true)
       expect(event.translation_complete?(locales: %w[ja ko])).to be(false)
       expect(event.translation_complete?(locales: [])).to be(false)
+    end
+
+    it "normalizes locale aliases (such as fil -> tl and zh-TW -> zh-Hant) and rejects unknown locales" do
+      with_locales_enabled(%w[en tl zh-Hant ja], machine_translation: true)
+      event.update_columns(translations: {
+        "title" => translation_entry(event.title, "tl" => "[tl] Sunset Fiesta", "zh-Hant" => "[zh-Hant] Sunset Fiesta", "ja" => "[ja] Sunset Fiesta"),
+        "short_description" => translation_entry(event.short_description, "tl" => "[tl] Music by the bay", "zh-Hant" => "[zh-Hant] Music by the bay", "ja" => "[ja] Music by the bay")
+      })
+
+      expect(event.machine_translation_current?("title", locales: "fil")).to be(true)
+      expect(event.translation_complete?(locales: ["fil"])).to be(true)
+      expect(event.translation_complete?(locales: %w[fil zh-TW JA])).to be(true)
+      expect(event.translation_complete?(locales: nil)).to be(true)
+      expect(event.translation_complete?(locales: %w[fil unknown])).to be(false)
     end
 
     it "returns false when the English source digest no longer matches" do
@@ -54,8 +69,29 @@ RSpec.describe Translatable do
 
       expect(event.translation_complete?(locales: ["ja"])).to be(false)
       expect(event.translation_resolved?(locales: ["ja"])).to be(true)
+      expect(event.translation_resolved?(locales: ["JA"])).to be(true)
       expect(event.translation_resolved?(locales: %w[ja ko])).to be(false)
       expect(event.translation_resolved?).to be(false)
+      expect(event.translation_resolved?(locales: nil)).to be(false)
+    end
+
+    it "normalizes locale aliases when checking resolution" do
+      with_locales_enabled(%w[en tl], machine_translation: true)
+      event.update_columns(
+        description: "Email host@example.com",
+        translations: {
+          "title" => translation_entry(event.title, "tl" => "[tl] Sunset Fiesta"),
+          "short_description" => translation_entry(event.short_description, "tl" => "[tl] Music by the bay"),
+          "description" => {
+            Translatable::DIGEST_KEY => Translatable.digest("Email host@example.com"),
+            Translatable::WITHHELD_KEY => true
+          }
+        }
+      )
+
+      expect(event.translation_resolved?(locales: ["fil"])).to be(true)
+      expect(event.translation_resolved?(locales: nil)).to be(true)
+      expect(event.translation_resolved?(locales: %w[fil xx])).to be(false)
     end
   end
 end
