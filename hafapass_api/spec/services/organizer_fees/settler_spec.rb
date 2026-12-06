@@ -692,6 +692,25 @@ RSpec.describe OrganizerFees::Settler do
       expect(settle!.totals).to include(deducted_cents: 300, due_cents: 0, invoice_open_cents: 0)
     end
 
+    it "refuses a payment larger than the open balance of the invoice it names" do
+      agreement!(assisted_days: ["2027-01-30"])
+      cash_sale!(4)
+      complete_event!
+      settle!
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-OVER-001", amount_cents: 40_000)
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-OVER-002")
+      expect do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 5_300, reference: "Check 4001",
+          invoice_reference: "INV-OVER-002", idempotency_key: "copa-over-named")
+      end.to raise_error(described_class::SettlementError, /Only \$52\.00 is open on invoice INV-OVER-002/)
+      expect(account.totals).to include(collected_cents: 0, invoice_voided_cents: 0, invoice_open_cents: 45_200)
+
+      paid = described_class.record_collection!(event: event, actor: admin, amount_cents: 5_200, reference: "Check 4002",
+        invoice_reference: "INV-OVER-002", idempotency_key: "copa-exact-named")
+      expect(paid.totals).to include(collected_cents: 5_200, invoice_paid_cents: 5_200, invoice_voided_cents: 0,
+        invoice_open_cents: 40_000)
+    end
+
     it "hands back only what was overpaid outside HåfaPass" do
       agreement!(assisted_days: [])
       cash_sale!(8)

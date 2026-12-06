@@ -720,6 +720,35 @@
         "marketing_mailing_address"
       ]
     },
+    "organizer_fee_agreements": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": [
+        "organizer_assent_reference",
+        "activation_approval_reference"
+      ]
+    },
+    "organizer_fee_entries": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": [
+        "reference",
+        "reason"
+      ]
+    },
+    "organizer_fee_unit_reconciliations": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": [
+        "reason"
+      ]
+    },
     "organizer_follows": {
       "category": "marketing consent",
       "period": "account_lifetime",
@@ -2612,6 +2641,63 @@
       "marketing_address_certified_at": "system",
       "payout_connected_account_id": "system",
       "suspension_lifted_at": "system"
+    },
+    "organizer_fee_agreements": {
+      "id": "system",
+      "organization_id": "system",
+      "event_id": "system",
+      "status": "system",
+      "cash_ticket_fee_cents": "financial",
+      "assisted_day_rate_cents": "financial",
+      "assisted_days": "financial",
+      "invoice_due_days": "financial",
+      "terms_revision": "non-personal",
+      "covered_sales_starts_at": "financial",
+      "covered_sales_ends_at": "financial",
+      "organizer_assent_at": "system",
+      "organizer_assent_reference": "pii",
+      "assent_recorded_by_user_id": "system",
+      "activation_approved_at": "system",
+      "activation_approval_reference": "pii",
+      "activation_approved_by_user_id": "system",
+      "created_by_user_id": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "organizer_fee_entries": {
+      "id": "system",
+      "organization_id": "system",
+      "event_id": "system",
+      "organizer_fee_agreement_id": "system",
+      "sequence": "system",
+      "kind": "system",
+      "line": "financial",
+      "source": "system",
+      "amount_cents": "financial",
+      "due_delta_cents": "financial",
+      "invoice_delta_cents": "financial",
+      "units": "financial",
+      "rate_cents": "financial",
+      "assisted_days": "financial",
+      "balance_adjustment_id": "system",
+      "invoice_reference": "financial",
+      "invoice_due_on": "financial",
+      "reference": "pii",
+      "reason": "pii",
+      "metadata": "financial",
+      "idempotency_key": "system",
+      "created_by_user_id": "system",
+      "created_at": "system"
+    },
+    "organizer_fee_unit_reconciliations": {
+      "id": "system",
+      "organizer_fee_agreement_id": "system",
+      "refund_id": "system",
+      "supersedes_id": "system",
+      "excluded_units": "financial",
+      "reason": "pii",
+      "created_by_user_id": "system",
+      "created_at": "system"
     },
     "organizer_follows": {
       "id": "system",

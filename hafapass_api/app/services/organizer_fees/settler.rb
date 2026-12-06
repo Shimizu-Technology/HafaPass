@@ -176,7 +176,8 @@ module OrganizerFees
     # them again). It may cite the manual debit that already took it from this
     # event's proceeds; each adjustment can be cited once, and a cited debit
     # can no longer be reversed (OrganizerFeeIntegrity). A payment that names
-    # an invoice applies to that invoice, else to the oldest open ones.
+    # an invoice applies to that invoice and cannot be more than its open
+    # balance; one that names none applies to the oldest open invoices.
     def record_collection!
       authorize!
       reference = text_option(:reference, "Payment reference", min: 3)
@@ -196,7 +197,13 @@ module OrganizerFees
 
         amount = amount_option(default: nil)
         adjustment = cited_adjustment(adjustment_id, amount)
-        applied = [amount, open_on(account, invoice_reference)].min
+        open = open_on(account, invoice_reference)
+        if invoice_reference && amount > open
+          raise SettlementError, "Only #{money(open)} is open on invoice #{invoice_reference}; " \
+            "record the rest as a separate payment"
+        end
+
+        applied = [amount, open].min
         entry = post_entry!(agreement, kind: "collection", source: "manual", amount_cents: amount,
           invoice_delta_cents: -applied, reference: reference, invoice_reference: invoice_reference,
           balance_adjustment: adjustment, reason: note, key: key,

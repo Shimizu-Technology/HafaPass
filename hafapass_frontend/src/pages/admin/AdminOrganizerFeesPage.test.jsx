@@ -177,9 +177,54 @@ describe('AdminOrganizerFeesPage', () => {
     expect(first[1]).toEqual({ amount_cents: 5600, reference: 'Check 1043', balance_adjustment_id: undefined, invoice_reference: 'INV-2027-002' })
     expect(second[2].headers['Idempotency-Key']).toBe(first[2].headers['Idempotency-Key'])
     await screen.findByText('Payment recorded.')
+    // The confirmed write clears the form, so a stray click cannot post it again.
+    expect(within(payment).getByLabelText('Amount ($)')).toHaveValue(null)
+    expect(within(payment).getByLabelText('Reference (check number, receipt)')).toHaveValue('')
+    expect(within(payment).getByLabelText('Invoice')).toHaveValue('')
+    expect(within(payment).getByRole('button', { name: 'Record payment' })).toBeDisabled()
+    await user.type(within(payment).getByLabelText('Amount ($)'), '56.00')
+    await user.type(within(payment).getByLabelText('Reference (check number, receipt)'), 'Check 1043')
     await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
     const third = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/collections'))[2]
     expect(third[2].headers['Idempotency-Key']).not.toBe(first[2].headers['Idempotency-Key'])
+  })
+
+  it('clears the withdrawal and correction forms after a confirmed write', async () => {
+    const user = userEvent.setup()
+    const owed = { ...active, assessment_current: true, payout_blocker: null,
+      totals: { ...zero, charged_cents: 45600, deducted_cents: 30000, due_cents: 15600, invoiced_cents: 15600, invoice_open_cents: 15600 },
+      invoices: [{ reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 15600, open_cents: 15600 }] }
+    apiClient.get.mockResolvedValue({ data: owed })
+    apiClient.post.mockResolvedValue({ data: owed })
+    mount()
+    const actions = within(await screen.findByRole('region', { name: 'Invoices, payments and corrections' }))
+    const withdrawal = actions.getByRole('button', { name: 'Withdraw' }).parentElement
+    await user.type(within(withdrawal).getByLabelText('Amount ($)'), '10.00')
+    await user.type(within(withdrawal).getByLabelText('Reason'), 'Organizer disputed a late fee')
+    await user.click(within(withdrawal).getByRole('button', { name: 'Withdraw' }))
+    await screen.findByText('Invoice reduced.')
+    expect(within(withdrawal).getByLabelText('Amount ($)')).toHaveValue(null)
+    expect(within(withdrawal).getByLabelText('Reason')).toHaveValue('')
+    expect(within(withdrawal).getByRole('button', { name: 'Withdraw' })).toBeDisabled()
+
+    const correction = actions.getByRole('button', { name: 'Record correction' }).parentElement
+    await user.type(within(correction).getByLabelText('Amount ($)'), '5.00')
+    await user.type(within(correction).getByLabelText('Reason'), 'Support package discounted')
+    await user.click(within(correction).getByRole('button', { name: 'Record correction' }))
+    await screen.findByText('Correction recorded.')
+    expect(within(correction).getByLabelText('Amount ($)')).toHaveValue(null)
+    expect(within(correction).getByLabelText('Reason')).toHaveValue('')
+    expect(within(correction).getByRole('button', { name: 'Record correction' })).toBeDisabled()
+    expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/void_invoice') || url.endsWith('/corrections'))).toHaveLength(2)
+  })
+
+  it('omits the due date from a history entry whose invoice has none', async () => {
+    apiClient.get.mockResolvedValue({ data: { ...active, entries: [
+      { id: 1, kind: 'collection', amount_cents: 500, invoice_reference: 'INV-2027-009', invoice_due_on: null, reference: 'Check 9', reason: null, created_at: '2027-02-05T00:00:00Z' },
+    ] } })
+    mount()
+    const history = within(await screen.findByRole('region', { name: 'History' }))
+    expect(history.getByText(/Invoice INV-2027-009/)).not.toHaveTextContent('due')
   })
 
   it('corrects a recorded ticket count with a new decision that names the one it replaces', async () => {

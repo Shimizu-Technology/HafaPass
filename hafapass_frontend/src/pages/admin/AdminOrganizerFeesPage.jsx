@@ -199,7 +199,7 @@ function AgreementForm({ agreement, event, busy, send }) {
     </form>
     {agreement && <div className="mt-5 border-t border-neutral-200 pt-4">
       <h3 className="text-sm font-semibold text-neutral-950">Activate</h3>
-      <p className="mt-1 text-sm text-content-muted">Activation needs Leon's separate written approval. Once active, this agreement is frozen and its fees apply to covered cash sales.</p>
+      <p className="mt-1 text-sm text-content-muted">Activation needs the platform approver's separate written approval. Once active, this agreement is frozen and its fees apply to covered cash sales.</p>
       <label className="mt-3 block text-sm font-medium">Where the activation approval is<input value={approval} onChange={changed => setApproval(changed.target.value)} maxLength={1000} placeholder="Approval email, date" className="input mt-1" /></label>
       {dirty && <p className="mt-2 text-sm text-amber-900">Save the draft before activating. Activation applies the saved terms, not unsaved edits.</p>}
       <button type="button" disabled={busy || dirty || approval.trim().length < 10} onClick={activate} className="btn-primary mt-3 !px-4 !py-2 text-sm">Activate organizer fees</button>
@@ -256,8 +256,13 @@ function FinanceActions({ data, busy, send, currency }) {
   const voidCents = toCents(voidForm.amount)
   const voidBody = { amount_cents: voidCents, reason: voidForm.reason.trim(), invoice_reference: voidForm.invoice || undefined }
   const correctionBody = { kind: correction.kind, line: correction.kind === 'collection_refund' ? undefined : correction.line, amount_cents: correctionCents, reason: correction.reason.trim() }
-  const keyed = async (submission, path, body, success) => {
-    if (await send('post', path, body, success, { 'Idempotency-Key': submission.keyFor(body) })) submission.done()
+  // A confirmed write clears its form, so a second click cannot post the same
+  // amount again under a fresh idempotency key.
+  const keyed = async (submission, path, body, success, reset) => {
+    if (await send('post', path, body, success, { 'Idempotency-Key': submission.keyFor(body) })) {
+      submission.done()
+      reset()
+    }
   }
   return <section aria-labelledby="fee-actions" className="mb-5 card p-5 text-sm">
     <h2 id="fee-actions" className="text-base font-semibold text-neutral-950">Invoices, payments and corrections</h2>
@@ -272,7 +277,7 @@ function FinanceActions({ data, busy, send, currency }) {
           <InvoiceChoice invoices={openInvoices} value={voidForm.invoice} onChange={invoice => setVoidForm(previous => ({ ...previous, invoice }))} currency={currency} />
           <label className="mt-2 block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={voidForm.amount} onChange={changed => setVoidForm(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="mt-2 block font-medium">Reason<input value={voidForm.reason} onChange={changed => setVoidForm(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
-          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => keyed(voidKey, '/void_invoice', voidBody, 'Invoice reduced.')} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
+          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => keyed(voidKey, '/void_invoice', voidBody, 'Invoice reduced.', () => setVoidForm({ amount: '', reason: '', invoice: '' }))} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
         </div>}
       </div>
       <CollectionForm busy={busy} send={send} invoices={openInvoices} currency={currency} hint="An invoice payment or a manual settlement. Cite the manual debit if one already took it from this event." embedded />
@@ -288,7 +293,7 @@ function FinanceActions({ data, busy, send, currency }) {
           <label className="block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={correction.amount} onChange={changed => setCorrection(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="block font-medium">Reason<input value={correction.reason} onChange={changed => setCorrection(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
         </div>
-        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => keyed(correctionKey, '/corrections', correctionBody, 'Correction recorded.')} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
+        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => keyed(correctionKey, '/corrections', correctionBody, 'Correction recorded.', () => setCorrection(previous => ({ ...previous, amount: '', reason: '' })))} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
       </div>
     </div>
   </section>
@@ -310,7 +315,10 @@ function CollectionForm({ busy, send, hint, invoices, currency = 'usd', embedded
   const cents = toCents(form.amount)
   const payload = { amount_cents: cents, reference: form.reference.trim(), balance_adjustment_id: form.adjustment.trim() || undefined, invoice_reference: form.invoice || undefined }
   const record = async () => {
-    if (await send('post', '/collections', payload, 'Payment recorded.', { 'Idempotency-Key': submission.keyFor(payload) })) submission.done()
+    if (await send('post', '/collections', payload, 'Payment recorded.', { 'Idempotency-Key': submission.keyFor(payload) })) {
+      submission.done()
+      setForm({ amount: '', reference: '', adjustment: '', invoice: '' })
+    }
   }
   const body = <>
     <h3 className="font-semibold">Record a payment made outside HåfaPass</h3>
@@ -330,7 +338,7 @@ function EntriesTable({ entries, currency }) {
     <h2 id="fee-entries" className="text-base font-semibold text-neutral-950">History</h2>
     <ol className="mt-3 divide-y divide-neutral-100">
       {entries.map(entry => <li key={entry.id} className="flex flex-col gap-1 py-2 sm:flex-row sm:items-baseline sm:justify-between">
-        <span className="min-w-0 [overflow-wrap:anywhere]"><span className="font-medium">{ENTRY_LABELS[entry.kind] || entry.kind}{entry.line ? ` · ${LINE_LABELS[entry.line]}` : ''}</span><span className="block text-xs text-content-muted">{entry.reason}{entry.invoice_reference ? ` · Invoice ${entry.invoice_reference}, due ${formatDay(entry.invoice_due_on)}` : ''}{entry.reference ? ` · ${entry.reference}` : ''} · {formatDateTime(entry.created_at)}{entry.created_by ? ` · ${entry.created_by}` : ''}</span></span>
+        <span className="min-w-0 [overflow-wrap:anywhere]"><span className="font-medium">{ENTRY_LABELS[entry.kind] || entry.kind}{entry.line ? ` · ${LINE_LABELS[entry.line]}` : ''}</span><span className="block text-xs text-content-muted">{entry.reason}{entry.invoice_reference ? ` · Invoice ${entry.invoice_reference}${entry.invoice_due_on ? `, due ${formatDay(entry.invoice_due_on)}` : ''}` : ''}{entry.reference ? ` · ${entry.reference}` : ''} · {formatDateTime(entry.created_at)}{entry.created_by ? ` · ${entry.created_by}` : ''}</span></span>
         <span className="shrink-0 tabular-nums font-medium">{money(entry.amount_cents, currency)}</span>
       </li>)}
     </ol>
