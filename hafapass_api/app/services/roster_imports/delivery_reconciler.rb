@@ -94,13 +94,22 @@ module RosterImports
           # repeated request must not consume more shared capacity or push the
           # pending replay later. Without a pending job, reserve again so a lost
           # enqueue stays retryable.
+          expires_at = replay_window_expires_at(delivery)
           if delivery.replay_requested_at.present? && delivery.paced_slot_at.present? &&
               MailPacer.job_pending?(delivery.id)
+            # A 429 cooldown can push the pending slot past the provider
+            # deadline; the worker would then refuse the replay.
+            if expires_at && delivery.paced_slot_at >= expires_at
+              raise Error.new(
+                "The pending replay slot falls outside the provider replay window; reconcile the attempt instead.",
+                code: "replay_window_expired"
+              )
+            end
             pending_slot = delivery.paced_slot_at
             next
           end
 
-          if (expires_at = replay_window_expires_at(delivery)) && next_paced_slot_estimate(now) >= expires_at
+          if expires_at && next_paced_slot_estimate(now) >= expires_at
             raise Error.new(
               "The next paced send slot falls outside the provider replay window; reconcile the attempt instead.",
               code: "replay_window_expired"
@@ -203,7 +212,9 @@ module RosterImports
               send_lease_expires_at: nil,
               correction_reference: ref
             }
-            if %w[queued failed].include?(locked_delivery.status)
+            # Recovery may cancel a reconciled unknown attempt; staff can still
+            # confirm the provider accepted it so pending receipts settle.
+            if %w[queued failed cancelled].include?(locked_delivery.status)
               attrs[:status] = :sent
               attrs[:sent_at] = locked_delivery.sent_at || now
               attrs[:failed_at] = nil
@@ -333,7 +344,12 @@ module RosterImports
             RosterParticipant.lock("FOR UPDATE").find_by(id: pt_lookup.roster_participant_id)
           end
           locked_pt = RosterParticipantTicket.lock("FOR UPDATE").find(pt_lookup.id)
-          old_delivery = MessageDelivery.lock("FOR UPDATE").find(delivery_lookup.id)
+          # Same related-delivery set as RecipientCorrector, locked in ID order.
+          related_deliveries = CredentialExposure.lock_related_deliveries!(
+            order: locked_order, participant_ticket: locked_pt, include_ids: [delivery_lookup.id]
+          )
+          old_delivery = related_deliveries.find { |d| d.id == delivery_lookup.id }
+          sibling_deliveries = related_deliveries.reject { |d| d.id == old_delivery.id }
 
           if locked_pt.erased? || locked_participant&.erased?
             raise Error.new("Participant roster record was erased; replacement mail cannot be authorized.", code: "participant_erased")
@@ -349,6 +365,13 @@ module RosterImports
           end
           if old_delivery.active_send_lease?(now)
             raise Error.new("Previous delivery is currently in flight.", code: "delivery_in_flight", status: :conflict)
+          end
+          if sibling_deliveries.any? { |d| d.active_send_lease?(now) }
+            raise Error.new(
+              "Another credential email for this order is in flight; wait for its send lease to settle.",
+              code: "delivery_in_flight",
+              status: :conflict
+            )
           end
           if old_delivery.unconfirmed_provider_result?
             raise Error.new(
@@ -372,8 +395,11 @@ module RosterImports
             raise Error.new("A valid deliverable recipient email address is required.", code: "invalid_email")
           end
 
+          # Any credential email (including resends and recovery links) that
+          # reached another address since the last rotation forces rotation.
           should_rotate = rotate_credentials == true || rotate_credentials.to_s == "true" ||
-            (provider_exposed && target_email != old_delivery.recipient.to_s.strip.downcase)
+            (provider_exposed && target_email != old_delivery.recipient.to_s.strip.downcase) ||
+            CredentialExposure.exposed_elsewhere?(related_deliveries, recipient: target_email, ticket: locked_ticket)
 
           eligible_for_replacement =
             old_delivery.failed? || old_delivery.bounced? || old_delivery.suppressed? || old_delivery.cancelled? ||
@@ -579,10 +605,11 @@ module RosterImports
       end
 
       # Acceptance can only be recorded for an attempt that reached (or may have
-      # reached) the provider; a queued row whose first job has not run has none.
+      # reached) the provider. Claim counters are not evidence: a send that
+      # failed before provider I/O keeps attempts and provider_attempted_at but
+      # clears the unknown marker, which a genuine timeout keeps.
       def provider_attempt_evidence?(delivery)
         delivery.provider_id.present? || delivery.unconfirmed_provider_result? ||
-          delivery.provider_attempted_at.present? || delivery.attempts.positive? ||
           delivery.sent? || delivery.delivered? || delivery.delayed? ||
           delivery.bounced? || delivery.complained?
       end

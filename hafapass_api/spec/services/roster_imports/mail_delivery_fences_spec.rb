@@ -359,7 +359,8 @@ RSpec.describe "RosterImports a1.03 delivery fences: pacing, retries, reconcilia
       with_mail_release_enabled do
         delivery = unknown_delivery(issue_participant!(13))
         reconcile!(delivery, outcome: "not_sent")
-        expect(delivery.reload.retryable?).to be(true)
+        # The reconciliation settles the original, so Support cannot replay it.
+        expect(delivery.reload.retryable?).to be(false)
 
         later_sends = 0
         allow(Resend::Emails).to receive(:send) do

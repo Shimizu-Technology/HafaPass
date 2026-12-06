@@ -8,9 +8,12 @@ class EmailRateSlot < ApplicationRecord
   DISPATCH_GAP_SLOT = "resend_bulk_dispatch"
   DEFAULT_BACKOFF_SECONDS = 30.0
   # Caps HåfaPass's own fallback backoff. Provider-supplied Retry-After or
-  # ratelimit-reset timing is honored up to MAX_PROVIDER_BACKOFF_SECONDS so a
-  # valid provider wait is never shortened; the ceiling only guards against a
-  # malformed header parking the bulk lane for hours.
+  # ratelimit-reset timing is honored as given up to MAX_PROVIDER_BACKOFF_SECONDS.
+  # A longer provider wait is clamped to that ceiling so a malformed header
+  # cannot park the bulk lane for hours; if the provider is still limiting when
+  # the cooldown ends, the next 429 starts a new cooldown. Workers never sleep
+  # through a cooldown inline: paced jobs defer (MessageDeliveryJob
+  # MAX_INLINE_PACE_WAIT / MAX_INLINE_MARKETING_WAIT).
   MAX_BACKOFF_SECONDS = 300.0
   MAX_PROVIDER_BACKOFF_SECONDS = 3600.0
   MIN_BACKOFF_SECONDS = 1.0
@@ -22,6 +25,23 @@ class EmailRateSlot < ApplicationRecord
     # outside any transaction per provider request.
     sleep(reserve!(name: name, spacing: spacing))
     yield
+  end
+
+  # Marketing-lane variant of dispatch! for a job that can defer. Returns nil
+  # after sleeping for its reserved start, or the time to resume when the wait
+  # (a 429 cooldown or a deep backlog) exceeds max_wait. The cheap peek avoids
+  # consuming a slot in the common cooldown case.
+  def self.dispatch_or_defer!(max_wait:, name: DEFAULT_SLOT, spacing: nil)
+    now = Time.current
+    blocked_until = [peek_available_at(name: name), peek_backoff_until(name: name)].compact.max
+    return blocked_until if blocked_until && blocked_until - now > max_wait.to_f
+
+    wait = reserve!(name: name, spacing: spacing)
+    return Time.current + wait if wait > max_wait.to_f
+
+    # Always sleep (even for zero), as in dispatch!.
+    sleep(wait)
+    nil
   end
 
   def self.sleep_until!(target_time)

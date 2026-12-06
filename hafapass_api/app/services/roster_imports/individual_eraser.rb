@@ -329,9 +329,11 @@ module RosterImports
               # Organizer-supplied references may name the participant.
               confirmation_release_reference: nil,
               last_correction_reference: nil,
+              active_message_delivery_id: nil,
               updated_at: now
             )
           end
+          cancel_pending_participant_deliveries!(participant_tickets, now: now)
 
           manual_requests = RosterManualRequest
             .where(roster_participant_id: target_participant.id)
@@ -648,6 +650,26 @@ module RosterImports
     def raise_alias_group_changed!
       raise Error.new("Matched staged rows changed during erasure. Retry the verified request.",
         code: "alias_group_changed", status: :conflict)
+    end
+
+    # Closes the erased participant's pending confirmation sends in the erasure
+    # transaction (participant ticket -> MessageDelivery lock order). A send
+    # already holding its lease is past the dispatch gate and is left alone.
+    def cancel_pending_participant_deliveries!(participant_tickets, now:)
+      return if participant_tickets.empty?
+
+      pt_ids = participant_tickets.map(&:id)
+      active_ids = participant_tickets.filter_map(&:active_message_delivery_id)
+      MessageDelivery.where(roster_participant_ticket_id: pt_ids).or(MessageDelivery.where(id: active_ids))
+        .where(status: %i[queued failed])
+        .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
+        .order(:id).lock("FOR UPDATE").to_a.each do |delivery|
+          next if delivery.active_send_lease?(now)
+
+          delivery.update_columns(status: MessageDelivery.statuses.fetch("cancelled"),
+            last_error: "Roster participant was erased", send_lease_token: nil, send_lease_expires_at: nil,
+            updated_at: now)
+        end
     end
 
     def verify_unambiguous_names!(target_rows, target_participant = nil)

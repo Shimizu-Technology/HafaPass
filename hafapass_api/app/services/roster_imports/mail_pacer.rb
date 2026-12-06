@@ -32,24 +32,38 @@ module RosterImports
 
     # Persists the single reserved dispatch slot on the delivery so
     # MessageDeliveryJob executes on its reserved slot without double-reserving.
-    def record_paced_slot!(delivery, slot_time)
+    # dispatch_claim records a provider dispatch start the job already claimed
+    # from the gap slot; any other new reservation drops an older claim.
+    def record_paced_slot!(delivery, slot_time, dispatch_claim: nil)
       return nil unless delivery&.persisted? && slot_time.present?
 
-      iso = slot_time.utc.iso8601(6)
+      values = { "paced_slot_at" => slot_time.utc.iso8601(6) }
+      values["paced_dispatch_claim_at"] = dispatch_claim.utc.iso8601(6) if dispatch_claim
       MessageDelivery.where(id: delivery.id, content_replay_blocked_at: nil).update_all(
         [
-          "metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('paced_slot_at', ?::text), updated_at = ?",
-          iso,
+          "metadata = (COALESCE(metadata, '{}'::jsonb) - 'paced_dispatch_claim_at') || ?::jsonb, updated_at = ?",
+          values.to_json,
           Time.current
         ]
       )
       if delivery.content_replay_blocked_at.nil?
-        delivery.metadata = (delivery.metadata.is_a?(Hash) ? delivery.metadata : {}).merge("paced_slot_at" => iso)
+        current = delivery.metadata.is_a?(Hash) ? delivery.metadata : {}
+        delivery.metadata = current.except("paced_dispatch_claim_at").merge(values)
         # The SQL update above already persisted the slot; keep the instance
         # clean so a later with_lock (lock!) does not refuse unsaved changes.
         delivery.clear_attribute_changes([:metadata])
       end
       slot_time
+    end
+
+    def clear_paced_dispatch_claim!(delivery)
+      return unless delivery&.persisted? && delivery.paced_dispatch_claim_at
+
+      MessageDelivery.where(id: delivery.id).update_all(
+        ["metadata = metadata - 'paced_dispatch_claim_at', updated_at = ?", Time.current]
+      )
+      delivery.metadata = delivery.metadata.except("paced_dispatch_claim_at")
+      delivery.clear_attribute_changes([:metadata])
     end
 
     # True when Solid Queue already holds an unfinished MessageDeliveryJob for
@@ -58,7 +72,10 @@ module RosterImports
     def job_pending?(delivery_id)
       return false unless ActiveJob::Base.queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
 
+      # A job that exhausted its retries keeps finished_at nil beside a
+      # FailedExecution; it will never run, so it is not pending.
       SolidQueue::Job.where(finished_at: nil, class_name: "MessageDeliveryJob")
+        .where.not(id: SolidQueue::FailedExecution.select(:job_id))
         .where("arguments::jsonb -> 'arguments' = ?::jsonb", [delivery_id].to_json).exists?
     end
 

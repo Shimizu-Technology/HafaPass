@@ -408,9 +408,13 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
       queue.pop(timeout: LockRaceHelpers::RACE_DEADLINE_SECONDS) || raise("timed out waiting for #{what}")
     end
 
+    # Workers reset their session lock_timeout before publishing an outcome, so
+    # let each finish its own cleanup; kill only a worker that misses the join.
     def stop_race_threads(*threads)
       threads.compact.each do |thread|
-        thread.kill if thread.alive?
+        next if thread.join(LockRaceHelpers::RACE_DEADLINE_SECONDS)
+
+        thread.kill
         thread.join(5)
       end
     end
@@ -446,6 +450,7 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
         begin
           eraser_thread = Thread.new do
             Thread.current[:roster_race_eraser] = true
+            outcome = nil
             ActiveRecord::Base.connection_pool.with_connection do |conn|
               conn.execute("SET lock_timeout = '#{LockRaceHelpers::RACE_LOCK_TIMEOUT}'")
               begin
@@ -456,11 +461,14 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
                   reference_value: "RACE-1",
                   actor: admin
                 )
-                outcomes << [:eraser, :committed]
+                outcome = :committed
+              rescue StandardError => e
+                outcome = "#{e.class}: #{e.message}"
               ensure
                 conn.execute("RESET lock_timeout")
               end
             end
+            outcomes << [:eraser, outcome]
           rescue StandardError => e
             outcomes << [:eraser, "#{e.class}: #{e.message}"]
           end
@@ -468,6 +476,7 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
           pop_within(eraser_holds_org, "the eraser to hold the organization lock")
 
           corrector_thread = Thread.new do
+            outcome = nil
             ActiveRecord::Base.connection_pool.with_connection do |conn|
               corrector_pid << conn.select_value("SELECT pg_backend_pid()")
               conn.execute("SET lock_timeout = '#{LockRaceHelpers::RACE_LOCK_TIMEOUT}'")
@@ -479,13 +488,16 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
                   participant_ticket_id: pt.id,
                   new_email: "after-race@example.test"
                 )
-                outcomes << [:corrector, :succeeded]
+                outcome = :succeeded
               rescue RosterImports::RecipientCorrector::Error => e
-                outcomes << [:corrector, e.code]
+                outcome = e.code
+              rescue StandardError => e
+                outcome = "#{e.class}: #{e.message}"
               ensure
                 conn.execute("RESET lock_timeout")
               end
             end
+            outcomes << [:corrector, outcome]
           rescue StandardError => e
             outcomes << [:corrector, "#{e.class}: #{e.message}"]
           end
@@ -565,8 +577,18 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
           pop_within(order_locked, "the erasure transaction to lock the order")
 
           # Intercept right after prepare_delivery_payload completes (still inside delivery lock)
+          delivery_lock_probe = nil
           allow(EmailService).to receive(:prepare_delivery_payload).and_wrap_original do |orig, d|
             payload = orig.call(d)
+            # Prove from another connection that rendering ran under the delivery row lock.
+            delivery_lock_probe = Thread.new do
+              ActiveRecord::Base.connection_pool.with_connection do
+                MessageDelivery.transaction { MessageDelivery.lock("FOR UPDATE NOWAIT").find(d.id) }
+                :acquired
+              rescue ActiveRecord::LockWaitTimeout
+                :held_by_renderer
+              end
+            end.value
             rendered_done << true
             pop_within(erasure_committed, "the erasure commit")
             payload
@@ -577,11 +599,11 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
               conn.execute("SET lock_timeout = '500ms'")
               begin
                 MessageDeliveryJob.perform_now(delivery.id)
-                outcomes << [:render, :finished]
               ensure
                 conn.execute("RESET lock_timeout")
               end
             end
+            outcomes << [:render, :finished]
           rescue StandardError => e
             # Unblock the erasure thread so it releases its row locks promptly.
             rendered_done << true
@@ -590,6 +612,7 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
 
           results = Array.new(2) { pop_within(outcomes, "race outcomes") }.to_h
           expect(results).to eq(erasure: :committed, render: :finished)
+          expect(delivery_lock_probe).to eq(:held_by_renderer)
           expect(send_called).to be(false)
           expect(delivery.reload.status).to eq("cancelled")
           expect(delivery.last_error).to include("erased")

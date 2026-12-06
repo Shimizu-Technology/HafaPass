@@ -223,6 +223,9 @@ function RosterImportSession({ eventId, identity }) {
   const [correctionEmail, setCorrectionEmail] = useState('')
   const [correctionReason, setCorrectionReason] = useState('')
   const [submittingCorrection, setSubmittingCorrection] = useState(false)
+  // A release-all request whose response was lost may have queued a batch;
+  // batch release stays disabled until mail status has been reloaded.
+  const [releaseOutcomeUnknown, setReleaseOutcomeUnknown] = useState(false)
 
   // Bulk commit & door manual-add state (active only when issuanceEnabled && canIssue)
   const commitKeyRef = useRef({ signature: null, key: null })
@@ -390,6 +393,7 @@ function RosterImportSession({ eventId, identity }) {
     setCorrectingTicketId(null)
     setCorrectionEmail('')
     setCorrectionReason('')
+    setReleaseOutcomeUnknown(false)
   }, [abortPendingMailStatus])
 
   // Full cleanup for access loss or disabled intake.
@@ -1465,6 +1469,8 @@ function RosterImportSession({ eventId, identity }) {
       setMailPage(effectivePage)
       setMailStatus(response.data)
       setConfirmingBatchRelease(false)
+      setReleaseOutcomeUnknown(false)
+      return true
     } catch (error) {
       if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
       if ([401, 403, 404].includes(error.response?.status)) {
@@ -1504,10 +1510,11 @@ function RosterImportSession({ eventId, identity }) {
     setConfirmingBatchRelease(false)
     setMailError('')
     setMailNotice('')
+    const releaseAllHeld = !(participantTicketIds && participantTicketIds.length > 0)
     try {
-      const body = participantTicketIds && participantTicketIds.length > 0
-        ? { participant_ticket_ids: participantTicketIds }
-        : { release_all_held: true, ...(limit ? { limit } : {}) }
+      const body = releaseAllHeld
+        ? { release_all_held: true, ...(limit ? { limit } : {}) }
+        : { participant_ticket_ids: participantTicketIds }
       const response = await apiClient.post(
         `/organizer/events/${eventId}/roster_mail/release`,
         body,
@@ -1530,6 +1537,18 @@ function RosterImportSession({ eventId, identity }) {
       await loadMailStatus(mailPageRef.current)
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
+      // A lost response, timeout, or server error leaves the outcome unknown:
+      // the server may have committed a batch, and resending release_all_held
+      // would release the NEXT held batch. Reload status before allowing more.
+      if (releaseAllHeld && (!error.response || error.response.status >= 500)) {
+        setReleaseOutcomeUnknown(true)
+        const refreshed = await loadMailStatus(mailPageRef.current)
+        if (!mountedRef.current || !request.current()) return
+        setMailError(refreshed
+          ? "We couldn't confirm whether the last release ran, so some confirmations may already be queued. Mail status was refreshed; check the held count before releasing again."
+          : "We couldn't confirm whether the last release ran, so some confirmations may already be queued. Refresh mail status before releasing again.")
+        return
+      }
       setMailError(errorMessage(error, 'Could not release roster confirmation mail.'))
     } finally {
       if (mountedRef.current) setReleasingMail(false)
@@ -1538,6 +1557,8 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleStartCorrection = item => {
+    // Switching drafts mid-save would let the save's completion discard the new draft.
+    if (submittingCorrection) return
     setCorrectingTicketId(item.id)
     setCorrectionEmail(item.recipient_email || '')
     setCorrectionReason('')
@@ -1546,6 +1567,7 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleCancelCorrection = () => {
+    if (submittingCorrection) return
     setCorrectingTicketId(null)
     setCorrectionEmail('')
     setCorrectionReason('')
@@ -1659,6 +1681,7 @@ function RosterImportSession({ eventId, identity }) {
   const batchReleaseDisabled =
     releasingMail ||
     loadingMailStatus ||
+    releaseOutcomeUnknown ||
     mailStatus?.event_mail_expired ||
     nextReleaseBatchCount === 0 ||
     !hasHeadroomForNextBatch
@@ -2705,8 +2728,9 @@ function RosterImportSession({ eventId, identity }) {
                               {item.can_correct && correctingTicketId !== item.id && (
                                 <button
                                   type="button"
+                                  disabled={submittingCorrection}
                                   onClick={() => handleStartCorrection(item)}
-                                  className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                                  className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
                                 >
                                   <Pencil className="h-3 w-3" />
                                   Correct email
@@ -2749,8 +2773,9 @@ function RosterImportSession({ eventId, identity }) {
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={submittingCorrection}
                                     onClick={handleCancelCorrection}
-                                    className="rounded border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                                    className="rounded border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
                                   >
                                     Cancel
                                   </button>

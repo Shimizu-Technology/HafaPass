@@ -3145,6 +3145,104 @@ describe('RosterImportPage', () => {
     expect(screen.queryByText(/4\. Paced roster confirmation mail/i)).not.toBeInTheDocument()
   })
 
+  it('refreshes mail status and blocks another batch release after an uncertain release-all response', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let held = 150
+    let mailCalls = 0
+    let refreshGate = null
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCalls += 1
+        const response = mailStatusResponse([])
+        response.data.counts = { ...response.data.counts, total: 150, held, released: 150 - held }
+        response.data.quota = { ...response.data.quota, next_batch_size: Math.min(held, 100) }
+        if (refreshGate) return refreshGate.then(() => response)
+        return Promise.resolve(response)
+      }
+      return baseGet(url, config)
+    })
+    // The server committed the first batch, but the response was lost.
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        held = 50
+        return Promise.reject(new Error('Network Error'))
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+    await user.click(await screen.findByRole('button', { name: /Release next 100 confirmations$/i }))
+    let releaseRefresh
+    refreshGate = new Promise(resolve => { releaseRefresh = resolve })
+    const callsBefore = mailCalls
+    await user.click(screen.getByRole('button', { name: /Confirm release \(100\)/i }))
+
+    // Until the refreshed status arrives, the stale "next 100" batch cannot be released again.
+    await waitFor(() => expect(mailCalls).toBe(callsBefore + 1))
+    expect(screen.getByRole('button', { name: /Release next 100 confirmations$/i })).toBeDisabled()
+    refreshGate = null
+    releaseRefresh()
+
+    expect(await screen.findByText(/couldn't confirm whether the last release ran/i)).toBeInTheDocument()
+    expect(screen.getByText(/Mail status was refreshed; check the held count before releasing again\./i)).toBeInTheDocument()
+    const nextBatch = await screen.findByRole('button', { name: /Release next 50 confirmations$/i })
+    await waitFor(() => expect(nextBatch).toBeEnabled())
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps correction controls locked while a recipient save is pending', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    const otherTicket = {
+      ...sentMailTicket, id: 752, order_id: 852, order_reference: 'HP-MAIL-2',
+      display_name: 'Second Mail Athlete', recipient_email: 'second-mail@example.test',
+    }
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') return Promise.resolve(mailStatusResponse([sentMailTicket, otherTicket]))
+      return baseGet(url, config)
+    })
+    let finishSave
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/correct_recipient') {
+        return new Promise(resolve => {
+          finishSave = () => resolve({ data: { credentials_rotated: false, previous_delivery_id: null, replacement_delivery_id: null } })
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Second Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getAllByRole('button', { name: /Correct email/i })[0])
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'first-fixed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByRole('button', { name: /Saving…/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Cancel$/i })).toBeDisabled()
+    const otherCorrect = screen.getByRole('button', { name: /Correct email/i })
+    expect(otherCorrect).toBeDisabled()
+    await user.click(otherCorrect)
+    expect(screen.getByDisplayValue('first-fixed@example.test')).toBeInTheDocument()
+
+    finishSave()
+    expect(await screen.findByText(/Recipient email updated/i)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Correct email/i })).toHaveLength(2))
+    screen.getAllByRole('button', { name: /Correct email/i }).forEach(button => expect(button).toBeEnabled())
+  })
+
   it('reports a privacy-suppressed replacement as not sent instead of queued', async () => {
     const user = userEvent.setup()
     const baseGet = apiClient.get.getMockImplementation()

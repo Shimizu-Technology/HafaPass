@@ -121,12 +121,12 @@ class MessageDelivery < ApplicationRecord
   end
 
   def paced_slot_at
-    raw = metadata.is_a?(Hash) ? metadata["paced_slot_at"] : nil
-    return nil if raw.blank?
+    metadata_time("paced_slot_at")
+  end
 
-    Time.iso8601(raw.to_s)
-  rescue ArgumentError
-    nil
+  # Provider dispatch start this delivery already claimed before deferring.
+  def paced_dispatch_claim_at
+    metadata_time("paced_dispatch_claim_at")
   end
 
   def superseded?
@@ -172,6 +172,14 @@ class MessageDelivery < ApplicationRecord
   # re-send skips it instead of queueing it twice.
   REPLAY_COOLDOWN = 15.minutes
 
+  # Organizer roster reconciliation (not_sent, or rotate_only on an uncertain
+  # attempt) settles an unaccepted original: only an explicit replacement may
+  # follow it, never a Support replay (RosterImports::MailReleaser).
+  ROSTER_RECONCILIATION_SETTLED_SQL = <<~SQL.squish.freeze
+    message_deliveries.reconciled_at IS NOT NULL
+      AND (message_deliveries.delivery_lane = 'bulk_transactional' OR message_deliveries.roster_participant_ticket_id IS NOT NULL)
+  SQL
+
   scope :provider_accepted, -> { where.not("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'") }
   # SQL form of retryable?: failed, never accepted by the provider, not blocked
   # from replay by redaction/purge, and not past the replay window when the
@@ -179,6 +187,7 @@ class MessageDelivery < ApplicationRecord
   scope :retryable, ->(now = Time.current) {
     failed.not_content_replay_blocked
       .where(superseded_at: nil)
+      .where.not(ROSTER_RECONCILIATION_SETTLED_SQL)
       .where.not(template: "guest_privacy_challenge")
       .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
       .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
@@ -186,6 +195,7 @@ class MessageDelivery < ApplicationRecord
           AND COALESCE(provider_attempted_at, created_at) <= :cutoff
       SQL
   }
+  scope :roster_reconciliation_settled, -> { where(ROSTER_RECONCILIATION_SETTLED_SQL) }
   scope :not_recently_replayed, ->(now = Time.current) {
     where("replay_requested_at IS NULL OR replay_requested_at <= ?", now - REPLAY_COOLDOWN)
   }
@@ -340,7 +350,11 @@ class MessageDelivery < ApplicationRecord
 
   def retryable?
     failed? && template != "guest_privacy_challenge" && provider_id.blank? && !superseded? &&
-      !content_replay_blocked? && !provider_replay_expired?
+      !roster_reconciliation_settled? && !content_replay_blocked? && !provider_replay_expired?
+  end
+
+  def roster_reconciliation_settled?
+    reconciled_at.present? && provider_id.blank? && (bulk_transactional? || roster_participant_ticket_id.present?)
   end
 
   def provider_replay_expired?(now = Time.current)
@@ -440,6 +454,15 @@ class MessageDelivery < ApplicationRecord
   end
 
   private
+
+  def metadata_time(key)
+    raw = metadata.is_a?(Hash) ? metadata[key] : nil
+    return nil if raw.blank?
+
+    Time.iso8601(raw.to_s)
+  rescue ArgumentError
+    nil
+  end
 
   def raw_encrypted_column_present?(column)
     read_attribute_before_type_cast(column.to_s).present?
