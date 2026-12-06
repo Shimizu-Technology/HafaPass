@@ -58,7 +58,7 @@ function validateReleaseLocaleTargets({ targets, locale, intentionalIdentical })
     }
     const englishRaw = readFileSync(target.sourcePath, 'utf-8')
     const translatedRaw = readFileSync(target.path, 'utf-8')
-    const englishParsed = target.kind === 'json' ? JSON.parse(englishRaw) : parseYaml(englishRaw, { uniqueKeys: true })
+    const englishParsed = target.kind === 'json' ? JSON.parse(englishRaw) : parseYaml(englishRaw, { uniqueKeys: true, version: '1.1' })
     const fileProblems = target.kind === 'json'
       ? jsonProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
       : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
@@ -66,7 +66,7 @@ function validateReleaseLocaleTargets({ targets, locale, intentionalIdentical })
 
     Object.assign(combinedEnglish, flattenLeafStrings(englishParsed))
     try {
-      const translatedParsed = target.kind === 'json' ? JSON.parse(translatedRaw) : parseYaml(translatedRaw, { uniqueKeys: true })
+      const translatedParsed = target.kind === 'json' ? JSON.parse(translatedRaw) : parseYaml(translatedRaw, { uniqueKeys: true, version: '1.1' })
       Object.assign(combinedTranslated, flattenLeafStrings(translatedParsed))
     } catch {
       // Parse errors are already reported in fileProblems above.
@@ -89,7 +89,7 @@ function validateReleaseLocaleTargets({ targets, locale, intentionalIdentical })
 
 const targets = translationTargets(frontendRoot)
 const englishJson = JSON.parse(readFileSync(resolve(localesDir, 'en.json'), 'utf-8'))
-const englishYaml = parseYaml(readFileSync(resolve(frontendRoot, '../hafapass_api/config/email_locales/en.yml'), 'utf-8'), { uniqueKeys: true })
+const englishYaml = parseYaml(readFileSync(resolve(frontendRoot, '../hafapass_api/config/email_locales/en.yml'), 'utf-8'), { uniqueKeys: true, version: '1.1' })
 const englishLeaves = {
   ...flattenLeafStrings(englishJson),
   ...flattenLeafStrings(englishYaml),
@@ -98,9 +98,10 @@ const intentionalIdentical = JSON.parse(readFileSync(resolve(localesDir, 'intent
 const effectiveReleaseLocales = resolveReleaseGateLocales()
 
 describe('catalog configuration, metadata hygiene, and intentional-identical registry', () => {
-  it('manages pt in gt.config.json alongside frontend JSON and rootless email YAML includes', () => {
+  it('manages pt and tl->fil customMapping in gt.config.json alongside frontend JSON and rootless email YAML includes', () => {
     expect(targets.defaultLocale).toBe('en')
     expect(targets.locales).toEqual(expect.arrayContaining(['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']))
+    expect(targets.customMapping?.tl?.code).toBe('fil')
     expect(targets.english.jsonFiles).toContain(resolve(frontendRoot, 'src/locales/en.json'))
     expect(targets.english.yamlFiles).toContain(resolve(frontendRoot, '../hafapass_api/config/email_locales/en.yml'))
   })
@@ -157,7 +158,7 @@ describe('committed catalog parity', () => {
   }
 
   for (const locale of targets.locales.filter(code => !effectiveReleaseLocales.includes(code))) {
-    it(`validates parse integrity and shared-key compatibility for disabled secondary locale ${locale}`, () => {
+    it(`validates parse integrity, root structure, and markup/link safety for disabled secondary locale ${locale}`, () => {
       const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
       for (const target of localeTargets) {
         expect(existsSync(target.path), `missing ${target.path}`).toBe(true)
@@ -165,7 +166,7 @@ describe('committed catalog parity', () => {
         const translatedRaw = readFileSync(target.path, 'utf-8')
         const problems = target.kind === 'json'
           ? jsonProblems(JSON.parse(englishRaw), translatedRaw, target.path, { locale, strictKeys: false })
-          : yamlProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false })
+          : yamlProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false, requiredRoot: 'emails' })
         expect(problems, target.path).toEqual([])
       }
     })
@@ -467,5 +468,45 @@ describe('release-gate parity rules (enforced once a locale is promoted)', () =>
       locale: 'ja',
       intentionalIdentical: { brand: 'HåfaPass product name is retained in Latin script across locales.' },
     })).toEqual([])
+  })
+
+  it('allows English placeholder/type drift on disabled locales while enforcing strict parity when enabled and preserving root/safety checks', () => {
+    const updatedEnglishJson = {
+      greeting: 'Hi {{firstName}} {{lastName}}',
+      summary: { heading: 'Details', body: 'Updated shape' },
+    }
+    const staleDisabledJson = JSON.stringify({
+      greeting: 'Olá {{name}}',
+      summary: 'Texto antigo',
+    })
+
+    expect(jsonProblems(updatedEnglishJson, staleDisabledJson, 'pt.json', { locale: 'pt', strictKeys: false })).toEqual([])
+    expect(jsonProblems(updatedEnglishJson, staleDisabledJson, 'pt.json', { locale: 'pt', strictKeys: true })).toEqual([
+      'pt.json: greeting changed its {{placeholders}}',
+      'pt.json: summary type mismatch (expected object, got string)',
+    ])
+
+    const updatedEnglishYaml = 'emails:\n  greeting: "Hi %{first_name}"\n  details:\n    line: "New nested shape"\n'
+    const staleDisabledYaml = 'emails:\n  greeting: "Olá %{name}"\n  details: "Formato antigo"\n'
+    expect(yamlProblems(updatedEnglishYaml, staleDisabledYaml, 'pt.yml', { locale: 'pt', strictKeys: false, requiredRoot: 'emails' })).toEqual([])
+    expect(yamlProblems(updatedEnglishYaml, staleDisabledYaml, 'pt.yml', { locale: 'pt', strictKeys: true, requiredRoot: 'emails' })).toEqual([
+      'pt.yml: emails.greeting changed its %{placeholders}',
+      'pt.yml: emails.details type mismatch (expected object, got string)',
+    ])
+
+    // Disabled locales still reject misspelled email YAML root keys and unsafe markup/URL schemes.
+    expect(yamlProblems(updatedEnglishYaml, 'emialz:\n  greeting: "Olá"\n', 'pt.yml', { locale: 'pt', strictKeys: false, requiredRoot: 'emails' }))
+      .toEqual(["pt.yml: expected single top-level 'emails' mapping, got [emialz]"])
+    expect(jsonProblems(updatedEnglishJson, JSON.stringify({ greeting: '<script>alert(1)</script>Olá' }), 'pt.json', { locale: 'pt', strictKeys: false }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('disallowed markup tag <script>')]))
+    expect(jsonProblems(updatedEnglishJson, JSON.stringify({ greeting: '[clique](javascript:alert(1))' }), 'pt.json', { locale: 'pt', strictKeys: false }))
+      .toEqual([expect.stringContaining('disallowed URL scheme')])
+  })
+
+  it('parses YAML with 1.1 semantics to match Rails Psych (rejecting unquoted yes/no booleans)', () => {
+    const enYaml = 'emails:\n  answer: "No"\n'
+    const unquotedNo = 'emails:\n  answer: no\n'
+    expect(yamlProblems(enYaml, unquotedNo, 'pt.yml', { locale: 'pt', strictKeys: true }))
+      .toEqual(['pt.yml: emails.answer type mismatch (expected string, got boolean)'])
   })
 })

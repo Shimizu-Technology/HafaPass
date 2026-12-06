@@ -15,13 +15,14 @@ require "yaml"
 # every ja-enabled source change requires validated catalogs in the same commit.
 module TicketDocumentsParity
   RELEASE_GATE_LOCALES = [].freeze
-  DOCUMENT_PLACEHOLDER = /%\{\w+\}|%@/
-  EMAIL_PLACEHOLDER = /%\{\w+\}/
+  DOCUMENT_PLACEHOLDER = /%%|(%\{\w+\}|%@)/
+  EMAIL_PLACEHOLDER = /%%|(%\{\w+\})/
   UNSAFE_TAG = /<\s*(?:script|iframe|object|embed|style|svg|math)\b/i
   UNSAFE_EVENT_ATTR_NAME = /\Aon[a-z]+\z/i
-  UNSAFE_SCHEME = /(?:javascript|data|vbscript)\s*:/i
+  UNSAFE_SCHEME = /\A\s*(?:javascript|data|vbscript)\s*:/i
+  BARE_UNSAFE_URL = /(?:^|[\s(<"'`])(?:(?:javascript|vbscript):\S|data:(?:[a-z][a-z0-9.+-]*\/[a-z0-9.+-]+(?:;[^,\s]*)*|;base64),)/i
   TAG_PATTERN = %r{<(/?)((?:[A-Za-z][A-Za-z0-9:_-]*|\d+))(\s[^<>]*?)?(/?)>}
-  MARKDOWN_LINK_PATTERN = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/
+  MARKDOWN_LINK_PATTERN = /(!?)\[([^\]]+)\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/
   BARE_URL_PATTERN = %r{https?://[^\s<>()\[\]"']+}i
   VOID_HTML_TAGS = %w[area base br col embed hr img input link meta param source track wbr].freeze
 
@@ -48,6 +49,13 @@ module TicketDocumentsParity
     tr_body, tr_err = unwrap_locale_root(tr_parsed[:data], locale, file)
     return [tr_err] if tr_err
 
+    if en_body.keys == ["ticket_documents"] && en_body["ticket_documents"].is_a?(Hash) &&
+       !(tr_body.keys == ["ticket_documents"] && tr_body["ticket_documents"].is_a?(Hash))
+      return ["#{file}: expected single 'ticket_documents' mapping under '#{locale}', got #{tr_body.keys.inspect}"]
+    end
+
+    return validate_translated_safety(tr_body, file: file) unless strict_keys
+
     compare_nodes(
       en_body,
       tr_body,
@@ -64,6 +72,12 @@ module TicketDocumentsParity
     tr_parsed = safe_parse_yaml(translated_yaml, file)
     return [tr_parsed[:error]] if tr_parsed[:error]
 
+    unless tr_parsed[:data].keys == ["emails"] && tr_parsed[:data]["emails"].is_a?(Hash)
+      return ["#{file}: expected single top-level 'emails' mapping, got #{tr_parsed[:data].keys.inspect}"]
+    end
+
+    return validate_translated_safety(tr_parsed[:data], file: file) unless strict_keys
+
     compare_nodes(
       en_parsed[:data],
       tr_parsed[:data],
@@ -71,6 +85,26 @@ module TicketDocumentsParity
       strict_keys: strict_keys,
       placeholder_pattern: EMAIL_PLACEHOLDER
     )
+  end
+
+  def validate_translated_safety(node, file:, path: nil)
+    problems = []
+    case node
+    when Hash
+      node.each do |key, child|
+        problems.concat(validate_translated_safety(child, file: file, path: join_path(path, key)))
+      end
+    when Array
+      node.each_with_index do |child, index|
+        problems.concat(validate_translated_safety(child, file: file, path: "#{path}[#{index}]"))
+      end
+    when String
+      label = path || "<root>"
+      problems << "#{file}: #{label} contains disallowed markup tag" if UNSAFE_TAG.match?(node)
+      _, _, tr_tag_errors = extract_markup_and_links(node)
+      tr_tag_errors.each { |err| problems << "#{file}: #{label} #{err}" }
+    end
+    problems
   end
 
   def safe_parse_yaml(source, file)
@@ -189,13 +223,13 @@ module TicketDocumentsParity
       return ["#{file}: #{label} must stay empty to match English"]
     end
 
-    en_placeholders = english.scan(placeholder_pattern).sort
-    tr_placeholders = translated.scan(placeholder_pattern).sort
+    en_placeholders = english.scan(placeholder_pattern).flatten.compact.sort
+    tr_placeholders = translated.scan(placeholder_pattern).flatten.compact.sort
     if en_placeholders != tr_placeholders
       problems << "#{file}: #{label} placeholder mismatch (expected #{en_placeholders.inspect}, got #{tr_placeholders.inspect})"
     end
 
-    if translated.gsub(/%\{\w+\}/, "").include?("%{")
+    if translated.gsub(/%%|%\{\w+\}/, "").include?("%{")
       problems << "#{file}: #{label} has malformed %{placeholder} syntax"
     end
 
@@ -206,7 +240,6 @@ module TicketDocumentsParity
   def validate_safe_markup(english, translated, file:, label:)
     problems = []
     problems << "#{file}: #{label} contains disallowed markup tag" if UNSAFE_TAG.match?(translated)
-    problems << "#{file}: #{label} contains disallowed URL scheme" if UNSAFE_SCHEME.match?(translated) && !UNSAFE_SCHEME.match?(english)
 
     en_tags, en_links, = extract_markup_and_links(english)
     tr_tags, tr_links, tr_tag_errors = extract_markup_and_links(translated)
@@ -276,14 +309,15 @@ module TicketDocumentsParity
   end
 
   def extract_text_links(segment, context_prefix, links, slot_counts, errors)
-    segment.scan(MARKDOWN_LINK_PATTERN) do |bang, _label, target|
-      cleaned = target.strip
+    segment.scan(MARKDOWN_LINK_PATTERN) do |bang, _label, angle_target, bare_target|
+      cleaned = (angle_target || bare_target).strip
       errors << "contains disallowed URL scheme" if UNSAFE_SCHEME.match?(cleaned)
       kind = bang == "!" ? "md-image" : "md-link"
       record_link(links, slot_counts, "#{context_prefix}#{kind}", ":#{cleaned}")
     end
 
     without_md = segment.gsub(MARKDOWN_LINK_PATTERN, " ")
+    errors << "contains disallowed URL scheme" if BARE_UNSAFE_URL.match?(without_md)
     without_md.scan(BARE_URL_PATTERN) do |url|
       record_link(links, slot_counts, "#{context_prefix}bare", ":#{url.sub(/[.,;:!?]+\z/, '')}")
     end
@@ -430,7 +464,7 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
     end
   end
 
-  it "validates parse integrity, locale-root unwrapping, types, nonblank strings, and %{var}/%@ placeholders on committed ticket_documents.*.yml files" do
+  it "validates parse integrity, locale-root unwrapping, and safety (plus strict parity for enabled locales) on committed ticket_documents.*.yml files" do
     committed_docs = Dir[locales_dir.join("ticket_documents.*.yml").to_s].sort
     non_english = committed_docs.reject { |path| File.basename(path) == "ticket_documents.en.yml" }
     expect(non_english).not_to be_empty
@@ -449,7 +483,7 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
     end
   end
 
-  it "validates parse integrity, array shape, types, nonblank strings, and %{var} placeholders on committed email_locales/*.yml files" do
+  it "validates parse integrity, emails root structure, and safety (plus strict parity for enabled locales) on committed email_locales/*.yml files" do
     committed_emails = Dir[email_locales_dir.join("*.yml").to_s].sort.reject do |path|
       base = File.basename(path, ".yml")
       base == "en" || base.include?(".")
@@ -653,6 +687,107 @@ RSpec.describe "Ticket documents and Rails email locale parity" do
         file: "ja.yml"
       )
       expect(promoted_data_href).to include(a_string_including("emails.info changed link URLs"))
+    end
+
+    it "allows ordinary prose containing data: (e.g. Portuguese 'Nova data:' and 'Metadata:') while rejecting unsafe URL schemes in link contexts" do
+      en_yaml = <<~YAML
+        emails:
+          rescheduled: "New date: %{date}"
+          meta: "Metadata: info"
+      YAML
+      valid_pt = <<~YAML
+        emails:
+          rescheduled: "Nova data: %{date}"
+          meta: "Metadata: info"
+      YAML
+
+      expect(TicketDocumentsParity.validate_email_yaml(en_yaml, valid_pt, file: "pt.yml")).to eq([])
+
+      unsafe_cases = {
+        "html href data:" => '<a href="data:text/html,hello">clique</a>',
+        "html href javascript:" => '<a href="javascript:alert(1)">clique</a>',
+        "markdown javascript:" => "[click](javascript:alert(1))",
+        "markdown data:" => "[click](data:text/html,hello)"
+      }
+      unsafe_cases.each do |label, value|
+        problems = TicketDocumentsParity.validate_email_yaml(
+          "emails:\n  body: \"Click here\"\n",
+          "emails:\n  body: '#{value}'\n",
+          file: "pt.yml"
+        )
+        expect(problems).to include(a_string_including("disallowed URL scheme")), "expected #{label} to fail"
+      end
+    end
+
+    it "rejects escaped %%{...} when English expects a real %{...} placeholder" do
+      en_yaml = "emails:\n  seller: \"Sold by %{seller}\"\n"
+      escaped_yaml = "emails:\n  seller: \"SYN %%{seller}\"\n"
+
+      expect(TicketDocumentsParity.validate_email_yaml(en_yaml, escaped_yaml, file: "ja.yml"))
+        .to include(a_string_including("emails.seller placeholder mismatch"))
+    end
+
+    it "allows English placeholder/type drift on disabled locales while enforcing strict parity when enabled and preserving root/safety checks" do
+      updated_en_doc = <<~YAML
+        en:
+          ticket_documents:
+            pdf:
+              seller_line: "Sold by %{organizer}"
+              details:
+                heading: "Info"
+      YAML
+      stale_pt_doc = <<~YAML
+        pt:
+          ticket_documents:
+            pdf:
+              seller_line: "Vendido por %{seller}"
+              details: "Texto antigo"
+      YAML
+
+      expect(
+        TicketDocumentsParity.validate_document_yaml(updated_en_doc, stale_pt_doc, locale: "pt", file: "ticket_documents.pt.yml", strict_keys: false)
+      ).to eq([])
+      strict_doc_problems = TicketDocumentsParity.validate_document_yaml(
+        updated_en_doc, stale_pt_doc, locale: "pt", file: "ticket_documents.pt.yml", strict_keys: true
+      )
+      expect(strict_doc_problems).to include(
+        a_string_including("ticket_documents.pdf.seller_line placeholder mismatch"),
+        a_string_including("ticket_documents.pdf.details type mismatch")
+      )
+
+      updated_en_email = <<~YAML
+        emails:
+          greeting: "Hi %{first_name}"
+          details:
+            line: "Updated shape"
+      YAML
+      stale_pt_email = <<~YAML
+        emails:
+          greeting: "Olá %{name}"
+          details: "Formato antigo"
+      YAML
+
+      expect(
+        TicketDocumentsParity.validate_email_yaml(updated_en_email, stale_pt_email, file: "pt.yml", strict_keys: false)
+      ).to eq([])
+      strict_email_problems = TicketDocumentsParity.validate_email_yaml(
+        updated_en_email, stale_pt_email, file: "pt.yml", strict_keys: true
+      )
+      expect(strict_email_problems).to include(
+        a_string_including("emails.greeting placeholder mismatch"),
+        a_string_including("emails.details type mismatch")
+      )
+
+      # Disabled email YAML still rejects misspelled top-level root and unsafe markup/URL schemes.
+      expect(
+        TicketDocumentsParity.validate_email_yaml(updated_en_email, "emialz:\n  greeting: \"Olá\"\n", file: "pt.yml", strict_keys: false)
+      ).to eq(["pt.yml: expected single top-level 'emails' mapping, got [\"emialz\"]"])
+      expect(
+        TicketDocumentsParity.validate_email_yaml(updated_en_email, "emails:\n  greeting: '<script>alert(1)</script>Olá'\n", file: "pt.yml", strict_keys: false)
+      ).to include(a_string_including("disallowed markup tag"))
+      expect(
+        TicketDocumentsParity.validate_email_yaml(updated_en_email, "emails:\n  greeting: '[clique](data:text/html,hi)'\n", file: "pt.yml", strict_keys: false)
+      ).to include(a_string_including("disallowed URL scheme"))
     end
   end
 end

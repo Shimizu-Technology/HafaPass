@@ -11,10 +11,11 @@ import { parse as parseYaml } from 'yaml'
 export const TRANSLATE_TIMEOUT_MS = 120_000
 
 const JSON_PLACEHOLDER = /\{\{\s*([^}]+?)\s*\}\}/g
-const YAML_PLACEHOLDER = /%\{(\w+)\}/g
+const YAML_PLACEHOLDER_OR_ESCAPE = /%%|%\{(\w+)\}/g
 const UNSAFE_TAG_NAMES = new Set(['script', 'iframe', 'object', 'embed', 'style', 'svg', 'math'])
 const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
 const UNSAFE_SCHEME = /^\s*(?:javascript|data|vbscript)\s*:/i
+const BARE_UNSAFE_URL = /(?:^|[\s(<"'`])(?:(?:javascript|vbscript):\S|data:(?:[a-z][a-z0-9.+-]*\/[a-z0-9.+-]+(?:;[^,\s]*)*|;base64),)/i
 const ICU_TYPES = new Set(['plural', 'select', 'selectordinal', 'number', 'date', 'time', 'spellout', 'ordinal', 'duration'])
 const BRANCHED_ICU_TYPES = new Set(['plural', 'select', 'selectordinal'])
 const EXPLICIT_NUMERIC_SELECTOR = /^=[+-]?\d+(?:\.\d+)?$/
@@ -36,7 +37,11 @@ function valueKind(value) {
 export function extractPlaceholders(text, kind = 'json') {
   const source = String(text)
   if (kind === 'yaml') {
-    return [...source.matchAll(YAML_PLACEHOLDER)].map(match => match[1]).sort()
+    const found = []
+    for (const match of source.matchAll(YAML_PLACEHOLDER_OR_ESCAPE)) {
+      if (match[1] !== undefined) found.push(match[1])
+    }
+    return found.sort()
   }
   return [...source.matchAll(JSON_PLACEHOLDER)].map(match => match[1].trim()).sort()
 }
@@ -50,7 +55,7 @@ function malformedPlaceholderProblems(text, kind) {
       problems.push('has malformed {{placeholder}} syntax')
     }
   } else {
-    const stripped = source.replace(YAML_PLACEHOLDER, '')
+    const stripped = source.replace(YAML_PLACEHOLDER_OR_ESCAPE, '')
     if (stripped.includes('%{')) {
       problems.push('has malformed %{placeholder} syntax')
     }
@@ -106,10 +111,10 @@ function parseTagAttributes(attrs) {
 
 function extractTextLinks(segment, contextPrefix, recordLink, errors) {
   const source = String(segment)
-  const markdownLinkPattern = /(!?)\[([^\]]+)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g
+  const markdownLinkPattern = /(!?)\[([^\]]+)\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g
   for (const match of source.matchAll(markdownLinkPattern)) {
     const isImage = match[1] === '!'
-    const target = match[3].trim()
+    const target = (match[3] || match[4]).trim()
     if (UNSAFE_SCHEME.test(target)) {
       errors.push('contains disallowed URL scheme')
     }
@@ -117,6 +122,9 @@ function extractTextLinks(segment, contextPrefix, recordLink, errors) {
   }
 
   const withoutMarkdownLinks = source.replace(markdownLinkPattern, ' ')
+  if (BARE_UNSAFE_URL.test(withoutMarkdownLinks)) {
+    errors.push('contains disallowed URL scheme')
+  }
   for (const match of withoutMarkdownLinks.matchAll(/https?:\/\/[^\s<>()[\]"']+/gi)) {
     recordLink(`${contextPrefix}bare`, `:${match[0].replace(/[.,;:!?]+$/, '')}`)
   }
@@ -219,10 +227,6 @@ export function validateSafeMarkupAndLinks(englishText, translatedText) {
   }
   if (!arraysEqual(enMarkup.tags, trMarkup.tags)) {
     problems.push(`changed markup tags (expected [${enMarkup.tags.join(', ')}], got [${trMarkup.tags.join(', ')}])`)
-  }
-
-  if (/(?:javascript|data|vbscript)\s*:/i.test(translated) && !/(?:javascript|data|vbscript)\s*:/i.test(english)) {
-    problems.push('contains disallowed URL scheme')
   }
   if (!arraysEqual(enMarkup.links, trMarkup.links)) {
     problems.push(`changed link URLs (expected [${enMarkup.links.join(', ')}], got [${trMarkup.links.join(', ')}])`)
@@ -570,6 +574,25 @@ export function flattenLeafStrings(value, prefix = '', out = {}) {
   return out
 }
 
+function validateTranslatedSafety(node, file, path = '', problems = []) {
+  if (isPlainObject(node)) {
+    for (const [key, child] of Object.entries(node)) {
+      validateTranslatedSafety(child, file, path ? `${path}.${key}` : key, problems)
+    }
+  } else if (Array.isArray(node)) {
+    node.forEach((child, index) => {
+      validateTranslatedSafety(child, file, `${path}[${index}]`, problems)
+    })
+  } else if (typeof node === 'string') {
+    const label = path || '<root>'
+    const trMarkup = parseMarkupTags(node)
+    for (const error of trMarkup.errors) {
+      problems.push(`${file}: ${label} ${error}`)
+    }
+  }
+  return problems
+}
+
 export function compareCatalog(english, translated, {
   file = '<catalog>',
   kind = 'json',
@@ -577,6 +600,10 @@ export function compareCatalog(english, translated, {
   strictKeys = true,
   intentionalIdentical = null,
 } = {}) {
+  if (!strictKeys) {
+    return validateTranslatedSafety(translated, file)
+  }
+
   const problems = []
   const seenLeafPaths = new Set()
 
@@ -680,7 +707,7 @@ export function yamlProblems(englishSource, translatedSource, file, options = {}
   let englishObj = englishSource
   if (typeof englishSource === 'string') {
     try {
-      englishObj = parseYaml(englishSource, { uniqueKeys: true })
+      englishObj = parseYaml(englishSource, { uniqueKeys: true, version: '1.1' })
     } catch (error) {
       return [`${file}: English source is not valid YAML (${error.message.split('\n')[0]})`]
     }
@@ -689,11 +716,23 @@ export function yamlProblems(englishSource, translatedSource, file, options = {}
 
   let translated
   try {
-    translated = parseYaml(translatedSource, { uniqueKeys: true })
+    translated = parseYaml(translatedSource, { uniqueKeys: true, version: '1.1' })
   } catch (error) {
     return [`${file}: not valid YAML (${error.message.split('\n')[0]})`]
   }
   if (!isPlainObject(translated)) return [`${file}: root must be a YAML mapping`]
+
+  const enTopKeys = Object.keys(englishObj)
+  const requiredRoot = options.requiredRoot
+    ?? (enTopKeys.length === 1 && enTopKeys[0] === 'emails' && isPlainObject(englishObj.emails)
+      ? 'emails'
+      : null)
+  if (requiredRoot) {
+    const trTopKeys = Object.keys(translated)
+    if (trTopKeys.length !== 1 || trTopKeys[0] !== requiredRoot || !isPlainObject(translated[requiredRoot])) {
+      return [`${file}: expected single top-level '${requiredRoot}' mapping, got [${trTopKeys.join(', ')}]`]
+    }
+  }
 
   return compareCatalog(englishObj, translated, {
     file,
@@ -914,7 +953,7 @@ export function validate(targets) {
     }
     const raw = readFileSync(sourcePath, 'utf-8')
     try {
-      const parsed = kind === 'json' ? JSON.parse(raw) : parseYaml(raw, { uniqueKeys: true })
+      const parsed = kind === 'json' ? JSON.parse(raw) : parseYaml(raw, { uniqueKeys: true, version: '1.1' })
       const entry = isPlainObject(parsed)
         ? { data: parsed }
         : { error: `${sourcePath}: English source root must be an object` }

@@ -28,6 +28,9 @@
     "scanner": {
       "context": "Tool that door staff use to scan ticket QR codes at the entrance."
     },
+    "workspaceHome": {
+      "context": "HåfaPass is the product name; keep it as written."
+    },
     "signUp": {
       "context": "Create a HåfaPass account. Buying tickets as a guest does not require an account."
     },
@@ -87,6 +90,9 @@
   "footer": {
     "madeWith": {
       "context": "Company sign-off naming where the product was built. Keep the company name."
+    },
+    "copyright": {
+      "context": "Shimizu Technology is a company name; keep it as written."
     },
     "companyName": {
       "context": "External company website. Keep Shimizu Technology as written."

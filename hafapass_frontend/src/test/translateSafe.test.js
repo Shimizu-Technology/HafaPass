@@ -2,8 +2,8 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import { translateSafely, translationTargets } from '../../scripts/translate-safe-lib.mjs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { jsonProblems, translateSafely, translationTargets, yamlProblems } from '../../scripts/translate-safe-lib.mjs'
 
 const englishYaml = [
   'emails:',
@@ -53,8 +53,17 @@ function makeValidLock(config, overrides = {}) {
   return JSON.stringify({ version: 2, branchId: 'brc_test_branch', entries, ...overrides })
 }
 
+const tempRoots = []
+
+afterEach(() => {
+  while (tempRoots.length > 0) {
+    rmSync(tempRoots.pop(), { recursive: true, force: true })
+  }
+})
+
 function project(overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hp-translate-'))
+  tempRoots.push(root)
   mkdirSync(join(root, 'src/locales'), { recursive: true })
   mkdirSync(join(root, 'api'), { recursive: true })
   const config = overrides.config || {
@@ -498,5 +507,125 @@ describe('translate-safe', () => {
       expect(existsSync(join(root, 'api/ja.yml')), testCase.name).toBe(false)
       expect(log.warn, testCase.name).toHaveBeenCalledWith(expect.stringContaining(testCase.expectedWarning))
     }
+  })
+
+  it('allows ordinary prose containing data: (e.g. Portuguese "Nova data:" and "Metadata:") while rejecting unsafe URL schemes in link contexts', () => {
+    const enJson = {
+      rescheduled: 'New date: {{date}}',
+      meta: 'Metadata: info',
+    }
+    const validPtJson = JSON.stringify({
+      rescheduled: 'Nova data: {{date}}',
+      meta: 'Metadata: info',
+    })
+    expect(jsonProblems(enJson, validPtJson, 'pt.json', { locale: 'pt' })).toEqual([])
+
+    const enYaml = 'emails:\n  rescheduled: "New date: %{date}"\n  meta: "Metadata: info"\n'
+    const validPtYaml = 'emails:\n  rescheduled: "Nova data: %{date}"\n  meta: "Metadata: info"\n'
+    expect(yamlProblems(enYaml, validPtYaml, 'pt.yml', { locale: 'pt' })).toEqual([])
+
+    const unsafeCases = [
+      { label: 'html href data:', value: '<a href="data:text/html,hello">clique</a>' },
+      { label: 'html href javascript:', value: '<a href="javascript:alert(1)">clique</a>' },
+      { label: 'html src data:', value: '<img src="data:image/svg+xml,svg" />' },
+      { label: 'markdown javascript:', value: '[click](javascript:alert(1))' },
+      { label: 'markdown data:', value: '[click](data:text/html,hello)' },
+    ]
+    for (const testCase of unsafeCases) {
+      const problems = jsonProblems({ body: 'Click here' }, JSON.stringify({ body: testCase.value }), 'pt.json', { locale: 'pt' })
+      expect(problems, testCase.label).toEqual(expect.arrayContaining([expect.stringContaining('disallowed URL scheme')]))
+    }
+  })
+
+  it('treats escaped %%{...} in YAML as literal text rather than a real %{...} placeholder', () => {
+    const enYaml = 'emails:\n  seller: "Sold by %{seller}"\n  discount: "Save 100%% with %{seller}"\n'
+    const escapedYaml = 'emails:\n  seller: "SYN %%{seller}"\n  discount: "100%%割引 %{seller}"\n'
+    expect(yamlProblems(enYaml, escapedYaml, 'ja.yml', { locale: 'ja' })).toEqual([
+      'ja.yml: emails.seller changed its %{placeholders}',
+    ])
+
+    const validEscapedYaml = 'emails:\n  seller: "販売元 %{seller}"\n  discount: "100%%割引 %{seller}"\n'
+    expect(yamlProblems(enYaml, validEscapedYaml, 'ja.yml', { locale: 'ja' })).toEqual([])
+  })
+
+  it('resolves tl -> fil customMapping entries in gt-lock.json and rejects missing or mismatched fil lock entries', () => {
+    const config = {
+      defaultLocale: 'en',
+      locales: ['tl'],
+      customMapping: {
+        tl: { code: 'fil', name: 'Filipino' },
+      },
+      files: {
+        json: { include: ['src/locales/[locale].json'] },
+        yaml: { include: ['api/[locale].yml'] },
+      },
+    }
+    const makeFilLock = (jsonFileName = 'src/locales/tl.json', yamlFileName = 'api/tl.yml') => JSON.stringify({
+      version: 2,
+      branchId: 'brc_fil_branch',
+      entries: [
+        {
+          fileId: 'file-json',
+          versionId: 'ver-json',
+          fileName: 'src/locales/en.json',
+          translations: {
+            fil: {
+              updatedAt: '2026-12-05T00:00:00.000Z',
+              fileName: jsonFileName,
+              postProcessHash: 'hash-json-fil',
+            },
+          },
+        },
+        {
+          fileId: 'file-yaml',
+          versionId: 'ver-yaml',
+          fileName: 'api/en.yml',
+          translations: {
+            fil: {
+              updatedAt: '2026-12-05T00:00:00.000Z',
+              fileName: yamlFileName,
+              postProcessHash: 'hash-yaml-fil',
+            },
+          },
+        },
+      ],
+    })
+
+    const root = project({ config, lock: makeFilLock() })
+    writeFileSync(join(root, 'src/locales/tl.json'), JSON.stringify({
+      greet: 'Kumusta {{name}}',
+      plain: 'Mga Kaganapan',
+      terms: '<buyerTerms>Mga Tuntunin</buyerTerms>',
+    }))
+    writeFileSync(join(root, 'api/tl.yml'), [
+      'emails:',
+      '  hi: "Kumusta %{name}"',
+      '  event_line: "Kaganapan: %{event}"',
+      '  formats:',
+      '    month_names:',
+      '      - Enero',
+      '      - Pebrero',
+      '',
+    ].join('\n'))
+
+    const log = makeLog()
+    const validRun = vi.fn(() => {
+      writeFileSync(join(root, 'gt-lock.json'), makeFilLock())
+    })
+    expect(translateSafely({ root, env, run: validRun, log })).toBe('translated')
+
+    const mismatchedFileRun = vi.fn(() => {
+      writeFileSync(join(root, 'gt-lock.json'), makeFilLock('src/locales/fil.json', 'api/tl.yml'))
+    })
+    expect(translateSafely({ root, env, run: mismatchedFileRun, log })).toBe('restored')
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('fileName mismatch for tl'))
+
+    const missingFilRun = vi.fn(() => {
+      const parsed = JSON.parse(makeFilLock())
+      delete parsed.entries[0].translations.fil
+      writeFileSync(join(root, 'gt-lock.json'), JSON.stringify(parsed))
+    })
+    expect(translateSafely({ root, env, run: missingFilRun, log })).toBe('restored')
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('is missing translation for locale tl'))
   })
 })
