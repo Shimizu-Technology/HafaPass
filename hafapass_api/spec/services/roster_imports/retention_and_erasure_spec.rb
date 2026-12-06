@@ -1375,13 +1375,22 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
 
       expect(RosterImports::LegalHoldGuard.preview_held?(organization: organization, event: event, preview: mixed_preview)).to be(false)
 
-      # Exact no-email erasure (no email column mapped at all) succeeds under unrelated cross-tenant hold
-      no_email_col_preview = build_preview(
+      # Exact no-email erasure (email column mapped and blank -> contact_hold_state: absent) succeeds under unrelated cross-tenant hold
+      mapped_blank_email_preview = build_preview(
         target_event: event,
-        csv: "Name,MemberID\nNo Col Athlete,M200\n",
+        csv: "Name,Email,MemberID\nNo Email Athlete,,M200\n",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" }
+      )
+      expect(mapped_blank_email_preview.rows.first).to have_attributes(email: nil, contact_hold_state: "absent", contact_hold_digest: nil)
+
+      # Unmapped email column (email_column omitted) records contact_hold_state: unknown (conservatively held under any buyer_email hold)
+      unmapped_email_col_preview = build_preview(
+        target_event: event,
+        csv: "Name,MemberID\nNo Col Athlete,M201\n",
         mapping: { name_mode: "full", full_name_column: "0", member_id_column: "1" }
       )
-      expect(no_email_col_preview.rows.first).to have_attributes(email: nil, contact_hold_state: "absent", contact_hold_digest: nil)
+      expect(unmapped_email_col_preview.rows.first).to have_attributes(email: nil, contact_hold_state: "unknown", contact_hold_digest: nil)
+      expect(RosterImports::LegalHoldGuard.preview_held?(organization: organization, event: event, preview: unmapped_email_col_preview)).to be(true)
 
       no_email_case = PrivacyRequest.create!(
         kind: "deletion", status: "verified", user: guardian,
@@ -1724,6 +1733,100 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       expect(absent_result.erased_row_count).to eq(2)
       expect(no_email_pair_preview.rows.count).to eq(0)
       expect(no_email_reg_preview.rows.count).to eq(0)
+
+      # 4. Exercises contact_hold_state independently of reason_code: invalid_email via repeated/duplicate_member_id + malformed email
+      repeated_suppressed_preview = build_preview(
+        target_event: event,
+        csv: "Full Name,Email,Member ID,Registration Number\n" \
+             "Shared Repeated,,M-REP-1,\n" \
+             "Shared Repeated,bad:email@example.test,M-REP-1,G-REP-2\n",
+        source_scope: "gi",
+        mapping: full_mapping
+      )
+      repeated_row = repeated_suppressed_preview.rows.order(:row_number).last
+      expect(repeated_row).to have_attributes(
+        outcome: "repeated",
+        reason_code: "duplicate_member_id",
+        contact_hold_state: "suppressed"
+      )
+      separate_g2_preview = build_preview(
+        target_event: event,
+        csv: "Full Name,Email,Member ID,Registration Number\n" \
+             "Shared Repeated,,,G-REP-2\n",
+        source_scope: "gi",
+        mapping: full_mapping
+      )
+      rep_case = PrivacyRequest.create!(
+        kind: :deletion, status: :verified, user: solo_athlete,
+        requester_email: solo_athlete.email, verified_emails: [solo_athlete.email],
+        verified_at: base_time,
+        result: {
+          "roster_subject_binding" => RosterImports::IndividualEraser.build_subject_binding(
+            event: event,
+            reference_type: "member_id",
+            reference_value: "M-REP-1",
+            verified_by: admin,
+            verification_basis: "official_registry_verified",
+            verified_at: base_time
+          )
+        }
+      )
+      expect {
+        RosterImports::IndividualEraser.call(
+          event: event,
+          privacy_request_id: rep_case.id,
+          reference_type: "member_id",
+          reference_value: "M-REP-1",
+          actor: admin
+        )
+      }.to raise_error(RosterImports::IndividualEraser::Error) { |e|
+        expect(e.code).to eq("conflicting_alias_group")
+      }
+      expect(separate_g2_preview.rows.count).to eq(1)
+
+      # 5. Unmapped email column produces contact_hold_state: unknown and MUST NOT establish a new M+G alias link
+      unmapped_pair_preview = build_preview(
+        target_event: event,
+        csv: "Full Name,Email,Member ID,Registration Number\n" \
+             "Unmapped Alias,real-person@example.test,M-UNMAP-ALIAS,G-UNMAP-ALIAS\n",
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", member_id_column: "2", registration_number_column: "3" }
+      )
+      expect(unmapped_pair_preview.rows.first.contact_hold_state).to eq("unknown")
+      unmapped_reg_only_preview = build_preview(
+        target_event: event,
+        csv: "Full Name,Email,Member ID,Registration Number\n" \
+             "Unmapped Alias,,,G-UNMAP-ALIAS\n",
+        source_scope: "gi",
+        mapping: full_mapping
+      )
+      unmapped_case = PrivacyRequest.create!(
+        kind: :deletion, status: :verified, user: solo_athlete,
+        requester_email: solo_athlete.email, verified_emails: [solo_athlete.email],
+        verified_at: base_time,
+        result: {
+          "roster_subject_binding" => RosterImports::IndividualEraser.build_subject_binding(
+            event: event,
+            reference_type: "member_id",
+            reference_value: "M-UNMAP-ALIAS",
+            verified_by: admin,
+            verification_basis: "official_registry_verified",
+            verified_at: base_time
+          )
+        }
+      )
+      expect {
+        RosterImports::IndividualEraser.call(
+          event: event,
+          privacy_request_id: unmapped_case.id,
+          reference_type: "member_id",
+          reference_value: "M-UNMAP-ALIAS",
+          actor: admin
+        )
+      }.to raise_error(RosterImports::IndividualEraser::Error) { |e|
+        expect(e.code).to eq("conflicting_alias_group")
+      }
+      expect(unmapped_reg_only_preview.rows.count).to eq(1)
     end
 
     it "erases an invalid row with a malformed status when its valid official member ID digest was retained" do
@@ -1820,13 +1923,52 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
       expect(RosterImportRow.exists?(scrubbed_row.id)).to be(true)
 
-      # Once the hold on the original address is released, replay with verified_hold_selectors succeeds
+      # Repeated normalized selector keys (integer and string forms of the same privacy_request_id)
+      # must merge email lists rather than overwriting the first key's address.
+      other_email = "other-selector@example.test"
+      expect {
+        RosterImports::RestoreReconciliation.replay!(
+          evidence,
+          expected_database: db_name,
+          verified_hold_selectors: { scrubbed_case.id => [original_email], scrubbed_case.id.to_s => [other_email] }
+        )
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
+      expect(RosterImportRow.exists?(scrubbed_row.id)).to be(true)
+
+      # Single-key control with both addresses also blocks while original_email is held
+      expect {
+        RosterImports::RestoreReconciliation.replay!(
+          evidence,
+          expected_database: db_name,
+          verified_hold_selectors: { scrubbed_case.id => [original_email, other_email] }
+        )
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
+      expect(RosterImportRow.exists?(scrubbed_row.id)).to be(true)
+
+      # Release original_email hold and place a hold on other_email to prove the second key's address also reaches the hold check
       original_email_hold.release!(actor: admin)
+      other_email_hold = LegalHold.place!(
+        scope_type: "buyer_email",
+        scope_value: other_email,
+        reason: "Post-scrub hold on second merged selector address",
+        actor: admin
+      )
+      expect {
+        RosterImports::RestoreReconciliation.replay!(
+          evidence,
+          expected_database: db_name,
+          verified_hold_selectors: { scrubbed_case.id => [original_email], scrubbed_case.id.to_s => [other_email] }
+        )
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /active hold/)
+      expect(RosterImportRow.exists?(scrubbed_row.id)).to be(true)
+
+      # Once all holds are released, replay with verified_hold_selectors succeeds
+      other_email_hold.release!(actor: admin)
       expect(
         RosterImports::RestoreReconciliation.replay!(
           evidence,
           expected_database: db_name,
-          verified_hold_selectors: { scrubbed_case.id => [original_email] }
+          verified_hold_selectors: { scrubbed_case.id => [original_email], scrubbed_case.id.to_s => [other_email] }
         )
       ).to eq(1)
       expect(RosterImportRow.exists?(scrubbed_row.id)).to be(false)

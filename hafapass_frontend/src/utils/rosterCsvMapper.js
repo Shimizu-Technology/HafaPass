@@ -61,8 +61,11 @@ function normalizeHeader(value) {
 
 // RFC-4180-compatible CSV parser that preserves Unicode, leading zeros, and quoted newlines.
 // Uses the same leading logical record and blank data-row rules as Rails CSV in PreviewBuilder,
-// while enforcing maxColumns and skipping empty data records streaming during parsing.
-export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } = {}) {
+// while enforcing maxColumns and maxDataRows and skipping empty data records streaming during parsing.
+export function parseCsvText(
+  rawText,
+  { maxColumns = ROSTER_LIMITS.maxColumns, maxDataRows = ROSTER_LIMITS.maxDataRows } = {}
+) {
   const text = String(rawText || '').replace(/^\uFEFF/, '')
   let headers = null
   const dataRows = []
@@ -75,7 +78,10 @@ export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } 
   const finalizeRecord = () => {
     if (headers === null) {
       if (row.length === 0 && field.length === 0 && !fieldStarted) {
-        return { done: true, result: { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false } }
+        return {
+          done: true,
+          result: { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false, exceededMaxRows: false },
+        }
       }
       row.push(field)
       headers = row.map(h => normalizeRosterCell(h))
@@ -83,6 +89,18 @@ export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } 
     } else if (row.length > 0 || field.length > 0 || fieldStarted) {
       row.push(field)
       if (row.some(cell => normalizeRosterCell(cell) !== '')) {
+        if (maxDataRows != null && dataRows.length >= maxDataRows) {
+          return {
+            done: true,
+            result: {
+              headers,
+              dataRows: [],
+              columnCount: Math.max(columnCount, row.length),
+              exceededMaxColumns: false,
+              exceededMaxRows: true,
+            },
+          }
+        }
         dataRows.push(row)
         if (row.length > columnCount) columnCount = row.length
       }
@@ -117,6 +135,7 @@ export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } 
           dataRows: [],
           columnCount: maxColumns + 1,
           exceededMaxColumns: true,
+          exceededMaxRows: false,
         }
       }
       field = ''
@@ -140,7 +159,7 @@ export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } 
   }
 
   if (!headers || headers.length === 0) {
-    return { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false }
+    return { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false, exceededMaxRows: false }
   }
 
   return {
@@ -148,6 +167,7 @@ export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } 
     dataRows,
     columnCount,
     exceededMaxColumns: false,
+    exceededMaxRows: false,
   }
 }
 

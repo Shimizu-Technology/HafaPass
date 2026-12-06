@@ -235,6 +235,7 @@ module RosterImports
 
     def classify_row(raw_row:, row_number:, parsed_mapping:, accepted_set:, state:)
       display_name, name_error = extract_display_name(raw_row, parsed_mapping)
+      email_mapped = parsed_mapping[:email_col].present?
       raw_email = cell_at(raw_row, parsed_mapping[:email_col])
       raw_member_id = cell_at(raw_row, parsed_mapping[:member_id_col])
       raw_reg_num = cell_at(raw_row, parsed_mapping[:registration_number_col])
@@ -258,6 +259,7 @@ module RosterImports
           display_name: nil,
           email: nil,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -275,6 +277,7 @@ module RosterImports
           display_name: display_name,
           email: nil,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -292,6 +295,7 @@ module RosterImports
             display_name: display_name,
             email: nil,
             raw_email: raw_email,
+            email_mapped: email_mapped,
             email_choice: "none",
             member_id_digest: member_digest,
             registration_number_digest: reg_digest
@@ -325,6 +329,7 @@ module RosterImports
           display_name: display_name,
           email: valid_email,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: valid_email ? "use_email" : "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -346,6 +351,7 @@ module RosterImports
           display_name: display_name,
           email: valid_email,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -365,6 +371,7 @@ module RosterImports
           display_name: display_name,
           email: valid_email,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
@@ -386,6 +393,7 @@ module RosterImports
             display_name: display_name,
             email: valid_email,
             raw_email: raw_email,
+            email_mapped: email_mapped,
             email_choice: "use_email",
             member_id_digest: member_digest,
             registration_number_digest: reg_digest,
@@ -407,6 +415,7 @@ module RosterImports
           display_name: display_name,
           email: nil,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -420,6 +429,7 @@ module RosterImports
           display_name: display_name,
           email: valid_email,
           raw_email: raw_email,
+          email_mapped: email_mapped,
           email_choice: "use_email",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest
@@ -559,8 +569,12 @@ module RosterImports
     end
 
     def build_row_attrs(row_number:, outcome:, reason_code:, display_name:, email:, raw_email:, email_choice:,
-      member_id_digest:, registration_number_digest:, duplicate_of_row_number: nil)
-      contact_hold_state, contact_hold_digest = contact_hold_evidence(raw_email: raw_email, staged_email: email)
+      member_id_digest:, registration_number_digest:, email_mapped: true, duplicate_of_row_number: nil)
+      contact_hold_state, contact_hold_digest = contact_hold_evidence(
+        raw_email: raw_email,
+        staged_email: email,
+        email_mapped: email_mapped
+      )
       {
         event_id: event.id,
         row_number: row_number,
@@ -578,8 +592,9 @@ module RosterImports
       }
     end
 
-    def contact_hold_evidence(raw_email:, staged_email:)
+    def contact_hold_evidence(raw_email:, staged_email:, email_mapped:)
       return ["present", nil] if staged_email.present?
+      return ["unknown", nil] unless email_mapped
 
       normalized_source = AliasDigest.normalize_contact_email(raw_email)
       return ["absent", nil] if normalized_source.nil?

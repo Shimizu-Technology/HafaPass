@@ -154,7 +154,7 @@ module RosterImports
         emails = usable_hold_emails(raw_emails)
         raise Error, "verified_hold_selectors for privacy request ##{id} must contain at least one non-placeholder email" if emails.empty?
 
-        result[id] = emails
+        result[id] = (result.fetch(id, []) + emails).uniq
       end
     end
 

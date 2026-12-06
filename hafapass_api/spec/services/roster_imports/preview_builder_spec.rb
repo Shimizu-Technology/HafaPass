@@ -823,5 +823,43 @@ RSpec.describe RosterImports::PreviewBuilder do
         RosterImports::AliasDigest.registration_number(event_id: event.id, source_scope: "gi", raw_value: "G-9002")
       )
     end
+
+    it "records contact_hold_state unknown when email column is unmapped and absent when email column is mapped and blank" do
+      unmapped_preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload("Full Name,Email,Member ID\nUnmapped Athlete,hidden@example.test,M-UNMAP-1\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", member_id_column: "2" },
+        eligible_only_confirmed: true
+      )
+      unmapped_row = unmapped_preview.rows.first
+      expect(unmapped_row).to have_attributes(
+        outcome: "review",
+        reason_code: "missing_email",
+        email: nil,
+        contact_hold_state: "unknown",
+        contact_hold_digest: nil
+      )
+
+      mapped_blank_preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload("Full Name,Email,Member ID\nBlank Email Athlete,,M-BLANK-1\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" },
+        eligible_only_confirmed: true
+      )
+      mapped_blank_row = mapped_blank_preview.rows.first
+      expect(mapped_blank_row).to have_attributes(
+        outcome: "review",
+        reason_code: "missing_email",
+        email: nil,
+        contact_hold_state: "absent",
+        contact_hold_digest: nil
+      )
+    end
   end
 end

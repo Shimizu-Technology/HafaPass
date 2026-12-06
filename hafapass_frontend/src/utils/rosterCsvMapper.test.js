@@ -23,7 +23,7 @@ describe('rosterCsvMapper', () => {
     const csv = '\nFull Name,Email\nAlice Cruz,alice@example.test\n'
     const parsed = parseCsvText(csv)
 
-    expect(parsed).toEqual({ headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false })
+    expect(parsed).toEqual({ headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false, exceededMaxRows: false })
   })
 
   it('skips ASCII-blank data rows after the header but preserves non-ASCII whitespace rows like Rails String#strip', () => {
@@ -82,5 +82,34 @@ describe('rosterCsvMapper', () => {
       ['Alice Cruz', 'alice@example.test'],
       ['Bob Lee', 'bob@example.test'],
     ])
+    expect(parsed.exceededMaxRows).toBe(false)
+  })
+
+  it('stops collecting rows at maxDataRows + 1 nonblank records while still skipping blank lines', () => {
+    const exactCsv = [
+      'Full Name,Email',
+      'Row 1,r1@example.test',
+      '   ,  ',
+      'Row 2,r2@example.test',
+      '',
+      'Row 3,r3@example.test',
+    ].join('\n')
+    const exactParsed = parseCsvText(exactCsv, { maxDataRows: 3 })
+    expect(exactParsed.exceededMaxRows).toBe(false)
+    expect(exactParsed.dataRows).toHaveLength(3)
+
+    const overflowCsv = [
+      'Full Name,Email',
+      'Row 1,r1@example.test',
+      '   ',
+      'Row 2,r2@example.test',
+      'Row 3,r3@example.test',
+      'Row 4,r4@example.test',
+      'Row 5,r5@example.test',
+    ].join('\n')
+    const overflowParsed = parseCsvText(overflowCsv, { maxDataRows: 3 })
+    expect(overflowParsed.exceededMaxRows).toBe(true)
+    expect(overflowParsed.dataRows).toEqual([])
+    expect(overflowParsed.headers).toEqual(['Full Name', 'Email'])
   })
 })
