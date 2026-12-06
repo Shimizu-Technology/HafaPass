@@ -145,42 +145,75 @@ module Api
 
         def update
           updated = false
-          @event.with_lock("FOR NO KEY UPDATE") do
-            @event.ticket_types.order(:id).lock.load
-            attributes = parsed_event_params
-            can_manage = OrganizationAuthorization.allowed?(
-              user: current_user, organization: current_organization, permission: :manage_events, event: @event
-            )
-            unless can_manage
-              attributes.slice!("title", "slug", "description", "short_description", "cover_image_url", "category", "page_customization")
-            end
-            attributes["transfers_enabled"] = false if can_manage && !LaunchCapabilities.enabled?(:ticket_transfers)
-            change_type = buyer_visible_change(attributes)
-            change_reason = params[:change_reason].to_s.strip.presence
-            if change_type && change_reason.blank?
-              return render json: { error: "A reason is required when changing the schedule or venue of a published or postponed event" },
-                status: :unprocessable_entity
-            end
+          Passes::Locking.with_lock_retry do
+            updated = false
+            ActiveRecord::Base.transaction do
+              current_organization.lock!("FOR KEY SHARE")
+              attributes = parsed_event_params(parse_times: false)
 
-            before_data = event_change_snapshot(@event) if change_type
-            previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
-            updated = @event.update(attributes)
-            if updated && previous_design && previous_design != @event.page_customization
-              AuditLogger.record!(action: "event.page_customized", auditable: @event, actor: current_user,
-                before_data: { page_customization: previous_design },
-                after_data: { page_customization: @event.page_customization }, request: request)
-            end
-            if updated && change_type
-              event_change = @event.event_changes.create!(
-                actor_user: current_user,
-                change_type: change_type,
-                reason: change_reason,
-                urgent: urgent_notice?,
-                before_data: before_data,
-                after_data: event_change_snapshot(@event),
-                occurred_at: Time.current
+              schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
+              pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
+              locked_events = if pass_event_ids.any?
+                events_to_lock = current_organization.events.where(id: [@event.id, *pass_event_ids]).to_a
+                locked = Passes::Locking.lock_events!(events_to_lock)
+                locked_ids = locked.map(&:id)
+                current_pass_ids = RosterImportPreview.including_pass_event_ids_for(@event.id)
+                if (current_pass_ids - locked_ids).any?
+                  raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
+                end
+
+                @event = locked.find { |ev| ev.id == @event.id } || @event
+                locked
+              else
+                @event.lock!("FOR NO KEY UPDATE")
+                if schedule_edit && RosterImportPreview.including_pass_event_ids_for(@event.id).any?
+                  raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
+                end
+
+                [@event]
+              end
+
+              can_manage = OrganizationAuthorization.allowed?(
+                user: current_user, organization: current_organization, permission: :manage_events, event: @event
               )
-              event_change.dispatch_notice!
+              unless can_manage
+                attributes.slice!("title", "slug", "description", "short_description", "cover_image_url", "category", "page_customization")
+              end
+
+              parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event.timezone || "Pacific/Guam")
+
+              @event.ticket_types.order(:id).lock.load
+              attributes["transfers_enabled"] = false if can_manage && !LaunchCapabilities.enabled?(:ticket_transfers)
+              change_type = buyer_visible_change(attributes)
+              change_reason = params[:change_reason].to_s.strip.presence
+              if change_type && change_reason.blank?
+                return render json: { error: "A reason is required when changing the schedule or venue of a published or postponed event" },
+                  status: :unprocessable_entity
+              end
+
+              before_data = event_change_snapshot(@event) if change_type
+              previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
+              updated = @event.update(attributes)
+              if updated && (@event.saved_change_to_ends_at? || @event.saved_change_to_starts_at?)
+                RosterImportPreview.shorten_deadlines_for!(*locked_events)
+              end
+              if updated && previous_design && previous_design != @event.page_customization
+                AuditLogger.record!(action: "event.page_customized", auditable: @event, actor: current_user,
+                  before_data: { page_customization: previous_design },
+                  after_data: { page_customization: @event.page_customization }, request: request)
+              end
+              if updated && change_type
+                event_change = @event.event_changes.create!(
+                  actor_user: current_user,
+                  change_type: change_type,
+                  reason: change_reason,
+                  urgent: urgent_notice?,
+                  before_data: before_data,
+                  after_data: event_change_snapshot(@event),
+                  occurred_at: Time.current
+                )
+                event_change.dispatch_notice!
+              end
             end
           end
           if updated
@@ -207,16 +240,33 @@ module Api
         end
 
         def destroy
-          unless @event.draft?
-            return render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
-              status: :unprocessable_entity
+          outcome = ActiveRecord::Base.transaction(requires_new: true) do
+            Organization.lock("FOR NO KEY UPDATE").find(current_organization.id)
+            locked_event = current_organization.events.lock("FOR UPDATE").find(@event.id)
+            next :not_draft unless locked_event.draft?
+
+            if locked_event.roster_import_previews.exists? || locked_event.roster_import_rows.exists?
+              next :has_roster_data
+            end
+
+            locked_event.destroy!
+            :destroyed
           end
 
-          if @event.destroy
+          case outcome
+          when :destroyed
             head :no_content
-          else
-            render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
+          when :not_draft
+            render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
+              status: :unprocessable_entity
+          when :has_roster_data
+            render json: {
+              error: "This event has private participant import staging or retention records and cannot be deleted. Archive it instead so retention and legal holds remain enforced.",
+              code: "roster_import_records_present"
+            }, status: :unprocessable_entity
           end
+        rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::InvalidForeignKey
+          render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
         end
 
         def publish
@@ -848,13 +898,12 @@ module Api
           permitted
         end
 
-        def parsed_event_params
+        def parsed_event_params(parse_times: true)
           attributes = event_params.to_h
           # An empty link field keeps the current link instead of clearing it.
           attributes.delete("slug") if attributes.key?("slug") && attributes["slug"].blank?
-          timezone = attributes["timezone"].presence || @event&.timezone || "Pacific/Guam"
-          %w[starts_at ends_at doors_open_at].each do |key|
-            attributes[key] = EventTimeParser.call(attributes[key], timezone: timezone) if attributes.key?(key)
+          if parse_times
+            parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event&.timezone || "Pacific/Guam")
           end
           %w[re_entry_max_count re_entry_cooldown_minutes re_entry_cutoff_time].each do |key|
             attributes[key] = nil if attributes.key?(key) && attributes[key].blank?
@@ -863,6 +912,12 @@ module Api
             attributes["re_entry_cutoff_time"] = attributes["re_entry_cutoff_time"].to_s.strip
           end
           attributes
+        end
+
+        def parse_schedule_times!(attributes, timezone:)
+          %w[starts_at ends_at doors_open_at].each do |key|
+            attributes[key] = EventTimeParser.call(attributes[key], timezone: timezone) if attributes.key?(key)
+          end
         rescue EventTimeParser::ParseError => e
           raise ActionController::BadRequest, e.message
         end

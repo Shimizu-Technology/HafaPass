@@ -10,7 +10,7 @@ require "puma/configuration"
 
 RSpec.describe "Puma process configuration" do
   around do |example|
-    names = %w[WEB_CONCURRENCY RAILS_MAX_THREADS DB_POOL HAFAPASS_RUNTIME]
+    names = %w[WEB_CONCURRENCY RAILS_MAX_THREADS DB_POOL HAFAPASS_RUNTIME RAILS_ENV]
     original = names.index_with { |name| ENV[name] }
     example.run
   ensure
@@ -55,6 +55,20 @@ RSpec.describe "Puma process configuration" do
     expect(options[:workers]).to eq(2)
     expect(options.all_of(:before_fork)).not_to be_empty
     expect(options.all_of(:before_worker_boot)).to be_empty
+    expect(options[:solid_queue_mode]).to be_nil
+  end
+
+  it "starts one local web-spool sweep with a separate job service" do
+    options = puma_options("WEB_CONCURRENCY" => "2", "HAFAPASS_RUNTIME" => "solid_queue", "RAILS_ENV" => "production")
+    allow(RosterImports::OrphanTempReaper).to receive(:start_web_sweeper)
+
+    options.all_of(:before_worker_boot).each do |hook|
+      block = hook.respond_to?(:call) ? hook : hook[:block]
+      block.call(1)
+      block.call(0)
+    end
+
+    expect(RosterImports::OrphanTempReaper).to have_received(:start_web_sweeper).once
     expect(options[:solid_queue_mode]).to be_nil
   end
 

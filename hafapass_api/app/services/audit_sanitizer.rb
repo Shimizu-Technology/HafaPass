@@ -4,12 +4,13 @@ require "uri"
 
 class AuditSanitizer
   REDACTED = "[redacted]"
-  SENSITIVE_KEY = /(?:password|secret|token|credential|authorization|card_number|card_data|\Apan\z|\Acvc\z|\Acvv\z|raw_payload|outbound_payload|outbound_wire_body|encrypted_outbound_payload|encrypted_outbound_wire_body|scan_code)/i
+  SENSITIVE_KEY = /(?:password|secret|token|credential|authorization|card_number|card_data|\Apan\z|\Acvc\z|\Acvv\z|raw_payload|outbound_payload|outbound_wire_body|encrypted_outbound_payload|encrypted_outbound_wire_body|scan_code|contact_hold_digest)/i
   FREE_TEXT_KEY = /(?:note|reason|message|body|description|text|error)/i
   SEARCH_KEY = /\A(?:search|search_term|query|q)\z/i
   TIN_KEY = /\A(?:tin|ssn|taxpayer_id|tax_id|tax_information_tin)\z/i
   UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
   MAX_TEXT_LENGTH = 500
+  RESTORE_RECORD_ID_KEYS = %w[erased_row_ids invalidated_preview_ids].freeze
 
   def self.call(value, key: nil, depth: 0)
     return REDACTED if depth > 12
@@ -30,7 +31,8 @@ class AuditSanitizer
     when Integer
       # Typed monetary values and record identities are numbers, not pasted
       # account/card data. Sensitive keys were rejected before this branch.
-      typed_number = key.to_s.match?(/(?:_cents|_bps|_id|_count)\z|\A(?:id|quantity|position|version)\z/)
+      typed_number = RESTORE_RECORD_ID_KEYS.include?(key.to_s) ||
+        key.to_s.match?(/(?:_cents|_bps|_id|_count)\z|\A(?:id|quantity|position|version)\z/)
       !typed_number && value.to_s.match?(/\A(?:\d{9}|\d{13,19})\z/) ? REDACTED : value
     else
       value

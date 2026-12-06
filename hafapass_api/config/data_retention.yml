@@ -1352,6 +1352,31 @@
       "trigger": "available_at",
       "action": "keep",
       "pii_columns": []
+    },
+    "roster_import_previews": {
+      "category": "organizer PII",
+      "period": "14_days_after_event_end",
+      "trigger": "roster_deadline_at",
+      "action": "delete",
+      "pii_columns": [],
+      "staging_rule": {
+        "period": "72_hours_capped_at_event_end",
+        "trigger": "expires_at",
+        "action": "delete_rows"
+      }
+    },
+    "roster_import_rows": {
+      "category": "organizer PII",
+      "period": "72_hours_capped_at_event_end",
+      "trigger": "created_at",
+      "action": "delete",
+      "pii_columns": [
+        "display_name",
+        "email",
+        "contact_hold_digest",
+        "member_id_digest",
+        "registration_number_digest"
+      ]
     }
   },
   "column_classifications": {
@@ -3796,6 +3821,53 @@
       "id": "non-personal",
       "name": "non-personal",
       "available_at": "non-personal"
+    },
+    "roster_import_previews": {
+      "id": "system",
+      "organization_id": "system",
+      "event_id": "system",
+      "created_by_id": "system",
+      "source_scope": "non-personal",
+      "status": "non-personal",
+      "revision": "system",
+      "eligible_only_confirmed": "non-personal",
+      "has_status_column": "non-personal",
+      "name_mode": "non-personal",
+      "name_order": "non-personal",
+      "accepted_status_count": "non-personal",
+      "total_rows": "non-personal",
+      "ready_count": "non-personal",
+      "repeated_count": "non-personal",
+      "excluded_count": "non-personal",
+      "review_count": "non-personal",
+      "invalid_count": "non-personal",
+      "no_email_count": "non-personal",
+      "expires_at": "system",
+      "roster_deadline_at": "system",
+      "staging_purged_at": "system",
+      "invalidated_at": "system",
+      "invalidation_reason": "non-personal",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "roster_import_rows": {
+      "id": "system",
+      "roster_import_preview_id": "system",
+      "event_id": "system",
+      "row_number": "non-personal",
+      "outcome": "non-personal",
+      "reason_code": "non-personal",
+      "display_name": "pii",
+      "email": "pii",
+      "email_choice": "non-personal",
+      "contact_hold_state": "non-personal",
+      "contact_hold_digest": "pii",
+      "source_scope": "non-personal",
+      "member_id_digest": "pii",
+      "registration_number_digest": "pii",
+      "duplicate_of_row_number": "non-personal",
+      "created_at": "system",
+      "updated_at": "system"
     }
   }
 }

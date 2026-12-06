@@ -28,6 +28,9 @@ services:
     sync: false
   - key: WAIVER_LINK_SECRET
     sync: false
+  # Optional until ROSTER_IMPORT_INTAKE_ENABLED=true; not required at boot while off.
+  - key: ROSTER_ALIAS_HMAC_SECRET
+    sync: false
   - key: CLERK_SECRET_KEY
     sync: false
   - key: CLERK_PUBLISHABLE_KEY
