@@ -50,6 +50,7 @@ class MessageDeliveryJob < ApplicationJob
     event_change
     pass_event_change
     event_reminder
+    ticket_reminder
   ].freeze
   GUEST_ORDER_URL_PATTERN = %r{/orders/(\d+)/confirmation#guest_token=([^"&'\s<>]+)}
 
@@ -206,6 +207,9 @@ class MessageDeliveryJob < ApplicationJob
 
         paced_transport = true
       end
+    elsif ticket_reminder_paused?(delivery) && !terminal?(delivery)
+      log_ticket_reminder_paused(delivery, stage: :pre_lock)
+      return
     end
     ensure_guest_order_access_before_lock!(delivery)
     lease_token = SecureRandom.uuid
@@ -243,6 +247,15 @@ class MessageDeliveryJob < ApplicationJob
       end
       if obsolete_reminder?(delivery)
         block_delivery!(delivery, status: :cancelled, reason: "Reminder was cancelled or rescheduled",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if ticket_reminder_paused?(delivery)
+        log_ticket_reminder_paused(delivery, stage: :prepare)
+        next :paused
+      end
+      if (ticket_reminder_reason = obsolete_ticket_reminder_reason(delivery))
+        block_delivery!(delivery, status: :cancelled, reason: ticket_reminder_reason,
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -756,6 +769,10 @@ class MessageDeliveryJob < ApplicationJob
     delivery.bulk_transactional? && !RosterImports::Config.mail_release_enabled?
   end
 
+  def ticket_reminder_paused?(delivery)
+    delivery.template == TicketReminders::Eligibility::TEMPLATE && !TicketReminders::Eligibility.enabled?
+  end
+
   def log_bulk_mail_release_paused(delivery, stage:)
     Rails.logger.warn(
       "[MessageDeliveryJob] Paused bulk_transactional delivery #{delivery.id} " \
@@ -763,8 +780,19 @@ class MessageDeliveryJob < ApplicationJob
     )
   end
 
+  def log_ticket_reminder_paused(delivery, stage:)
+    Rails.logger.warn(
+      "[MessageDeliveryJob] Paused ticket_reminder delivery #{delivery.id} " \
+      "(stage=#{stage} status=#{delivery.status} reason=ticket_reminders_disabled)"
+    )
+  end
+
   def pause_delivery_for_kill_switch!(delivery, previously_unknown:, clear_lease:)
-    log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    if delivery.template == TicketReminders::Eligibility::TEMPLATE
+      log_ticket_reminder_paused(delivery, stage: :dispatch)
+    else
+      log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    end
     return unless clear_lease
 
     release_unsent_attempt!(delivery, previously_unknown: previously_unknown)
@@ -817,6 +845,16 @@ class MessageDeliveryJob < ApplicationJob
     end
     if obsolete_reminder?(delivery)
       return { status: :cancelled, reason: "Reminder was cancelled or rescheduled" }
+    end
+    if ticket_reminder_paused?(delivery)
+      return {
+        pause_for_kill_switch: true,
+        status: :queued,
+        reason: "Pre-event ticket reminder emails are disabled"
+      }
+    end
+    if (ticket_reminder_reason = obsolete_ticket_reminder_reason(delivery))
+      return { status: :cancelled, reason: ticket_reminder_reason }
     end
     if obsolete_invitation?(delivery)
       return { status: :cancelled, reason: "Invitation was accepted, revoked, expired or resent" }
@@ -997,6 +1035,10 @@ class MessageDeliveryJob < ApplicationJob
     reminder = EventReminder.find_by(id: delivery.metadata["event_reminder_id"])
     scheduled_for = delivery.metadata["scheduled_for"]
     reminder.nil? || !reminder.pending? || scheduled_for.blank? || reminder.remind_at.iso8601(6) != scheduled_for
+  end
+
+  def obsolete_ticket_reminder_reason(delivery)
+    TicketReminders::Eligibility.delivery_ineligibility_reason(delivery)
   end
 
   # An invitation email whose link is no longer active or current must never go
