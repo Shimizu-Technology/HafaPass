@@ -206,6 +206,33 @@ RSpec.describe "Online box office card sales", type: :request do
     expect(event.reload.online_door_card_enabled?).to be(true)
   end
 
+  it "runs Stripe online door card sales while the Clover door_card capability is disabled" do
+    original_scope = ENV["HAFAPASS_LAUNCH_SCOPE"]
+    original_caps = ENV["HAFAPASS_LAUNCH_CAPABILITIES"]
+    ENV["HAFAPASS_LAUNCH_SCOPE"] = "general_admission"
+    ENV.delete("HAFAPASS_LAUNCH_CAPABILITIES")
+
+    expect(LaunchCapabilities.enabled?(:door_card)).to be(false)
+    post "/api/v1/organizer/events/#{event.id}/box_office",
+      params: cart.merge(payment_method: "door_card"),
+      headers: headers
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["code"]).to eq("launch_capability_disabled")
+
+    order = create_sale
+    expect(order.payment_method).to eq("door_card_link")
+  ensure
+    original_scope ? ENV["HAFAPASS_LAUNCH_SCOPE"] = original_scope : ENV.delete("HAFAPASS_LAUNCH_SCOPE")
+    original_caps ? ENV["HAFAPASS_LAUNCH_CAPABILITIES"] = original_caps : ENV.delete("HAFAPASS_LAUNCH_CAPABILITIES")
+  end
+
+  it "rejects online door card sales on a live-money proof candidate even if the raw switch is forced true" do
+    event.update_columns(live_money_proof_candidate: true, online_door_card_enabled: true)
+    expect(StripeService).not_to receive(:create_door_checkout_session)
+    expect { post path, params: cart, headers: headers }.not_to change(Order, :count)
+    expect(response).to have_http_status(:unprocessable_content)
+  end
+
   it "reserves the exact priced cart, shows the same session on retry, and hides tickets until paid" do
     expect(StripeService).not_to receive(:create_payment_intent)
     order = create_sale

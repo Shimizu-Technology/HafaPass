@@ -136,6 +136,7 @@ Rails.application.routes.draw do
       end
       get "event_categories", to: "events#categories"
       get "events/:slug", to: "events#show", as: :event
+      get "events/:slug/map_preview", to: "event_map_previews#show", as: :event_map_preview
       get "events/:slug/private_preview", to: "events#private_preview"
       get "events/:slug/waiting_room", to: "checkout_waiting_rooms#show"
       post "events/:slug/waiting_room", to: "checkout_waiting_rooms#create"

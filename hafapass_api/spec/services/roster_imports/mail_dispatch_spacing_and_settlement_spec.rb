@@ -119,6 +119,13 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
       provider_attempted_at: 1.minute.ago, attempts: 1, metadata: metadata)
   end
 
+  def accepted_event_change!(order, recipient:, template: "event_change", metadata: { "audience" => "buyer" })
+    MessageDelivery.create!(order: order, event: order.event, channel: "email", template: template,
+      recipient: recipient, provider: "resend", idempotency_key: "#{template}/#{SecureRandom.uuid}",
+      status: :sent, provider_id: "re_change_#{SecureRandom.hex(4)}", sent_at: 1.minute.ago,
+      provider_attempted_at: 1.minute.ago, attempts: 1, metadata: metadata)
+  end
+
   before do
     clear_enqueued_jobs
     EmailRateSlot.delete_all
@@ -317,6 +324,29 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
         end
       end
     end
+
+    it "rejects a pending replay when an active cooldown pushes execution past the provider deadline (4818478174)" do
+      with_mail_release_enabled do
+        delivery = unknown_delivery(issue_participant!(32))
+        with_solid_queue do
+          RosterImports::DeliveryReconciler.replay_unknown!(
+            organization: organization, event: event, actor: owner, delivery_id: delivery.id
+          )
+          expect(RosterImports::MailPacer.job_pending?(delivery.id)).to be(true)
+          # The pending slot itself is still within the 23h window, but an active
+          # 429 cooldown pushes the earliest possible send past the deadline.
+          delivery.update_columns(provider_attempted_at: 22.hours.ago)
+          RosterImports::MailPacer.record_paced_slot!(delivery, 5.minutes.from_now)
+          EmailRateSlot.backoff!(seconds: 3600)
+
+          expect {
+            RosterImports::DeliveryReconciler.replay_unknown!(
+              organization: organization, event: event, actor: owner, delivery_id: delivery.id
+            )
+          }.to raise_error(RosterImports::DeliveryReconciler::Error) { |e| expect(e.code).to eq("replay_window_expired") }
+        end
+      end
+    end
   end
 
   describe "guest recovery links and recipient correction" do
@@ -407,6 +437,54 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
         expect(result.recipient).to eq("spacing51@example.test")
       end
     end
+
+    it "forces rotation when an accepted buyer event_change email reached the old inbox (4818478172)" do
+      with_mail_release_enabled do
+        pt_correct = issue_participant!(52, email: "old-change@example.test")
+        confirmation_correct = released_delivery(pt_correct)
+        expect(confirmation_correct.status).to eq("queued")
+        accepted_event_change!(pt_correct.order.reload, recipient: "old-change@example.test",
+          template: "event_change", metadata: { "audience" => "buyer" })
+        old_version = pt_correct.order.reload.guest_access_version
+
+        expect { correct!(pt_correct, "new-change@example.test", rotate_credentials: false) }
+          .to raise_error(RosterImports::RecipientCorrector::Error) { |e| expect(e.code).to eq("credential_rotation_required") }
+
+        corrected = correct!(pt_correct, "new-change@example.test")
+        expect(corrected.credentials_rotated).to be(true)
+        expect(pt_correct.order.reload.guest_access_version).to be > old_version
+
+        pt_replace = issue_participant!(53, email: "old-replace-change@example.test")
+        failed_replace = failed_confirmation(pt_replace)
+        accepted_event_change!(pt_replace.order.reload, recipient: "old-replace-change@example.test",
+          template: "pass_event_change", metadata: {})
+
+        replaced = authorize!(failed_replace, new_email: "new-replace-change@example.test", rotate_credentials: false)
+        expect(replaced.credentials_rotated).to be(true)
+        expect(replaced.recipient).to eq("new-replace-change@example.test")
+      end
+    end
+
+    it "does not force rotation for holder-only event_change or pass_event_change notices (4818478172)" do
+      with_mail_release_enabled do
+        pt_correct = issue_participant!(54, email: "holder-notice@example.test")
+        released_delivery(pt_correct)
+        accepted_event_change!(pt_correct.order.reload, recipient: "other-holder@example.test",
+          template: "event_change", metadata: { "audience" => "holder" })
+
+        corrected = correct!(pt_correct, "holder-fixed@example.test", rotate_credentials: false)
+        expect(corrected.credentials_rotated).to be(false)
+
+        pt_replace = issue_participant!(55, email: "pass-holder-notice@example.test")
+        failed_replace = failed_confirmation(pt_replace)
+        accepted_event_change!(pt_replace.order.reload, recipient: "other-pass-holder@example.test",
+          template: "pass_event_change", metadata: { "audience" => "pass_holder" })
+
+        replaced = authorize!(failed_replace, new_email: "pass-holder-fixed@example.test", rotate_credentials: false)
+        expect(replaced.credentials_rotated).to be(false)
+        expect(replaced.recipient).to eq("pass-holder-fixed@example.test")
+      end
+    end
   end
 
   describe "erasure and settled originals" do
@@ -449,13 +527,29 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
       end
     end
 
-    it "clears name-bearing references when restore replays a participant erasure (Neon SF-3)" do
+    it "cancels a pending delivery linked only via active_message_delivery_id on erasure (4818493552)" do
+      with_mail_release_enabled do
+        allow(EmailService).to receive(:configured?).and_return(false)
+        pt = issue_participant!(64, email: "active-only-erase@example.test")
+        delivery = released_delivery(pt)
+        delivery.update_columns(roster_participant_ticket_id: nil)
+        expect(pt.reload.active_message_delivery_id).to eq(delivery.id)
+
+        erase!(pt, member_id: "SPACING-64", email: "active-only-erase@example.test")
+
+        expect(pt.reload).to have_attributes(status: "erased", active_message_delivery_id: nil)
+        expect(delivery.reload).to have_attributes(status: "cancelled", last_error: "Roster participant was erased")
+      end
+    end
+
+    it "clears name-bearing references and active delivery link when restore replays a participant erasure (Neon SF-3)" do
       with_mail_release_enabled do
         allow(EmailService).to receive(:configured?).and_return(false)
         pt = issue_participant!(62, email: "restore-me@example.test")
         RosterImports::MailReleaser.call(organization: organization, event: event, actor: owner,
           participant_ticket_ids: [pt.id], release_reference: "Restore.Me")
         pt.update_columns(last_correction_reference: "Restore.Me.fix")
+        expect(pt.reload.active_message_delivery_id).to be_present
 
         privacy_case = deletion_case!(pt, member_id: "SPACING-62", email: "restore-me@example.test")
         evidence = nil
@@ -470,6 +564,7 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
         end
         expect(pt.reload).to have_attributes(confirmation_release_reference: "Restore.Me",
           last_correction_reference: "Restore.Me.fix")
+        expect(pt.active_message_delivery_id).to be_present
         expect(evidence.sole.fetch(:erased_participant_ids)).to be_present
 
         allow(ENV).to receive(:[]).and_call_original
@@ -479,19 +574,26 @@ RSpec.describe "RosterImports a1.03 dispatch spacing, credential exposure, and s
         RosterImports::RestoreReconciliation.replay!(evidence, expected_database: database)
 
         expect(pt.reload).to have_attributes(status: "erased", confirmation_release_reference: nil,
-          last_correction_reference: nil)
+          last_correction_reference: nil, active_message_delivery_id: nil)
       end
     end
 
-    it "keeps a not_sent original out of Support replay eligibility (4818145176)" do
+    it "keeps a not_sent original out of Support replay eligibility and excludes provider-accepted rows from the settled scope (4818145176)" do
       with_mail_release_enabled do
         allow(EmailRateSlot).to receive(:sleep)
         delivery = unknown_delivery(issue_participant!(63))
         reconcile!(delivery, outcome: "not_sent")
         delivery.reload
 
+        accepted = unknown_delivery(issue_participant!(65))
+        reconcile!(accepted, outcome: "accepted", provider_id: "re_accepted_settled_scope")
+        accepted.reload
+
         expect(delivery.status).to eq("failed")
         expect(delivery.roster_reconciliation_settled?).to be(true)
+        expect(MessageDelivery.roster_reconciliation_settled.where(id: delivery.id)).to exist
+        expect(accepted.roster_reconciliation_settled?).to be(false)
+        expect(MessageDelivery.roster_reconciliation_settled.where(id: accepted.id)).to be_empty
         expect(delivery.retryable?).to be(false)
         expect(MessageDelivery.retryable.where(id: delivery.id)).to be_empty
         expect(RosterImports::MailPacer.enqueue!(delivery)).to be_nil
