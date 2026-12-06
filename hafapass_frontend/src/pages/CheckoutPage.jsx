@@ -45,6 +45,8 @@ import { answersPayload, questionAnswerError } from '../utils/registrationAnswer
 import { isClerkEnabled } from '../utils/demoMode'
 import DemoCheckoutNotice from '../demo/DemoCheckoutNotice'
 
+export const PARTNER_REF_SUBMIT_WAIT_MS = 4000
+
 export default function CheckoutPage() {
   const { slug } = useParams()
   return <div className="min-h-screen bg-surface">
@@ -961,15 +963,27 @@ function CheckoutContent({ buyerId }) {
         redirectedFrom: activeConfirmed?.redirectedFrom ?? null,
       }
       const currentUrlRef = parsePromoterRef(location.search)
-      const latestRefValidation = currentUrlRef
-        ? await ensureRefValidation(partnerTarget, currentUrlRef)
-        : null
-      if (!current() || (currentUrlRef && !latestRefValidation)) return
+      let latestRefValidation = null
+      if (currentUrlRef) {
+        let waitTimerId = null
+        try {
+          latestRefValidation = await Promise.race([
+            Promise.resolve(ensureRefValidation(partnerTarget, currentUrlRef)).catch(() => null),
+            new Promise(resolve => {
+              waitTimerId = window.setTimeout(() => resolve(null), PARTNER_REF_SUBMIT_WAIT_MS)
+            }),
+          ])
+        } finally {
+          if (waitTimerId != null) window.clearTimeout(waitTimerId)
+        }
+      }
+      if (!current()) return
+      const resolvedRefValidation = latestRefValidation || (currentUrlRef ? getLatestRefValidation() : null)
       const effectiveReferralCode = resolvePromoterRef(
         location.search,
         partnerTarget,
         partnerTarget.eventId,
-        latestRefValidation,
+        resolvedRefValidation,
       )
       trackFunnel(apiClient, event.id, 'checkout_started')
       const storedAttribution = currentAttribution()

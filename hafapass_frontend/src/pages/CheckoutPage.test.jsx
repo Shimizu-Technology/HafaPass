@@ -5,8 +5,9 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import CheckoutPage from './CheckoutPage'
+import CheckoutPage, { PARTNER_REF_SUBMIT_WAIT_MS } from './CheckoutPage'
 import apiClient from '../api/client'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import { createPartnerRefCarry, promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 import * as orderAccess from '../utils/orderAccess'
 
@@ -17,6 +18,10 @@ vi.mock('../components/StripeProvider', () => ({ default: ({ children }) => chil
 vi.mock('../components/PaymentForm', () => ({ default: () => <p>Payment form</p> }))
 vi.mock('../utils/workspace', async importOriginal => ({ ...(await importOriginal()), useAccountRole: () => null }))
 vi.mock('../utils/marketplaceAttribution', async importOriginal => ({ ...(await importOriginal()), anonymousId: () => 'test-anonymous', currentAttribution: () => ({}), trackFunnel: vi.fn() }))
+vi.mock('../hooks/usePartnerRefValidation', async importOriginal => {
+  const actual = await importOriginal()
+  return { default: vi.fn((...args) => actual.default(...args)) }
+})
 
 function RetainedRoute() {
   const location = useLocation()
@@ -2374,5 +2379,138 @@ it('preserves a same-millisecond cross-tab NEWER winner on direct checkout while
     })
   } finally {
     dateSpy.mockRestore()
+  }
+})
+
+it('bounds hung /partner_landings on checkout submit and falls through to resolvePromoterRef without stalling', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  saveValidatedPromoterRef({ eventId: 9, slug: 'copa', code: 'PRIOR_GOOD' })
+
+  const scheduledWaitTimers = []
+  const originalSetTimeout = window.setTimeout.bind(window)
+  const setTimeoutSpy = vi.spyOn(window, 'setTimeout').mockImplementation((fn, delay, ...args) => {
+    if (delay === PARTNER_REF_SUBMIT_WAIT_MS) {
+      let fired = false
+      const handle = {
+        trigger: () => {
+          if (fired) return
+          fired = true
+          fn(...args)
+        },
+        cancelled: false,
+      }
+      scheduledWaitTimers.push(handle)
+      return handle
+    }
+    return originalSetTimeout(fn, delay, ...args)
+  })
+  const originalClearTimeout = window.clearTimeout.bind(window)
+  const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout').mockImplementation(handle => {
+    if (handle && typeof handle === 'object' && 'cancelled' in handle) {
+      handle.cancelled = true
+      return
+    }
+    originalClearTimeout(handle)
+  })
+
+  try {
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/events/copa'
+        ? event
+        : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+    }))
+    apiClient.post.mockImplementation(path => {
+      if (path === '/partner_landings') return new Promise(() => {})
+      return Promise.resolve({ data: { id: 947, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/copa',
+        search: '?ref=SLOW_CANDIDATE',
+        state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Timed-out ref confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({
+      event_id: 9,
+      referral_code: 'SLOW_CANDIDATE',
+    })))
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Slow Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'slow@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+    await waitFor(() => expect(scheduledWaitTimers).toHaveLength(1))
+    expect(apiClient.post.mock.calls.filter(([path]) => path === '/orders')).toHaveLength(0)
+
+    await act(async () => {
+      scheduledWaitTimers[0].trigger()
+    })
+
+    expect(await screen.findByRole('heading', { name: 'Timed-out ref confirmed' })).toBeInTheDocument()
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ event_id: 9, referral_code: 'PRIOR_GOOD' })
+  } finally {
+    setTimeoutSpy.mockRestore()
+    clearTimeoutSpy.mockRestore()
+  }
+})
+
+it('does not silently no-op when ensureRefValidation returns null on a live checkout submit', async () => {
+  vi.clearAllMocks(); window.sessionStorage.clear(); window.localStorage.clear(); resetMemoryAttribution()
+  const actualHookModule = await vi.importActual('../hooks/usePartnerRefValidation')
+  const event = { id: 9, slug: 'copa', title: 'Copa', timezone: 'Pacific/Guam', ticket_types: [{ id: 1, name: 'General', price_cents: 0 }] }
+  const ensureValidationNull = vi.fn().mockResolvedValue(null)
+  usePartnerRefValidation.mockImplementation((...args) => {
+    const result = actualHookModule.default(...args)
+    return {
+      ...result,
+      getLatestValidation: () => null,
+      ensureValidation: ensureValidationNull,
+    }
+  })
+
+  try {
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/events/copa'
+        ? event
+        : { payment_mode: 'live', buyer_terms_version: 'buyer-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 },
+    }))
+    apiClient.post.mockImplementation(path => {
+      if (path === '/partner_landings') return new Promise(() => {})
+      return Promise.resolve({ data: { id: 948, status: 'completed', guest_access_token: 'guest-token' } })
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/checkout/copa',
+        search: '?ref=LIVE_NULL_REF',
+        state: { event, lineItems: [{ ticket_type_id: 1, quantity: 1 }] },
+      }]}>
+        <Routes>
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/orders/:id/confirmation" element={<h1>Live null fallback confirmed</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await userEvent.type(await screen.findByLabelText('Full name'), 'Live Buyer')
+    await userEvent.type(screen.getByLabelText('Email address'), 'live@example.invalid')
+    await userEvent.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Get free tickets/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Live null fallback confirmed' })).toBeInTheDocument()
+    expect(ensureValidationNull).toHaveBeenCalledTimes(1)
+    const orderCall = apiClient.post.mock.calls.find(([path]) => path === '/orders')
+    expect(orderCall[1]).toMatchObject({ event_id: 9, referral_code: 'LIVE_NULL_REF' })
+  } finally {
+    usePartnerRefValidation.mockImplementation((...args) => actualHookModule.default(...args))
   }
 })
