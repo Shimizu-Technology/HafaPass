@@ -1027,8 +1027,8 @@ class EmailService
         <<~HTML
           <h2 style="color:#1f2937">#{h(event.title)} is coming up</h2>
           <p style="color:#6b7280">#{h(venue_line)}</p>
-          #{event_venue_directions_html(event, include_address: true)}
           #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{order && !event.publicly_visible? ? 'View your order' : 'View event'}</a></p>) : '<p>Contact the organizer for event details.</p>'}
+          #{event_venue_directions_html(event, include_address: true)}
         HTML
       end
       deliver(to: reminder.user.email, subject: safe_subject("Reminder: #{event.title}"), html: html,
@@ -1347,9 +1347,8 @@ class EmailService
           <div style="background: #f3f4f6; border-radius: 10px; padding: 20px; margin-bottom: 28px;">
             <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
             <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-            <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
-            #{event_venue_directions_html(event, include_address: true)}
-            <p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{h(seller.line)}</p>
+            <p style="color: #6b7280; margin: 0 0 8px;">#{h(event.venue_name)}</p>
+            <p style="color: #6b7280; margin: 0; font-size: 13px;">#{h(seller.line)}</p>
           </div>
 
           <div style="margin-bottom: 28px;">
@@ -1367,6 +1366,7 @@ class EmailService
 
           #{catalog_section}
           #{tickets_section}
+          #{event_venue_directions_section_html(event)}
         HTML
       end
     end
@@ -1382,13 +1382,14 @@ class EmailService
               <p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{h(ticket_type_name(ticket_type))}</p>
               #{ticket.seat_label ? "<p style=\"color: #1f2937; margin: 0 0 4px;\">#{h(ticket.seat_label)}</p>" : ""}
               <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-              <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
-              #{event_venue_directions_html(event, include_address: true)}
+              <p style="color: #6b7280; margin: 0;">#{h(event.venue_name)}</p>
             </div>
 
             <p style="margin: 0 0 20px;">
               <a href="#{ticket_url(ticket)}" style="display: inline-block; background: linear-gradient(135deg, #e85a4f 0%, #d64545 100%); color: white; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 16px;">#{ht('ticket.view')}</a>
             </p>
+
+            #{event_venue_directions_html(event, include_address: true)}
 
             <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('ticket.entry_instructions')}</p>
             <p style="color: #9ca3af; font-size: 12px; margin: 16px 0 0;">#{h(SellerIdentity.for_event(event).line)}</p>
@@ -1444,10 +1445,10 @@ class EmailService
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
           <p style="color: #6b7280; margin: 0 0 20px;">#{ht(holder ? 'event_change.holder_intro' : 'event_change.intro')}</p>
           #{event_change_table_html(rows)}
-          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
@@ -1499,28 +1500,41 @@ class EmailService
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
           <p style="color: #6b7280; margin: 0 0 20px;">#{ht('pass_event_change.intro', pass_event: pass_title)}</p>
           #{event_change_table_html(rows)}
-          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
     end
 
+    def event_venue_directions_section_html(event)
+      inner = event_venue_directions_html(event, include_address: true)
+      return "" if inner.blank?
+
+      <<~HTML
+        <div style="margin-top: 24px; padding-top: 20px; border-top: 1px solid #e5e7eb;">
+          #{event.venue_name.present? ? %(<p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{h(event.venue_name)}</p>) : ""}
+          #{inner}
+        </div>
+      HTML
+    end
+
     def event_venue_directions_html(event, include_address: true, include_notes: true)
-      return "" unless VenueDirections.available?(event)
+      public_loc = VenueDirections.public_location(event)
+      return "" unless public_loc
 
       parts = []
       if include_address && event.venue_address.present?
         parts << %(<p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_address)}</p>)
       end
-      if include_notes && event.getting_there_notes.present?
-        notes = h(event.getting_there_notes).gsub("\n", "<br>")
+      if include_notes && public_loc.getting_there_notes.present?
+        notes = h(public_loc.getting_there_notes).gsub("\n", "<br>")
         parts << %(<p style="color: #4b5563; margin: 6px 0 6px; font-size: 13px;"><strong>#{ht('getting_there')}</strong> #{notes}</p>)
       end
-      if (directions_url = VenueDirections.google_maps_url(event))
-        parts << %(<p style="margin: 6px 0 8px;"><a href="#{h(directions_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('get_directions')}</a></p>)
+      if (directions_url = VenueDirections.google_maps_url(event, locale: I18n.locale))
+        parts << %(<p style="margin: 12px 0 0;"><a href="#{h(directions_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('get_directions')}</a></p>)
       end
       parts.join
     end
@@ -1771,13 +1785,13 @@ class EmailService
             <div style="background: #f3f4f6; border-radius: 10px; padding: 28px; margin-bottom: 28px;">
               <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
               <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-              <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
-              #{event_venue_directions_html(event, include_address: true)}
+              <p style="color: #6b7280; margin: 0;">#{h(event.venue_name)}</p>
             </div>
 
             <p style="color: #6b7280; margin: 0 0 24px;">#{ht('waitlist.deadline')}</p>
 
             <a href="#{event_url}" style="display: inline-block; background: linear-gradient(135deg, #0e7c7b 0%, #14a3a1 100%); color: white; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 16px;">#{ht('waitlist.cta')}</a>
+            #{event_venue_directions_html(event, include_address: true)}
             #{footer}
           </div>
         HTML

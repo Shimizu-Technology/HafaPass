@@ -21,10 +21,25 @@ RSpec.describe "Buyer order access", type: :request do
     create(:ticket, order: order, event: event, ticket_type: ticket_type)
     delivery = create(:message_delivery, order: order)
     html = EmailService.prepare_delivery_payload(delivery).fetch("html")
-    link = URI.parse(Nokogiri::HTML(html).at_css("a")["href"])
+    anchors = Nokogiri::HTML(html).css("a").to_a
+    order_anchors, other_anchors = anchors.partition { |anchor| URI.parse(anchor["href"]).path == "/orders/#{order.id}/confirmation" }
+    expect(order_anchors).not_to be_empty
+    expect(anchors.first).to eq(order_anchors.first)
+
+    order_links = order_anchors.map { |anchor| URI.parse(anchor["href"]) }
+    expect(order_links.map(&:to_s).uniq.length).to eq(1)
+    link = order_links.first
     # The token travels in the fragment, which browsers never send to servers.
     expect(link.query).to be_nil
-    headers = { "X-Guest-Order-Token" => Rack::Utils.parse_query(link.fragment).fetch("guest_token") }
+    guest_token = Rack::Utils.parse_query(link.fragment).fetch("guest_token")
+    headers = { "X-Guest-Order-Token" => guest_token }
+
+    expect(other_anchors.map(&:text)).to eq(["Get directions"])
+    directions_href = other_anchors.sole["href"]
+    directions_uri = URI.parse(directions_href)
+    expect(directions_uri.host).to eq("www.google.com")
+    expect(directions_uri.path).to eq("/maps/dir/")
+    expect(directions_href).not_to include(guest_token, "guest_token", order.id.to_s, order.buyer_email)
 
     expect(link.path).to eq("/orders/#{order.id}/confirmation")
     get "/api/v1/orders/#{order.id}", headers: headers

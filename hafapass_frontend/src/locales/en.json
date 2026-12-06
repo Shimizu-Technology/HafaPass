@@ -574,8 +574,6 @@
       "following": "Following",
       "follow": "Follow",
       "location": "Location",
-      "directions": "Directions",
-      "opensGoogleMapsInANewTab": "(opens Google Maps in a new tab)",
       "offerUnavailable": "This waitlist offer is no longer available.",
       "doorsAt": "Doors {{time}}",
       "reservedUntil": "{{quantity}} × {{ticket}} until {{time}}.",
@@ -2734,6 +2732,7 @@
     "close": "Close",
     "opensInNewTab": "opens in a new tab",
     "gettingThere": "Getting there",
-    "offlineSavedCopy": "Showing saved ticket details while offline."
+    "savedVenueDirections": "Saved venue directions",
+    "savedDirectionsOfflineHint": "Venue directions saved earlier are still available while offline."
   }
 }

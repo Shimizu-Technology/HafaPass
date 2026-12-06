@@ -286,12 +286,17 @@ function EditEventSession({ id, identity }) {
   )
   const scheduleChanged = Object.keys(scheduleChanges).length > 0
   // Ticket holders are told about schedule and venue edits to a live event.
-  // Only a new start time offers them a refund.
+  // Adding a first pin or first getting-there notes is not treated as a venue change.
+  const hadCoordinates = event?.effective_latitude != null && event?.effective_longitude != null
+  const ownPinChanged = (form.latitude ?? null) !== (event?.latitude != null ? Number(event.latitude) : null)
+    || (form.longitude ?? null) !== (event?.longitude != null ? Number(event.longitude) : null)
+  const hadNotes = Boolean((event?.getting_there_notes || '').trim())
+  const notesChanged = form.getting_there_notes.trim() !== (event?.getting_there_notes || '').trim()
   const venueChanged = Boolean(event) && (
-    ['venue_name', 'venue_address', 'venue_city', 'getting_there_notes']
+    ['venue_name', 'venue_address', 'venue_city']
       .some(field => form[field].trim() !== (event[field] || '').trim())
-    || (form.latitude ?? null) !== (event.latitude != null ? Number(event.latitude) : null)
-    || (form.longitude ?? null) !== (event.longitude != null ? Number(event.longitude) : null)
+    || (hadNotes && notesChanged)
+    || (hadCoordinates && ownPinChanged)
   )
   const buyerVisibleChange = (scheduleChanged || venueChanged) && ['published', 'postponed'].includes(event?.status)
   const changeReasonLabel = scheduleChanged && venueChanged ? 'Reason for schedule and venue change'

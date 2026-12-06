@@ -886,9 +886,13 @@ module Api
           venue_name: event.venue_name,
           venue_address: event.venue_address,
           venue_city: event.venue_city,
-          latitude: VenueDirections.coordinates_available?(event) ? event.effective_latitude&.to_f : nil,
-          longitude: VenueDirections.coordinates_available?(event) ? event.effective_longitude&.to_f : nil,
-          getting_there_notes: VenueDirections.available?(event) ? event.getting_there_notes : nil,
+          **(VenueDirections.public_location(event).then do |loc|
+            {
+              latitude: loc&.latitude,
+              longitude: loc&.longitude,
+              getting_there_notes: loc&.getting_there_notes
+            }
+          end),
           starts_at: event.starts_at,
           ends_at: event.ends_at,
           doors_open_at: event.doors_open_at,
@@ -928,8 +932,7 @@ module Api
           seller: SellerIdentity.for_event(event, platform_name: listing_settings.platform_name).as_json,
           venue: event.venue && {
             id: event.venue.id, name: event.venue.name, slug: event.venue.slug,
-            village: event.venue.village, verified: event.venue.verified,
-            latitude: event.venue.latitude&.to_f, longitude: event.venue.longitude&.to_f
+            village: event.venue.village, verified: event.venue.verified
           },
           series: serialized_series(event),
           favorited: favorited?(event),

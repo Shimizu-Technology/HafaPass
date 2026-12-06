@@ -86,9 +86,13 @@ class Api::V1::Me::TicketsController < ApplicationController
         venue_name: ticket.event.venue_name,
         venue_address: ticket.event.venue_address,
         venue_city: ticket.event.venue_city,
-        latitude: VenueDirections.coordinates_available?(ticket.event) ? ticket.event.effective_latitude&.to_f : nil,
-        longitude: VenueDirections.coordinates_available?(ticket.event) ? ticket.event.effective_longitude&.to_f : nil,
-        getting_there_notes: VenueDirections.available?(ticket.event) ? ticket.event.getting_there_notes : nil,
+        **(VenueDirections.public_location(ticket.event).then do |loc|
+          {
+            latitude: loc&.latitude,
+            longitude: loc&.longitude,
+            getting_there_notes: loc&.getting_there_notes
+          }
+        end),
         starts_at: ticket.event.starts_at,
         ends_at: ticket.pass_parent? ? (anchored_ends_at || ticket.event.ends_at) : ticket.event.ends_at,
         timezone: ticket.event.timezone,

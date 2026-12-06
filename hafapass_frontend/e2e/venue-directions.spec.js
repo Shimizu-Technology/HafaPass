@@ -125,8 +125,8 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
     const googleLink = dialog.getByRole('link', { name: /Google Maps/ })
     const appleLink = dialog.getByRole('link', { name: /Apple Maps/ })
     const wazeLink = dialog.getByRole('link', { name: /Waze/ })
-    await expect(googleLink).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543')
-    await expect(appleLink).toHaveAttribute('href', 'https://maps.apple.com/?daddr=13.514321,144.806543&q=Starfruit%20Bay%20Pavilion')
+    await expect(googleLink).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en')
+    await expect(appleLink).toHaveAttribute('href', 'https://maps.apple.com/?daddr=13.514321,144.806543')
     await expect(wazeLink).toHaveAttribute('href', 'https://waze.com/ul?ll=13.514321,144.806543&navigate=yes')
     for (const link of [googleLink, appleLink, wazeLink]) {
       await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
@@ -164,12 +164,20 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
       await page.screenshot({ path: join(screenshotDir, `ticket-view-${width}.png`), fullPage: true })
     }
 
-    // Simulate API failure/offline and reload: cached ticket still renders with directions
+    // Verify localStorage holds only public venue directions — never credentials or PII
+    const storageDump = await page.evaluate(() => JSON.stringify(window.localStorage))
+    expect(storageDump).not.toContain('demo-scan-cred-901')
+    expect(storageDump).not.toContain('demo-ticket-cred-901')
+    expect(storageDump).not.toContain('Demo Attendee')
+    expect(storageDump).not.toContain('demo.buyer@synthetic.invalid')
+
+    // Simulate API failure/offline and reload: ticket unavailable alert renders AND saved venue directions remain usable
     await page.unroute('**/api/v1/tickets/demo-ticket-cred-901')
     await page.route('**/api/v1/tickets/demo-ticket-cred-901', route => route.abort('internetdisconnected'))
     await context.setOffline(false) // keep Vite dev server reachable while API is offline
     await page.reload()
-    await expect(page.getByText('Showing saved ticket details while offline.')).toBeVisible()
+    await expect(page.getByText("We couldn't load this ticket.", { exact: true })).toBeVisible()
+    await expect(page.getByText('Saved venue directions')).toBeVisible()
     await expect(page.getByText(/Free parking in the north lot/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Get directions' })).toBeVisible()
 

@@ -150,5 +150,13 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(with_coords.dig("eventTicket", "backFields")).to include(
       include("key" => "getting_there", "value" => "Park near Gate B.")
     )
+
+    pinned_venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
+    ticket.event.update!(venue: pinned_venue, latitude: 13.514321, longitude: 144.806543,
+      getting_there_notes: "Secret gate")
+    ticket.event.update!(venue_name: "TBA")
+    tba_pass = pass_json(described_class.latest(WalletPass.apple.sole, authentication_token: nil))
+    expect(tba_pass).not_to have_key("locations")
+    expect(tba_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("getting_there")
   end
 end

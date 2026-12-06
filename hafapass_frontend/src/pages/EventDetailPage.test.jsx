@@ -213,7 +213,7 @@ describe('EventDetailPage buyer polish', () => {
     await user.click(within(location).getByRole('button', { name: 'Get directions' }))
     const dialog = screen.getByRole('dialog', { name: 'Get directions' })
     const google = within(dialog).getByRole('link', { name: /Google Maps/ })
-    expect(google).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543')
+    expect(google).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en')
     expect(google).toHaveAttribute('target', '_blank')
     expect(google).toHaveAttribute('rel', 'noopener noreferrer')
   })

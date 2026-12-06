@@ -14,6 +14,12 @@ RSpec.describe VenueDirections do
       expect(described_class.google_maps_url(event)).to eq(
         "https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543"
       )
+      expect(described_class.google_maps_url(event, locale: "ja")).to eq(
+        "https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=ja"
+      )
+      expect(described_class.google_maps_url(event, locale: "zh-Hant")).to eq(
+        "https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=zh-TW"
+      )
 
       event.update!(latitude: 13.4765, longitude: 144.7501)
       expect(event.effective_latitude).to eq(BigDecimal("13.4765"))
@@ -34,24 +40,27 @@ RSpec.describe VenueDirections do
     end
   end
 
-  describe "hidden and online events" do
-    it "skips directions when the event has only an online or TBA placeholder" do
-      online = build(:event, venue: nil, venue_name: "Online", venue_address: nil, venue_city: nil,
-        latitude: nil, longitude: nil)
-      tba = build(:event, venue: nil, venue_name: "TBA", venue_address: "", venue_city: "",
-        latitude: nil, longitude: nil)
+  describe "withheld, TBA, and online events" do
+    it "withholds directions, coordinates, and notes for TBA, Secret location, and Online events even with a linked pinned venue" do
+      pinned_venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
 
-      expect(described_class.available?(online)).to be(false)
-      expect(described_class.google_maps_url(online)).to be_nil
-      expect(described_class.available?(tba)).to be(false)
+      %w[Online Virtual Livestream Zoom TBA TBD].push("To be announced", "Secret location").each do |label|
+        event = build(:event, venue: pinned_venue, venue_name: label,
+          venue_address: "123 Pale San Vitores Rd", venue_city: "Tumon",
+          latitude: 13.514321, longitude: 144.806543, getting_there_notes: "Secret gate code 1234")
+
+        expect(described_class.available?(event)).to be(false), "Expected #{label} to withhold directions"
+        expect(described_class.coordinates_available?(event)).to be(false)
+        expect(described_class.public_location(event)).to be_nil
+        expect(described_class.google_maps_url(event)).to be_nil
+      end
     end
 
-    it "skips directions when an event flags venue_hidden? or online?" do
-      event = build(:event, venue_name: "Secret Hall", venue_address: "123 Main", latitude: 13.5, longitude: 144.8)
-      event.define_singleton_method(:venue_hidden?) { true }
+    it "withholds directions when venue_address itself is TBA or Online" do
+      event = build(:event, venue: nil, venue_name: "Special Showcase",
+        venue_address: "TBA", venue_city: nil, latitude: 13.5, longitude: 144.8)
 
-      expect(described_class.available?(event)).to be(false)
-      expect(described_class.coordinates_available?(event)).to be(false)
+      expect(described_class.public_location(event)).to be_nil
       expect(described_class.google_maps_url(event)).to be_nil
     end
   end

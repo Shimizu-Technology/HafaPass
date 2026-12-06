@@ -1230,7 +1230,7 @@ class Event < ApplicationRecord
   end
 
   def wallet_visible_change?
-    %w[status title starts_at ends_at venue_name venue_address latitude longitude getting_there_notes].any? do |attribute|
+    %w[status title starts_at ends_at venue_id venue_name venue_address latitude longitude getting_there_notes].any? do |attribute|
       saved_change_to_attribute?(attribute)
     end
   end
@@ -1243,6 +1243,12 @@ class Event < ApplicationRecord
     self.venue_name = venue.name
     self.venue_address = venue.address
     self.venue_city = venue.village
+    return if latitude_changed? || longitude_changed?
+
+    # Switching to a saved venue clears any previous event-level pin override so
+    # the new venue's pin takes effect unless new coordinates were explicitly set.
+    self.latitude = nil
+    self.longitude = nil
   end
 
   def fee_policy_matches_percent

@@ -92,20 +92,39 @@ RSpec.describe MapLocationParser do
       response
     end
 
-    it "resolves maps.app.goo.gl redirects to a Google Maps URL with coordinates" do
+    it "resolves maps.app.goo.gl redirects to a Google Maps URL with coordinates and upgrades http to https" do
       http_client = lambda do |uri, resolved_ip:, timeout:|
+        expect(uri.scheme).to eq("https")
+        expect(uri.port).to eq(443)
         expect(uri.host).to eq("maps.app.goo.gl")
         expect(resolved_ip).to eq("142.250.190.78")
         expect(timeout).to be <= described_class::TIMEOUT_SECONDS
         redirect_response("https://www.google.com/maps/place/UOG/@13.431234,144.800123,17z")
       end
 
-      result = described_class.call("https://maps.app.goo.gl/abc123XYZ",
+      result = described_class.call("http://maps.app.goo.gl/abc123XYZ",
         resolver: public_resolver, http_client: http_client)
 
       expect(result).to be_success
       expect(result.latitude).to eq(BigDecimal("13.431234"))
       expect(result.longitude).to eq(BigDecimal("144.800123"))
+    end
+
+    it "resolves Apple Maps short share links on maps.apple/p/ and maps.apple.com/p/" do
+      apple_resolver = double("Resolver", getaddresses: ["17.253.144.10"])
+      %w[https://maps.apple/p/aUAgI3s1A0d https://maps.apple.com/p/aUAgI3s1A0d].each do |short_url|
+        http_client = lambda do |uri, resolved_ip:, timeout:|
+          expect(uri.scheme).to eq("https")
+          expect(resolved_ip).to eq("17.253.144.10")
+          expect(timeout).to be <= described_class::TIMEOUT_SECONDS
+          redirect_response("https://maps.apple.com/place?coordinate=13.514321,144.806543&name=Tumon")
+        end
+
+        result = described_class.call(short_url, resolver: apple_resolver, http_client: http_client)
+        expect(result).to be_success, "Expected #{short_url} to resolve"
+        expect(result.latitude).to eq(BigDecimal("13.514321"))
+        expect(result.longitude).to eq(BigDecimal("144.806543"))
+      end
     end
 
     it "follows multi-hop goo.gl/maps redirects up to 5 hops" do
@@ -151,6 +170,29 @@ RSpec.describe MapLocationParser do
 
       expect(result).not_to be_success
     end
+
+    it "rescues malformed HTTP responses and DNS timeouts cleanly without raising" do
+      bad_http = instance_double(Net::HTTP)
+      allow(Net::HTTP).to receive(:new).and_return(bad_http)
+      allow(bad_http).to receive(:ipaddr=)
+      allow(bad_http).to receive(:use_ssl=)
+      allow(bad_http).to receive(:open_timeout=)
+      allow(bad_http).to receive(:read_timeout=)
+      allow(bad_http).to receive(:write_timeout=)
+      allow(bad_http).to receive(:ssl_timeout=)
+      allow(bad_http).to receive(:max_retries=)
+      allow(bad_http).to receive(:start).and_raise(Net::HTTPBadResponse.new("wrong status line"))
+
+      malformed = described_class.call("https://maps.app.goo.gl/malformed", resolver: public_resolver)
+      expect(malformed).not_to be_success
+      expect(malformed.error).to include("Could not reach the maps service")
+
+      slow_resolver = double("Resolver")
+      allow(slow_resolver).to receive(:getaddresses).and_raise(Timeout::Error)
+      timed_out = described_class.call("https://maps.app.goo.gl/slow-dns", resolver: slow_resolver)
+      expect(timed_out).not_to be_success
+      expect(timed_out.error).to include("Timed out")
+    end
   end
 
   describe "SSRF protection and host allowlist" do
@@ -161,6 +203,7 @@ RSpec.describe MapLocationParser do
       [
         "https://evil.example.com/@13.5,144.8",
         "https://maps.google.com.evil.com/@13.5,144.8",
+        "https://maps.apple.evil.com/p/abc",
         "https://169.254.169.254/latest/meta-data/",
         "http://127.0.0.1:3000/@13.5,144.8",
         "https://user:pass@www.google.com/maps/@13.5,144.8",
@@ -187,7 +230,7 @@ RSpec.describe MapLocationParser do
       expect(result.error).to include("Only Google Maps and Apple Maps")
     end
 
-    it "rejects private, loopback, link-local, CGNAT, and IPv4-mapped IPv6 addresses" do
+    it "rejects private, loopback, link-local, CGNAT, NAT64, 6to4, documentation, and IPv4-mapped/compatible IPv6 addresses" do
       http_client = instance_double(Proc)
       expect(http_client).not_to receive(:call)
 
@@ -200,10 +243,22 @@ RSpec.describe MapLocationParser do
         100.64.0.1
         0.0.0.0
         ::1
+        ::127.0.0.1
+        ::10.0.0.1
         fe80::1
         fc00::1
+        fd12:3456::1
+        fec0::1
+        ff02::1
         ::ffff:127.0.0.1
+        ::ffff:10.0.0.1
         ::ffff:169.254.169.254
+        ::ffff:0:0:1
+        64:ff9b::7f00:1
+        64:ff9b:1::1
+        2002:7f00:1::1
+        2001:db8::1
+        3fff::1
       ].each do |private_ip|
         resolver = double("Resolver", getaddresses: [private_ip])
         result = described_class.call("https://maps.app.goo.gl/private",

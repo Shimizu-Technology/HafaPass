@@ -73,5 +73,9 @@ RSpec.describe Wallet::GoogleSaveLink do
 
     unpinned = create(:event, :published, venue: nil, latitude: nil, longitude: nil)
     expect(Wallet::GoogleTicketObject.event_class(unpinned)).not_to have_key(:locations)
+
+    tba_event = create(:event, :published, venue: venue, latitude: 13.514321, longitude: 144.806543)
+    tba_event.update!(venue_name: "TBA")
+    expect(Wallet::GoogleTicketObject.event_class(tba_event)).not_to have_key(:locations)
   end
 end

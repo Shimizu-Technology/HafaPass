@@ -127,13 +127,15 @@ RSpec.describe TicketPdfGenerator do
     end
 
     expect(text).to include("Get directions", "Park behind the north lot; enter at Gate B.")
-    expect(uris).to include("https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543")
+    expect(uris).to include("https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en")
   end
 
-  it "omits the directions link for online-only events" do
-    event.update!(venue: nil, venue_name: "Online", venue_address: nil, venue_city: nil,
-      latitude: nil, longitude: nil, getting_there_notes: nil)
+  it "omits the directions link, coordinates, and notes for online-only or TBA events even with a linked pinned venue" do
+    pinned_venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
+    event.update!(venue: pinned_venue, latitude: 13.514321, longitude: 144.806543,
+      getting_there_notes: "Secret lot behind building")
+    event.update!(venue_name: "TBA")
     text = read_pdf.pages.map(&:text).join("\n")
-    expect(text).not_to include("Get directions")
+    expect(text).not_to include("Get directions", "Secret lot behind building", "13.514321")
   end
 end

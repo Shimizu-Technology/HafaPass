@@ -4,6 +4,7 @@ require "bigdecimal"
 require "ipaddr"
 require "net/http"
 require "resolv"
+require "timeout"
 require "uri"
 
 class MapLocationParser
@@ -14,9 +15,9 @@ class MapLocationParser
     maps.app.goo.gl
     goo.gl
     maps.apple.com
+    maps.apple
   ].freeze
 
-  SHORT_LINK_HOSTS = %w[maps.app.goo.gl goo.gl].freeze
   MAX_REDIRECTS = 5
   TIMEOUT_SECONDS = 3.0
   MAX_INPUT_LENGTH = 2048
@@ -41,12 +42,26 @@ class MapLocationParser
     IPAddr.new("203.0.113.0/24"),
     IPAddr.new("224.0.0.0/4"),
     IPAddr.new("240.0.0.0/4"),
+    # IPv6 loopback, unspecified, and deprecated IPv4-compatible range
+    IPAddr.new("::/96"),
     IPAddr.new("::/128"),
     IPAddr.new("::1/128"),
+    # IPv4-translated (RFC 2765) and NAT64 prefixes (RFC 6052, RFC 8215)
+    IPAddr.new("::ffff:0:0:0/96"),
+    IPAddr.new("64:ff9b::/96"),
+    IPAddr.new("64:ff9b:1::/48"),
+    # Discard-only, Teredo, ORCHID/ORCHIDv2, documentation (RFC 3849 & RFC 9637), 6to4
     IPAddr.new("100::/64"),
+    IPAddr.new("2001::/32"),
+    IPAddr.new("2001:10::/28"),
+    IPAddr.new("2001:20::/28"),
     IPAddr.new("2001:db8::/32"),
+    IPAddr.new("3fff::/20"),
+    IPAddr.new("2002::/16"),
+    # Unique-local, link-local, deprecated site-local, multicast
     IPAddr.new("fc00::/7"),
     IPAddr.new("fe80::/10"),
+    IPAddr.new("fec0::/10"),
     IPAddr.new("ff00::/8")
   ].freeze
 
@@ -56,19 +71,20 @@ class MapLocationParser
     end
   end
 
-  def self.call(input, resolver: Resolv, http_client: nil)
+  def self.call(input, resolver: nil, http_client: nil)
     new(input, resolver: resolver, http_client: http_client).call
   end
 
   def self.public_ip?(ip_string)
     ip = IPAddr.new(ip_string.to_s)
+    # Unwrap IPv4-mapped IPv6 (::ffff:0:0/96) so private/special IPv4 ranges are rejected.
     ip = ip.native if ip.ipv4_mapped?
     NON_PUBLIC_RANGES.none? { |range| range.include?(ip) }
   rescue IPAddr::InvalidAddressError
     false
   end
 
-  def initialize(input, resolver: Resolv, http_client: nil)
+  def initialize(input, resolver: nil, http_client: nil)
     @raw_input = input.to_s.strip
     @resolver = resolver
     @http_client = http_client
@@ -142,8 +158,18 @@ class MapLocationParser
     host = normalized_host(uri)
     return true if host == "maps.app.goo.gl"
     return true if host == "goo.gl" && uri.path.to_s.start_with?("/maps")
+    return true if %w[maps.apple maps.apple.com].include?(host) && uri.path.to_s.start_with?("/p/")
 
     false
+  end
+
+  def upgrade_to_https(uri)
+    return uri if uri.scheme == "https"
+
+    upgraded = uri.dup
+    upgraded.scheme = "https"
+    upgraded.port = 443
+    URI.parse(upgraded.to_s)
   end
 
   def extract_coordinates_from_uri(uri)
@@ -181,20 +207,23 @@ class MapLocationParser
 
   def resolve_short_link(initial_uri)
     deadline = monotonic_now + TIMEOUT_SECONDS
-    current_uri = initial_uri
+    current_uri = upgrade_to_https(initial_uri)
 
     MAX_REDIRECTS.times do
       remaining = deadline - monotonic_now
-      return failure("Timed out resolving that short maps link. Try opening it and pasting the full URL.") if remaining <= 0
+      return timeout_failure if remaining <= 0
 
-      resolved_ip = resolve_public_ip(current_uri)
+      resolved_ip = resolve_public_ip(current_uri, timeout: remaining)
       return resolved_ip if resolved_ip.is_a?(Result)
+
+      remaining = deadline - monotonic_now
+      return timeout_failure if remaining <= 0
 
       response = fetch_redirect(current_uri, resolved_ip: resolved_ip, timeout: remaining)
       return response if response.is_a?(Result)
 
       unless response.is_a?(Net::HTTPRedirection) && response["location"].present?
-        return failure("That short maps link did not resolve to a location with coordinates.")
+        return failure("That short maps link did not resolve to coordinates. Open it in Maps, copy the coordinates, and paste them here.")
       end
 
       next_uri = join_and_validate_redirect(current_uri, response["location"])
@@ -204,15 +233,15 @@ class MapLocationParser
         return success(*coords)
       end
 
-      current_uri = next_uri
+      current_uri = upgrade_to_https(next_uri)
     end
 
     failure("Too many redirects while resolving that short maps link.")
   end
 
-  def resolve_public_ip(uri)
+  def resolve_public_ip(uri, timeout:)
     host = normalized_host(uri)
-    addresses = @resolver.getaddresses(host)
+    addresses = lookup_addresses(host, timeout: timeout)
     if addresses.empty?
       return failure("Could not resolve the maps link host.")
     end
@@ -222,8 +251,22 @@ class MapLocationParser
     end
 
     addresses.first
+  rescue Timeout::Error
+    timeout_failure
   rescue Resolv::ResolvError, SocketError
     failure("Could not resolve the maps link host.")
+  end
+
+  def lookup_addresses(host, timeout:)
+    budget = timeout.clamp(0.1, TIMEOUT_SECONDS)
+    if @resolver
+      Timeout.timeout(budget) { Array(@resolver.getaddresses(host)).map(&:to_s) }
+    else
+      Resolv::DNS.open do |dns|
+        dns.timeouts = [budget]
+        dns.getaddresses(host).map(&:to_s)
+      end
+    end
   end
 
   def fetch_redirect(uri, resolved_ip:, timeout:)
@@ -231,25 +274,30 @@ class MapLocationParser
       return @http_client.call(uri, resolved_ip: resolved_ip, timeout: timeout)
     end
 
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.ipaddr = resolved_ip
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = timeout
-    http.read_timeout = timeout
-    http.write_timeout = timeout
-    http.max_retries = 0
+    budget = timeout.clamp(0.1, TIMEOUT_SECONDS)
+    Timeout.timeout(budget) do
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.ipaddr = resolved_ip
+      http.use_ssl = uri.scheme == "https"
+      http.open_timeout = budget
+      http.read_timeout = budget
+      http.write_timeout = budget
+      http.ssl_timeout = budget if http.respond_to?(:ssl_timeout=)
+      http.max_retries = 0
 
-    request_path = uri.request_uri
-    request = Net::HTTP::Get.new(request_path, { "User-Agent" => "HafaPass/1.0" })
-    http.start do |conn|
-      conn.request(request) do |res|
-        # Never read the response body; we only inspect redirect Location headers.
-        return res
+      request_path = uri.request_uri
+      request = Net::HTTP::Get.new(request_path, { "User-Agent" => "HafaPass/1.0" })
+      http.start do |conn|
+        conn.request(request) do |res|
+          # Never read the response body; we only inspect redirect Location headers.
+          return res
+        end
       end
     end
   rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, Timeout::Error
-    failure("Timed out resolving that short maps link. Try opening it and pasting the full URL.")
-  rescue SocketError, IOError, SystemCallError, OpenSSL::SSL::SSLError
+    timeout_failure
+  rescue Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError, EOFError,
+         SocketError, IOError, SystemCallError, OpenSSL::SSL::SSLError
     failure("Could not reach the maps service to resolve that short link.")
   end
 
@@ -258,6 +306,10 @@ class MapLocationParser
     parse_allowed_uri(joined.to_s)
   rescue URI::InvalidURIError
     failure("Maps link redirected to an invalid URL.")
+  end
+
+  def timeout_failure
+    failure("Timed out resolving that short maps link. Try opening it and pasting the full URL.")
   end
 
   def monotonic_now

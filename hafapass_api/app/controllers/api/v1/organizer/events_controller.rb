@@ -896,42 +896,70 @@ module Api
         end
 
         # Compare what buyers see. Choosing a saved venue copies its details
-        # (Event#copy_venue_details), so a venue ID alone is not a change.
+        # (Event#copy_venue_details) and clears any old event-level pin unless
+        # new coordinates are explicitly provided. Adding a first pin or first
+        # getting-there notes when none existed does not trigger a venue-changed notice.
         def venue_change?(attributes)
           venue_keys = %w[venue_id venue_name venue_address venue_city latitude longitude getting_there_notes]
           return false unless (attributes.keys & venue_keys).any?
 
-          venue = Venue.find_by(id: attributes["venue_id"]) if attributes["venue_id"].present? &&
-            attributes["venue_id"].to_s != @event.venue_id.to_s
-          proposed_lat = attributes.key?("latitude") ? attributes["latitude"] : @event.latitude
-          proposed_lng = attributes.key?("longitude") ? attributes["longitude"] : @event.longitude
-          effective_venue = venue || @event.venue
-          proposed_eff_lat = proposed_lat.present? ? proposed_lat : effective_venue&.latitude
-          proposed_eff_lng = proposed_lng.present? ? proposed_lng : effective_venue&.longitude
-          proposed_notes = attributes.key?("getting_there_notes") ? attributes["getting_there_notes"] : @event.getting_there_notes
+          venue_switched = attributes["venue_id"].present? && attributes["venue_id"].to_s != @event.venue_id.to_s
+          venue = Venue.find_by(id: attributes["venue_id"]) if venue_switched
 
-          proposed = if venue
-            [venue.name, venue.address, venue.village, proposed_eff_lat, proposed_eff_lng, proposed_notes]
+          explicit_lat = attributes.key?("latitude") &&
+            VenueDirections.format_coord(attributes["latitude"]) != VenueDirections.format_coord(@event.latitude)
+          explicit_lng = attributes.key?("longitude") &&
+            VenueDirections.format_coord(attributes["longitude"]) != VenueDirections.format_coord(@event.longitude)
+
+          proposed_lat, proposed_lng = if venue && !explicit_lat && !explicit_lng
+            [nil, nil]
           else
             [
-              attributes.fetch("venue_name", @event.venue_name),
-              attributes.fetch("venue_address", @event.venue_address),
-              attributes.fetch("venue_city", @event.venue_city),
-              proposed_eff_lat,
-              proposed_eff_lng,
-              proposed_notes
+              attributes.key?("latitude") ? attributes["latitude"] : @event.latitude,
+              attributes.key?("longitude") ? attributes["longitude"] : @event.longitude
             ]
           end
-          current = [
-            @event.venue_name, @event.venue_address, @event.venue_city,
-            @event.effective_latitude, @event.effective_longitude, @event.getting_there_notes
-          ]
-          keys = %w[venue_name venue_address venue_city latitude longitude getting_there_notes]
-          proposed.zip(keys).map { |value, key| EventChange.normalize_venue_value(key, value) } !=
-            current.zip(keys).map { |value, key| EventChange.normalize_venue_value(key, value) }
+
+          proposed_venue = venue || @event.venue
+          proposed_name = venue ? venue.name : attributes.fetch("venue_name", @event.venue_name)
+          proposed_address = venue ? venue.address : attributes.fetch("venue_address", @event.venue_address)
+          proposed_city = venue ? venue.village : attributes.fetch("venue_city", @event.venue_city)
+          proposed_notes = attributes.key?("getting_there_notes") ? attributes["getting_there_notes"] : @event.getting_there_notes
+
+          proposed_event = Event.new(
+            venue: proposed_venue,
+            venue_name: proposed_name,
+            venue_address: proposed_address,
+            venue_city: proposed_city,
+            latitude: proposed_lat,
+            longitude: proposed_lng,
+            getting_there_notes: proposed_notes
+          )
+          proposed_public = VenueDirections.public_location(proposed_event)
+          current_public = VenueDirections.public_location(@event)
+
+          before_snapshot = {
+            "venue_name" => @event.venue_name,
+            "venue_address" => @event.venue_address,
+            "venue_city" => @event.venue_city,
+            "latitude" => current_public&.latitude,
+            "longitude" => current_public&.longitude,
+            "getting_there_notes" => current_public&.getting_there_notes
+          }
+          after_snapshot = {
+            "venue_name" => proposed_name,
+            "venue_address" => proposed_address,
+            "venue_city" => proposed_city,
+            "latitude" => proposed_public&.latitude,
+            "longitude" => proposed_public&.longitude,
+            "getting_there_notes" => proposed_public&.getting_there_notes
+          }
+
+          EventChange.changed_snapshot_keys(before_snapshot, after_snapshot).include?("venue")
         end
 
         def event_change_snapshot(event)
+          public_loc = VenueDirections.public_location(event)
           {
             status: event.status,
             publicly_visible: event.publicly_visible?,
@@ -941,9 +969,9 @@ module Api
             venue_name: event.venue_name,
             venue_address: event.venue_address,
             venue_city: event.venue_city,
-            latitude: event.effective_latitude&.to_f,
-            longitude: event.effective_longitude&.to_f,
-            getting_there_notes: event.getting_there_notes
+            latitude: public_loc&.latitude,
+            longitude: public_loc&.longitude,
+            getting_there_notes: public_loc&.getting_there_notes
           }
         end
 

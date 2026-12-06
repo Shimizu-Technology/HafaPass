@@ -916,12 +916,6 @@
       "location": {
         "context": "Buyer-facing EventDetail interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
-      "directions": {
-        "context": "Buyer-facing EventDetail interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
-      },
-      "opensGoogleMapsInANewTab": {
-        "context": "Buyer-facing EventDetail interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
-      },
       "offerUnavailable": {
         "context": "Buyer-facing EventDetail interface on HåfaPass, an event-ticketing platform for Guam. Event means a local happening, not a tournament. Keep HåfaPass, Guam, USD, names and interpolation placeholders unchanged. Seat hold means a temporary reservation; service fee is not a tax; transfer means giving a ticket to another attendee. Preserve leading/trailing spaces where present."
       },
@@ -3117,6 +3111,7 @@
     "close": { "context": "Close button label for the directions dialog." },
     "opensInNewTab": { "context": "Screen-reader notice appended to external map links." },
     "gettingThere": { "context": "Label for organizer-written parking or entrance instructions under a venue address." },
-    "offlineSavedCopy": { "context": "Notice shown on My Tickets or the single ticket view when rendering from the local offline cache." }
+    "savedVenueDirections": { "context": "Heading for the public venue directions saved for offline viewing on My Tickets or the ticket view." },
+    "savedDirectionsOfflineHint": { "context": "Short hint explaining that saved public venue directions remain available while offline." }
   }
 }

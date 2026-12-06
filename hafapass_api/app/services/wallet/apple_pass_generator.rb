@@ -153,8 +153,8 @@ module Wallet
           backFields: [
             ({ key: "holder", label: state.label(:holder), value: ticket.attendee_name.to_s } if holder_details?),
             { key: "address", label: state.label(:address), value: event.venue_address.to_s },
-            if VenueDirections.available?(event) && event.getting_there_notes.present?
-              { key: "getting_there", label: state.label(:getting_there), value: event.getting_there_notes }
+            if (public_notes = VenueDirections.public_location(event)&.getting_there_notes)
+              { key: "getting_there", label: state.label(:getting_there), value: public_notes }
             end
           ].compact
         },
@@ -168,12 +168,13 @@ module Wallet
     end
 
     def pass_locations(event)
-      return unless VenueDirections.coordinates_available?(event)
+      public_loc = VenueDirections.public_location(event)
+      return unless public_loc&.coordinates?
 
       relevant_text = [event.venue_name, event.title].compact_blank.join(" — ").presence
       [{
-        latitude: event.effective_latitude.to_f,
-        longitude: event.effective_longitude.to_f,
+        latitude: public_loc.latitude,
+        longitude: public_loc.longitude,
         relevantText: relevant_text
       }.compact]
     end

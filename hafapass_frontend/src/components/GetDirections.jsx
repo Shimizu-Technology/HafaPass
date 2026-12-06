@@ -31,8 +31,9 @@ export default function GetDirections({
   tone = 'light',
   className = '',
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const target = location || event
+  const locale = i18n?.resolvedLanguage || i18n?.language
   const [open, setOpen] = useState(false)
   const [copyStatus, setCopyStatus] = useState('idle') // 'idle' | 'copied' | 'error'
   const titleId = useId()
@@ -41,8 +42,8 @@ export default function GetDirections({
   const firstItemRef = useRef(null)
 
   const eligible = hasDirections(target)
-  const urls = eligible ? buildDirectionsUrls(target) : null
-  const options = eligible ? buildDirectionsOptions(target) : []
+  const urls = eligible ? buildDirectionsUrls(target, { locale }) : null
+  const options = eligible ? buildDirectionsOptions(target, undefined, { locale }) : []
   const { name, address } = extractVenueFields(target)
 
   useEffect(() => {

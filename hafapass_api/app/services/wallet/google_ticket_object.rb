@@ -24,10 +24,10 @@ module Wallet
         venue: { name: localized(event.venue_name.to_s), address: localized(event.venue_address.to_s) },
         dateTime: { start: event.starts_at&.iso8601, end: (event.ends_at || event.starts_at)&.iso8601 }
       }
-      if VenueDirections.coordinates_available?(event)
+      if (public_loc = VenueDirections.public_location(event))&.coordinates?
         payload[:locations] = [{
-          latitude: event.effective_latitude.to_f,
-          longitude: event.effective_longitude.to_f
+          latitude: public_loc.latitude,
+          longitude: public_loc.longitude
         }]
       end
       payload
