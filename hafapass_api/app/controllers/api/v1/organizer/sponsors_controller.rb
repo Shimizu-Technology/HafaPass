@@ -17,6 +17,7 @@ module Api
 
         def index
           render json: {
+            linking_enabled: Sponsors::PackageManager.linking_enabled?,
             sponsors: current_organization.sponsors.order(:name, :id).map { |sponsor| sponsor_json(sponsor) },
             packages: current_organization.sponsor_packages.order(:name, :id).as_json(only: %i[id sponsor_id name state]),
             events: current_organization.events.order(:title, :id).pluck(:id, :title, :timezone)
@@ -26,6 +27,10 @@ module Api
         end
 
         def create
+          unless Sponsors::PackageManager.linking_enabled?
+            return render json: { error: "Sponsor packages are currently unavailable." }, status: :unprocessable_entity
+          end
+
           sponsor = current_organization.sponsors.create!(sponsor_attributes)
           render json: sponsor_json(sponsor), status: :created
         end

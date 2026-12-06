@@ -165,7 +165,6 @@ module Sponsors
         raise Passes::Locking::LockSetChanged, "Sponsor package link changed before redemption"
       end
       unredeemed_assignment!(entry, allocation.id)
-      authorize_inventory!
       authorize!(:manage_attendees, event: @events.fetch(entry.event_id))
       events
     end

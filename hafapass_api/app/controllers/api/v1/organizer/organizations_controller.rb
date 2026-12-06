@@ -82,6 +82,7 @@ class Api::V1::Organizer::OrganizationsController < ApplicationController
       currency: organization.currency,
       role: role,
       launch_capabilities: LaunchCapabilities.configuration(organization_id: effective_organization_id, policy_approval: @policy_approval),
+      sponsor_package_linking_enabled: Sponsors::PackageManager.linking_enabled?,
       activity_access: activity.allowed?,
       activity_scope: activity.fingerprint,
       permissions: permissions,

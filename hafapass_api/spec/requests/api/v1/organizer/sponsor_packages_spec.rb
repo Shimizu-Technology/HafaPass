@@ -206,4 +206,96 @@ RSpec.describe "Organizer sponsor packages", type: :request do
       expect(entry.reload.order.tickets.sole.inventory_allocation_id).to eq(hold.id)
     end
   end
+
+  it "lets assigned box_office staff redeem a sponsor-linked guest while denying sponsor package management" do
+    series = create(:event_series, organization: organization)
+    series.event_series_memberships.create!(event: event, role: :regular_night, position: 0)
+    other_night = create(:event, :published, organizer_profile: profile, max_capacity: 4)
+    series.event_series_memberships.create!(event: other_night, role: :championship_night, position: 1)
+    package = package_for(event_series: series)
+    hold = hold_for(quantity: 3)
+    other_hold = hold_for(create(:ticket_type, :free, event: other_night, quantity_available: 4))
+    unlinked_hold = hold_for(create(:ticket_type, :free, event: event, quantity_available: 1), quantity: 1)
+    manager = Sponsors::PackageManager.new(package, actor: user)
+    manager.link!(hold)
+    manager.link!(other_hold)
+    manager.open!
+    entry = manager.assign!(hold, guest_name: "Door Guest", quantity: 2)
+    other_entry = manager.assign!(hold, guest_name: "Second Guest", quantity: 1)
+
+    box_office_user = create(:user)
+    create(:organization_membership, organization: organization, user: box_office_user, role: :box_office)
+    create(:event_staff_assignment, organization: organization, event: event, user: box_office_user, role: :box_office)
+    box_office_headers = auth_headers(box_office_user).merge("X-Organization-Id" => organization.id.to_s)
+
+    post "#{guest_url}/#{entry.id}/redeem", headers: box_office_headers
+    expect(response).to have_http_status(:ok)
+    expect(entry.reload).to be_redeemed
+    expect(entry.order).to be_completed
+    expect(entry.order.tickets.pluck(:inventory_allocation_id)).to eq([hold.id, hold.id])
+    expect(hold.reload).to have_attributes(issued_quantity: 2, guest_quantity: 1)
+
+    path = "#{packages_url}/#{package.id}"
+    post "/api/v1/organizer/sponsors", headers: box_office_headers, params: { name: "Unauthorized Sponsor" }
+    expect(response).to have_http_status(:forbidden)
+    post packages_url, headers: box_office_headers, params: {
+      name: "Unauthorized Package", sponsor_id: sponsor.id, event_id: event.id, claim_deadline_at: deadline.iso8601
+    }
+    expect(response).to have_http_status(:forbidden)
+    get path, headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+    post "#{path}/lines", headers: box_office_headers, params: { allocation_id: unlinked_hold.id }
+    expect(response).to have_http_status(:forbidden)
+    patch "#{path}/deadline", headers: box_office_headers, params: { claim_deadline_at: (deadline + 1.day).iso8601 }
+    expect(response).to have_http_status(:forbidden)
+    post "#{path}/close", headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+    post "#{path}/open", headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+    post "#{path}/lines/#{hold.id}/assignments", headers: box_office_headers, params: { guest_name: "Nope", quantity: 1 }
+    expect(response).to have_http_status(:forbidden)
+    patch "#{path}/lines/#{hold.id}/assignments/#{other_entry.id}", headers: box_office_headers, params: { quantity: 1 }
+    expect(response).to have_http_status(:forbidden)
+    delete "#{path}/lines/#{hold.id}/assignments/#{other_entry.id}", headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+    delete "#{path}/lines/#{hold.id}", headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+    patch "#{guest_url}/#{other_entry.id}", headers: box_office_headers, params: { quantity: 1 }
+    expect(response).to have_http_status(:forbidden)
+    delete "#{guest_url}/#{other_entry.id}", headers: box_office_headers
+    expect(response).to have_http_status(:forbidden)
+
+    scanner_user = create(:user)
+    create(:organization_membership, organization: organization, user: scanner_user, role: :scanner)
+    create(:event_staff_assignment, organization: organization, event: event, user: scanner_user, role: :scanner)
+    scanner_headers = auth_headers(scanner_user).merge("X-Organization-Id" => organization.id.to_s)
+    post "#{guest_url}/#{other_entry.id}/redeem", headers: scanner_headers
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "exposes sponsor linking state and refuses sponsor and package creation while linking is off" do
+    get "/api/v1/organizer/organizations", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.find { |row| row.fetch("id") == organization.id })
+      .to include("sponsor_package_linking_enabled" => true)
+    get "/api/v1/organizer/sponsors", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("linking_enabled" => true)
+
+    allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(false)
+    get "/api/v1/organizer/organizations", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.find { |row| row.fetch("id") == organization.id })
+      .to include("sponsor_package_linking_enabled" => false)
+    get "/api/v1/organizer/sponsors", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("linking_enabled" => false)
+
+    post "/api/v1/organizer/sponsors", headers: headers, params: { name: "Blocked Sponsor" }
+    expect(response).to have_http_status(:unprocessable_entity)
+    post packages_url, headers: headers, params: {
+      name: "Blocked Package", sponsor_id: sponsor.id, event_id: event.id, claim_deadline_at: deadline.iso8601
+    }
+    expect(response).to have_http_status(:unprocessable_entity)
+  end
 end

@@ -31,6 +31,10 @@ module Api
         end
 
         def create
+          unless Sponsors::PackageManager.linking_enabled?
+            return render json: { error: "Sponsor packages are currently unavailable." }, status: :unprocessable_entity
+          end
+
           scope = {}
           scope[:event] = current_organization.events.find(params[:event_id]) if params[:event_id].present?
           scope[:event_series] = current_organization.event_series.find(params[:event_series_id]) if params[:event_series_id].present?

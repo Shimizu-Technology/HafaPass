@@ -10,6 +10,7 @@ vi.mock('../../api/client', async importOriginal => ({
 }))
 
 const directory = {
+  linking_enabled: true,
   sponsors: [{ id: 3, name: 'Demo Sponsor' }],
   packages: [{ id: 5, sponsor_id: 3, name: 'Two-night package' }],
   events: [],
@@ -45,8 +46,8 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function mount() {
-  return render(<MemoryRouter initialEntries={['/dashboard/sponsors?package=5']}><SponsorsPage /></MemoryRouter>)
+function mount(initialPath = '/dashboard/sponsors?package=5') {
+  return render(<MemoryRouter initialEntries={[initialPath]}><SponsorsPage /></MemoryRouter>)
 }
 
 describe('Sponsors workspace', () => {
@@ -58,6 +59,9 @@ describe('Sponsors workspace', () => {
     })
     mount()
     expect(await screen.findByRole('button', { name: 'Open package' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add sponsor' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Create package' })).toBeEnabled()
+    expect(screen.queryByRole('region', { name: 'Sponsor packages unavailable' })).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Sponsor hold'), '7')
     await user.click(screen.getByRole('button', { name: 'Link hold' }))
     expect(apiClient.request).toHaveBeenCalledWith(expect.objectContaining({
@@ -65,6 +69,35 @@ describe('Sponsors workspace', () => {
     }))
     expect(await screen.findByRole('heading', { name: 'Opening night block' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Open package' })).toBeEnabled()
+  })
+
+  it('shows an unavailable state and hides creation actions when navigated directly with linking off', async () => {
+    apiClient.get.mockImplementation(async () => ({
+      data: { linking_enabled: false, sponsors: [], packages: [], events: [], series: [] },
+    }))
+    mount('/dashboard/sponsors')
+    const notice = await screen.findByRole('region', { name: 'Sponsor packages unavailable' })
+    expect(within(notice).getByRole('heading', { name: 'Sponsor packages are currently unavailable' })).toBeVisible()
+    expect(within(notice).getByText(/not enabled right now/i)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add sponsor' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create package' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Sponsor package')).not.toBeInTheDocument()
+    expect(apiClient.request).not.toHaveBeenCalled()
+  })
+
+  it('hides creation actions while keeping existing packages manageable when linking is switched off', async () => {
+    apiClient.get.mockImplementation(async url => ({
+      data: url === path ? { ...detail, linking_enabled: false, eligible_holds: [], lines: [line] } : { ...directory, linking_enabled: false },
+    }))
+    mount()
+    const notice = await screen.findByRole('region', { name: 'Sponsor packages unavailable' })
+    expect(within(notice).getByText(/Existing packages remain available to manage below/i)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add sponsor' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create package' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit sponsor' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Sponsor hold')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Sponsor package')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Opening night block' })).toBeVisible()
   })
 
   it('allows a cutoff reduction and points staff to the existing named redemption flow', async () => {

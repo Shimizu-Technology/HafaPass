@@ -282,6 +282,7 @@ function SponsorsSession({ identity }) {
 
   const current = String(detail?.id) === packageId ? detail : null
   const selectedSponsor = editor?.sponsor
+  const linkingEnabled = dashboard?.linking_enabled === true
 
   return <WorkspacePage width="wide">
     <PageHeader title="Sponsors" back={<BackLink />} />
@@ -291,32 +292,46 @@ function SponsorsSession({ identity }) {
     </div>}
     {!dashboard && !error && <p role="status">Loading sponsors…</p>}
     {dashboard && <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        <button className="btn-secondary" type="button" disabled={busy}
-          onClick={() => setEditor(editor?.type === 'sponsor' ? null : { type: 'sponsor' })}>Add sponsor</button>
-        <button className="btn-secondary" type="button" disabled={busy || !dashboard.sponsors.some(sponsor => !sponsor.archived_at)}
-          onClick={() => setEditor(editor?.type === 'package' ? null : { type: 'package' })}>Create package</button>
-      </div>
+      {!linkingEnabled && (
+        <section className="card p-4 sm:p-5" aria-label="Sponsor packages unavailable">
+          <h2 className="font-semibold text-neutral-900">Sponsor packages are currently unavailable</h2>
+          <p className="mt-1 text-sm text-neutral-600">
+            {dashboard.packages.length > 0
+              ? 'Creating new sponsors, creating new packages, and linking new sponsor holds are currently unavailable. Existing packages remain available to manage below.'
+              : 'New sponsor packages and hold linking are not enabled right now.'}
+          </p>
+        </section>
+      )}
+      {linkingEnabled && (
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-secondary" type="button" disabled={busy}
+            onClick={() => setEditor(editor?.type === 'sponsor' ? null : { type: 'sponsor' })}>Add sponsor</button>
+          <button className="btn-secondary" type="button" disabled={busy || !dashboard.sponsors.some(sponsor => !sponsor.archived_at)}
+            onClick={() => setEditor(editor?.type === 'package' ? null : { type: 'package' })}>Create package</button>
+        </div>
+      )}
       {!!dashboard.sponsors.length && <details className="card p-4">
         <summary className="cursor-pointer text-sm font-semibold">Sponsor directory</summary>
         <ul className="mt-2 divide-y divide-neutral-200">
           {dashboard.sponsors.map(sponsor => <li key={sponsor.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <span className="min-w-0 break-words">{sponsor.name}</span>
-            <button className="btn-secondary" type="button" disabled={busy}
-              onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>
+            {linkingEnabled && <button className="btn-secondary" type="button" disabled={busy}
+              onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>}
           </li>)}
         </ul>
       </details>}
-      {editor?.type === 'sponsor' && <SponsorForm key={selectedSponsor?.id ?? 'new'} sponsor={selectedSponsor}
+      {linkingEnabled && editor?.type === 'sponsor' && <SponsorForm key={selectedSponsor?.id ?? 'new'} sponsor={selectedSponsor}
         busy={busy} mutate={mutate} onDone={() => setEditor(null)} />}
-      {editor?.type === 'package' && <PackageForm data={dashboard} busy={busy} mutate={mutate} onDone={selectPackage} />}
-      <Field label="Sponsor package">
-        <select className="input max-w-xl" value={packageId ?? ''} disabled={busy}
-          onChange={event => selectPackage(event.target.value)}>
-          <option value="">{dashboard.packages.length ? 'Select a package' : 'No sponsor packages yet'}</option>
-          {dashboard.packages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </Field>
+      {linkingEnabled && editor?.type === 'package' && <PackageForm data={dashboard} busy={busy} mutate={mutate} onDone={selectPackage} />}
+      {(linkingEnabled || dashboard.packages.length > 0) && (
+        <Field label="Sponsor package">
+          <select className="input max-w-xl" value={packageId ?? ''} disabled={busy}
+            onChange={event => selectPackage(event.target.value)}>
+            <option value="">{dashboard.packages.length ? 'Select a package' : 'No sponsor packages yet'}</option>
+            {dashboard.packages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </Field>
+      )}
       {packageId && !current && !error && <p role="status">Loading package…</p>}
       {current && <PackageDetails key={current.id} item={current} dashboard={dashboard} busy={busy} mutate={mutate} />}
     </div>}

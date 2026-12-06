@@ -93,8 +93,15 @@ export const useCanViewOrganizationEvents = (authContext, enabled) =>
 export const useCanViewOrganizationSeries = (authContext, enabled) =>
   useSelectedOrganizationPermission(authContext, enabled, canViewOrganizationSeries)
 
+export const canManageOrganizationSponsors = organization =>
+  organization?.permissions?.manage_inventory === true &&
+  organization?.sponsor_package_linking_enabled === true
+
 export const useCanManageOrganizationInventory = (authContext, enabled) =>
   useSelectedOrganizationPermission(authContext, enabled, organization => organization?.permissions?.manage_inventory === true)
+
+export const useCanManageOrganizationSponsors = (authContext, enabled) =>
+  useSelectedOrganizationPermission(authContext, enabled, canManageOrganizationSponsors)
 
 export const useCanViewOrganizationActivity = (authContext, enabled) =>
   useSelectedOrganizationPermission(authContext, enabled, canViewOrganizationActivity)
