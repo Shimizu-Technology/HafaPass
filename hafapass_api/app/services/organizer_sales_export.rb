@@ -103,7 +103,9 @@ class OrganizerSalesExport
     item = ticket&.order_item
     case column
     when "name" then ticket&.attendee_name.presence || order.buyer_name
-    when "email" then ticket&.holder_email.presence || ticket&.attendee_email.presence || order.buyer_email
+    when "email"
+      candidate = ticket&.holder_email.presence || ticket&.attendee_email.presence || order.public_buyer_email
+      MessageDelivery.roster_placeholder_email?(candidate) ? nil : candidate
     when "phone" then order.buyer_phone
     when "order_number" then order.reference
     when "ticket_type"

@@ -351,6 +351,24 @@ RSpec.describe "Waivers v2 end-to-end", type: :request do
       second_24 = SendWaiverRemindersJob.perform_now(at: at_24h + 1.hour)
       expect(second_24).to eq({ reminder_72h: 0, reminder_24h: 0 })
     end
+
+    it "skips email-less walk-in placeholder orders without failing reminders for real recipients" do
+      walkin_order = create(:order, event: event, source: "box_office", payment_method: "door_cash",
+        buyer_name: "Walk-in", buyer_email: "walkin-abc123@boxoffice.local")
+      walkin_ticket = create(:ticket, event: event, order: walkin_order, ticket_type: player_type,
+        attendee_name: "Walk-in", attendee_email: walkin_order.buyer_email)
+
+      real_order = create(:order, event: event, buyer_email: "buyer@example.test")
+      real_ticket = create(:ticket, event: event, order: real_order, ticket_type: player_type,
+        attendee_name: "Real Player", attendee_email: "real-player@example.test")
+
+      at_72h = event.starts_at - 50.hours
+      counts = SendWaiverRemindersJob.perform_now(at: at_72h)
+      expect(counts).to eq({ reminder_72h: 1, reminder_24h: 0 })
+      expect(walkin_ticket.waiver_signing_links).to be_empty
+      expect(MessageDelivery.where(ticket: walkin_ticket, template: "waiver_reminder")).to be_empty
+      expect(MessageDelivery.where(ticket: real_ticket, template: "waiver_reminder").count).to eq(1)
+    end
   end
 
   describe "organizer view, resend, CSV export, per-participant PDF, and legacy compatibility" do

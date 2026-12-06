@@ -21,7 +21,7 @@ module Api
             raise Commerce::RefundCreator::RefundError, "A free order cannot record a cash return" if params.key?(:cash_return)
 
             result = Commerce::FreeTicketCancellation.call(order: @order, tickets: tickets, actor: current_user,
-              reason: params[:reason], idempotency_key: idempotency_key)
+              reason: params[:reason], idempotency_key: idempotency_key, enforce_refund_permission: true)
             outcome = Commerce::RefundOutcome.call(order: @order, idempotency_key: idempotency_key)
             return render json: result.merge(outcome), status: :created
           end

@@ -31,6 +31,9 @@ class Api::V1::VenuesController < ApplicationController
 
   def venue_json(venue)
     venue.as_json(only: [:id, :name, :slug, :address, :village, :description, :website_url,
-      :accessibility_notes, :verified])
+      :accessibility_notes, :verified]).merge(
+      "latitude" => venue.latitude&.to_f,
+      "longitude" => venue.longitude&.to_f
+    )
   end
 end

@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { childTicketHref, getChildNightStatus, selectSpotlightNight } from '../utils/passTicket'
+import GetDirections from './GetDirections'
+import { hasDirections } from '../utils/directions'
 
 export default function PassTicketCard({
   ticket,
@@ -123,13 +125,19 @@ export default function PassTicketCard({
                   </span>
                 </p>
               )}
-              {spotlight.event?.venue_name && (
-                <p className="flex items-start gap-2">
+              {(spotlight.event?.venue_name || spotlight.event?.venue_address) && (
+                <div className="flex items-start gap-2">
                   <MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{spotlight.event.venue_name}</span>
-                </p>
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    {spotlight.event.venue_name && <p>{spotlight.event.venue_name}</p>}
+                    {spotlight.event.venue_address && <p className="text-xs text-neutral-500">{spotlight.event.venue_address}</p>}
+                  </div>
+                </div>
               )}
             </div>
+            {hasDirections(spotlight.event) && (
+              <div className="mt-2 -ml-2"><GetDirections event={spotlight.event} compact /></div>
+            )}
 
             {spotlight.admission_block_reason && (
               <p className="mt-2 text-xs text-amber-900">{spotlight.admission_block_reason}</p>
