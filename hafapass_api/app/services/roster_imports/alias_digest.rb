@@ -33,6 +33,14 @@ module RosterImports
         compute(event_id: event_id, kind: "contact_hold_email", scope: nil, value: normalized)
       end
 
+      def manual_idempotency_key(event_id:, idempotency_key:)
+        compute(event_id: event_id, kind: "manual_key", scope: nil, value: idempotency_key.to_s)
+      end
+
+      def manual_request_payload(event_id:, payload:)
+        compute(event_id: event_id, kind: "manual_request", scope: nil, value: JSON.generate(payload))
+      end
+
       def normalize_identifier(raw_value)
         return nil if raw_value.nil?
 

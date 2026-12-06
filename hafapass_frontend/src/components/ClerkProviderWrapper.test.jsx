@@ -59,6 +59,16 @@ describe('account-bound scanner authentication bootstrap', () => {
 
   it.each([null, 'owner-b'])('removes saved attendee access before mounting routes after confirmed account change to %s', async owner => {
     window.localStorage.setItem('hafapass_scanner_user_id', 'owner-a')
+    window.localStorage.setItem('hafapass:venue-directions:v1:42', JSON.stringify({
+      venue_name: 'Tumon Bay Pavilion',
+      venue_address: '123 Pale San Vitores Rd',
+      venue_city: 'Tumon',
+      latitude: 13.514321,
+      longitude: 144.806543,
+      getting_there_notes: null,
+      expires_at: Date.now() + 86400000,
+      saved_at: Date.now(),
+    }))
     window.sessionStorage.setItem('hafapass:order-access-owner', JSON.stringify('owner-a'))
     window.sessionStorage.setItem('hafapass:order-access:12', 'previous-private-link')
     let finishClear
@@ -74,6 +84,7 @@ describe('account-bound scanner authentication bootstrap', () => {
     await act(async () => finishClear())
     expect(screen.getByText('Normal routes')).toBeInTheDocument()
     expect(window.localStorage.getItem('hafapass_scanner_user_id')).toBe(owner)
+    expect(window.localStorage.getItem('hafapass:venue-directions:v1:42')).toBeNull()
   })
 
   it.each([null, 'owner-b'])('keeps routes locked after failed purge for %s and recovers only after a successful retry', async owner => {

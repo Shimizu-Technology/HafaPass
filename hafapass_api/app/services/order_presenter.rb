@@ -26,7 +26,7 @@ class OrderPresenter
       total_cents: order.total_cents,
       refunded_cents: order.refunded_cents,
       refundable_cents: order.refundable_cents,
-      buyer_email: order.buyer_email,
+      buyer_email: order.public_buyer_email,
       buyer_name: order.buyer_name,
       buyer_phone: order.buyer_phone,
       completed_at: order.completed_at,
@@ -101,6 +101,14 @@ class OrderPresenter
       status: event.status,
       venue_name: event.venue_name,
       venue_address: event.venue_address,
+      venue_city: event.venue_city,
+      **(VenueDirections.public_location(event).then do |loc|
+        {
+          latitude: loc&.latitude,
+          longitude: loc&.longitude,
+          getting_there_notes: loc&.getting_there_notes
+        }
+      end),
       starts_at: event.starts_at,
       ends_at: event.ends_at,
       doors_open_at: event.doors_open_at,

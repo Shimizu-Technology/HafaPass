@@ -119,6 +119,10 @@ RSpec.describe DataRetention do
             attrs["send_lease_expires_at"] = 1.minute.ago
           end
           attrs["token_digest"] = Digest::SHA256.hexdigest(sentinel) if %w[event_scanner_invite_links waiver_signing_links].include?(table)
+          if table == "roster_participants"
+            attrs["source_channel"] = "bulk_import"
+            attrs["contact_hold_digest"] = Digest::SHA256.hexdigest(sentinel)
+          end
           id = model.insert_all!([attrs], returning: %w[id]).rows.first.first
           model.find(id)
         end

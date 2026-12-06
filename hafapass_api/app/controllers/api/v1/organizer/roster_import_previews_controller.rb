@@ -36,6 +36,9 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     now = Time.current
     render json: {
       intake_enabled: intake_enabled,
+      issuance_enabled: RosterImports::Config.issuance_enabled?,
+      mail_release_enabled: RosterImports::Config.mail_release_enabled?,
+      can_issue: RosterImports::Authorization.can_issue?(user: current_user, organization: current_organization, event: @event),
       event: {
         id: @event.id,
         title: @event.title,
@@ -77,6 +80,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       mapping: parsed_mapping,
       accepted_statuses: parsed_statuses,
       eligible_only_confirmed: params[:eligible_only_confirmed],
+      supersede_active_previews: true,
       request: request
     )
 
@@ -146,7 +150,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     ActiveRecord::Base.transaction do
       organization = Organization.lock("FOR SHARE").find(current_organization.id)
       event = organization.events.lock("FOR SHARE").find(@event.id)
-      next unless authorize_organization!(:manage_attendees, event: event)
+      unless RosterImports::Authorization.can_preview?(user: current_user, organization: organization, event: event)
+        render json: {
+          error: "Only the organization owner or an event-authorized manager can access private roster previews.",
+          code: "forbidden"
+        }, status: :forbidden
+        next
+      end
 
       preview = event.roster_import_previews.where(organization_id: organization.id).lock("FOR SHARE").find(preview_id)
       event_end = RosterImports::Config.event_end_anchor(event)
@@ -194,8 +204,12 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
 
   def authorize_roster_access!
     return unless @event
+    return if RosterImports::Authorization.can_preview?(user: current_user, organization: current_organization, event: @event)
 
-    authorize_organization!(:manage_attendees, event: @event)
+    render json: {
+      error: "Only the organization owner or an event-authorized manager can access private roster previews.",
+      code: "forbidden"
+    }, status: :forbidden
   end
 
   def set_preview
@@ -243,6 +257,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
         total: preview.total_rows,
         ready: preview.ready_count,
         repeated: preview.repeated_count,
+        already_issued: preview.already_issued_count,
         excluded: preview.excluded_count,
         review: preview.review_count,
         invalid: preview.invalid_count,
@@ -266,10 +281,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       reason_code: row.reason_code,
       display_name: row.display_name,
       email: row.email,
+      academy: row.academy,
+      division: row.division,
       email_choice: row.email_choice,
       source_scope: row.source_scope,
       has_member_id: row.member_id_digest.present?,
       has_registration_number: row.registration_number_digest.present?,
+      matched_participant_id: row.matched_participant_id,
       duplicate_of_row_number: row.duplicate_of_row_number,
       resolvable_for_no_email: row.resolvable_for_no_email?
     }

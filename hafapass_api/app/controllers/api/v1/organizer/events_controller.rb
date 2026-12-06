@@ -144,12 +144,17 @@ module Api
         end
 
         def update
+          can_manage_before_lock = OrganizationAuthorization.allowed?(
+            user: current_user, organization: current_organization, permission: :manage_events, event: @event
+          )
+          base_attributes = parsed_event_params(parse_times: false, resolve_map_location: can_manage_before_lock)
+
           updated = false
           Passes::Locking.with_lock_retry do
             updated = false
             ActiveRecord::Base.transaction do
               current_organization.lock!("FOR KEY SHARE")
-              attributes = parsed_event_params(parse_times: false)
+              attributes = base_attributes.deep_dup
 
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
               pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
@@ -538,7 +543,7 @@ module Api
             {
               id: order.id,
               buyer_name: order.buyer_name,
-              buyer_email: order.buyer_email,
+              buyer_email: order.public_buyer_email,
               ticket_count: order.tickets.where(parent_ticket_id: nil).count,
               total_cents: order.total_cents,
               status: order.status,
@@ -760,7 +765,7 @@ module Api
             purchase_date: order.completed_at || order.created_at, channel: FinanceExports.channel(order),
             ticket_count: order.tickets.size, checked_in_count: order.tickets.count(&:checked_in?) }
           if @can_view_attendees
-            row.merge!(attendee_name: order.buyer_name, attendee_email: order.buyer_email,
+            row.merge!(attendee_name: order.buyer_name, attendee_email: order.public_buyer_email,
               checked_in_at: order.tickets.filter_map(&:checked_in_at).max,
               registration_answers: answers.for_order(order))
           end
@@ -780,7 +785,8 @@ module Api
               required_waivers_by_event: required_waivers_by_event,
               include_active_link: true
             )
-            row.merge!(attendee_name: ticket.attendee_name, attendee_email: ticket.holder_email.presence || ticket.attendee_email,
+            row.merge!(attendee_name: ticket.attendee_name,
+              attendee_email: [ticket.holder_email, ticket.attendee_email].find { |email| email.present? && !MessageDelivery.roster_placeholder_email?(email) },
               buyer_name: order.buyer_name, checked_in_at: ticket.checked_in_at,
               pricing_tier: ticket.order_item&.tier_name.presence || ticket.pricing_tier&.name,
               order_status_label: OrganizerTicketSalesStatus.label(order.status),
@@ -788,7 +794,9 @@ module Api
               waiver_status: waiver_info.status,
               waiver_acceptance_ids: can_export_waivers ? waiver_info.acceptances.map(&:id) : [],
               waiver_signed_at: waiver_info.acceptances.filter_map(&:accepted_at).max,
-              waiver_link_recipient: waiver_info.active_link&.recipient_email || ticket.attendee_email.presence || order.buyer_email)
+              waiver_link_recipient: waiver_info.active_link&.recipient_email ||
+                ticket.attendee_email.presence ||
+                order.public_buyer_email)
           end
           row
         end
@@ -869,6 +877,7 @@ module Api
           permitted = params.permit(
             :title, :slug, :description, :short_description, :cover_image_url,
             :venue_id, :venue_name, :venue_address, :venue_city,
+            :latitude, :longitude, :getting_there_notes, :map_location,
             :starts_at, :ends_at, :doors_open_at, :timezone,
             :category, :age_restriction, :max_capacity,
             :recurrence_rule, :recurrence_end_date, :show_attendees,
@@ -898,7 +907,7 @@ module Api
           permitted
         end
 
-        def parsed_event_params(parse_times: true)
+        def parsed_event_params(parse_times: true, resolve_map_location: true)
           attributes = event_params.to_h
           # An empty link field keeps the current link instead of clearing it.
           attributes.delete("slug") if attributes.key?("slug") && attributes["slug"].blank?
@@ -910,6 +919,17 @@ module Api
           end
           if attributes.key?("re_entry_cutoff_time") && attributes["re_entry_cutoff_time"].present?
             attributes["re_entry_cutoff_time"] = attributes["re_entry_cutoff_time"].to_s.strip
+          end
+          map_location = attributes.delete("map_location")
+          if resolve_map_location && map_location.present?
+            parsed = MapLocationParser.call(map_location)
+            raise ActionController::BadRequest, parsed.error unless parsed.success?
+
+            attributes["latitude"] = parsed.latitude
+            attributes["longitude"] = parsed.longitude
+          end
+          %w[latitude longitude getting_there_notes].each do |key|
+            attributes[key] = nil if attributes.key?(key) && attributes[key].is_a?(String) && attributes[key].strip.empty?
           end
           attributes
         end
@@ -939,22 +959,70 @@ module Api
         end
 
         # Compare what buyers see. Choosing a saved venue copies its details
-        # (Event#copy_venue_details), so a venue ID alone is not a change.
+        # (Event#copy_venue_details) and clears any old event-level pin unless
+        # new coordinates are explicitly provided. Adding a first pin or first
+        # getting-there notes when none existed does not trigger a venue-changed notice.
         def venue_change?(attributes)
-          return false unless (attributes.keys & %w[venue_id venue_name venue_address venue_city]).any?
+          venue_keys = %w[venue_id venue_name venue_address venue_city latitude longitude getting_there_notes]
+          return false unless (attributes.keys & venue_keys).any?
 
-          venue = Venue.find_by(id: attributes["venue_id"]) if attributes["venue_id"].present? &&
-            attributes["venue_id"].to_s != @event.venue_id.to_s
-          proposed = if venue
-            [venue.name, venue.address, venue.village]
+          venue_switched = attributes["venue_id"].present? && attributes["venue_id"].to_s != @event.venue_id.to_s
+          venue = Venue.find_by(id: attributes["venue_id"]) if venue_switched
+
+          explicit_lat = attributes.key?("latitude") &&
+            VenueDirections.format_coord(attributes["latitude"]) != VenueDirections.format_coord(@event.latitude)
+          explicit_lng = attributes.key?("longitude") &&
+            VenueDirections.format_coord(attributes["longitude"]) != VenueDirections.format_coord(@event.longitude)
+
+          proposed_lat, proposed_lng = if venue && !explicit_lat && !explicit_lng
+            [nil, nil]
           else
-            %w[venue_name venue_address venue_city].map { |key| attributes.fetch(key, @event.public_send(key)) }
+            [
+              attributes.key?("latitude") ? attributes["latitude"] : @event.latitude,
+              attributes.key?("longitude") ? attributes["longitude"] : @event.longitude
+            ]
           end
-          current = [@event.venue_name, @event.venue_address, @event.venue_city]
-          proposed.map { |value| value.to_s.strip } != current.map { |value| value.to_s.strip }
+
+          proposed_venue = venue || @event.venue
+          proposed_name = venue ? venue.name : attributes.fetch("venue_name", @event.venue_name)
+          proposed_address = venue ? venue.address : attributes.fetch("venue_address", @event.venue_address)
+          proposed_city = venue ? venue.village : attributes.fetch("venue_city", @event.venue_city)
+          proposed_notes = attributes.key?("getting_there_notes") ? attributes["getting_there_notes"] : @event.getting_there_notes
+
+          proposed_event = Event.new(
+            venue: proposed_venue,
+            venue_name: proposed_name,
+            venue_address: proposed_address,
+            venue_city: proposed_city,
+            latitude: proposed_lat,
+            longitude: proposed_lng,
+            getting_there_notes: proposed_notes
+          )
+          proposed_public = VenueDirections.public_location(proposed_event)
+          current_public = VenueDirections.public_location(@event)
+
+          before_snapshot = {
+            "venue_name" => @event.venue_name,
+            "venue_address" => @event.venue_address,
+            "venue_city" => @event.venue_city,
+            "latitude" => current_public&.latitude,
+            "longitude" => current_public&.longitude,
+            "getting_there_notes" => current_public&.getting_there_notes
+          }
+          after_snapshot = {
+            "venue_name" => proposed_name,
+            "venue_address" => proposed_address,
+            "venue_city" => proposed_city,
+            "latitude" => proposed_public&.latitude,
+            "longitude" => proposed_public&.longitude,
+            "getting_there_notes" => proposed_public&.getting_there_notes
+          }
+
+          EventChange.changed_snapshot_keys(before_snapshot, after_snapshot).include?("venue")
         end
 
         def event_change_snapshot(event)
+          public_loc = VenueDirections.public_location(event)
           {
             status: event.status,
             publicly_visible: event.publicly_visible?,
@@ -963,7 +1031,10 @@ module Api
             doors_open_at: event.doors_open_at&.iso8601,
             venue_name: event.venue_name,
             venue_address: event.venue_address,
-            venue_city: event.venue_city
+            venue_city: event.venue_city,
+            latitude: public_loc&.latitude,
+            longitude: public_loc&.longitude,
+            getting_there_notes: public_loc&.getting_there_notes
           }
         end
 
@@ -1004,6 +1075,11 @@ module Api
             venue_address: event.venue_address,
             venue_city: event.venue_city,
             venue_id: event.venue_id,
+            latitude: event.latitude&.to_f,
+            longitude: event.longitude&.to_f,
+            effective_latitude: event.effective_latitude&.to_f,
+            effective_longitude: event.effective_longitude&.to_f,
+            getting_there_notes: event.getting_there_notes,
             starts_at: event.starts_at,
             ends_at: event.ends_at,
             doors_open_at: event.doors_open_at,

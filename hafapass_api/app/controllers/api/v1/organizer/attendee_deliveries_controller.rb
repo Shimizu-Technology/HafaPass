@@ -25,7 +25,7 @@ class Api::V1::Organizer::AttendeeDeliveriesController < Api::V1::Organizer::Bas
     AuditLogger.record!(action: "order.fulfillment_resent", auditable: order, actor: current_user,
       organization: event.organization, metadata: { message_delivery_id: delivery.id, ticket_id: ticket.id },
       request: request)
-    render json: { message: "Ticket email queued", recipient: order.buyer_email }, status: :accepted
+    render json: { message: "Ticket email queued", recipient: order.public_buyer_email }, status: :accepted
   rescue FulfillmentResender::Unconfirmed => e
     render json: { error: e.message, reconciliation_required: true }, status: :conflict
   rescue FulfillmentResender::Cooldown => e

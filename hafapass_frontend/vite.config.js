@@ -5,7 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { sentryVitePlugin } from '@sentry/vite-plugin'
 import { offlinePrecache } from './config/pwaPrecache.js'
 import { execFileSync } from 'node:child_process'
-import { releaseMetadataPlugin, resolveRevision } from './config/releaseMetadata.js'
+import { releaseMetadataPlugin, resolveReleaseMetadata, resolveRevision } from './config/releaseMetadata.js'
 import { headerThemePlugin } from './config/headerTheme.js'
 import { fontPreloadPlugin } from './config/fontPreload.js'
 import { publicSitePlugin } from './config/publicSite.js'
@@ -42,6 +42,7 @@ export default defineConfig(({ mode, command }) => {
   if (env.VITE_HAFAPASS_DEMO_DATA === '1' && (process.env.CONTEXT === 'production' || (command === 'build' && process.env.CONTEXT !== 'deploy-preview'))) {
     throw new Error('Demo data can only be built in the deploy-preview context; production is forbidden')
   }
+  const releaseMetadata = resolveReleaseMetadata({ ...process.env, ...env }, gitRevision)
   const precache = offlinePrecache()
   return {
     // Demo builds replace the provider at the module boundary so Stripe's eager
@@ -55,7 +56,7 @@ export default defineConfig(({ mode, command }) => {
       react(),
       headerThemePlugin(),
       fontPreloadPlugin(),
-      releaseMetadataPlugin(applicationRevision),
+      releaseMetadataPlugin(releaseMetadata),
       publicSitePlugin(env.VITE_PUBLIC_WEB_URL),
       precache.plugin,
       VitePWA({

@@ -18,7 +18,7 @@ class Event < ApplicationRecord
       transfers_enabled re_entry_mode re_entry_max_count re_entry_cutoff_time
       re_entry_cooldown_minutes recurrence_parent_id recurrence_rule recurrence_end_date supported_locales],
     observe: %w[title slug description short_description cover_image_url venue_name venue_address venue_city
-      localized_content box_office_locations]
+      latitude longitude getting_there_notes localized_content box_office_locations]
 
   has_one :event_cancellation_refund_run, dependent: :restrict_with_error
   include PublicSlug
@@ -48,6 +48,12 @@ class Event < ApplicationRecord
   has_many :guest_list_entries, dependent: :destroy
   has_many :roster_import_previews, dependent: :restrict_with_error
   has_many :roster_import_rows, dependent: :restrict_with_error
+  has_one :roster_event_configuration, dependent: :restrict_with_error
+  has_many :roster_participants, dependent: :restrict_with_error
+  has_many :roster_participant_aliases, dependent: :restrict_with_error
+  has_many :roster_participant_tickets, dependent: :restrict_with_error
+  has_many :roster_commit_runs, dependent: :restrict_with_error
+  has_many :roster_manual_requests, dependent: :restrict_with_error
   has_many :waitlist_entries, dependent: :destroy
   has_many :event_state_changes, dependent: :restrict_with_error
   has_many :event_updates, dependent: :restrict_with_error
@@ -162,6 +168,10 @@ class Event < ApplicationRecord
   validate :box_office_locations_are_valid
   validate :preserve_held_box_office_locations, if: -> { persisted? && will_save_change_to_box_office_locations? }
 
+  include MappableCoordinates
+
+  validates :getting_there_notes, length: { maximum: 500 }, allow_blank: true
+  before_validation :normalize_getting_there_notes
   before_validation :assign_slug
   before_validation :normalize_box_office_locations
   before_validation :clamp_page_focal_point, if: :will_save_change_to_page_customization?
@@ -1147,6 +1157,18 @@ class Event < ApplicationRecord
     !custom_slug? && !ever_published?
   end
 
+  def effective_latitude
+    latitude.present? ? latitude : venue&.latitude
+  end
+
+  def effective_longitude
+    longitude.present? ? longitude : venue&.longitude
+  end
+
+  def has_coordinates?
+    effective_latitude.present? && effective_longitude.present?
+  end
+
   private
 
   def archived_nights_from_cancelled?(archived_nights, archive_from_statuses: nil)
@@ -1232,13 +1254,25 @@ class Event < ApplicationRecord
   end
 
   def wallet_visible_change?
-    %w[status title starts_at ends_at venue_name venue_address].any? { |attribute| saved_change_to_attribute?(attribute) }
+    %w[status title starts_at ends_at venue_id venue_name venue_address latitude longitude getting_there_notes].any? do |attribute|
+      saved_change_to_attribute?(attribute)
+    end
+  end
+
+  def normalize_getting_there_notes
+    self.getting_there_notes = getting_there_notes.to_s.strip.presence if getting_there_notes.is_a?(String)
   end
 
   def copy_venue_details
     self.venue_name = venue.name
     self.venue_address = venue.address
     self.venue_city = venue.village
+    return if latitude_changed? || longitude_changed?
+
+    # Switching to a saved venue clears any previous event-level pin override so
+    # the new venue's pin takes effect unless new coordinates were explicitly set.
+    self.latitude = nil
+    self.longitude = nil
   end
 
   def fee_policy_matches_percent
