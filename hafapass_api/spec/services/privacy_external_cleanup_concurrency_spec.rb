@@ -322,6 +322,119 @@ RSpec.describe "Privacy external cleanup two-connection concurrency", :non_trans
     worker&.join(5)
   end
 
+  it "(d) prevents a late initial execute! attempt from clobbering state after recovery and operator retry take over" do
+    admin1 = create(:user, :admin)
+    admin2 = create(:user, :admin)
+    buyer_email = "late-initial-#{SecureRandom.hex(4)}@example.test"
+    clerk_id = "user_late_initial_#{SecureRandom.hex(6)}"
+    buyer = create(:user, email: buyer_email, clerk_id: clerk_id)
+    event = create(:event, :past)
+    create(:order, user: buyer, buyer_email: buyer_email, event: event)
+    req = PrivacyRequest.create!(
+      kind: "deletion",
+      user: buyer,
+      requester_email: buyer_email,
+      status: "verified",
+      verified_at: Time.current,
+      verified_by: admin1
+    )
+    allow(S3Service).to receive(:delete_upload!)
+
+    initial_entered = Queue.new
+    initial_release = Queue.new
+    retry_entered = Queue.new
+    retry_release = Queue.new
+    call_count = 0
+    call_mutex = Mutex.new
+
+    allow(ClerkIdentity).to receive(:delete_user) do |_id|
+      index = call_mutex.synchronize { call_count += 1 }
+      if index == 1
+        initial_entered << true
+        Timeout.timeout(10) { initial_release.pop }
+        true # Late initial worker returns success AFTER recovery + retry took over!
+      else
+        retry_entered << true
+        Timeout.timeout(10) { retry_release.pop }
+        false # Operator retry sees provider failure and must keep target unresolved!
+      end
+    end
+
+    initial_outcome = Queue.new
+    initial_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        initial_outcome << PrivacyRequestProcessor.new(PrivacyRequest.find(req.id)).execute!(actor: admin1)
+      rescue StandardError => error
+        initial_outcome << error
+      end
+    end
+
+    Timeout.timeout(10) { initial_entered.pop }
+
+    # Expire BOTH the confirmation handoff lease and external cleanup lease in PostgreSQL,
+    # simulating a stalled initial attempt whose leases expired before recovery runs.
+    ActiveRecord::Base.connection_pool.with_connection do
+      reloaded = PrivacyRequest.find(req.id)
+      expired_result = reloaded.result.merge("confirmation_handoff_lease_expires_at" => 2.seconds.ago.iso8601)
+      PrivacyRequest.where(id: req.id).update_all(
+        result: expired_result,
+        external_cleanup_lease_expires_at: 2.seconds.ago
+      )
+      PrivacyRequestProcessor.new(PrivacyRequest.find(req.id)).finish_confirmation_cleanup!
+    end
+
+    after_recovery = PrivacyRequest.find(req.id)
+    expect(after_recovery.status).to eq("partially_completed")
+    expect(after_recovery.result["confirmation_handoff_pending"]).to be_nil
+    expect(after_recovery.result["manual_steps"]).to eq(["Clerk user deletion"])
+    expect(after_recovery.external_cleanup_lease_token).to be_nil
+
+    # Operator 2 starts manual retry on connection 2 and pauses in Clerk transport.
+    retry_outcome = Queue.new
+    retry_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        retry_outcome << PrivacyRequestProcessor.new(PrivacyRequest.find(req.id)).retry_external_cleanup!(actor: admin2)
+      rescue StandardError => error
+        retry_outcome << error
+      end
+    end
+
+    Timeout.timeout(10) { retry_entered.pop }
+    retry_lease_token = PrivacyRequest.find(req.id).external_cleanup_lease_token
+    expect(retry_lease_token).to be_present
+
+    # Wake the late initial execute! attempt BEFORE operator 2 finishes.
+    initial_release << true
+    initial_result = Timeout.timeout(10) { initial_outcome.pop }
+    Timeout.timeout(10) { initial_thread.join }
+    expect(initial_result).to be_a(PrivacyRequest)
+
+    # Operator 2's lease and unresolved target MUST remain completely untouched!
+    mid_state = PrivacyRequest.find(req.id)
+    expect(mid_state.external_cleanup_lease_token).to eq(retry_lease_token)
+    expect(mid_state.status).to eq("partially_completed")
+    expect(mid_state.external_cleanup_targets.sole.status).to eq("uncertain")
+    expect(mid_state.external_cleanup_targets.sole.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+
+    # Now let operator 2 finish its failed retry check cleanly.
+    retry_release << true
+    retry_result = Timeout.timeout(10) { retry_outcome.pop }
+    Timeout.timeout(10) { retry_thread.join }
+    expect(retry_result).to be_a(PrivacyRequest)
+
+    final_state = PrivacyRequest.find(req.id)
+    expect(final_state.status).to eq("partially_completed")
+    expect(final_state.result["manual_steps"]).to eq(["Clerk user deletion"])
+    expect(final_state.external_cleanup_lease_token).to be_nil
+    expect(final_state.external_cleanup_targets.sole.status).to eq("failed")
+    expect(final_state.external_cleanup_targets.sole.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+  ensure
+    initial_release << true if initial_release&.empty?
+    retry_release << true if retry_release&.empty?
+    initial_thread&.join(5)
+    retry_thread&.join(5)
+  end
+
   def clean_test_data
     unless Rails.env.test? && ActiveRecord::Base.connection_db_config.database.end_with?("_test")
       raise "Isolated test database required"

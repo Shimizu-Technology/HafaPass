@@ -155,4 +155,96 @@ RSpec.describe ClerkIdentity do
     }.to_json))
     expect(described_class.profile("other_subject")).to be_nil
   end
+
+  describe ".with_deletion_context and .delete_user" do
+    it "maps 200 and 204 responses to settled verified_deleted and splits timeouts inside the total budget" do
+      %w[200 204].each do |code|
+        allow(http).to receive(:request).and_return(double(code: code, body: "{}"))
+        captured_outcome = nil
+        deleted = described_class.with_deletion_context(timeout: 4.0) do |ctx|
+          result = described_class.delete_user("user_delete_ok")
+          captured_outcome = ctx[:outcome]
+          result
+        end
+        expect(deleted).to be(true)
+        expect(captured_outcome).to eq(status: :settled, outcome_code: "verified_deleted")
+      end
+
+      expect(Net::HTTP).to have_received(:start).with(
+        "api.clerk.com",
+        443,
+        hash_including(use_ssl: true, open_timeout: 1.0, read_timeout: 3.0)
+      ).twice
+      expect(Thread.current[:clerk_deletion_context]).to be_nil
+    end
+
+    it "maps 404 responses to settled verified_absent" do
+      allow(http).to receive(:request).and_return(double(code: "404", body: "{}"))
+      outcome = nil
+      deleted = described_class.with_deletion_context(timeout: 3.0) do |ctx|
+        result = described_class.delete_user("user_already_gone")
+        outcome = ctx[:outcome]
+        result
+      end
+      expect(deleted).to be(true)
+      expect(outcome).to eq(status: :settled, outcome_code: "verified_absent")
+    end
+
+    it "maps 401/403/422 responses to failed provider_rejected and 500/503 to uncertain provider_uncertain" do
+      %w[401 403 422].each do |code|
+        allow(http).to receive(:request).and_return(double(code: code, body: "{}"))
+        outcome = nil
+        deleted = described_class.with_deletion_context(timeout: 3.0) do |ctx|
+          result = described_class.delete_user("user_rejected")
+          outcome = ctx[:outcome]
+          result
+        end
+        expect(deleted).to be(false)
+        expect(outcome).to eq(status: :failed, outcome_code: "provider_rejected")
+      end
+
+      %w[500 503].each do |code|
+        allow(http).to receive(:request).and_return(double(code: code, body: "{}"))
+        outcome = nil
+        deleted = described_class.with_deletion_context(timeout: 3.0) do |ctx|
+          result = described_class.delete_user("user_server_err")
+          outcome = ctx[:outcome]
+          result
+        end
+        expect(deleted).to be(false)
+        expect(outcome).to eq(status: :uncertain, outcome_code: "provider_uncertain")
+      end
+    end
+
+    it "maps timeouts to uncertain transport_timeout and missing credentials to failed not_configured" do
+      [Net::OpenTimeout, Net::ReadTimeout].each do |error_class|
+        allow(http).to receive(:request).and_raise(error_class)
+        outcome = nil
+        deleted = described_class.with_deletion_context(timeout: 2.0, open_timeout: 0.5, read_timeout: 1.5) do |ctx|
+          result = described_class.delete_user("user_timeout")
+          outcome = ctx[:outcome]
+          result
+        end
+        expect(deleted).to be(false)
+        expect(outcome).to eq(status: :uncertain, outcome_code: "transport_timeout")
+      end
+
+      allow(ENV).to receive(:[]).with("CLERK_SECRET_KEY").and_return(nil)
+      outcome = nil
+      deleted = described_class.with_deletion_context(timeout: 2.0) do |ctx|
+        result = described_class.delete_user("user_no_creds")
+        outcome = ctx[:outcome]
+        result
+      end
+      expect(deleted).to be(false)
+      expect(outcome).to eq(status: :failed, outcome_code: "not_configured")
+    end
+
+    it "restores thread-local deletion context even when the block raises" do
+      expect do
+        described_class.with_deletion_context(timeout: 2.0) { raise "boom" }
+      end.to raise_error("boom")
+      expect(Thread.current[:clerk_deletion_context]).to be_nil
+    end
+  end
 end

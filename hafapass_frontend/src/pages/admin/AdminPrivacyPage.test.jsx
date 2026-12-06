@@ -92,7 +92,8 @@ describe('admin privacy execution', () => {
 
     expect(screen.getAllByText('Review overdue').length).toBeGreaterThan(0)
     expect(screen.getByText(/Review overdue — operator follow-up required/)).toBeInTheDocument()
-    expect(screen.getByText(/Operator review date:/)).toBeInTheDocument()
+    expect(screen.getByText(/Operator review date \(UTC\):.*UTC/)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'External cleanup' })).toBeInTheDocument()
     expect(screen.getByText(/Clerk account:/)).toBeInTheDocument()
     expect(screen.getByText(/Settled \(1\/1 settled · 1 attempt\)/)).toBeInTheDocument()
     expect(screen.getByText(/S3 uploads:/)).toBeInTheDocument()
@@ -186,5 +187,110 @@ describe('admin privacy execution', () => {
     expect(screen.getByText(/Older case without stored encrypted references/)).toBeInTheDocument()
     expect(screen.getByText(/Manual completion: Clerk user deletion, Confirmation email/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry external cleanup' })).not.toBeInTheDocument()
+  })
+
+  it('disables Retry external cleanup when all outstanding targets are held', async () => {
+    const user = userEvent.setup()
+    const heldReq = {
+      id: 27,
+      kind: 'deletion',
+      status: 'partially_completed',
+      requester_email: 'deleted+request-27@privacy.invalid',
+      user_id: 2,
+      verified_at: '2026-12-01T00:00:00Z',
+      executed_at: '2026-12-01T00:01:00Z',
+      result: { manual_steps: ['Protected S3 upload'] },
+      external_cleanup: {
+        state: 'held',
+        retry_eligible: true,
+        in_progress: false,
+        review_at: '2026-12-08T00:01:00Z',
+        review_overdue: false,
+        legacy_reference_missing: false,
+        legacy_missing_steps: [],
+        counts: { total: 1, pending: 0, failed: 0, uncertain: 0, held: 1, settled: 0 },
+        providers: {
+          clerk: null,
+          s3: { status: 'held', total: 1, settled: 0, pending: 0, failed: 0, uncertain: 0, held: 1, attempts: 1 },
+        },
+      },
+    }
+    apiClient.get.mockImplementation(path => Promise.resolve({
+      data: path.endsWith('/legal_holds') ? { holds: [] }
+        : path.endsWith('/privacy_requests') ? { requests: [heldReq] }
+          : { request: heldReq, preview: { blockers: [], dry_run: false, deletion_disabled: false, retained: [], deleted: [] } },
+    }))
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /deletion #27/ }))
+    expect(screen.getByText(/paused by a legal hold/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry external cleanup' })).toBeDisabled()
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('reloads queue and case state when retry returns HTTP 409 conflict', async () => {
+    const user = userEvent.setup()
+    const initialReq = {
+      id: 29,
+      kind: 'deletion',
+      status: 'partially_completed',
+      requester_email: 'deleted+request-29@privacy.invalid',
+      user_id: 2,
+      verified_at: '2026-12-01T00:00:00Z',
+      executed_at: '2026-12-01T00:01:00Z',
+      result: { manual_steps: ['Clerk user deletion', 'S3 upload deletion'] },
+      external_cleanup: {
+        state: 'action_required',
+        retry_eligible: true,
+        in_progress: false,
+        review_at: '2026-12-08T00:01:00Z',
+        review_overdue: false,
+        legacy_reference_missing: false,
+        legacy_missing_steps: [],
+        counts: { total: 2, pending: 0, failed: 2, uncertain: 0, held: 0, settled: 0 },
+        providers: {
+          clerk: { status: 'failed', total: 1, settled: 0, pending: 0, failed: 1, uncertain: 0, held: 0, attempts: 1 },
+          s3: { status: 'failed', total: 1, settled: 0, pending: 0, failed: 1, uncertain: 0, held: 0, attempts: 1 },
+        },
+      },
+    }
+    const updatedReq = {
+      ...initialReq,
+      result: { manual_steps: ['Clerk user deletion'] },
+      external_cleanup: {
+        ...initialReq.external_cleanup,
+        counts: { total: 2, pending: 0, failed: 0, uncertain: 1, held: 0, settled: 1 },
+        providers: {
+          clerk: { status: 'uncertain', total: 1, settled: 0, pending: 0, failed: 0, uncertain: 1, held: 0, attempts: 2 },
+          s3: { status: 'settled', total: 1, settled: 1, pending: 0, failed: 0, uncertain: 0, held: 0, attempts: 2 },
+        },
+      },
+    }
+    let detailReads = 0
+    apiClient.get.mockImplementation(path => {
+      if (path.endsWith('/legal_holds')) return Promise.resolve({ data: { holds: [] } })
+      if (path.endsWith('/privacy_requests')) {
+        return Promise.resolve({ data: { requests: [detailReads > 0 ? updatedReq : initialReq] } })
+      }
+      detailReads += 1
+      return Promise.resolve({
+        data: {
+          request: detailReads > 1 ? updatedReq : initialReq,
+          preview: { blockers: [], dry_run: false, deletion_disabled: false, retained: [], deleted: [] },
+        },
+      })
+    })
+    apiClient.post.mockRejectedValueOnce({
+      response: { status: 409, data: { error: 'A legal hold now blocks external cleanup settlement' } },
+    })
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /deletion #29/ }))
+    await user.click(screen.getByRole('button', { name: 'Retry external cleanup' }))
+
+    expect(await screen.findByText(/A legal hold now blocks external cleanup settlement/)).toBeInTheDocument()
+    await waitFor(() => expect(detailReads).toBe(2))
+    expect(screen.getByText(/Manual completion: Clerk user deletion$/)).toBeInTheDocument()
+    expect(screen.getByText(/Settled \(1\/1 settled · 2 attempts\)/)).toBeInTheDocument()
   })
 })

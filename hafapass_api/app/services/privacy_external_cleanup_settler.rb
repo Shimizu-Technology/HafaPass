@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 class PrivacyExternalCleanupSettler
-  MIN_PROVIDER_BUDGET_SECONDS = 0.25
+  MIN_PROVIDER_BUDGET_SECONDS = 1.0
   MAX_PROVIDER_TIMEOUT_SECONDS = 10.0
+  MAX_PROVIDER_OPEN_TIMEOUT_SECONDS = 3.0
+  PROVIDER_BUDGET_SAFETY_MARGIN_SECONDS = 0.1
   TRANSPORT_UNCERTAIN_ERRORS = [
     Timeout::Error,
     Net::OpenTimeout,
@@ -24,6 +26,56 @@ class PrivacyExternalCleanupSettler
   def self.retry!(privacy_request:, actor:, request: nil)
     new(privacy_request, mode: :manual_retry, actor: actor, request: request).call
   end
+
+  def self.external_manual_steps_for(targets)
+    steps = []
+    s3_targets = targets.select { |t| t.target_kind == "s3_upload" }
+    clerk_targets = targets.select { |t| t.target_kind == "clerk_user" }
+
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP if s3_targets.any? { |t| t.status == "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if s3_targets.any? { |t| t.unresolved? && t.status != "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if clerk_targets.any?(&:unresolved?)
+    steps
+  end
+
+  def self.recompute_manual_steps(current_result:, targets:)
+    existing = Array(current_result.is_a?(Hash) ? current_result["manual_steps"] : nil).map(&:to_s).reject(&:blank?).uniq
+    active_external = external_manual_steps_for(targets)
+    stale_external = removable_external_steps_for(targets) - active_external
+
+    ((existing - stale_external) | active_external).uniq
+  end
+
+  def self.recompute_pending_external_steps(current_result:, targets:)
+    return [] unless current_result.is_a?(Hash) && current_result.key?("pending_external_cleanup_steps")
+
+    existing_pending = Array(current_result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?).uniq
+    active_external = external_manual_steps_for(targets)
+    stale_external = removable_external_steps_for(targets) - active_external
+    ((existing_pending - stale_external) | active_external).uniq
+  end
+
+  def self.sync_pending_external_steps(result_hash, targets:)
+    return result_hash unless result_hash.is_a?(Hash) && result_hash.key?("pending_external_cleanup_steps")
+
+    synced = recompute_pending_external_steps(current_result: result_hash, targets: targets)
+    if synced.any?
+      result_hash.merge("pending_external_cleanup_steps" => synced)
+    else
+      result_hash.except("pending_external_cleanup_steps")
+    end
+  end
+
+  def self.removable_external_steps_for(targets)
+    removable = []
+    removable << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if targets.any? { |t| t.target_kind == "clerk_user" }
+    if targets.any? { |t| t.target_kind == "s3_upload" }
+      removable << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP
+      removable << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP
+    end
+    removable
+  end
+  private_class_method :removable_external_steps_for
 
   def initialize(privacy_request, mode:, actor:, request: nil)
     @request = privacy_request
@@ -59,7 +111,7 @@ class PrivacyExternalCleanupSettler
           attempted_summaries << prep[:summary] if prep[:summary]
           next
         when :execute
-          outcome = execute_provider_io!(prep.fetch(:work_item))
+          outcome = execute_provider_io!(prep.fetch(:work_item), deadline: deadline)
           settlement = settle_target_outcome!(
             target_id: target_id,
             lease_token: lease_token,
@@ -79,7 +131,11 @@ class PrivacyExternalCleanupSettler
         end
       end
     rescue StandardError
-      release_lease_on_error!(lease_token: lease_token, interrupted_target_id: active_target_id)
+      release_lease_on_error!(
+        lease_token: lease_token,
+        interrupted_target_id: active_target_id,
+        attempted_summaries: attempted_summaries
+      )
       raise
     end
 
@@ -120,7 +176,7 @@ class PrivacyExternalCleanupSettler
         if DataRetention.dry_run?
           raise PrivacyRequestProcessor::Blocked, "Deletion is disabled on this server" if manual_retry_mode?
 
-          result = { claimed: false, post_commit_state: :ok, deleted_uploads: 0, manual_steps: external_manual_steps_for(targets) }
+          result = persist_initial_aborted_state!(targets: targets, now: now, post_state: :ok, clear_lease: false)
           next
         end
 
@@ -136,12 +192,7 @@ class PrivacyExternalCleanupSettler
             raise PrivacyRequestProcessor::Blocked, "A legal hold currently blocks external cleanup for this request"
           end
 
-          result = {
-            claimed: false,
-            post_commit_state: :protected,
-            deleted_uploads: 0,
-            manual_steps: external_manual_steps_for(targets)
-          }
+          result = persist_initial_aborted_state!(targets: targets, now: now, post_state: :protected, clear_lease: false)
           next
         end
 
@@ -204,7 +255,7 @@ class PrivacyExternalCleanupSettler
         end
 
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        unless remaining >= MIN_PROVIDER_BUDGET_SECONDS
+        if remaining <= MIN_PROVIDER_BUDGET_SECONDS
           prep = { action: :lease_lost }
           next
         end
@@ -268,8 +319,7 @@ class PrivacyExternalCleanupSettler
             target_id: target.id,
             target_kind: target.target_kind,
             ref: ref,
-            scope: scope,
-            timeout: [remaining, MAX_PROVIDER_TIMEOUT_SECONDS].min
+            scope: scope
           }
         }
       end
@@ -279,22 +329,45 @@ class PrivacyExternalCleanupSettler
     raise PrivacyRequestProcessor::Blocked, "Encrypted cleanup references are currently unavailable"
   end
 
-  def execute_provider_io!(work_item)
+  def execute_provider_io!(work_item, deadline:)
     case work_item[:target_kind]
     when "clerk_user"
-      execute_clerk_deletion(work_item[:ref], timeout: work_item[:timeout])
+      execute_clerk_deletion(work_item[:ref], deadline: deadline)
     when "s3_upload"
-      execute_s3_deletion(work_item[:ref], timeout: work_item[:timeout])
+      execute_s3_deletion(work_item[:ref], deadline: deadline)
     else
       { status: :failed, outcome_code: "provider_rejected" }
     end
   end
 
-  def execute_clerk_deletion(ref, timeout:)
+  def provider_timeout_budget(deadline:, max_total: MAX_PROVIDER_TIMEOUT_SECONDS)
+    remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return nil if remaining <= MIN_PROVIDER_BUDGET_SECONDS
+
+    total = [remaining - PROVIDER_BUDGET_SAFETY_MARGIN_SECONDS, max_total.to_f].min
+    return nil if total <= 0.2
+
+    open_timeout = [total * 0.25, MAX_PROVIDER_OPEN_TIMEOUT_SECONDS].min
+    read_timeout = [total - open_timeout, 0.1].max
+    if open_timeout + read_timeout > total
+      open_timeout = [total * 0.25, 0.1].max
+      read_timeout = [total - open_timeout, 0.1].max
+    end
+    { total: total, open_timeout: open_timeout, read_timeout: read_timeout }
+  end
+
+  def execute_clerk_deletion(ref, deadline:)
     clerk_id = ref["clerk_id"].to_s
     return { status: :failed, outcome_code: "provider_rejected" } if clerk_id.blank? || clerk_id.start_with?("deleted-user-")
 
-    ClerkIdentity.with_deletion_context(timeout: timeout) do |ctx|
+    budget = provider_timeout_budget(deadline: deadline, max_total: ClerkIdentity::DEFAULT_TIMEOUT)
+    return { status: :uncertain, outcome_code: "transport_timeout" } if budget.nil?
+
+    ClerkIdentity.with_deletion_context(
+      timeout: budget[:total],
+      open_timeout: budget[:open_timeout],
+      read_timeout: budget[:read_timeout]
+    ) do |ctx|
       deleted = ClerkIdentity.delete_user(clerk_id)
       if ctx[:outcome]
         ctx[:outcome]
@@ -314,13 +387,28 @@ class PrivacyExternalCleanupSettler
     { status: :uncertain, outcome_code: "provider_uncertain" }
   end
 
-  def execute_s3_deletion(ref, timeout:)
+  def execute_s3_deletion(ref, deadline:)
     keys = [ref["final_key"], ref["source_key"]].compact.map(&:to_s).reject(&:blank?).uniq
     return { status: :failed, outcome_code: "storage_error" } if keys.empty?
 
-    S3Service.with_deletion_context(timeout: timeout) do |ctx|
-      absent_seen = false
-      keys.each do |key|
+    expected_bucket = ref["bucket"].to_s.strip.presence || S3Service.bucket_from_public_url(ref["public_url"])
+    configured_bucket = S3Service.bucket
+    if configured_bucket.present? && expected_bucket != configured_bucket
+      Rails.logger.warn("[PrivacyExternalCleanup] S3 cleanup refused due to bucket mismatch")
+      return { status: :failed, outcome_code: "bucket_mismatch" }
+    end
+
+    absent_seen = false
+    keys.each do |key|
+      budget = provider_timeout_budget(deadline: deadline, max_total: MAX_PROVIDER_TIMEOUT_SECONDS)
+      return { status: :uncertain, outcome_code: "transport_timeout" } if budget.nil?
+
+      S3Service.with_deletion_context(
+        timeout: budget[:total],
+        open_timeout: budget[:open_timeout],
+        read_timeout: budget[:read_timeout],
+        expected_bucket: expected_bucket
+      ) do |ctx|
         begin
           S3Service.delete_upload!(key)
           absent_seen = true if ctx[:outcome_code] == "verified_absent"
@@ -328,8 +416,11 @@ class PrivacyExternalCleanupSettler
           absent_seen = true
         end
       end
-      { status: :settled, outcome_code: absent_seen ? "verified_absent" : "verified_deleted" }
     end
+    { status: :settled, outcome_code: absent_seen ? "verified_absent" : "verified_deleted" }
+  rescue S3Service::BucketMismatchError => error
+    Rails.logger.warn("[PrivacyExternalCleanup] S3 cleanup bucket mismatch (#{error.class})")
+    { status: :failed, outcome_code: "bucket_mismatch" }
   rescue Aws::S3::Errors::AccessDenied, Aws::S3::Errors::Forbidden => error
     Rails.logger.warn("[PrivacyExternalCleanup] S3 cleanup permission denied (#{error.class})")
     { status: :failed, outcome_code: "permission_denied" }
@@ -444,6 +535,13 @@ class PrivacyExternalCleanupSettler
 
         unless owns_token
           if manual_retry_mode?
+            reconcile_and_audit_aborted_manual_retry!(
+              targets: targets,
+              now: now,
+              attempted_summaries: attempted_summaries,
+              aborted_reason: :lease_superseded,
+              owns_token: false
+            )
             blocked_message = "External cleanup lease was superseded; refresh and retry to verify"
           else
             output = { post_commit_state: :handoff_lost, deleted_uploads: 0, manual_steps: [] }
@@ -452,19 +550,31 @@ class PrivacyExternalCleanupSettler
         end
 
         if lease_lost
-          clear_lease_columns!(now)
           if manual_retry_mode?
+            reconcile_and_audit_aborted_manual_retry!(
+              targets: targets,
+              now: now,
+              attempted_summaries: attempted_summaries,
+              aborted_reason: :lease_expired,
+              owns_token: true
+            )
             blocked_message = "External cleanup lease expired before settlement; refresh and retry to verify"
           else
-            output = { post_commit_state: :handoff_lost, deleted_uploads: 0, manual_steps: external_manual_steps_for(targets) }
+            output = persist_initial_aborted_state!(targets: targets, now: now, post_state: :handoff_lost, clear_lease: true)
           end
           next
         end
 
         if aborted_reason.present? || DataRetention.dry_run? || RetentionGuard.protected?(@request)
-          clear_lease_columns!(now)
           effective_reason = aborted_reason || (DataRetention.dry_run? ? :deletion_disabled : :legal_hold)
           if manual_retry_mode?
+            reconcile_and_audit_aborted_manual_retry!(
+              targets: targets,
+              now: now,
+              attempted_summaries: attempted_summaries,
+              aborted_reason: effective_reason,
+              owns_token: true
+            )
             blocked_message = if effective_reason == :deletion_disabled
               "Deletion was disabled while external cleanup was in flight; the case remains unresolved for later verification"
             else
@@ -472,11 +582,7 @@ class PrivacyExternalCleanupSettler
             end
           else
             post_state = effective_reason == :legal_hold ? :protected : :ok
-            output = {
-              post_commit_state: post_state,
-              deleted_uploads: targets.count { |t| t.target_kind == "s3_upload" && t.settled? },
-              manual_steps: external_manual_steps_for(targets)
-            }
+            output = persist_initial_aborted_state!(targets: targets, now: now, post_state: post_state, clear_lease: true)
           end
           next
         end
@@ -511,7 +617,7 @@ class PrivacyExternalCleanupSettler
           )
           output = { post_commit_state: :ok, deleted_uploads: deleted_uploads_count, manual_steps: merged_manual }
         else
-          updated_result = current_result.dup
+          updated_result = self.class.sync_pending_external_steps(current_result.dup, targets: targets)
           if merged_manual.any?
             updated_result["manual_steps"] = merged_manual
           else
@@ -557,20 +663,143 @@ class PrivacyExternalCleanupSettler
     output
   end
 
-  def release_lease_on_error!(lease_token:, interrupted_target_id: nil)
+  def persist_initial_aborted_state!(targets:, now:, post_state:, clear_lease:)
+    deleted_uploads_count = targets.count { |t| t.target_kind == "s3_upload" && t.settled? }
+    current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
+    merged_manual = recompute_manual_steps(current_result: current_result, targets: targets)
+
+    if RetentionGuard.protected?(@request)
+      clear_lease_columns!(now) if clear_lease
+      return {
+        claimed: false,
+        post_commit_state: post_state,
+        deleted_uploads: deleted_uploads_count,
+        manual_steps: merged_manual
+      }
+    end
+
+    unless current_result["confirmation_handoff_pending"] == true
+      clear_lease_columns!(now) if clear_lease
+      return {
+        claimed: false,
+        post_commit_state: :handoff_lost,
+        deleted_uploads: deleted_uploads_count,
+        manual_steps: merged_manual
+      }
+    end
+
+    has_unresolved = targets.any?(&:unresolved?)
+    review_at = has_unresolved ? (@request.external_cleanup_review_at || (now + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW)) : nil
+    updated_result = if post_state == :ok
+      current_result.except("pending_external_cleanup_steps").merge("deleted_uploads" => deleted_uploads_count)
+    else
+      self.class.sync_pending_external_steps(current_result, targets: targets).merge("deleted_uploads" => deleted_uploads_count)
+    end
+    if merged_manual.any?
+      updated_result["manual_steps"] = merged_manual
+    else
+      updated_result = updated_result.except("manual_steps")
+    end
+
+    attrs = {
+      status: "partially_completed",
+      result: updated_result,
+      external_cleanup_review_at: review_at
+    }
+    if clear_lease
+      attrs[:external_cleanup_lease_token] = nil
+      attrs[:external_cleanup_lease_expires_at] = nil
+    end
+    @request.update!(attrs)
+
+    {
+      claimed: false,
+      post_commit_state: post_state,
+      deleted_uploads: deleted_uploads_count,
+      manual_steps: merged_manual
+    }
+  end
+
+  def reconcile_and_audit_aborted_manual_retry!(targets:, now:, attempted_summaries:, aborted_reason:, owns_token:)
+    current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
+    has_unresolved = targets.any?(&:unresolved?)
+    review_at = has_unresolved ? (@request.external_cleanup_review_at || (now + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW)) : nil
+    merged_manual = recompute_manual_steps(current_result: current_result, targets: targets)
+    settled_in_run = attempted_summaries.any? { |summary| summary[:status] == "settled" }
+
+    if settled_in_run || owns_token
+      updated_result = self.class.sync_pending_external_steps(current_result.dup, targets: targets)
+      if merged_manual.any?
+        updated_result["manual_steps"] = merged_manual
+      else
+        updated_result = updated_result.except("manual_steps")
+      end
+
+      confirmation_pending = confirmation_work_pending?(updated_result)
+      unreadable_ids = Array(updated_result["unreadable_recipient_delivery_ids"]).map(&:to_i).select(&:positive?)
+      new_status = (has_unresolved || merged_manual.any? || confirmation_pending || unreadable_ids.any?) ?
+        "partially_completed" : "completed"
+
+      attrs = {
+        status: new_status,
+        result: updated_result,
+        external_cleanup_review_at: review_at
+      }
+      if owns_token
+        attrs[:external_cleanup_lease_token] = nil
+        attrs[:external_cleanup_lease_expires_at] = nil
+      end
+      @request.update!(attrs)
+    end
+
+    audit_metadata = {
+      kind: @request.kind,
+      status: @request.status,
+      settled_count: targets.count(&:settled?),
+      remaining_count: targets.count(&:unresolved?),
+      attempted_targets: attempted_summaries,
+      aborted: true,
+      aborted_reason: aborted_reason.to_s
+    }
+    audit_metadata[:review_at] = review_at.iso8601 if review_at
+    audit_metadata[:manual_steps] = merged_manual if merged_manual.any?
+
+    AuditLogger.record!(
+      action: "privacy_request.external_cleanup_retried",
+      auditable: @request,
+      actor: @actor,
+      metadata: audit_metadata,
+      request: @http_request
+    )
+  end
+
+  def release_lease_on_error!(lease_token:, interrupted_target_id: nil, attempted_summaries: [])
     return if lease_token.blank?
 
     LegalHold.with_retention_lock do
       @request.with_lock("FOR UPDATE") do
-        next unless @request.external_cleanup_lease_token == lease_token
+        now = Time.current
+        owns_token = @request.external_cleanup_lease_token == lease_token
+        targets = @request.external_cleanup_targets.order(:id).lock("FOR UPDATE").to_a
 
-        if interrupted_target_id
-          target = @request.external_cleanup_targets.lock("FOR UPDATE").find_by(id: interrupted_target_id)
+        if owns_token && interrupted_target_id
+          target = targets.find { |t| t.id == interrupted_target_id }
           if target && target.status == "uncertain" && target.last_outcome_code == "attempt_started"
             target.update!(last_outcome_code: "interrupted")
           end
         end
-        clear_lease_columns!(Time.current)
+
+        if manual_retry_mode?
+          reconcile_and_audit_aborted_manual_retry!(
+            targets: targets,
+            now: now,
+            attempted_summaries: attempted_summaries,
+            aborted_reason: owns_token ? :unexpected_error : :lease_superseded,
+            owns_token: owns_token
+          )
+        elsif owns_token
+          clear_lease_columns!(now)
+        end
       end
     end
   rescue StandardError => error
@@ -696,30 +925,11 @@ class PrivacyExternalCleanupSettler
   end
 
   def external_manual_steps_for(targets)
-    steps = []
-    s3_targets = targets.select { |t| t.target_kind == "s3_upload" }
-    clerk_targets = targets.select { |t| t.target_kind == "clerk_user" }
-
-    steps << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP if s3_targets.any? { |t| t.status == "held" }
-    steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if s3_targets.any? { |t| t.unresolved? && t.status != "held" }
-    steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if clerk_targets.any?(&:unresolved?)
-    steps
+    self.class.external_manual_steps_for(targets)
   end
 
   def recompute_manual_steps(current_result:, targets:)
-    existing = Array(current_result["manual_steps"]).map(&:to_s).reject(&:blank?).uniq
-    has_clerk_targets = targets.any? { |t| t.target_kind == "clerk_user" }
-    has_s3_targets = targets.any? { |t| t.target_kind == "s3_upload" }
-
-    removable = []
-    removable << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if has_clerk_targets
-    if has_s3_targets
-      removable << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP
-      removable << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP
-    end
-
-    preserved = existing - removable
-    (preserved | external_manual_steps_for(targets)).uniq
+    self.class.recompute_manual_steps(current_result: current_result, targets: targets)
   end
 
   def confirmation_work_pending?(result)

@@ -55,12 +55,24 @@ class ClerkIdentity
       target.present? && verified_email_addresses(user.clerk_id).include?(target)
     end
 
-    # Bounds provider timeout and captures coarse sanitized outcome classification
-    # without changing the single-argument delete_user(clerk_id) signature.
-    def with_deletion_context(timeout: DEFAULT_TIMEOUT)
+    # Bounds provider timeouts strictly inside total budget and captures coarse sanitized
+    # outcome classification without changing the single-argument delete_user(clerk_id) signature.
+    def with_deletion_context(timeout: DEFAULT_TIMEOUT, open_timeout: nil, read_timeout: nil)
       previous = Thread.current[:clerk_deletion_context]
-      effective_timeout = [[timeout.to_f, DEFAULT_TIMEOUT.to_f].min, 0.1].max
-      ctx = { timeout: effective_timeout, outcome: nil }
+      effective_timeout = [[timeout.to_f, DEFAULT_TIMEOUT.to_f].min, 0.2].max
+      effective_open = if open_timeout
+        [[open_timeout.to_f, [effective_timeout - 0.1, 0.1].max].min, 0.1].max
+      else
+        [effective_timeout * 0.25, 3.0].min
+      end
+      max_read = [effective_timeout - effective_open, 0.1].max
+      effective_read = read_timeout ? [[read_timeout.to_f, max_read].min, 0.1].max : max_read
+      ctx = {
+        timeout: effective_timeout,
+        open_timeout: effective_open,
+        read_timeout: effective_read,
+        outcome: nil
+      }
       Thread.current[:clerk_deletion_context] = ctx
       yield ctx
     ensure
@@ -76,10 +88,11 @@ class ClerkIdentity
         return false
       end
 
-      timeout = ctx ? ctx[:timeout] : DEFAULT_TIMEOUT
+      open_timeout = ctx ? ctx[:open_timeout] : DEFAULT_TIMEOUT
+      read_timeout = ctx ? ctx[:read_timeout] : DEFAULT_TIMEOUT
       uri = URI("https://api.clerk.com/v1/users/#{ERB::Util.url_encode(clerk_id)}")
       response = Net::HTTP.start(uri.host, uri.port, use_ssl: true,
-        open_timeout: timeout, read_timeout: timeout) do |http|
+        open_timeout: open_timeout, read_timeout: read_timeout) do |http|
         request = Net::HTTP::Delete.new(uri)
         request["Authorization"] = "Bearer #{ENV.fetch('CLERK_SECRET_KEY')}"
         http.request(request)

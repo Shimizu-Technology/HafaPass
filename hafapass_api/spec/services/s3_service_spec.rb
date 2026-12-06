@@ -100,4 +100,111 @@ RSpec.describe S3Service do
     client.stub_responses(:copy_object, "PreconditionFailed")
     expect { described_class.complete_upload(key: "pending/image.png", content_type: "image/png", byte_size: 100) }.to raise_error(described_class::UploadError, /could not be verified/)
   end
+
+  describe ".with_deletion_context and .delete_upload!" do
+    let(:valid_key) { "uploads/events/42/11111111-2222-3333-4444-555555555555.jpg" }
+    let(:captured_client_options) { [] }
+    let(:captured_clients) { [] }
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("AWS_ACCESS_KEY_ID").and_return("fixture-access-key")
+      allow(ENV).to receive(:[]).with("AWS_SECRET_ACCESS_KEY").and_return("fixture-secret-key")
+      allow(ENV).to receive(:[]).with("AWS_SESSION_TOKEN").and_return(nil)
+    end
+
+    def stub_deletion_s3_responses(delete_response)
+      allow(Aws::S3::Client).to receive(:new).and_wrap_original do |orig, **kwargs|
+        captured_client_options << kwargs
+        stubbed = orig.call(**kwargs, stub_responses: { delete_object: delete_response })
+        captured_clients << stubbed
+        stubbed
+      end
+    end
+
+    it "extracts bucket names from S3 public URLs and rejects invalid URLs" do
+      expect(described_class.bucket_from_public_url("https://fixture-bucket.s3.us-west-2.amazonaws.com/#{valid_key}"))
+        .to eq("fixture-bucket")
+      expect(described_class.bucket_from_public_url("https://fixture-bucket.s3.amazonaws.com/#{valid_key}"))
+        .to eq("fixture-bucket")
+      expect(described_class.bucket_from_public_url("http://fixture-bucket.s3.us-west-2.amazonaws.com/#{valid_key}"))
+        .to be_nil
+      expect(described_class.bucket_from_public_url("https://cdn.example.com/#{valid_key}")).to be_nil
+    end
+
+    it "handles 204 delete success, splits timeouts inside total budget, and enforces retry_limit 0" do
+      stub_deletion_s3_responses({})
+      outcome_code = nil
+
+      described_class.with_deletion_context(timeout: 8.0, expected_bucket: "fixture-bucket") do |ctx|
+        described_class.delete_upload!(valid_key)
+        outcome_code = ctx[:outcome_code]
+      end
+
+      expect(outcome_code).to eq("verified_deleted")
+      expect(captured_client_options.size).to eq(1)
+      opts = captured_client_options.first
+      expect(opts[:http_open_timeout]).to eq(2.0)
+      expect(opts[:http_read_timeout]).to eq(6.0)
+      expect(opts[:http_open_timeout] + opts[:http_read_timeout]).to be <= 8.0
+      expect(opts[:retry_limit]).to eq(0)
+      expect(captured_clients.first.api_requests.last[:params]).to include(bucket: "fixture-bucket", key: valid_key)
+      expect(Thread.current[:s3_deletion_context]).to be_nil
+    end
+
+    it "maps NoSuchKey and NotFound (404) responses to verified_absent when bucket matches" do
+      ["NoSuchKey", "NotFound"].each do |error_code|
+        stub_deletion_s3_responses(error_code)
+        outcome_code = nil
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do |ctx|
+          expect { described_class.delete_upload!(valid_key) }.not_to raise_error
+          outcome_code = ctx[:outcome_code]
+        end
+        expect(outcome_code).to eq("verified_absent")
+      end
+    end
+
+    it "propagates AccessDenied, 500 InternalError, and transport timeout errors without swallowing them as absent" do
+      stub_deletion_s3_responses("AccessDenied")
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do
+          described_class.delete_upload!(valid_key)
+        end
+      end.to raise_error(Aws::S3::Errors::AccessDenied)
+
+      stub_deletion_s3_responses("InternalError")
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do
+          described_class.delete_upload!(valid_key)
+        end
+      end.to raise_error(Aws::S3::Errors::ServiceError)
+
+      stub_deletion_s3_responses(Seahorse::Client::NetworkingError.new(Net::ReadTimeout.new))
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do
+          described_class.delete_upload!(valid_key)
+        end
+      end.to raise_error(Seahorse::Client::NetworkingError)
+      expect(Thread.current[:s3_deletion_context]).to be_nil
+    end
+
+    it "refuses deletion with BucketMismatchError before contacting S3 even when the configured bucket would return NoSuchKey" do
+      stub_deletion_s3_responses("NoSuchKey")
+      outcome_code = nil
+
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "original-bucket") do |ctx|
+          begin
+            described_class.delete_upload!(valid_key)
+          ensure
+            outcome_code = ctx[:outcome_code]
+          end
+        end
+      end.to raise_error(described_class::BucketMismatchError, /original upload bucket/i)
+
+      expect(outcome_code).to eq("bucket_mismatch")
+      expect(captured_clients).to be_empty
+      expect(Thread.current[:s3_deletion_context]).to be_nil
+    end
+  end
 end

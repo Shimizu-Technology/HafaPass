@@ -5,10 +5,28 @@ class S3Service
   MAX_BYTES = 5.megabytes
   class UploadError < StandardError; end
   class UploadUnavailable < UploadError; end
+  class BucketMismatchError < UploadError; end
+  UNSPECIFIED = Object.new.freeze
 
   class << self
     def configured?
       ENV["AWS_ACCESS_KEY_ID"].present? && ENV["AWS_SECRET_ACCESS_KEY"].present? && ENV["AWS_BUCKET"].present?
+    end
+
+    def bucket
+      ENV["AWS_BUCKET"].to_s.strip.presence
+    end
+
+    def bucket_from_public_url(url)
+      return nil if url.blank?
+
+      uri = URI.parse(url.to_s)
+      return nil unless uri.scheme == "https" && uri.host.present?
+
+      match = uri.host.match(/\A([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com\z/i)
+      match ? match[1].downcase : nil
+    rescue URI::InvalidURIError
+      nil
     end
 
     def public_asset_host
@@ -66,12 +84,28 @@ class S3Service
       Rails.logger.warn("Pending image cleanup deferred to bucket lifecycle (#{error.class})")
     end
 
-    # Bounds S3 deletion timeout to remaining lease time without changing
-    # the single-argument delete_upload!(key) signature.
-    def with_deletion_context(timeout: 10.0)
+    # Bounds S3 deletion timeouts to remaining lease time and optionally verifies
+    # the configured bucket without changing the single-argument delete_upload!(key) signature.
+    def with_deletion_context(timeout: 10.0, open_timeout: nil, read_timeout: nil, expected_bucket: UNSPECIFIED)
       previous = Thread.current[:s3_deletion_context]
-      effective_timeout = [[timeout.to_f, 10.0].min, 0.1].max
-      ctx = { timeout: effective_timeout, outcome_code: nil }
+      effective_timeout = [[timeout.to_f, 10.0].min, 0.2].max
+      effective_open = if open_timeout
+        [[open_timeout.to_f, [effective_timeout - 0.1, 0.1].max].min, 0.1].max
+      else
+        [effective_timeout * 0.25, 3.0].min
+      end
+      max_read = [effective_timeout - effective_open, 0.1].max
+      effective_read = read_timeout ? [[read_timeout.to_f, max_read].min, 0.1].max : max_read
+      ctx = {
+        timeout: effective_timeout,
+        open_timeout: effective_open,
+        read_timeout: effective_read,
+        outcome_code: nil
+      }
+      unless expected_bucket.equal?(UNSPECIFIED)
+        ctx[:verify_bucket] = true
+        ctx[:expected_bucket] = expected_bucket.to_s.strip.presence
+      end
       Thread.current[:s3_deletion_context] = ctx
       yield ctx
     ensure
@@ -84,18 +118,27 @@ class S3Service
       raise UploadError, "Invalid upload key" unless key.to_s.match?(%r{\A(?:pending|uploads)/(?:events|organizations)/\d+/[0-9a-f-]+\.(?:jpg|jpeg|png|webp)\z})
 
       ctx = Thread.current[:s3_deletion_context]
-      client = if ctx && ctx[:timeout]
+      if ctx && ctx[:verify_bucket]
+        if ctx[:expected_bucket].blank? || bucket_name != ctx[:expected_bucket]
+          ctx[:outcome_code] = "bucket_mismatch"
+          raise BucketMismatchError, "Configured image storage bucket does not match the original upload bucket"
+        end
+      end
+
+      client = if ctx && ctx[:open_timeout] && ctx[:read_timeout]
         Aws::S3::Client.new(
           region: ENV.fetch("AWS_REGION", "us-west-2"),
           credentials: Aws::Credentials.new(ENV["AWS_ACCESS_KEY_ID"], ENV["AWS_SECRET_ACCESS_KEY"], ENV["AWS_SESSION_TOKEN"]),
-          http_open_timeout: ctx[:timeout],
-          http_read_timeout: ctx[:timeout],
+          http_open_timeout: ctx[:open_timeout],
+          http_read_timeout: ctx[:read_timeout],
           retry_limit: 0
         )
       else
         s3_client
       end
       client.delete_object(bucket: bucket_name, key: key)
+      ctx[:outcome_code] ||= "verified_deleted" if ctx
+      nil
     rescue Aws::S3::Errors::NoSuchKey, Aws::S3::Errors::NotFound
       ctx[:outcome_code] = "verified_absent" if ctx
       nil

@@ -19,25 +19,35 @@ function formatReviewDate(iso) {
   if (!iso) return ''
   const parsed = new Date(iso)
   if (Number.isNaN(parsed.getTime())) return iso
-  return parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+  return parsed.toLocaleString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'UTC',
+    timeZoneName: 'short',
+  })
 }
 
 function ExternalCleanupPanel({ externalCleanup, deletionDisabled, busy, onRetry }) {
   if (!externalCleanup || externalCleanup.state === 'none') return null
+  const allHeld = externalCleanup.state === 'held'
   const providers = [
     externalCleanup.providers?.clerk && { key: 'clerk', label: 'Clerk account', data: externalCleanup.providers.clerk },
     externalCleanup.providers?.s3 && { key: 's3', label: 'S3 uploads', data: externalCleanup.providers.s3 },
   ].filter(Boolean)
 
-  return <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="External cleanup status">
+  return <section className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-labelledby="external-cleanup-heading">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">External cleanup</h3>
+      <h3 id="external-cleanup-heading" className="font-semibold">External cleanup</h3>
       {externalCleanup.review_overdue && <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-900">Review overdue</span>}
     </div>
     {externalCleanup.review_overdue && <p role="alert" className="rounded bg-red-50 p-2 text-red-900">Review overdue — operator follow-up required. Passing the review date does not automatically retry or remove stored references.</p>}
-    {externalCleanup.review_at && <p className="text-content-muted">Operator review date: {formatReviewDate(externalCleanup.review_at)}</p>}
+    {externalCleanup.review_at && <p className="text-content-muted">Operator review date (UTC): {formatReviewDate(externalCleanup.review_at)}</p>}
     {externalCleanup.legacy_reference_missing && <p className="rounded bg-amber-50 p-2 text-amber-900">Older case without stored encrypted references — manual follow-up required ({externalCleanup.legacy_missing_steps?.join(', ')}).</p>}
     {externalCleanup.in_progress && <p className="text-content-muted">External cleanup is currently in progress.</p>}
+    {allHeld && <p className="text-content-muted">All outstanding external cleanup targets are currently paused by a legal hold.</p>}
     {providers.length > 0 && <ul className="space-y-1">
       {providers.map(({ key, label, data }) => <li key={key}>
         <strong>{label}:</strong> {EXTERNAL_STATUS_LABELS[data.status] || data.status}
@@ -45,11 +55,11 @@ function ExternalCleanupPanel({ externalCleanup, deletionDisabled, busy, onRetry
       </li>)}
     </ul>}
     {externalCleanup.retry_eligible && <div className="pt-1">
-      <button type="button" disabled={busy || deletionDisabled || externalCleanup.in_progress} onClick={onRetry} className="btn-primary">
+      <button type="button" disabled={busy || deletionDisabled || externalCleanup.in_progress || allHeld} onClick={onRetry} className="btn-primary">
         Retry external cleanup
       </button>
     </div>}
-  </div>
+  </section>
 }
 
 function AdminPrivacySession({ identity, resourcePath }) {
@@ -95,7 +105,13 @@ function AdminPrivacySession({ identity, resourcePath }) {
       if (request.current()) { setNotice('Saved.'); await load(); if (selected) await choose(selected.request.id) }
       return true
     } catch (failure) {
-      if (request.current() && !request.handleError(failure)) setError(failure.response?.data?.error || failure.response?.data?.errors?.join('; ') || 'Action failed.')
+      if (request.current() && !request.handleError(failure)) {
+        setError(failure.response?.data?.error || failure.response?.data?.errors?.join('; ') || 'Action failed.')
+        if (failure.response?.status === 409) {
+          await load()
+          if (selected) await choose(selected.request.id)
+        }
+      }
       return false
     } finally { request.release(); setBusy(false) }
   }
@@ -106,7 +122,7 @@ function AdminPrivacySession({ identity, resourcePath }) {
   }
   const retryExternalCleanup = () => {
     if (!selected) return
-    if (selected.preview.deletion_disabled) return
+    if (selected.preview.deletion_disabled || selected.request.external_cleanup?.state === 'held') return
     act(`/admin/privacy_requests/${selected.request.id}/retry_external_cleanup`)
   }
   const place = async event => {

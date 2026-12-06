@@ -16,6 +16,7 @@ class PrivacyExternalCleanupTarget < ApplicationRecord
     provider_rejected
     permission_denied
     storage_error
+    bucket_mismatch
     transport_timeout
     provider_uncertain
     storage_uncertain
@@ -84,6 +85,7 @@ class PrivacyExternalCleanupTarget < ApplicationRecord
 
   def self.create_s3_target!(privacy_request:, upload:, hold_scope:)
     require_usable_encryption!
+    bound_bucket = S3Service.bucket_from_public_url(upload.public_url) || S3Service.bucket
     reference = {
       "image_upload_receipt_id" => upload.id,
       "user_id" => upload.user_id,
@@ -93,6 +95,7 @@ class PrivacyExternalCleanupTarget < ApplicationRecord
       "source_key" => upload.source_key,
       "public_url" => upload.public_url
     }
+    reference["bucket"] = bound_bucket if bound_bucket.present?
     scoped_hold = normalize_hold_scope(
       hold_scope,
       privacy_request_id: privacy_request.id,
