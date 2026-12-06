@@ -67,6 +67,18 @@ RSpec.describe "RosterImports idempotency, fencing, locking, and concurrency" do
     ActionDispatch::Http::UploadedFile.new(tempfile: tf, filename: "conc.csv", type: "text/csv")
   end
 
+  def build_preview(csv)
+    RosterImports::PreviewBuilder.call(
+      organization: organization,
+      event: event,
+      actor: owner,
+      uploaded_file: build_upload(csv),
+      source_scope: "gi",
+      mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" },
+      eligible_only_confirmed: true
+    )
+  end
+
   describe "idempotency, conflict detection, single active run, and context reuse" do
     it "replays exact commit & manual requests, conflicts on changed payload, enforces one active run, and proves OrderCreator reuses locked context with FOR UPDATE type lock" do
       csv = <<~CSV
@@ -437,6 +449,211 @@ RSpec.describe "RosterImports idempotency, fencing, locking, and concurrency" do
       expect(event.tickets.count).to eq(1)
       expect(event.orders.sum(:total_cents)).to eq(0)
       expect(Payment.where(order_id: event.orders.select(:id)).count).to eq(0)
+    end
+  end
+
+  describe "SF1: paused run terminal expiry independent of destructive-purge dry-run and explicit cancel" do
+    it "expires a paused run when its preview expires or at earlier of 7 days / issuance close even with ROSTER_IMPORT_PURGE_ENABLED off, unblocking new commits" do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return(nil)
+      expect(RosterImports::Config.purge_enabled?).to be(false)
+
+      preview1 = build_preview("Full Name,Email,Member ID\nPaused Athlete 1,p1@example.test,SF1-1\nPaused Athlete 2,p2@example.test,SF1-2\n")
+      run1 = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview1,
+        actor: owner,
+        idempotency_key: "sf1-paused-exp-1",
+        expected_revision: preview1.revision,
+        enqueue: false
+      ).run
+
+      # Pause run1 after issuing 0 tickets
+      RosterImports::RunControl.pause!(organization: organization, event: event, run: run1, actor: owner, reason: "Hold check")
+      expect(run1.reload.status).to eq("paused_operator")
+
+      # Advance past preview1's 72h expiry while purge dry-run is OFF by default
+      after_preview_expiry = preview1.expires_at + 1.hour
+      purge_result = PurgeRosterImportsJob.perform_now(at: after_preview_expiry, event_id: event.id)
+      expect(purge_result.dry_run).to be(true)
+      expect(purge_result.purged_rows).to eq(0)
+      expect(preview1.rows.count).to eq(2)
+      expect(run1.reload.status).to eq("expired")
+      expect(run1.failure_code).to eq("staging_expired")
+      expect(run1.completed_at).to be_present
+
+      # A fresh CSV upload and commit is NOT blocked
+      preview2 = build_preview("Full Name,Email,Member ID\nFresh Athlete,fresh@example.test,SF1-FRESH\n")
+      run2 = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview2,
+        actor: owner,
+        idempotency_key: "sf1-fresh-after-expiry",
+        expected_revision: preview2.revision,
+        enqueue: false
+      ).run
+      expect(run2.status).to eq("queued")
+
+      # Also verify 7-day ceiling expires a paused run even if preview expires_at was extended beyond 7 days
+      RosterImports::RunControl.pause!(organization: organization, event: event, run: run2, actor: owner, reason: "Long pause")
+      preview2.update_columns(expires_at: 20.days.from_now, roster_deadline_at: 30.days.from_now)
+      event.update_columns(starts_at: 25.days.from_now, ends_at: 25.days.from_now + 6.hours)
+      expect(RosterImports::RunControl.expire_stale_runs!(at: run2.created_at + 6.days, event_id: event.id)).to eq(0)
+      expect(run2.reload.status).to eq("paused_operator")
+      expect(RosterImports::RunControl.expire_stale_runs!(at: run2.created_at + 7.days + 1.minute, event_id: event.id)).to eq(1)
+      expect(run2.reload.status).to eq("expired")
+      expect(run2.failure_code).to eq("run_expired")
+    end
+
+    it "allows authorized owner/manager to cancel a paused run cleanly, preserving already-issued tickets and unblocking future commits" do
+      bulk_hold.update!(quantity: 2)
+      preview1 = build_preview("Full Name,Email,Member ID\nIssued One,i1@example.test,CAN-1\nPending Two,i2@example.test,CAN-2\nPending Three,i3@example.test,CAN-3\n")
+      run1 = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview1,
+        actor: owner,
+        idempotency_key: "sf1-cancel-1",
+        expected_revision: preview1.revision,
+        enqueue: false
+      ).run
+
+      # Exhausts bulk_hold (qty 2) on item 3 -> paused_stock
+      expect(RosterImports::CommitWorker.call(run_id: run1.id)).to eq(:paused_stock)
+      expect(run1.reload.issued_count).to eq(2)
+      expect(run1.items.pending.count).to eq(1)
+
+      cancelled = RosterImports::RunControl.cancel!(
+        organization: organization,
+        event: event,
+        run: run1,
+        actor: owner,
+        reason: "Abandoning remainder"
+      )
+      expect(cancelled.status).to eq("cancelled")
+      expect(cancelled.completed_at).to be_present
+      expect(cancelled.issued_count).to eq(2)
+      expect(cancelled.items.pending.count).to eq(1)
+      expect(event.tickets.count).to eq(2)
+      expect(AuditLog.where(action: "roster_issuance.commit_cancelled", auditable: run1)).to exist
+
+      # Future commit on a new preview succeeds immediately
+      bulk_hold.update!(quantity: 5)
+      preview2 = build_preview("Full Name,Email,Member ID\nPending Three,i3@example.test,CAN-3\n")
+      run2 = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview2,
+        actor: owner,
+        idempotency_key: "sf1-cancel-followup",
+        expected_revision: preview2.revision,
+        enqueue: false
+      ).run
+      expect(RosterImports::CommitWorker.call(run_id: run2.id)).to eq(:completed)
+      expect(run2.reload.issued_count).to eq(1)
+    end
+  end
+
+  describe "SF2: non-stock ticket-creation refusals record failed item with sanitized reason_code and stop retries" do
+    it "records item failed with sanitized sales_closed when event sales are closed/suspended and prevents RuntimeRecoveryJob infinite retries" do
+      preview = build_preview("Full Name,Email,Member ID\nSensitive Name,secret.athlete@example.test,SF2-CLOSED\n")
+      run = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview,
+        actor: owner,
+        idempotency_key: "sf2-sales-closed",
+        expected_revision: preview.revision,
+        enqueue: false
+      ).run
+
+      # Organizer suspends/closes event sales mid-run
+      event.update_columns(status: Event.statuses[:draft])
+
+      result = RosterImports::CommitWorker.call(run_id: run.id)
+      expect(result).to eq(:failed)
+
+      run.reload
+      item = run.items.first
+      expect(run.status).to eq("failed")
+      expect(run.failure_code).to eq("sales_closed")
+      expect(run.failed_count).to eq(1)
+      expect(run.completed_at).to be_present
+      expect(item.status).to eq("failed")
+      expect(item.reason_code).to eq("sales_closed")
+      expect(item.processed_at).to be_present
+      # Zero PII in failure message or audit metadata
+      expect(run.failure_message).not_to include("Sensitive Name", "secret.athlete@example.test")
+      audit = AuditLog.where(action: "roster_issuance.commit_failed", auditable: run).last
+      expect(audit).to be_present
+      expect(audit.metadata.to_json).not_to include("Sensitive Name", "secret.athlete@example.test")
+      # Never picked up again by RuntimeRecoveryJob
+      expect(RosterCommitRun.recoverable(Time.current + 1.hour)).not_to include(run)
+    end
+
+    it "records item failed with sanitized conflicting_required_waiver when a required waiver is injected mid-run" do
+      preview = build_preview("Full Name,Email,Member ID\nWaiver Athlete,waiver.pii@example.test,SF2-WAIVER\n")
+      run = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview,
+        actor: owner,
+        idempotency_key: "sf2-waiver-injected",
+        expected_revision: preview.revision,
+        enqueue: false
+      ).run
+
+      # Simulate a required waiver injected mid-run (e.g. out-of-band DB write bypassing AR validation)
+      EventWaiver.new(
+        event: event,
+        title: "Injected Waiver",
+        body: "Must sign",
+        content_digest: Digest::SHA256.hexdigest("Must sign"),
+        version: 1,
+        active: true,
+        required: true,
+        ticket_type_ids: []
+      ).save!(validate: false)
+
+      expect(RosterImports::CommitWorker.call(run_id: run.id)).to eq(:failed)
+      run.reload
+      item = run.items.first
+      expect(run.status).to eq("failed")
+      expect(run.failure_code).to eq("conflicting_required_waiver")
+      expect(run.failed_count).to eq(1)
+      expect(item.status).to eq("failed")
+      expect(item.reason_code).to eq("conflicting_required_waiver")
+      expect(RosterCommitRun.recoverable(Time.current + 1.hour)).not_to include(run)
+    end
+
+    it "sanitizes generic CheckoutError exceptions without leaking PII and rolls back cleanly" do
+      preview = build_preview("Full Name,Email,Member ID\nPII Person,pii.leak@example.test,SF2-ERR\n")
+      run = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview,
+        actor: owner,
+        idempotency_key: "sf2-checkout-error",
+        expected_revision: preview.revision,
+        enqueue: false
+      ).run
+
+      allow(Commerce::OrderCreator).to receive(:call).and_raise(
+        Commerce::OrderCreator::CheckoutError, "Refused for PII Person <pii.leak@example.test>"
+      )
+
+      expect(RosterImports::CommitWorker.call(run_id: run.id)).to eq(:failed)
+      run.reload
+      item = run.items.first
+      expect(run.status).to eq("failed")
+      expect(run.failure_code).to eq("checkout_refused")
+      expect(run.failure_message).not_to include("PII Person", "pii.leak@example.test")
+      expect(item.status).to eq("failed")
+      expect(item.reason_code).to eq("checkout_refused")
+      expect(event.orders.count).to eq(0)
+      expect(RosterCommitRun.recoverable(Time.current + 1.hour)).not_to include(run)
     end
   end
 end

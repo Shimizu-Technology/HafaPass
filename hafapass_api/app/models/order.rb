@@ -36,6 +36,7 @@ class Order < ApplicationRecord
   def roster_generic_recovery_blocked?
     return true if MessageDelivery.placeholder_email?(buyer_email)
     return false unless roster_order?
+    return true if roster_no_email?
 
     roster_participant_ticket&.confirmation_released? != true
   end

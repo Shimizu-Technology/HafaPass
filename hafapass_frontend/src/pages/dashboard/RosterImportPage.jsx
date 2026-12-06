@@ -1139,7 +1139,12 @@ function RosterImportSession({ eventId, identity }) {
       )
       if (!mountedRef.current || !request.current()) return
       setCommitRun(response.data.commit_run)
-      setNotice(action === 'pause' ? 'Roster issuance run paused.' : 'Roster issuance run resumed.')
+      const noticeByAction = {
+        pause: 'Roster issuance run paused.',
+        resume: 'Roster issuance run resumed.',
+        cancel: 'Roster issuance run cancelled.',
+      }
+      setNotice(noticeByAction[action] || 'Roster issuance run updated.')
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
       setActionError(errorMessage(error, `Could not ${action} roster issuance run.`))
@@ -1688,15 +1693,26 @@ function RosterImportSession({ eventId, identity }) {
                     </button>
                   )}
                   {['paused_stock', 'paused_operator'].includes(commitRun.status) && (
-                    <button
-                      type="button"
-                      disabled={controllingRun}
-                      onClick={() => handleToggleRunState('resume')}
-                      className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
-                    >
-                      <Play className="h-3 w-3" />
-                      Resume run
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={controllingRun}
+                        onClick={() => handleToggleRunState('resume')}
+                        className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                      >
+                        <Play className="h-3 w-3" />
+                        Resume run
+                      </button>
+                      <button
+                        type="button"
+                        disabled={controllingRun}
+                        onClick={() => handleToggleRunState('cancel')}
+                        className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Cancel run
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

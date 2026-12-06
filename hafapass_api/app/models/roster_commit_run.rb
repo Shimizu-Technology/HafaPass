@@ -36,6 +36,20 @@ class RosterCommitRun < ApplicationRecord
     %w[paused_stock paused_operator].include?(status)
   end
 
+  # Terminal expiry deadline for an unfinished run: earlier of 7 days from start/pause
+  # or the event's issuance close (explicit cutoff or event end).
+  def terminal_expiry_at(config: roster_event_configuration, event: self.event)
+    lifetime_anchor = [created_at, paused_at].compact.min || Time.current
+    lifetime_deadline = lifetime_anchor + RosterImports::Config::COMMIT_RUN_MAX_LIFETIME
+    issuance_close = config&.effective_cutoff_at || (event ? RosterImports::Config.event_end_anchor(event) : nil)
+    [lifetime_deadline, issuance_close].compact.min
+  end
+
+  def expired_by_lifetime_or_cutoff?(at: Time.current, config: roster_event_configuration, event: self.event)
+    cutoff = terminal_expiry_at(config: config, event: event)
+    cutoff.present? && at >= cutoff
+  end
+
   def lease_valid?(token:, epoch:, at: Time.current)
     status == "running" &&
       lease_token.present? &&

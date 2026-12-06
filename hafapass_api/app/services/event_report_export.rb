@@ -99,7 +99,10 @@ class EventReportExport
         order = ticket.order
         answers = inline.for_ticket(ticket)
           .index_by { |answer| answer[:question_id] }
-        rows << [ticket.attendee_name.presence || order.buyer_name, ticket.holder_email.presence || ticket.attendee_email,
+        attendee_email = [ticket.holder_email, ticket.attendee_email].find do |email|
+          email.present? && !MessageDelivery.roster_placeholder_email?(email)
+        end
+        rows << [ticket.attendee_name.presence || order.buyer_name, attendee_email,
           order.buyer_name, order.reference, ticket.ticket_type.name,
           ticket.order_item&.tier_name.presence || ticket.pricing_tier&.name || "Base price",
           OrganizerTicketSalesStatus.label(order.status), ticket.checked_in? ? "Checked in" : "Not checked in",

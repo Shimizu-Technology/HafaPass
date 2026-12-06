@@ -151,6 +151,24 @@ RSpec.describe "RosterImports privacy, placeholder non-leakage, retention, erasu
       ).each_row.to_a
       expect(export_rows.to_json).not_to include("hafapass.invalid")
 
+      # SF4: FinanceExports CSV rows and EventReportExport also blank reserved @hafapass.invalid placeholders
+      finance_rows = FinanceExports.each_order_row([event]).map { |r| FinanceExports.order_csv_values(r) }
+      expect(finance_rows.to_json).not_to include("hafapass.invalid", "no-email-roster")
+
+      # OrganizerSalesQuery search must not match internal @hafapass.invalid placeholder addresses
+      placeholder_search = OrganizerSalesQuery.new(event: event, params: { "search" => "hafapass.invalid" }, attendee_access: true)
+      expect(placeholder_search.count).to eq(0)
+
+      # N7: GuestPurchaseRecovery MUST exclude held-confirmation and no-email roster orders before a1.03 release
+      athlete_user = create(:user, email: "held.athlete@example.test")
+      allow(ClerkIdentity).to receive(:verified_email_addresses)
+        .with(athlete_user.clerk_id, require_available: true)
+        .and_return(["held.athlete@example.test", no_email_order.buyer_email])
+      recovery = GuestPurchaseRecovery.call(user: athlete_user)
+      expect(recovery).to eq(recovered_orders_count: 0, recovered_tickets_count: 0)
+      expect(held_order.reload.user_id).to be_nil
+      expect(no_email_order.reload.user_id).to be_nil
+
       # 3. Direct email dispatch, FulfillmentResender, EventNotices, OrderRecoveryRequestJob emit ZERO deliveries for no-email AND held orders
       expect(EmailService.send_order_confirmation(no_email_order)).to be_nil
       expect(EmailService.send_order_confirmation(held_order)).to be_nil
@@ -272,6 +290,26 @@ RSpec.describe "RosterImports privacy, placeholder non-leakage, retention, erasu
         member_id: "SOLO-99"
       )
 
+      # SF5: ManualIssuer uses keyed HMAC-SHA256 digests (never unkeyed SHA-256)
+      unkeyed_key_digest = Digest::SHA256.hexdigest("roster-manual/#{event.id}/erasure-manual-noemail")
+      unkeyed_request_digest = Digest::SHA256.hexdigest(JSON.generate({
+        event_id: event.id,
+        channel: "door",
+        display_name: "Standalone NoEmail Athlete",
+        email: nil,
+        no_email: true,
+        source_scope: nil,
+        member_id: "SOLO-99",
+        registration_number: nil,
+        academy: nil,
+        division: nil,
+        ticket_type_id: nil,
+        inventory_allocation_id: nil
+      }))
+      pre_erasure_request_digest = manual_no_email.manual_request.request_digest
+      expect(manual_no_email.manual_request.idempotency_key_digest).not_to eq(unkeyed_key_digest)
+      expect(pre_erasure_request_digest).not_to eq(unkeyed_request_digest)
+
       # Preserve email preference & suppression to verify zero collateral writes
       email_pref = EmailPreference.create!(email: "guardian@example.test", all_unsubscribed: true)
       suppression = PrivacyEmailSuppression.suppress!("guardian@example.test")
@@ -349,6 +387,12 @@ RSpec.describe "RosterImports privacy, placeholder non-leakage, retention, erasu
       expect(erasure_solo.erased_row_count).to eq(0)
       expect(erasure_solo.erased_participant_count).to eq(1)
       expect(erasure_solo.erased_manual_request_count).to eq(1)
+
+      # SF5: IndividualEraser scrubs request_digest on the erased manual request while keeping replay refusal
+      erased_manual_req = manual_no_email.manual_request.reload
+      expect(erased_manual_req.status).to eq("erased")
+      expect(erased_manual_req.request_digest).to match(/\A[0-9a-f]{64}\z/)
+      expect(erased_manual_req.request_digest).not_to eq(pre_erasure_request_digest)
 
       # Replaying the erased manual request returns 410 erased_manual_result
       expect {

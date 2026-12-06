@@ -336,8 +336,12 @@ module RosterImports
             .lock("FOR UPDATE")
             .to_a
           manual_requests.each do |req|
+            # Scrub the keyed payload digest with an uncorrelated random 64-hex
+            # token while preserving idempotency_key_digest so replays still
+            # return 410 erased_manual_result.
             req.update_columns(
               roster_participant_id: nil,
+              request_digest: SecureRandom.hex(32),
               status: "erased",
               erased_at: now,
               updated_at: now

@@ -113,7 +113,17 @@ module RosterImports
           raise Error.new("This preview has expired or been invalidated. Upload a fresh CSV.", code: "preview_not_active", status: :conflict)
         end
 
-        if RosterCommitRun.active.where(event_id: locked_event.id).exists?
+        active_runs = RosterCommitRun.active.where(event_id: locked_event.id).order(:id).lock("FOR UPDATE").to_a
+        active_runs.each do |active_run|
+          RunControl.expire_if_stale_under_lock!(
+            run: active_run,
+            organization: locked_org,
+            event: locked_event,
+            at: now
+          )
+        end
+
+        if active_runs.any?(&:active?)
           raise Error.new(
             "Another roster commit run is already active for this event.",
             code: "active_run_exists",

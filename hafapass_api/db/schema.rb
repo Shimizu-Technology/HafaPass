@@ -2612,13 +2612,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["event_id", "idempotency_key_digest"], name: "index_roster_commit_runs_on_event_and_key", unique: true
-    t.index ["event_id"], name: "index_roster_commit_runs_one_active_per_event", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'paused_stock'::character varying, 'paused_operator'::character varying])::text[]))"
+    t.index ["event_id"], name: "index_roster_commit_runs_one_active_per_event", unique: true, where: "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('paused_stock'::character varying)::text, ('paused_operator'::character varying)::text]))"
     t.index ["initiated_by_id"], name: "index_roster_commit_runs_on_initiated_by_id"
     t.index ["inventory_allocation_id"], name: "index_roster_commit_runs_on_inventory_allocation_id"
     t.index ["organization_id"], name: "index_roster_commit_runs_on_organization_id"
     t.index ["roster_event_configuration_id"], name: "index_roster_commit_runs_on_roster_event_configuration_id"
     t.index ["roster_import_preview_id"], name: "index_roster_commit_runs_on_roster_import_preview_id"
-    t.index ["status", "lease_expires_at"], name: "index_roster_commit_runs_recoverable", where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
+    t.index ["status", "lease_expires_at"], name: "index_roster_commit_runs_recoverable", where: "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text]))"
     t.check_constraint "char_length(idempotency_key_digest::text) = 64", name: "roster_commit_runs_key_digest_length"
     t.check_constraint "char_length(request_digest::text) = 64", name: "roster_commit_runs_request_digest_length"
     t.check_constraint "lease_epoch >= 0", name: "roster_commit_runs_lease_epoch_nonnegative"

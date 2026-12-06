@@ -2864,6 +2864,7 @@ describe('RosterImportPage', () => {
 
     await user.click(screen.getByRole('button', { name: /Pause run/i }))
     expect(await screen.findByRole('button', { name: /Resume run/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Cancel run/i })).toBeInTheDocument()
 
     // 2. Door lookup for unlisted athlete
     await user.type(screen.getByLabelText(/Search issued participants/i), 'Walkup Athlete')

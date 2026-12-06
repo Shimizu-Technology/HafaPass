@@ -674,7 +674,7 @@ module RosterImports
           raise ValidationError.new("Event does not belong to the authorized organization.", code: "tenant_mismatch")
         end
 
-        unless OrganizationAuthorization.allowed?(user: actor, organization: locked_org, permission: :manage_attendees, event: locked_event)
+        unless Authorization.can_preview?(user: actor, organization: locked_org, event: locked_event)
           raise ValidationError.new("You do not have permission to preview roster imports for this event.", code: "forbidden")
         end
 

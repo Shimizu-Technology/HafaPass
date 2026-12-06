@@ -126,6 +126,8 @@ class RuntimeRecoveryJob < ApplicationJob
   # and recovers from persisted per-row items and canonical participant tickets.
   def recover_roster_commit_runs
     now = Time.current
+    RosterImports::RunControl.expire_stale_runs!(at: now, limit: BATCH_SIZE)
+
     jobs = SolidQueue::Job.where(class_name: "RosterCommitRunJob")
       .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(roster_commit_runs.id)")
     active = jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))

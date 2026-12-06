@@ -4,7 +4,7 @@ class Api::V1::Organizer::RosterCommitRunsController < Api::V1::Organizer::BaseC
   prepend_before_action :set_no_store_headers
   before_action :set_event
   before_action :authorize_roster_issuance!
-  before_action :set_run, only: %i[show pause resume]
+  before_action :set_run, only: %i[show pause resume cancel]
 
   def index
     runs = @event.roster_commit_runs
@@ -83,6 +83,22 @@ class Api::V1::Organizer::RosterCommitRunsController < Api::V1::Organizer::BaseC
       request: request
     )
     render json: { commit_run: serialize_run(resumed) }
+  rescue RosterImports::Config::FeatureDisabledError => e
+    render json: { error: e.message, code: "roster_issuance_disabled" }, status: :unprocessable_entity
+  rescue RosterImports::RunControl::Error => e
+    render json: { error: e.message, code: e.code }, status: e.status
+  end
+
+  def cancel
+    cancelled = RosterImports::RunControl.cancel!(
+      organization: current_organization,
+      event: @event,
+      run: @run,
+      actor: current_user,
+      reason: params[:reason],
+      request: request
+    )
+    render json: { commit_run: serialize_run(cancelled) }
   rescue RosterImports::Config::FeatureDisabledError => e
     render json: { error: e.message, code: "roster_issuance_disabled" }, status: :unprocessable_entity
   rescue RosterImports::RunControl::Error => e

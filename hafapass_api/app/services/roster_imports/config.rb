@@ -24,6 +24,7 @@ module RosterImports
     ORPHAN_TEMP_CEILING = 1.hour
     ORPHAN_TEMP_MAX_AGE = 45.minutes
     ROSTER_DEADLINE_AFTER_EVENT = 14.days
+    COMMIT_RUN_MAX_LIFETIME = 7.days
     COMMIT_LEASE_DURATION = 2.minutes
     MANUAL_LEASE_DURATION = 1.minute
 

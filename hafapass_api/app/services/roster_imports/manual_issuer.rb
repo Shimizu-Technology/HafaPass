@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "digest"
-
 module RosterImports
   # Issues a single complimentary participant ticket for pre-event or door manual adds,
   # drawing EXCLUSIVELY from the event's dedicated late/walk-up inventory hold.
@@ -52,7 +50,7 @@ module RosterImports
 
     def call
       validated = validate_inputs!
-      key_digest = Digest::SHA256.hexdigest("roster-manual/#{event.id}/#{idempotency_key}")
+      key_digest = AliasDigest.manual_idempotency_key(event_id: event.id, idempotency_key: idempotency_key)
       request_digest = compute_request_digest(validated)
 
       Passes::Locking.with_lock_retry do
@@ -429,20 +427,23 @@ module RosterImports
     end
 
     def compute_request_digest(validated)
-      Digest::SHA256.hexdigest(JSON.generate({
+      AliasDigest.manual_request_payload(
         event_id: event.id,
-        channel: validated[:channel],
-        display_name: validated[:display_name],
-        email: validated[:email],
-        no_email: validated[:no_email],
-        source_scope: validated[:source_scope],
-        member_id: validated[:member_id],
-        registration_number: validated[:registration_number],
-        academy: validated[:academy],
-        division: validated[:division],
-        ticket_type_id: validated[:ticket_type_id],
-        inventory_allocation_id: validated[:inventory_allocation_id]
-      }))
+        payload: {
+          event_id: event.id,
+          channel: validated[:channel],
+          display_name: validated[:display_name],
+          email: validated[:email],
+          no_email: validated[:no_email],
+          source_scope: validated[:source_scope],
+          member_id: validated[:member_id],
+          registration_number: validated[:registration_number],
+          academy: validated[:academy],
+          division: validated[:division],
+          ticket_type_id: validated[:ticket_type_id],
+          inventory_allocation_id: validated[:inventory_allocation_id]
+        }
+      )
     end
   end
 end

@@ -1064,6 +1064,7 @@ class AuditActions
         "roster_issuance.commit_queued" => "Queued a bulk participant ticket issuance run.",
         "roster_issuance.commit_paused" => "Paused a bulk participant ticket issuance run.",
         "roster_issuance.commit_resumed" => "Resumed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_cancelled" => "Cancelled a paused bulk participant ticket issuance run.",
         "roster_issuance.commit_completed" => "Completed a bulk participant ticket issuance run.",
         "roster_issuance.commit_failed" => "Failed a bulk participant ticket issuance run.",
         "roster_issuance.commit_expired" => "Expired an unfinished bulk participant ticket issuance run.",

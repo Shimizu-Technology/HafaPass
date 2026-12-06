@@ -310,6 +310,7 @@ Rails.application.routes.draw do
             member do
               post :pause
               post :resume
+              post :cancel
             end
           end
           resources :roster_manual_issues, only: [:create], format: false

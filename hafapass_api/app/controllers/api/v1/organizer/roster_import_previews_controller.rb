@@ -149,7 +149,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     ActiveRecord::Base.transaction do
       organization = Organization.lock("FOR SHARE").find(current_organization.id)
       event = organization.events.lock("FOR SHARE").find(@event.id)
-      next unless authorize_organization!(:manage_attendees, event: event)
+      unless RosterImports::Authorization.can_preview?(user: current_user, organization: organization, event: event)
+        render json: {
+          error: "Only the organization owner or an event-authorized manager can access private roster previews.",
+          code: "forbidden"
+        }, status: :forbidden
+        next
+      end
 
       preview = event.roster_import_previews.where(organization_id: organization.id).lock("FOR SHARE").find(preview_id)
       event_end = RosterImports::Config.event_end_anchor(event)
@@ -197,8 +203,12 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
 
   def authorize_roster_access!
     return unless @event
+    return if RosterImports::Authorization.can_preview?(user: current_user, organization: current_organization, event: @event)
 
-    authorize_organization!(:manage_attendees, event: @event)
+    render json: {
+      error: "Only the organization owner or an event-authorized manager can access private roster previews.",
+      code: "forbidden"
+    }, status: :forbidden
   end
 
   def set_preview

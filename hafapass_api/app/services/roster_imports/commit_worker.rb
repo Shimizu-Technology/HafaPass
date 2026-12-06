@@ -139,15 +139,17 @@ module RosterImports
             end
 
             event_end = Config.event_end_anchor(locked_event)
-            if config.cutoff_passed?(at: now) || preview.nil? || !preview.active?(at: now, event_end: event_end)
+            if config.cutoff_passed?(at: now) || preview.nil? || !preview.active?(at: now, event_end: event_end) ||
+                run.expired_by_lifetime_or_cutoff?(at: now, config: config, event: locked_event)
               expire_run!(run, code: "issuance_cutoff_or_preview_expired",
-                message: "Issuance cutoff passed or staged preview expired before run completed.", at: now)
+                message: "Issuance cutoff passed, run lifetime elapsed, or staged preview expired before run completed.", at: now)
               stop = true
               stop_status = :expired
               next
             end
 
             if EventWaiver.where(event_id: locked_event.id, active: true, required: true).any? { |w| w.applies_to_ticket_type?(config.ticket_type_id) }
+              item.update!(status: "failed", reason_code: "conflicting_required_waiver", processed_at: now)
               fail_run!(run, code: "conflicting_required_waiver",
                 message: "An active required waiver applies to the reserved participant roster ticket type.", at: now)
               stop = true
@@ -222,6 +224,23 @@ module RosterImports
                 next
               end
 
+              if issued_result.is_a?(Hash) && issued_result[:failed]
+                item.update!(
+                  status: "failed",
+                  reason_code: issued_result[:reason_code],
+                  processed_at: now
+                )
+                fail_run!(
+                  run,
+                  code: issued_result[:reason_code],
+                  message: issued_result[:failure_message],
+                  at: now
+                )
+                stop = true
+                stop_status = :failed
+                next
+              end
+
               advance_run_progress!(
                 run,
                 now: now,
@@ -251,7 +270,6 @@ module RosterImports
       buyer_email = no_email ? Config.roster_placeholder_email : staged_row.email
       email_intent = no_email ? "no_email" : "held"
 
-      order = nil
       ActiveRecord::Base.transaction(requires_new: true) do
         order = Commerce::OrderCreator.call(
           event: event,
@@ -268,65 +286,110 @@ module RosterImports
           roster_issuance_context_locked: true,
           inventory_allocation_id: config.bulk_inventory_allocation_id
         ).order
+
+        ticket = order.tickets.order(:id).first!
+
+        participant = RosterParticipant.create!(
+          organization: organization,
+          event: event,
+          active_order: order,
+          active_ticket: ticket,
+          display_name: staged_row.display_name,
+          academy: staged_row.academy,
+          division: staged_row.division,
+          asjjf_member_id: staged_row.member_id_value,
+          asjjf_gi_registration_number: staged_row.source_scope == "gi" ? staged_row.registration_number_value : nil,
+          asjjf_no_gi_registration_number: staged_row.source_scope == "no_gi" ? staged_row.registration_number_value : nil,
+          contact_email: no_email ? nil : staged_row.email,
+          contact_hold_state: no_email ? (staged_row.contact_hold_state == "suppressed" ? "suppressed" : "absent") : "present",
+          contact_hold_digest: no_email ? staged_row.contact_hold_digest : nil,
+          email_delivery_intent: email_intent,
+          issuance_status: "issued",
+          source_channel: "bulk_import"
+        )
+
+        ParticipantMatcher.attach_aliases!(
+          participant: participant,
+          organization: organization,
+          event: event,
+          source_scope: staged_row.source_scope,
+          member_id_digest: staged_row.member_id_digest,
+          registration_number_digest: staged_row.registration_number_digest,
+          member_id_value: staged_row.member_id_value,
+          registration_number_value: staged_row.registration_number_value
+        )
+
+        RosterParticipantTicket.create!(
+          organization: organization,
+          event: event,
+          roster_participant: participant,
+          order: order,
+          ticket: ticket,
+          inventory_allocation_id: config.bulk_inventory_allocation_id,
+          roster_commit_run: run,
+          issuance_kind: "bulk_import",
+          email_intent: email_intent,
+          confirmation_state: email_intent,
+          status: "active"
+        )
+
+        item.update!(
+          status: "issued",
+          roster_participant_id: participant.id,
+          order_id: order.id,
+          ticket_id: ticket.id,
+          processed_at: now
+        )
+
+        { no_email: no_email, order: order, ticket: ticket, participant: participant }
       end
-
-      ticket = order.tickets.order(:id).first!
-
-      participant = RosterParticipant.create!(
-        organization: organization,
-        event: event,
-        active_order: order,
-        active_ticket: ticket,
-        display_name: staged_row.display_name,
-        academy: staged_row.academy,
-        division: staged_row.division,
-        asjjf_member_id: staged_row.member_id_value,
-        asjjf_gi_registration_number: staged_row.source_scope == "gi" ? staged_row.registration_number_value : nil,
-        asjjf_no_gi_registration_number: staged_row.source_scope == "no_gi" ? staged_row.registration_number_value : nil,
-        contact_email: no_email ? nil : staged_row.email,
-        contact_hold_state: no_email ? (staged_row.contact_hold_state == "suppressed" ? "suppressed" : "absent") : "present",
-        contact_hold_digest: no_email ? staged_row.contact_hold_digest : nil,
-        email_delivery_intent: email_intent,
-        issuance_status: "issued",
-        source_channel: "bulk_import"
-      )
-
-      ParticipantMatcher.attach_aliases!(
-        participant: participant,
-        organization: organization,
-        event: event,
-        source_scope: staged_row.source_scope,
-        member_id_digest: staged_row.member_id_digest,
-        registration_number_digest: staged_row.registration_number_digest,
-        member_id_value: staged_row.member_id_value,
-        registration_number_value: staged_row.registration_number_value
-      )
-
-      RosterParticipantTicket.create!(
-        organization: organization,
-        event: event,
-        roster_participant: participant,
-        order: order,
-        ticket: ticket,
-        inventory_allocation_id: config.bulk_inventory_allocation_id,
-        roster_commit_run: run,
-        issuance_kind: "bulk_import",
-        email_intent: email_intent,
-        confirmation_state: email_intent,
-        status: "active"
-      )
-
-      item.update!(
-        status: "issued",
-        roster_participant_id: participant.id,
-        order_id: order.id,
-        ticket_id: ticket.id,
-        processed_at: now
-      )
-
-      { no_email: no_email, order: order, ticket: ticket, participant: participant }
     rescue Commerce::OrderCreator::StockUnavailable
       :stock_exhausted
+    rescue Commerce::OrderCreator::SalesClosed
+      {
+        failed: true,
+        reason_code: "sales_closed",
+        failure_message: "Event or ticket sales are closed for roster issuance."
+      }
+    rescue Commerce::OrderCreator::CheckoutError => e
+      code = sanitize_checkout_failure_code(e)
+      {
+        failed: true,
+        reason_code: code,
+        failure_message: sanitized_checkout_failure_message(code)
+      }
+    rescue ActiveRecord::RecordInvalid
+      {
+        failed: true,
+        reason_code: "ticket_creation_invalid",
+        failure_message: "Ticket creation was refused due to invalid ticket state."
+      }
+    end
+
+    def sanitize_checkout_failure_code(error)
+      msg = error.message.to_s
+      if msg.match?(/waiver/i)
+        "conflicting_required_waiver"
+      elsif msg.match?(/not currently on sale|not on sale|sales.*closed|cancelled|ended|paused/i)
+        "sales_closed"
+      elsif msg.match?(/ticket type.*not found|not available/i)
+        "ticket_type_unavailable"
+      else
+        "checkout_refused"
+      end
+    end
+
+    def sanitized_checkout_failure_message(code)
+      case code
+      when "conflicting_required_waiver"
+        "An active required waiver applies to the reserved participant roster ticket type."
+      when "sales_closed"
+        "Event or ticket sales are closed for roster issuance."
+      when "ticket_type_unavailable"
+        "The reserved participant roster ticket type is unavailable."
+      else
+        "Ticket creation was refused by event checkout rules."
+      end
     end
 
     def advance_run_progress!(run, now:, processed: 0, issued: 0, already_issued: 0, skipped: 0, held: 0, no_email: 0, row_number:)
@@ -350,7 +413,8 @@ module RosterImports
         paused_at: at,
         pause_reason: reason,
         lease_token: nil,
-        lease_expires_at: nil
+        lease_expires_at: nil,
+        lease_epoch: run.lease_epoch + 1
       )
       AuditLogger.record!(
         action: "roster_issuance.commit_paused",
@@ -375,6 +439,7 @@ module RosterImports
         failure_message: message,
         lease_token: nil,
         lease_expires_at: nil,
+        lease_epoch: run.lease_epoch + 1,
         completed_at: at
       )
       AuditLogger.record!(
@@ -386,6 +451,7 @@ module RosterImports
         metadata: {
           failure_code: code,
           issued_count: run.issued_count,
+          failed_count: run.failed_count,
           processed_count: run.processed_count
         }
       )
@@ -399,6 +465,7 @@ module RosterImports
         failure_message: message,
         lease_token: nil,
         lease_expires_at: nil,
+        lease_epoch: run.lease_epoch + 1,
         completed_at: at
       )
       AuditLogger.record!(

@@ -371,5 +371,35 @@ RSpec.describe "Organizer finances and exports", type: :request do
       get "/api/v1/organizer/finances/orders_export", headers: org_headers(outsider)
       expect(response).to have_http_status(:forbidden)
     end
+
+    it "SF4: suppresses reserved no-email-roster-@hafapass.invalid placeholder emails in organizer finance CSVs" do
+      roster_order = create(
+        :order,
+        event: upcoming_event,
+        source: "roster_import",
+        payment_method: "complimentary",
+        buyer_name: "No Email Athlete",
+        buyer_email: RosterImports::Config.roster_placeholder_email,
+        subtotal_cents: 0,
+        service_fee_cents: 0,
+        discount_cents: 0,
+        total_cents: 0,
+        status: :completed,
+        completed_at: Time.current
+      )
+      create(:order_item, order: roster_order, unit_price_cents: 0, subtotal_cents: 0, fee_cents: 0,
+        organizer_proceeds_cents: 0, quantity: 1)
+
+      get "/api/v1/organizer/finances/orders_export", headers: org_headers(owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("hafapass.invalid", "no-email-roster")
+      exported_row = csv.find { |row| row["order_reference"] == roster_order.reference }
+      expect(exported_row).to be_present
+      expect(exported_row["buyer_email"]).to be_blank
+
+      get "/api/v1/organizer/events/#{upcoming_event.id}/finance/orders_export", headers: org_headers(owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("hafapass.invalid", "no-email-roster")
+    end
   end
 end
