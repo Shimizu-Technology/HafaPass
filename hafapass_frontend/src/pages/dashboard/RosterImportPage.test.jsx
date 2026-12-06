@@ -1308,22 +1308,28 @@ describe('RosterImportPage', () => {
     try {
       vi.setSystemTime(new Date('2026-12-06T10:00:00Z'))
       const detailDeferred = createDeferred()
-      const previewDelayed = {
+      let detailSignal = null
+      const indexPreviewLongerLived = {
         id: 92,
         source_scope: 'gi',
         status: 'previewed',
         active: true,
         revision: 1,
         server_time: '2026-12-06T10:00:00Z',
-        expires_at: '2026-12-06T10:00:01Z', // 1 second left when sampled
+        expires_at: '2026-12-06T10:05:00Z', // 5 minutes left so index timer cannot fire at t=2s
         counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const detailPreviewDelayed = {
+        ...indexPreviewLongerLived,
+        expires_at: '2026-12-06T10:00:01Z', // 1 second left when detail response was sampled
       }
       const baseGet = apiClient.get.getMockImplementation()
       apiClient.get.mockImplementation((url, config) => {
         if (url === '/organizer/events/11/roster_import_previews') {
-          return Promise.resolve({ data: { intake_enabled: true, previews: [previewDelayed] } })
+          return Promise.resolve({ data: { intake_enabled: true, previews: [indexPreviewLongerLived] } })
         }
         if (url === '/organizer/events/11/roster_import_previews/92') {
+          detailSignal = config?.signal
           return detailDeferred.promise
         }
         return baseGet(url, config)
@@ -1335,12 +1341,19 @@ describe('RosterImportPage', () => {
         await Promise.resolve()
       })
 
-      // Delay response by 2 seconds (past the 1-second server remaining lifetime)
+      // Delay response by 2 seconds (past the 1-second server remaining lifetime);
+      // index timer must NOT have fired or aborted the pending detail request.
       await act(async () => {
         vi.advanceTimersByTime(2_000)
+        await Promise.resolve()
+      })
+      expect(detailSignal?.aborted).toBe(false)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      await act(async () => {
         detailDeferred.resolve({
           data: {
-            preview: previewDelayed,
+            preview: detailPreviewDelayed,
             rows: [{ id: 501, row_number: 1, outcome: 'ready', display_name: 'Delayed Expired Athlete', email: 'd@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
             pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
           },
@@ -1550,5 +1563,301 @@ describe('RosterImportPage', () => {
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
     expect(JSON.parse(submittedFormData.get('accepted_statuses'))).toEqual(['Paid\u00A0Up'])
+  })
+
+  it('uses a monotonic clock so a backward wall-clock step cannot admit an expired detail response', async () => {
+    let monoMs = 1_000
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => Date.parse('2026-12-06T10:00:00Z'))
+    try {
+      const detailDeferred = createDeferred()
+      const indexPreview = {
+        id: 97,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: '2026-12-06T10:00:00Z',
+        expires_at: '2026-12-06T10:05:00Z',
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const detailPreview = {
+        ...indexPreview,
+        expires_at: '2026-12-06T10:00:10Z', // 10s remaining
+      }
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [indexPreview] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/97') {
+          return detailDeferred.promise
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(
+        '/organizer/events/11/roster_import_previews/97',
+        expect.anything()
+      ))
+
+      // Advance monotonic clock by 11s while stepping wall clock backward by 60s
+      monoMs += 11_000
+      dateSpy.mockImplementation(() => Date.parse('2026-12-06T09:59:00Z'))
+
+      await act(async () => {
+        detailDeferred.resolve({
+          data: {
+            preview: detailPreview,
+            rows: [{ id: 701, row_number: 1, outcome: 'ready', display_name: 'Backward Clock Athlete', email: 'b@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
+            pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+          },
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByText('Backward Clock Athlete')).not.toBeInTheDocument()
+      expect(await screen.findByRole('alert')).toHaveTextContent(/This preview has expired/i)
+    } finally {
+      perfSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('rechecks an active create response via detail GET when pre-response processing time exceeds the request-start bound', async () => {
+    let monoMs = 1_000
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const user = userEvent.setup()
+    try {
+      const postDeferred = createDeferred()
+      apiClient.post.mockImplementationOnce(() => postDeferred.promise)
+
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews/98') {
+          return Promise.resolve({
+            data: {
+              preview: {
+                id: 98,
+                source_scope: 'gi',
+                status: 'previewed',
+                active: true,
+                revision: 1,
+                server_time: '2026-12-06T10:00:04Z',
+                expires_at: '2026-12-06T10:00:10Z',
+                counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+              },
+              rows: [{ id: 801, row_number: 1, outcome: 'ready', display_name: 'Slow Upload Athlete', email: 'slow@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
+              pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+            },
+          })
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      const file = makeCsvFile('Full Name,Email\nSlow Upload Athlete,slow@example.test\n', 'slow.csv')
+      await user.upload(await screen.findByLabelText(/UTF-8 CSV file/i), file)
+      await user.selectOptions(screen.getByLabelText(/Authoritative file source/i), 'gi')
+      await user.click(await screen.findByLabelText(/I confirm this file contains eligible participants only/i))
+      await user.click(screen.getByRole('button', { name: /Build preview/i }))
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+
+      // 4.1s elapse before response returns with 1s remaining at server sample time
+      monoMs += 4_100
+      await act(async () => {
+        postDeferred.resolve({
+          data: {
+            preview: {
+              id: 98,
+              source_scope: 'gi',
+              status: 'previewed',
+              active: true,
+              revision: 1,
+              server_time: '2026-12-06T10:00:04Z',
+              expires_at: '2026-12-06T10:00:05Z',
+              counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+            },
+            rows: [{ id: 801, row_number: 1, outcome: 'ready', display_name: 'Slow Upload Athlete', email: 'slow@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
+            pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+          },
+        })
+        await Promise.resolve()
+      })
+
+      expect(await screen.findByText('Slow Upload Athlete')).toBeInTheDocument()
+      expect(screen.getByText(/Preview created\./i)).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    } finally {
+      perfSpy.mockRestore()
+    }
+  })
+
+  it('keeps an in-flight no-email PATCH observable when selecting another CSV locally', async () => {
+    const user = userEvent.setup()
+    const previewRev1 = {
+      id: 99,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const previewRev2 = {
+      ...previewRev1,
+      revision: 2,
+      counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+    }
+    let detailCalls = 0
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [previewRev1] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/99') {
+        detailCalls += 1
+        return Promise.resolve({
+          data: {
+            preview: detailCalls === 1 ? previewRev1 : previewRev2,
+            rows: [
+              detailCalls === 1
+                ? { id: 901, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'In-Flight Patch Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }
+                : { id: 901, row_number: 1, outcome: 'ready', reason_code: 'missing_email', display_name: 'In-Flight Patch Athlete', email: null, email_choice: 'issue_without_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+            ],
+            pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    const patchDeferred = createDeferred()
+    let patchSignal = null
+    apiClient.patch.mockImplementationOnce((_url, _body, config) => {
+      patchSignal = config?.signal
+      return patchDeferred.promise
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('In-Flight Patch Athlete')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    expect(patchSignal?.aborted).toBe(false)
+
+    // Selecting a different local CSV must NOT abort the pending PATCH
+    await user.upload(
+      screen.getByLabelText(/UTF-8 CSV file/i),
+      makeCsvFile('Full Name,Email\nLocal Candidate,local@example.test\n', 'candidate.csv')
+    )
+    expect(patchSignal?.aborted).toBe(false)
+
+    await act(async () => {
+      patchDeferred.resolve({ data: { preview: previewRev2 } })
+      await Promise.resolve()
+    })
+
+    expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
+    expect(screen.getByText('Issue without email')).toBeInTheDocument()
+  })
+
+  it('keeps stale rows non-actionable and offers Refresh preview when a post-PATCH detail refresh fails', async () => {
+    const user = userEvent.setup()
+    const previewRev1 = {
+      id: 100,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const previewRev2 = {
+      ...previewRev1,
+      revision: 2,
+      counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+    }
+    let detailCalls = 0
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [previewRev1] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/100') {
+        detailCalls += 1
+        if (detailCalls === 2) {
+          return Promise.reject({ response: { status: 500, data: { error: 'Temporary server error' } } })
+        }
+        return Promise.resolve({
+          data: {
+            preview: detailCalls === 1 ? previewRev1 : previewRev2,
+            rows: [
+              detailCalls === 1
+                ? { id: 1001, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'Stale Refresh Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }
+                : { id: 1001, row_number: 1, outcome: 'ready', reason_code: 'missing_email', display_name: 'Stale Refresh Athlete', email: null, email_choice: 'issue_without_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true },
+            ],
+            pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+    apiClient.patch.mockResolvedValueOnce({ data: { preview: previewRev2 } })
+
+    renderRosterImport()
+    expect(await screen.findByText('Stale Refresh Athlete')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/saved, but refreshing the preview failed/i)
+    expect(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i })).toBeDisabled()
+    expect(screen.getByLabelText('Select row 1')).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: /Refresh preview/i }))
+    expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
+  })
+
+  it('rejects a CSV with a wide blank record (>60 columns) locally and includes 1-based column numbers in mapping labels', async () => {
+    const user = userEvent.setup()
+    renderRosterImport()
+    const fileInput = await screen.findByLabelText(/UTF-8 CSV file/i)
+
+    // 1. Wide blank record triggers column-limit error locally
+    const wideCsv = `Full Name,Email\nAlice,a@example.test\n${','.repeat(70)}\n`
+    await user.upload(fileInput, makeCsvFile(wideCsv, 'wide.csv'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/60-column limit/i)
+
+    // 2. Duplicate headers show 1-based column positions while submitting zero-based index
+    let submittedFormData = null
+    apiClient.post.mockImplementationOnce((_url, body) => {
+      submittedFormData = body
+      return Promise.resolve({
+        data: {
+          preview: {
+            id: 101,
+            source_scope: 'gi',
+            status: 'previewed',
+            active: true,
+            revision: 1,
+            counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+          },
+          rows: [],
+          pagination: { page: 1, per_page: 50, total_count: 0, total_pages: 1 },
+        },
+      })
+    })
+
+    await user.upload(fileInput, makeCsvFile('Full Name,Email,Email\nAlice,old@example.test,new@example.test\n', 'dup-headers.csv'))
+    const emailSelect = await screen.findByLabelText(/Email \(optional\)/i)
+    const optionTexts = Array.from(emailSelect.options).map(o => o.textContent)
+    expect(optionTexts).toEqual(['Not mapped', 'Column 1: Full Name', 'Column 2: Email', 'Column 3: Email'])
+
+    await user.selectOptions(emailSelect, '2')
+    await user.selectOptions(screen.getByLabelText(/Authoritative file source/i), 'gi')
+    await user.click(screen.getByLabelText(/I confirm this file contains eligible participants only/i))
+    await user.click(screen.getByRole('button', { name: /Build preview/i }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(submittedFormData.get('mapping')).email_column).toBe('2')
   })
 })

@@ -60,14 +60,38 @@ function normalizeHeader(value) {
 }
 
 // RFC-4180-compatible CSV parser that preserves Unicode, leading zeros, and quoted newlines.
-// Uses the same leading logical record and blank data-row rules as Rails CSV in PreviewBuilder.
-export function parseCsvText(rawText) {
+// Uses the same leading logical record and blank data-row rules as Rails CSV in PreviewBuilder,
+// while enforcing maxColumns and skipping empty data records streaming during parsing.
+export function parseCsvText(rawText, { maxColumns = ROSTER_LIMITS.maxColumns } = {}) {
   const text = String(rawText || '').replace(/^\uFEFF/, '')
-  const rows = []
+  let headers = null
+  const dataRows = []
+  let columnCount = 0
   let row = []
   let field = ''
   let fieldStarted = false
   let inQuotes = false
+
+  const finalizeRecord = () => {
+    if (headers === null) {
+      if (row.length === 0 && field.length === 0 && !fieldStarted) {
+        return { done: true, result: { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false } }
+      }
+      row.push(field)
+      headers = row.map(h => normalizeRosterCell(h))
+      columnCount = headers.length
+    } else if (row.length > 0 || field.length > 0 || fieldStarted) {
+      row.push(field)
+      if (row.some(cell => normalizeRosterCell(cell) !== '')) {
+        dataRows.push(row)
+        if (row.length > columnCount) columnCount = row.length
+      }
+    }
+    row = []
+    field = ''
+    fieldStarted = false
+    return { done: false }
+  }
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
@@ -87,29 +111,23 @@ export function parseCsvText(rawText) {
       fieldStarted = true
     } else if (ch === ',') {
       row.push(field)
+      if (maxColumns != null && row.length >= maxColumns) {
+        return {
+          headers: headers || [],
+          dataRows: [],
+          columnCount: maxColumns + 1,
+          exceededMaxColumns: true,
+        }
+      }
       field = ''
       fieldStarted = false
     } else if (ch === '\r') {
       if (text[i + 1] === '\n') i += 1
-      if (row.length === 0 && field.length === 0 && !fieldStarted) {
-        rows.push([])
-      } else {
-        row.push(field)
-        rows.push(row)
-      }
-      row = []
-      field = ''
-      fieldStarted = false
+      const step = finalizeRecord()
+      if (step.done) return step.result
     } else if (ch === '\n') {
-      if (row.length === 0 && field.length === 0 && !fieldStarted) {
-        rows.push([])
-      } else {
-        row.push(field)
-        rows.push(row)
-      }
-      row = []
-      field = ''
-      fieldStarted = false
+      const step = finalizeRecord()
+      if (step.done) return step.result
     } else {
       field += ch
       fieldStarted = true
@@ -117,20 +135,19 @@ export function parseCsvText(rawText) {
   }
 
   if (field.length > 0 || row.length > 0 || fieldStarted) {
-    row.push(field)
-    rows.push(row)
+    const step = finalizeRecord()
+    if (step.done) return step.result
   }
 
-  if (rows.length === 0 || rows[0].length === 0) {
-    return { headers: [], dataRows: [], columnCount: 0 }
+  if (!headers || headers.length === 0) {
+    return { headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false }
   }
 
-  const headers = rows[0].map(h => normalizeRosterCell(h))
-  const dataRows = rows.slice(1).filter(r => r.some(cell => normalizeRosterCell(cell) !== ''))
   return {
     headers,
     dataRows,
-    columnCount: headers.length,
+    columnCount,
+    exceededMaxColumns: false,
   }
 }
 

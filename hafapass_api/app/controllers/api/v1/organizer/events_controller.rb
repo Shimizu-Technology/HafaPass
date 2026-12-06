@@ -150,12 +150,6 @@ module Api
             ActiveRecord::Base.transaction do
               current_organization.lock!("FOR KEY SHARE")
               attributes = parsed_event_params(parse_times: false)
-              can_manage = OrganizationAuthorization.allowed?(
-                user: current_user, organization: current_organization, permission: :manage_events, event: @event
-              )
-              unless can_manage
-                attributes.slice!("title", "slug", "description", "short_description", "cover_image_url", "category", "page_customization")
-              end
 
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
               pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
@@ -177,6 +171,13 @@ module Api
                 end
 
                 [@event]
+              end
+
+              can_manage = OrganizationAuthorization.allowed?(
+                user: current_user, organization: current_organization, permission: :manage_events, event: @event
+              )
+              unless can_manage
+                attributes.slice!("title", "slug", "description", "short_description", "cover_image_url", "category", "page_customization")
               end
 
               parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event.timezone || "Pacific/Guam")

@@ -732,9 +732,12 @@ RSpec.describe RosterImports::PreviewBuilder do
       epilogue = "X" * 2_048
       full_body = multipart_part + epilogue
 
+      parsed_multipart = nil
+      inner_status = nil
       inner_app = lambda do |env|
-        Rack::Multipart.parse_multipart(env)
-        [201, { "content-type" => "application/json" }, ["{}"]]
+        parsed_multipart = Rack::Multipart.parse_multipart(env)
+        inner_status = 201
+        [inner_status, { "content-type" => "application/json" }, ["{}"]]
       end
       middleware = RosterImportBodyLimit.new(inner_app, max_bytes: multipart_part.bytesize + 128)
       env = {
@@ -742,13 +745,83 @@ RSpec.describe RosterImports::PreviewBuilder do
         "SCRIPT_NAME" => "",
         "PATH_INFO" => "/api/v1/organizer/events/#{event.id}/roster_import_previews",
         "CONTENT_TYPE" => "multipart/form-data; boundary=#{boundary}",
+        Rack::RACK_MULTIPART_BUFFER_SIZE => 64,
         "rack.input" => StringIO.new(full_body)
       }
 
       status, headers, body = middleware.call(env)
+      expect(parsed_multipart).to be_a(Hash)
+      expect(inner_status).to eq(201)
       expect(status).to eq(413)
       expect(headers["cache-control"]).to include("no-store")
       expect(JSON.parse(body.join)["code"]).to eq("file_too_large")
+    end
+
+    it "rejects invalid unquoted email local-part characters like colons while preserving tagged addresses" do
+      csv = <<~CSV
+        Full Name,Email
+        Tagged Ready,ana+roster@my-club.example
+        Colon Invalid,ana:roster@example.test
+      CSV
+
+      preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" },
+        eligible_only_confirmed: true
+      )
+
+      rows = preview.rows.order(:row_number).to_a
+      expect(rows[0].outcome).to eq("ready")
+      expect(rows[0].email).to eq("ana+roster@my-club.example")
+      expect(rows[0].email_choice).to eq("use_email")
+
+      expect(rows[1].outcome).to eq("review")
+      expect(rows[1].reason_code).to eq("invalid_email")
+      expect(rows[1].email).to be_nil
+      expect(rows[1].contact_hold_state).to eq("suppressed")
+    end
+
+    it "retains valid official reference digests independently on invalid rows that keep a display name" do
+      csv = "Full Name,Member ID,Registration Number,Status\n" \
+            "Tab Status Athlete,M-9001,G-9001,\"Con\tfirmed\"\n" \
+            "Bad Member Good Reg,\"M-90\t02\",G-9002,Confirmed\n"
+
+      preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: {
+          name_mode: "full",
+          full_name_column: "0",
+          member_id_column: "1",
+          registration_number_column: "2",
+          status_column: "3"
+        },
+        accepted_statuses: ["Confirmed"]
+      )
+
+      rows = preview.rows.order(:row_number).to_a
+      expect(rows[0].outcome).to eq("invalid")
+      expect(rows[0].reason_code).to eq("control_characters")
+      expect(rows[0].display_name).to eq("Tab Status Athlete")
+      expect(rows[0].member_id_digest).to eq(RosterImports::AliasDigest.member_id(event_id: event.id, raw_value: "M-9001"))
+      expect(rows[0].registration_number_digest).to eq(
+        RosterImports::AliasDigest.registration_number(event_id: event.id, source_scope: "gi", raw_value: "G-9001")
+      )
+
+      expect(rows[1].outcome).to eq("invalid")
+      expect(rows[1].reason_code).to eq("control_characters")
+      expect(rows[1].display_name).to eq("Bad Member Good Reg")
+      expect(rows[1].member_id_digest).to be_nil
+      expect(rows[1].registration_number_digest).to eq(
+        RosterImports::AliasDigest.registration_number(event_id: event.id, source_scope: "gi", raw_value: "G-9002")
+      )
     end
   end
 end

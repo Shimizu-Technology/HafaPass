@@ -648,7 +648,9 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     delete "/api/v1/organizer/events/#{mixed_event.id}/ticket_types/#{regular_type.id}",
       headers: auth_headers_for(owner)
     expect(response).to have_http_status(:no_content)
-    expect(preview.reload.expires_at).to be_within(5.seconds).of(included_night.ends_at)
+    preview.reload
+    expect(preview.expires_at).to be_within(5.seconds).of(included_night.ends_at)
+    expect(preview.roster_deadline_at).to be_within(5.seconds).of(included_night.ends_at + 14.days)
 
     # After the shorter cutoff passes, restoring mixed mode must NOT revive the expired preview
     travel_to(included_night.ends_at + 10.minutes) do
@@ -658,36 +660,98 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("preview", "active")).to be(false)
       expect(response.parsed_body["rows"]).to eq([])
+      expect(preview.reload.roster_deadline_at).to be_within(5.seconds).of(included_night.ends_at + 14.days)
     end
   end
 
   it "parses offsetless event schedule times against the locked event timezone when timezone changes before lock acquisition" do
-    tz_event = create(:event,
+    travel_to(Time.utc(2027, 6, 1, 12, 0, 0)) do
+      tz_event = create(:event,
+        organization: organization,
+        status: :draft,
+        timezone: "Pacific/Guam",
+        starts_at: 3.days.from_now.change(sec: 0),
+        ends_at: 3.days.from_now.change(sec: 0) + 2.hours)
+
+      # Simulate another committed request changing timezone from Pacific/Guam (+10) to Asia/Tokyo (+9)
+      # after set_event loads the record and before the update transaction locks @event.
+      allow_any_instance_of(Event).to receive(:lock!).and_wrap_original do |orig, *args|
+        Event.where(id: tz_event.id).update_all(timezone: "Asia/Tokyo")
+        orig.call(*args)
+      end
+
+      patch "/api/v1/organizer/events/#{tz_event.id}",
+        params: {
+          starts_at: "2027-06-15T18:00:00",
+          ends_at: "2027-06-15T20:00:00"
+        },
+        headers: auth_headers_for(owner)
+      expect(response).to have_http_status(:ok)
+
+      tz_event.reload
+      expect(tz_event.timezone).to eq("Asia/Tokyo")
+      # 18:00 Asia/Tokyo (+09:00) == 09:00 UTC (NOT 08:00 UTC from stale Pacific/Guam +10:00)
+      expect(tz_event.starts_at.utc).to eq(Time.utc(2027, 6, 15, 9, 0, 0))
+      expect(tz_event.ends_at.utc).to eq(Time.utc(2027, 6, 15, 11, 0, 0))
+    end
+  end
+
+  it "rechecks event-manager schedule edit permission after acquiring the event lock" do
+    now = Time.current.change(usec: 0)
+    managed_event = create(:event,
       organization: organization,
       status: :draft,
-      timezone: "Pacific/Guam",
-      starts_at: 3.days.from_now.change(sec: 0),
-      ends_at: 3.days.from_now.change(sec: 0) + 2.hours)
+      doors_open_at: nil,
+      starts_at: now + 5.days,
+      ends_at: now + 5.days + 4.hours)
+    post "/api/v1/organizer/events/#{managed_event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload("Full Name,Email\nAna Cruz,ana@example.test\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
 
-    # Simulate another committed request changing timezone from Pacific/Guam (+10) to Asia/Tokyo (+9)
-    # after set_event loads the record and before the update transaction locks @event.
+    manager = create(:user, role: :organizer)
+    create(:organization_membership, organization: organization, user: manager, role: :marketer)
+    assignment = create(:event_staff_assignment,
+      organization: organization,
+      event: managed_event,
+      user: manager,
+      role: :manager)
+
+    # Control: while assignment is active, schedule edit succeeds and shortens the preview deadline
+    earlier_end = now + 2.days + 2.hours
+    patch "/api/v1/organizer/events/#{managed_event.id}",
+      params: {
+        starts_at: (now + 2.days).iso8601,
+        ends_at: earlier_end.iso8601
+      },
+      headers: auth_headers_for(manager)
+    expect(response).to have_http_status(:ok)
+    expect(managed_event.reload.ends_at).to be_within(2.seconds).of(earlier_end)
+    expect(preview.reload.roster_deadline_at).to be_within(2.seconds).of(earlier_end + 14.days)
+
+    # Race: assignment expires while the request waits to acquire the event lock
     allow_any_instance_of(Event).to receive(:lock!).and_wrap_original do |orig, *args|
-      Event.where(id: tz_event.id).update_all(timezone: "Asia/Tokyo")
+      EventStaffAssignment.where(id: assignment.id).update_all(expires_at: 1.minute.ago)
       orig.call(*args)
     end
 
-    patch "/api/v1/organizer/events/#{tz_event.id}",
+    attempted_end = now + 6.hours
+    patch "/api/v1/organizer/events/#{managed_event.id}",
       params: {
-        starts_at: "2027-06-15T18:00:00",
-        ends_at: "2027-06-15T20:00:00"
+        title: "Updated Title Only",
+        starts_at: (now + 4.hours).iso8601,
+        ends_at: attempted_end.iso8601
       },
-      headers: auth_headers_for(owner)
+      headers: auth_headers_for(manager)
     expect(response).to have_http_status(:ok)
-
-    tz_event.reload
-    expect(tz_event.timezone).to eq("Asia/Tokyo")
-    # 18:00 Asia/Tokyo (+09:00) == 09:00 UTC (NOT 08:00 UTC from stale Pacific/Guam +10:00)
-    expect(tz_event.starts_at.utc).to eq(Time.utc(2027, 6, 15, 9, 0, 0))
-    expect(tz_event.ends_at.utc).to eq(Time.utc(2027, 6, 15, 11, 0, 0))
+    expect(managed_event.reload.title).to eq("Updated Title Only")
+    expect(managed_event.ends_at).to be_within(2.seconds).of(earlier_end)
+    expect(preview.reload.roster_deadline_at).to be_within(2.seconds).of(earlier_end + 14.days)
   end
 end

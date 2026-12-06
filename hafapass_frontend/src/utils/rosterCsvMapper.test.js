@@ -23,7 +23,7 @@ describe('rosterCsvMapper', () => {
     const csv = '\nFull Name,Email\nAlice Cruz,alice@example.test\n'
     const parsed = parseCsvText(csv)
 
-    expect(parsed).toEqual({ headers: [], dataRows: [], columnCount: 0 })
+    expect(parsed).toEqual({ headers: [], dataRows: [], columnCount: 0, exceededMaxColumns: false })
   })
 
   it('skips ASCII-blank data rows after the header but preserves non-ASCII whitespace rows like Rails String#strip', () => {
@@ -60,5 +60,27 @@ describe('rosterCsvMapper', () => {
     expect(suggestColumnMapping(['Full Name', 'E-Mail']).email_column).toBe('1')
     expect(suggestColumnMapping(['Full Name', 'E-Mail Address']).email_column).toBe('1')
     expect(suggestColumnMapping(['Full Name', 'Email']).email_column).toBe('1')
+  })
+
+  it('stops parsing immediately at the 61st field even on an otherwise blank data record', () => {
+    const wideBlankLine = ','.repeat(10_000)
+    const csv = `Full Name,Email\nAlice Cruz,alice@example.test\n${wideBlankLine}\n`
+    const parsed = parseCsvText(csv)
+
+    expect(parsed.exceededMaxColumns).toBe(true)
+    expect(parsed.columnCount).toBe(61)
+    expect(parsed.dataRows).toEqual([])
+  })
+
+  it('skips empty data records streaming without retaining them while keeping valid data rows', () => {
+    const csv = `Full Name,Email\nAlice Cruz,alice@example.test\n${'\n'.repeat(20_000)}Bob Lee,bob@example.test\n`
+    const parsed = parseCsvText(csv)
+
+    expect(parsed.exceededMaxColumns).toBe(false)
+    expect(parsed.headers).toEqual(['Full Name', 'Email'])
+    expect(parsed.dataRows).toEqual([
+      ['Alice Cruz', 'alice@example.test'],
+      ['Bob Lee', 'bob@example.test'],
+    ])
   })
 })

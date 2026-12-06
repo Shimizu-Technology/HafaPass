@@ -21,7 +21,8 @@ module RosterImports
 
     CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/
     RESERVED_PLACEHOLDER_DOMAIN = "@hafapass.invalid"
-    EMAIL_REGEX = /\A[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)*@[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)+\z/
+    LOCAL_PART_ATEXT = "[a-z0-9!#$%&'*+/=?^_`{|}~-]"
+    EMAIL_REGEX = /\A#{LOCAL_PART_ATEXT}+(?:\.#{LOCAL_PART_ATEXT}+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+\z/
     DOMAIN_LABEL_REGEX = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
 
     def self.call(**)
@@ -239,9 +240,13 @@ module RosterImports
       raw_reg_num = cell_at(raw_row, parsed_mapping[:registration_number_col])
       raw_status = cell_at(raw_row, parsed_mapping[:status_col])
 
-      member_digest = safe_digest { AliasDigest.member_id(event_id: event.id, raw_value: raw_member_id) }
-      reg_digest = safe_digest do
-        AliasDigest.registration_number(event_id: event.id, source_scope: source_scope, raw_value: raw_reg_num)
+      member_id_invalid = contains_control_chars?(raw_member_id)
+      reg_num_invalid = contains_control_chars?(raw_reg_num)
+      member_digest = member_id_invalid ? nil : safe_digest { AliasDigest.member_id(event_id: event.id, raw_value: raw_member_id) }
+      reg_digest = if reg_num_invalid
+        nil
+      else
+        safe_digest { AliasDigest.registration_number(event_id: event.id, source_scope: source_scope, raw_value: raw_reg_num) }
       end
 
       # 1. Invalid name / control characters
@@ -261,8 +266,8 @@ module RosterImports
 
       trimmed_status = raw_status.to_s.strip
 
-      # 2. Control characters in IDs or status
-      if contains_control_chars?(raw_member_id) || contains_control_chars?(raw_reg_num) || contains_control_chars?(trimmed_status)
+      # 2. Control characters in IDs or status (retain digests for valid identifiers independently)
+      if member_id_invalid || reg_num_invalid || contains_control_chars?(trimmed_status)
         return build_row_attrs(
           row_number: row_number,
           outcome: "invalid",
@@ -271,8 +276,8 @@ module RosterImports
           email: nil,
           raw_email: raw_email,
           email_choice: "none",
-          member_id_digest: nil,
-          registration_number_digest: nil
+          member_id_digest: member_digest,
+          registration_number_digest: reg_digest
         )
       end
 

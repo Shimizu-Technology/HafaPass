@@ -8,6 +8,7 @@ module RosterImports
 
     ACTION = "roster_import.staged_rows_erased"
     UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
+    PLACEHOLDER_EMAIL_SUFFIXES = %w[.invalid @boxoffice.local].freeze
 
     module_function
 
@@ -28,12 +29,13 @@ module RosterImports
         end
     end
 
-    def replay!(evidence, expected_database:)
+    def replay!(evidence, expected_database:, verified_hold_selectors: {})
       check_target!(expected_database)
       raise Error, "Disable scheduled roster purge during replay" if Config.purge_enabled?
 
+      selector_map = normalize_verified_hold_selectors!(verified_hold_selectors)
       operations = validate_evidence!(evidence)
-      operations.each { |entry| replay_operation!(entry) }
+      operations.each { |entry| replay_operation!(entry, verified_hold_selectors: selector_map) }
       verify_operations!(operations)
       operations.size
     end
@@ -97,7 +99,7 @@ module RosterImports
       end
     end
 
-    def replay_operation!(entry)
+    def replay_operation!(entry, verified_hold_selectors: {})
       LegalHold.with_retention_lock(organization_id: entry.fetch(:organization_id)) do
         privacy_case = PrivacyRequest.lock("FOR NO KEY UPDATE").find_by(id: entry.fetch(:privacy_request_id))
         organization = Organization.lock("FOR NO KEY UPDATE").find_by(id: entry.fetch(:organization_id))
@@ -115,7 +117,7 @@ module RosterImports
           raise Error, "Restore erasure requires verified deletion privacy request ##{entry.fetch(:privacy_request_id)} to be restored before replay"
         end
 
-        case_emails = (Array(privacy_case.verified_emails) + [privacy_case.requester_email]).compact
+        case_emails = resolve_case_hold_emails!(privacy_case, verified_hold_selectors: verified_hold_selectors)
 
         if LegalHoldGuard.subject_scope_held?(
           organization: organization,
@@ -139,6 +141,50 @@ module RosterImports
           preview.recompute_counts!
         end
       end
+    end
+
+    def normalize_verified_hold_selectors!(verified_hold_selectors)
+      return {} if verified_hold_selectors.nil?
+      raise Error, "verified_hold_selectors must be a hash keyed by privacy_request_id" unless verified_hold_selectors.is_a?(Hash)
+
+      verified_hold_selectors.each_with_object({}) do |(raw_id, raw_emails), result|
+        id = Integer(raw_id.to_s.strip, 10, exception: false)
+        raise Error, "verified_hold_selectors contains an invalid privacy_request_id" unless positive_id?(id)
+
+        emails = usable_hold_emails(raw_emails)
+        raise Error, "verified_hold_selectors for privacy request ##{id} must contain at least one non-placeholder email" if emails.empty?
+
+        result[id] = emails
+      end
+    end
+
+    def resolve_case_hold_emails!(privacy_case, verified_hold_selectors:)
+      stored_verified = usable_hold_emails(privacy_case.verified_emails)
+      stored_requester = usable_hold_email(privacy_case.requester_email)
+      supplied = verified_hold_selectors[privacy_case.id] || []
+
+      if stored_verified.empty? || stored_requester.nil?
+        if supplied.empty?
+          raise Error,
+            "Restore erasure requires complete, un-scrubbed hold selectors for privacy request ##{privacy_case.id}; " \
+            "supply independently preserved verified_hold_selectors or restore the pre-scrub case before replay"
+        end
+        return (stored_verified + [stored_requester].compact + supplied).uniq
+      end
+
+      (stored_verified + [stored_requester] + supplied).uniq
+    end
+
+    def usable_hold_emails(values)
+      Array(values).filter_map { |value| usable_hold_email(value) }.uniq
+    end
+
+    def usable_hold_email(value)
+      normalized = AliasDigest.normalize_contact_email(value)
+      return nil if normalized.nil?
+      return nil if PLACEHOLDER_EMAIL_SUFFIXES.any? { |suffix| normalized.end_with?(suffix) }
+
+      normalized
     end
 
     def verify_scope!(entry, event, previews, rows)

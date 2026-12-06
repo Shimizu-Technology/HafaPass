@@ -55,14 +55,22 @@ const isTerminalPreviewError = error =>
   error.response?.data?.code === 'preview_not_active' ||
   isIntakeDisabledError(error)
 
-const computeExpiryDeadlineMs = (nextPreview, requestSentAtMs = Date.now()) => {
+const getMonotonicNowMs = () =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+
+const computeExpiryDeadlineMs = (nextPreview, requestSentAtMs = getMonotonicNowMs()) => {
   if (!nextPreview || nextPreview.active === false || !nextPreview.expires_at) return null
   const expiresAtMs = Date.parse(nextPreview.expires_at)
   if (Number.isNaN(expiresAtMs)) return null
-  const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : requestSentAtMs
-  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - requestSentAtMs : expiresAtMs - serverNowMs
+  const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : Number.NaN
+  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - Date.now() : expiresAtMs - serverNowMs
   return requestSentAtMs + remainingMs
 }
+
+const formatColumnOptionLabel = (header, index) =>
+  header ? `Column ${index + 1}: ${header}` : `Column ${index + 1}`
 
 const visualStatusKey = value =>
   value.replace(/[\s\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u200B-\u200D\uFEFF]+/g, ' ')
@@ -138,6 +146,7 @@ function RosterImportSession({ eventId, identity }) {
   const [updatingRows, setUpdatingRows] = useState(false)
   const [mutatingRowIds, setMutatingRowIds] = useState([])
   const [discarding, setDiscarding] = useState(false)
+  const [previewRefreshRequired, setPreviewRefreshRequired] = useState(false)
 
   const abortPendingRowRequests = useCallback(() => {
     rowsRequestSeqRef.current += 1
@@ -213,6 +222,7 @@ function RosterImportSession({ eventId, identity }) {
     setLoadedView({ previewId: null, filter: 'all', page: 1 })
     setPagination({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
     setSelectedRowIds([])
+    setPreviewRefreshRequired(false)
   }, [abortPendingDiscard, abortPendingRowRequests, invalidatePendingNoEmailMutation])
 
   const clearPrivateState = useCallback(() => {
@@ -248,7 +258,7 @@ function RosterImportSession({ eventId, identity }) {
     previewId,
     filter = 'all',
     nextPage = 1,
-    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false } = {}
+    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false, suppressGenericError = false } = {}
   ) => {
     const epoch = expectedEpoch ?? previewEpochRef.current
     abortPendingRowRequests()
@@ -261,7 +271,7 @@ function RosterImportSession({ eventId, identity }) {
     try {
       const params = { page: nextPage, per_page: 50 }
       if (filter !== 'all') params.outcome = filter
-      const requestSentAtMs = Date.now()
+      const requestSentAtMs = getMonotonicNowMs()
       const response = await apiClient.get(
         `/organizer/events/${eventId}/roster_import_previews/${previewId}`,
         { ...request.config, params }
@@ -278,7 +288,7 @@ function RosterImportSession({ eventId, identity }) {
         return false
       }
       const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
-      if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
+      if (nextDeadlineMs !== null && nextDeadlineMs <= getMonotonicNowMs()) {
         clearPreviewState()
         setActionError(EXPIRY_CLEARED_MESSAGE)
         return false
@@ -294,6 +304,7 @@ function RosterImportSession({ eventId, identity }) {
           preserveSelection,
           excludedSelectionIds,
           isInitialLoad,
+          suppressGenericError,
         })
       }
       const effectivePage = nextPagination.page || nextPage
@@ -308,6 +319,7 @@ function RosterImportSession({ eventId, identity }) {
       setPreviewExpiryDeadlineMs(nextDeadlineMs)
       setRows(nextRows)
       setPagination(nextPagination)
+      setPreviewRefreshRequired(false)
       if (preserveSelection) {
         const selectableIds = new Set(
           nextRows
@@ -349,7 +361,9 @@ function RosterImportSession({ eventId, identity }) {
         return false
       }
       reconcileLoadedView(previewId)
-      setActionError(errorMessage(error, 'Could not load preview rows.'))
+      if (!suppressGenericError) {
+        setActionError(errorMessage(error, 'Could not load preview rows.'))
+      }
       return false
     } finally {
       if (pendingRowsRef.current === request) pendingRowsRef.current = null
@@ -370,7 +384,7 @@ function RosterImportSession({ eventId, identity }) {
     setLoading(true)
     setLoadError('')
     try {
-      const requestSentAtMs = Date.now()
+      const requestSentAtMs = getMonotonicNowMs()
       const [eventRes, previewsRes] = await Promise.all([
         apiClient.get(`/organizer/events/${eventId}`, request.config),
         apiClient.get(`/organizer/events/${eventId}/roster_import_previews`, request.config),
@@ -381,7 +395,7 @@ function RosterImportSession({ eventId, identity }) {
       const activePreview = (previewsRes.data.previews || []).find(p => p.active)
       const activeDeadlineMs = computeExpiryDeadlineMs(activePreview, requestSentAtMs)
       const nextEpoch = ++previewEpochRef.current
-      if (activePreview && (activeDeadlineMs === null || activeDeadlineMs > Date.now())) {
+      if (activePreview && (activeDeadlineMs === null || activeDeadlineMs > getMonotonicNowMs())) {
         activePreviewIdRef.current = activePreview.id
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
@@ -426,7 +440,7 @@ function RosterImportSession({ eventId, identity }) {
     const expireIfDue = () => {
       if (!mountedRef.current || !current()) return false
       if (activePreviewIdRef.current !== scheduledPreviewId) return false
-      if (Date.now() < previewExpiryDeadlineMs) return false
+      if (getMonotonicNowMs() < previewExpiryDeadlineMs) return false
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return true
@@ -434,7 +448,7 @@ function RosterImportSession({ eventId, identity }) {
 
     const schedule = () => {
       if (expireIfDue()) return
-      const remaining = Math.max(0, previewExpiryDeadlineMs - Date.now())
+      const remaining = Math.max(0, previewExpiryDeadlineMs - getMonotonicNowMs())
       const delay = Math.min(remaining, MAX_EXPIRY_TIMER_MS)
       timeoutId = window.setTimeout(() => {
         timeoutId = null
@@ -461,7 +475,6 @@ function RosterImportSession({ eventId, identity }) {
   }, [clearPreviewState, current, preview, previewExpiryDeadlineMs])
 
   const handleFileChange = async e => {
-    invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
     abortPendingSubmit()
     if (activePreviewIdRef.current && loadedViewRef.current.previewId === activePreviewIdRef.current) {
@@ -507,14 +520,18 @@ function RosterImportSession({ eventId, identity }) {
       const parsed = parseCsvText(text)
       if (parseSeq !== fileParseSeqRef.current || !current()) return
 
+      if (parsed.exceededMaxColumns || parsed.columnCount > ROSTER_LIMITS.maxColumns) {
+        clearLocalFileState()
+        setActionError(
+          parsed.exceededMaxColumns
+            ? `CSV exceeds the ${ROSTER_LIMITS.maxColumns}-column limit.`
+            : `CSV has ${parsed.columnCount} columns, exceeding the ${ROSTER_LIMITS.maxColumns}-column limit.`
+        )
+        return
+      }
       if (parsed.headers.length === 0) {
         clearLocalFileState()
         setActionError('CSV file is empty or missing headers.')
-        return
-      }
-      if (parsed.columnCount > ROSTER_LIMITS.maxColumns) {
-        clearLocalFileState()
-        setActionError(`CSV has ${parsed.columnCount} columns, exceeding the ${ROSTER_LIMITS.maxColumns}-column limit.`)
         return
       }
       if (parsed.dataRows.length > ROSTER_LIMITS.maxDataRows) {
@@ -577,6 +594,7 @@ function RosterImportSession({ eventId, identity }) {
   const handleSubmitPreview = async e => {
     e.preventDefault()
     if (!canSubmitPreview || !current()) return
+    const hadPendingMutation = Boolean(pendingMutationRef.current)
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
     abortPendingSubmit()
@@ -597,7 +615,7 @@ function RosterImportSession({ eventId, identity }) {
       formData.append('accepted_statuses', JSON.stringify(hasStatusColumn ? acceptedStatuses : []))
       formData.append('eligible_only_confirmed', String(!hasStatusColumn && eligibleOnlyConfirmed))
 
-      const requestSentAtMs = Date.now()
+      const requestSentAtMs = getMonotonicNowMs()
       const response = await apiClient.post(
         `/organizer/events/${eventId}/roster_import_previews`,
         formData,
@@ -614,9 +632,35 @@ function RosterImportSession({ eventId, identity }) {
         return
       }
       const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
-      if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
-        clearPreviewState()
-        setActionError(EXPIRY_CLEARED_MESSAGE)
+      if (nextDeadlineMs !== null && nextDeadlineMs <= getMonotonicNowMs()) {
+        // Request-start cutoff is a conservative display bound on create; recheck
+        // the newly created preview via detail GET while keeping row data hidden.
+        const nextEpoch = ++previewEpochRef.current
+        invalidatePendingNoEmailMutation()
+        abortPendingRowRequests()
+        abortPendingDiscard()
+        activePreviewIdRef.current = nextPreview?.id ?? null
+        outcomeFilterRef.current = 'all'
+        pageRef.current = 1
+        loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
+        setLoadedView({ previewId: null, filter: 'all', page: 1 })
+        setPreview(null)
+        setPreviewExpiryDeadlineMs(null)
+        setRows([])
+        setOutcomeFilter('all')
+        setPage(1)
+        setSelectedRowIds([])
+        setPreviewRefreshRequired(false)
+        clearLocalFileState()
+        if (!nextPreview?.id) {
+          clearPreviewState()
+          setActionError(EXPIRY_CLEARED_MESSAGE)
+          return
+        }
+        const rechecked = await loadPreviewRows(nextPreview.id, 'all', 1, { expectedEpoch: nextEpoch })
+        if (rechecked && mountedRef.current && request.current() && submitSeq === submitSeqRef.current) {
+          setNotice('Preview created. No tickets, inventory holds, or emails were created.')
+        }
         return
       }
       previewEpochRef.current += 1
@@ -636,6 +680,7 @@ function RosterImportSession({ eventId, identity }) {
       setOutcomeFilter('all')
       setPage(1)
       setSelectedRowIds([])
+      setPreviewRefreshRequired(false)
       clearLocalFileState()
       setNotice('Preview created. No tickets, inventory holds, or emails were created.')
     } catch (error) {
@@ -651,8 +696,20 @@ function RosterImportSession({ eventId, identity }) {
         setActionError(errorMessage(error, 'Could not build participant preview.'))
         return
       }
-      if (activePreviewIdRef.current) reconcileLoadedView(activePreviewIdRef.current)
+      const openPreviewId = activePreviewIdRef.current
+      if (openPreviewId) reconcileLoadedView(openPreviewId)
       setActionError(errorMessage(error, 'Could not build participant preview.'))
+      if (hadPendingMutation && openPreviewId) {
+        const reconciled = await loadPreviewRows(
+          openPreviewId,
+          loadedViewRef.current.filter,
+          loadedViewRef.current.page,
+          { suppressGenericError: true }
+        )
+        if (!reconciled && mountedRef.current && activePreviewIdRef.current === openPreviewId) {
+          setPreviewRefreshRequired(true)
+        }
+      }
     } finally {
       if (pendingSubmitRef.current === request) pendingSubmitRef.current = null
       if (mountedRef.current && submitSeq === submitSeqRef.current) setSubmitting(false)
@@ -664,6 +721,7 @@ function RosterImportSession({ eventId, identity }) {
     if (
       !preview ||
       preview.active === false ||
+      previewRefreshRequired ||
       !rowIds.length ||
       updatingRowsRef.current ||
       updatingRows ||
@@ -681,7 +739,7 @@ function RosterImportSession({ eventId, identity }) {
     ) {
       return
     }
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -720,10 +778,15 @@ function RosterImportSession({ eventId, identity }) {
         targetPreviewId,
         outcomeFilterRef.current,
         pageRef.current,
-        { expectedEpoch: epoch, preserveSelection: true, excludedSelectionIds: mutatedSet }
+        { expectedEpoch: epoch, preserveSelection: true, excludedSelectionIds: mutatedSet, suppressGenericError: true }
       )
-      if (!loaded || !mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
+      if (!mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
+        return
+      }
+      if (!loaded) {
+        setPreviewRefreshRequired(true)
+        setActionError('No-email selection was saved, but refreshing the preview failed. Refresh the preview before making more changes.')
         return
       }
       setNotice(
@@ -768,6 +831,7 @@ function RosterImportSession({ eventId, identity }) {
   const handleDiscardPreview = async () => {
     if (!preview || discarding || !current()) return
     const targetPreviewId = preview.id
+    const hadPendingMutation = Boolean(pendingMutationRef.current)
     const epoch = ++previewEpochRef.current
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
@@ -813,6 +877,17 @@ function RosterImportSession({ eventId, identity }) {
       }
       reconcileLoadedView(targetPreviewId)
       setActionError(errorMessage(error, 'Could not discard preview.'))
+      if (hadPendingMutation && activePreviewIdRef.current === targetPreviewId) {
+        const reconciled = await loadPreviewRows(
+          targetPreviewId,
+          loadedViewRef.current.filter,
+          loadedViewRef.current.page,
+          { expectedEpoch: epoch, suppressGenericError: true }
+        )
+        if (!reconciled && mountedRef.current && activePreviewIdRef.current === targetPreviewId) {
+          setPreviewRefreshRequired(true)
+        }
+      }
     } finally {
       if (pendingDiscardRef.current === request) pendingDiscardRef.current = null
       if (mountedRef.current && discardSeq === discardSeqRef.current) setDiscarding(false)
@@ -822,7 +897,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleFilterChange = tab => {
     if (!preview || discarding) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -838,7 +913,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handlePageChange = nextPage => {
     if (!preview || discarding) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -850,9 +925,15 @@ function RosterImportSession({ eventId, identity }) {
     loadPreviewRows(preview.id, outcomeFilterRef.current, nextPage)
   }
 
+  const handleRefreshPreview = () => {
+    if (!preview || discarding || loadingRowsRef.current || !current()) return
+    setActionError('')
+    loadPreviewRows(preview.id, outcomeFilterRef.current, pageRef.current)
+  }
+
   const handleToggleRowSelection = (rowId, checked) => {
-    if (!preview || preview.active === false || discarding || !current()) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
+    if (!preview || preview.active === false || previewRefreshRequired || discarding || !current()) return
+    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -876,8 +957,8 @@ function RosterImportSession({ eventId, identity }) {
     loadedView.filter === outcomeFilter &&
     loadedView.page === page
   )
-  const rowActionsDisabled = updatingRows || discarding || loadingRows || !rowsMatchView
-  const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && rowsMatchView)
+  const rowActionsDisabled = updatingRows || discarding || loadingRows || previewRefreshRequired || !rowsMatchView
+  const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && !previewRefreshRequired && rowsMatchView)
 
   if (loading || loadError) {
     return (
@@ -927,9 +1008,21 @@ function RosterImportSession({ eventId, identity }) {
           )}
 
           {actionError && (
-            <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{actionError}</span>
+            <div role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{actionError}</span>
+              </div>
+              {preview && previewRefreshRequired && (
+                <button
+                  type="button"
+                  disabled={loadingRows || discarding}
+                  onClick={handleRefreshPreview}
+                  className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  Refresh preview
+                </button>
+              )}
             </div>
           )}
 
@@ -1050,7 +1143,7 @@ function RosterImportSession({ eventId, identity }) {
                       className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                     >
                       <option value="">-- Select column --</option>
-                      {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                      {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                     </select>
                   </div>
                 ) : (
@@ -1066,7 +1159,7 @@ function RosterImportSession({ eventId, identity }) {
                         className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                       >
                         <option value="">-- Select column --</option>
-                        {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                        {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                       </select>
                     </div>
                     <div>
@@ -1080,7 +1173,7 @@ function RosterImportSession({ eventId, identity }) {
                         className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                       >
                         <option value="">-- Select column --</option>
-                        {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                        {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                       </select>
                     </div>
                     <div>
@@ -1109,7 +1202,7 @@ function RosterImportSession({ eventId, identity }) {
                     className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                   >
                     <option value="">Not mapped</option>
-                    {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                    {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                   </select>
                 </div>
 
@@ -1122,7 +1215,7 @@ function RosterImportSession({ eventId, identity }) {
                     className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                   >
                     <option value="">Not mapped</option>
-                    {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                    {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                   </select>
                 </div>
 
@@ -1135,7 +1228,7 @@ function RosterImportSession({ eventId, identity }) {
                     className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                   >
                     <option value="">Not mapped</option>
-                    {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                    {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                   </select>
                 </div>
 
@@ -1148,7 +1241,7 @@ function RosterImportSession({ eventId, identity }) {
                     className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                   >
                     <option value="">Not mapped</option>
-                    {headers.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}
+                    {headers.map((h, i) => <option key={i} value={String(i)}>{formatColumnOptionLabel(h, i)}</option>)}
                   </select>
                 </div>
               </div>

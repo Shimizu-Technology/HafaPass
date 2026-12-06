@@ -431,7 +431,9 @@ module RosterImports
 
       # Only one digest is allowed in each slot (member, Gi registration, No-Gi
       # registration). Query each discovered slot once, using only indexed digests
-      # and opaque row evidence. An invalid row may match an already verified
+      # and opaque row evidence. An invalid/excluded row, or any row whose raw
+      # contact email was suppressed/unverified (including invalid_email rows even
+      # after issue_without_email promotion), may match an already corroborated
       # identifier, but cannot establish the connection to a new one.
       unverified_links = []
       RosterImportRow.uncached do
@@ -443,28 +445,35 @@ module RosterImports
             row_scope.where(source_scope: slot, registration_number_digest: digest)
           end
 
-          matching.pluck(:id, :roster_import_preview_id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code, :outcome)
-            .each do |id, preview_id, scope, member_digest, registration_digest, reason, outcome|
-              next if candidates.key?(id)
+          matching.pluck(
+            :id, :roster_import_preview_id, :source_scope,
+            :member_id_digest, :registration_number_digest,
+            :reason_code, :outcome, :contact_hold_state
+          ).each do |id, preview_id, scope, member_digest, registration_digest, reason, outcome, contact_hold_state|
+            next if candidates.key?(id)
 
-              if reason == "conflicting_aliases" || !RosterImportPreview::SOURCE_SCOPES.include?(scope)
-                raise_conflicting_alias_group!
-              end
-
-              { member_id: member_digest, scope => registration_digest }.compact.each do |partner_slot, partner_digest|
-                if digests.key?(partner_slot)
-                  raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
-                elsif %w[invalid excluded].include?(outcome)
-                  unverified_links << [partner_slot, partner_digest]
-                else
-                  raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)
-
-                  digests[partner_slot] = partner_digest
-                  pending << partner_slot
-                end
-              end
-              candidates[id] = [preview_id, scope, member_digest, registration_digest, reason, outcome]
+            if reason == "conflicting_aliases" || !RosterImportPreview::SOURCE_SCOPES.include?(scope)
+              raise_conflicting_alias_group!
             end
+
+            can_establish_alias = !%w[invalid excluded].include?(outcome) &&
+              reason != "invalid_email" &&
+              %w[present absent].include?(contact_hold_state)
+
+            { member_id: member_digest, scope => registration_digest }.compact.each do |partner_slot, partner_digest|
+              if digests.key?(partner_slot)
+                raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
+              elsif !can_establish_alias
+                unverified_links << [partner_slot, partner_digest]
+              else
+                raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)
+
+                digests[partner_slot] = partner_digest
+                pending << partner_slot
+              end
+            end
+            candidates[id] = [preview_id, scope, member_digest, registration_digest, reason, outcome, contact_hold_state]
+          end
         end
       end
       raise_conflicting_alias_group! unless unverified_links.all? { |slot, digest| digests[slot] == digest }
