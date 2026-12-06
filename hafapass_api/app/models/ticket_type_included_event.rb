@@ -191,6 +191,7 @@ class TicketTypeIncludedEvent < ApplicationRecord
     should_be_pass = TicketTypeIncludedEvent.where(ticket_type_id: ticket_type_id).exists?
     if TicketType.where(id: ticket_type_id).where.not(is_pass: should_be_pass).update_all(is_pass: should_be_pass).positive?
       ticket_type.is_pass = should_be_pass
+      ticket_type.clear_attribute_changes([:is_pass])
     end
   end
 end
