@@ -61,6 +61,10 @@ function RosterImportSession({ eventId, identity }) {
   const activePreviewIdRef = useRef(null)
   const outcomeFilterRef = useRef('all')
   const pageRef = useRef(1)
+  const loadedViewRef = useRef({ previewId: null, filter: 'all', page: 1 })
+  const loadingRowsRef = useRef(false)
+  const updatingRowsRef = useRef(false)
+  const mutatingRowIdsRef = useRef([])
 
   const [event, setEvent] = useState(null)
   const [intakeEnabled, setIntakeEnabled] = useState(true)
@@ -71,6 +75,7 @@ function RosterImportSession({ eventId, identity }) {
 
   // Local-only file & mapping state (cleared on file change/close/discard/unmount)
   const [selectedFile, setSelectedFile] = useState(null)
+  const [parsingFile, setParsingFile] = useState(false)
   const [sourceScope, setSourceScope] = useState('')
   const [headers, setHeaders] = useState([])
   const [localDataRows, setLocalDataRows] = useState([])
@@ -84,22 +89,32 @@ function RosterImportSession({ eventId, identity }) {
   const [rows, setRows] = useState([])
   const [outcomeFilter, setOutcomeFilter] = useState('all')
   const [page, setPage] = useState(1)
+  const [loadedView, setLoadedView] = useState({ previewId: null, filter: 'all', page: 1 })
+  const [loadingRows, setLoadingRows] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
   const [selectedRowIds, setSelectedRowIds] = useState([])
   const [updatingRows, setUpdatingRows] = useState(false)
+  const [mutatingRowIds, setMutatingRowIds] = useState([])
   const [discarding, setDiscarding] = useState(false)
 
   const abortPendingRowRequests = useCallback(() => {
     rowsRequestSeqRef.current += 1
     pendingRowsRef.current?.controller.abort()
     pendingRowsRef.current = null
+    loadingRowsRef.current = false
+    if (mountedRef.current) setLoadingRows(false)
   }, [])
 
   const invalidatePendingNoEmailMutation = useCallback(() => {
     mutationSeqRef.current += 1
     pendingMutationRef.current?.controller.abort()
     pendingMutationRef.current = null
-    if (mountedRef.current) setUpdatingRows(false)
+    updatingRowsRef.current = false
+    mutatingRowIdsRef.current = []
+    if (mountedRef.current) {
+      setUpdatingRows(false)
+      setMutatingRowIds([])
+    }
   }, [])
 
   const abortPendingSubmit = useCallback(() => {
@@ -129,6 +144,7 @@ function RosterImportSession({ eventId, identity }) {
   const clearLocalFileState = useCallback(() => {
     fileParseSeqRef.current += 1
     setSelectedFile(null)
+    setParsingFile(false)
     setSourceScope('')
     setHeaders([])
     setLocalDataRows([])
@@ -144,10 +160,12 @@ function RosterImportSession({ eventId, identity }) {
     activePreviewIdRef.current = null
     outcomeFilterRef.current = 'all'
     pageRef.current = 1
+    loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
     setPreview(null)
     setRows([])
     setOutcomeFilter('all')
     setPage(1)
+    setLoadedView({ previewId: null, filter: 'all', page: 1 })
     setPagination({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
     setSelectedRowIds([])
   }, [abortAllPendingRequests, clearLocalFileState])
@@ -161,17 +179,25 @@ function RosterImportSession({ eventId, identity }) {
       activePreviewIdRef.current = null
       outcomeFilterRef.current = 'all'
       pageRef.current = 1
+      loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
       clearLocalFileState()
     }
   }, [abortAllPendingRequests, clearLocalFileState])
 
-  const loadPreviewRows = useCallback(async (previewId, filter = 'all', nextPage = 1, { expectedEpoch } = {}) => {
+  const loadPreviewRows = useCallback(async (
+    previewId,
+    filter = 'all',
+    nextPage = 1,
+    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null } = {}
+  ) => {
     const epoch = expectedEpoch ?? previewEpochRef.current
     abortPendingRowRequests()
     const request = beginRequest()
     if (!request) return false
     const seq = rowsRequestSeqRef.current
     pendingRowsRef.current = request
+    loadingRowsRef.current = true
+    setLoadingRows(true)
     try {
       const params = { page: nextPage, per_page: 50 }
       if (filter !== 'all') params.outcome = filter
@@ -185,23 +211,53 @@ function RosterImportSession({ eventId, identity }) {
       }
       const nextPreview = response.data.preview
       if (nextPreview && nextPreview.id !== previewId) return false
+      const nextRows = nextPreview?.active === false ? [] : (response.data.rows || [])
+      const nextView = { previewId, filter, page: nextPage }
+      loadedViewRef.current = nextView
+      setLoadedView(nextView)
       setPreview(nextPreview)
-      setRows(nextPreview?.active === false ? [] : (response.data.rows || []))
+      setRows(nextRows)
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
-      setSelectedRowIds([])
+      if (preserveSelection) {
+        const selectableIds = new Set(
+          nextRows
+            .filter(r => r.resolvable_for_no_email && r.email_choice !== 'issue_without_email')
+            .map(r => r.id)
+        )
+        setSelectedRowIds(prev => prev.filter(id => selectableIds.has(id) && !excludedSelectionIds?.has(id)))
+      } else {
+        setSelectedRowIds([])
+      }
       return true
     } catch (error) {
       if (!mountedRef.current || !request.current() || seq !== rowsRequestSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== previewId) {
         return false
       }
+      if ([401, 403, 404].includes(error.response?.status)) {
+        loadingRowsRef.current = false
+        setLoadingRows(false)
+        clearPrivateState()
+        setActionError(errorMessage(error, 'Could not load preview rows.'))
+        return false
+      }
+      if (loadedViewRef.current.previewId === previewId) {
+        outcomeFilterRef.current = loadedViewRef.current.filter
+        pageRef.current = loadedViewRef.current.page
+        setOutcomeFilter(loadedViewRef.current.filter)
+        setPage(loadedViewRef.current.page)
+      }
       setActionError(errorMessage(error, 'Could not load preview rows.'))
       return false
     } finally {
       if (pendingRowsRef.current === request) pendingRowsRef.current = null
+      if (mountedRef.current && seq === rowsRequestSeqRef.current) {
+        loadingRowsRef.current = false
+        setLoadingRows(false)
+      }
       request.release()
     }
-  }, [abortPendingRowRequests, beginRequest, eventId])
+  }, [abortPendingRowRequests, beginRequest, clearPrivateState, eventId])
 
   const fetchInitial = useCallback(async () => {
     abortAllPendingRequests()
@@ -224,6 +280,8 @@ function RosterImportSession({ eventId, identity }) {
         activePreviewIdRef.current = activePreview.id
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
+        loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
+        setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(activePreview)
         setOutcomeFilter('all')
         setPage(1)
@@ -232,12 +290,15 @@ function RosterImportSession({ eventId, identity }) {
         activePreviewIdRef.current = null
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
+        loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
+        setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(null)
         setRows([])
         setSelectedRowIds([])
       }
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
+      setLoading(false)
       if ([401, 403, 404].includes(error.response?.status)) clearPrivateState()
       setLoadError(errorMessage(error, 'Could not load participant import workspace.'))
     } finally {
@@ -253,6 +314,12 @@ function RosterImportSession({ eventId, identity }) {
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
     abortPendingSubmit()
+    if (activePreviewIdRef.current && loadedViewRef.current.previewId === activePreviewIdRef.current) {
+      outcomeFilterRef.current = loadedViewRef.current.filter
+      pageRef.current = loadedViewRef.current.page
+      setOutcomeFilter(loadedViewRef.current.filter)
+      setPage(loadedViewRef.current.page)
+    }
     setActionError('')
     setNotice('')
     const file = e.target.files?.[0]
@@ -266,6 +333,7 @@ function RosterImportSession({ eventId, identity }) {
     // Clear prior file choices immediately so stale source/status selections
     // can never carry over onto a different file while parsing runs.
     setSelectedFile(null)
+    setParsingFile(true)
     setSourceScope('')
     setHeaders([])
     setLocalDataRows([])
@@ -274,6 +342,7 @@ function RosterImportSession({ eventId, identity }) {
     setEligibleOnlyConfirmed(false)
 
     if (file.size > ROSTER_LIMITS.maxFileBytes) {
+      setParsingFile(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
       setActionError('CSV file exceeds the 5 MiB limit. Split the export or remove unused columns and try again.')
       return
@@ -305,6 +374,7 @@ function RosterImportSession({ eventId, identity }) {
       }
 
       const suggested = suggestColumnMapping(parsed.headers)
+      setParsingFile(false)
       setSelectedFile(file)
       setSourceScope('')
       setHeaders(parsed.headers)
@@ -385,11 +455,15 @@ function RosterImportSession({ eventId, identity }) {
       invalidatePendingNoEmailMutation()
       abortPendingRowRequests()
       const nextPreview = response.data.preview
+      const nextRows = nextPreview?.active === false ? [] : (response.data.rows || [])
+      const nextView = { previewId: nextPreview?.id ?? null, filter: 'all', page: 1 }
       activePreviewIdRef.current = nextPreview?.id ?? null
       outcomeFilterRef.current = 'all'
       pageRef.current = 1
+      loadedViewRef.current = nextView
+      setLoadedView(nextView)
       setPreview(nextPreview)
-      setRows(response.data.rows || [])
+      setRows(nextRows)
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
       setOutcomeFilter('all')
       setPage(1)
@@ -407,39 +481,70 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleResolveNoEmail = async (rowIds, choice = 'issue_without_email') => {
-    if (!preview || !rowIds.length || updatingRows || discarding || !current()) return
+    if (
+      !preview ||
+      preview.active === false ||
+      !rowIds.length ||
+      updatingRowsRef.current ||
+      updatingRows ||
+      discarding ||
+      loadingRowsRef.current ||
+      loadingRows ||
+      !current()
+    ) {
+      return
+    }
+    if (
+      loadedViewRef.current.previewId !== preview.id ||
+      loadedViewRef.current.filter !== outcomeFilterRef.current ||
+      loadedViewRef.current.page !== pageRef.current
+    ) {
+      return
+    }
+    const visibleRowIds = new Set(rows.map(r => r.id))
+    const targetRowIds = Array.from(new Set(rowIds)).filter(id => visibleRowIds.has(id))
+    if (!targetRowIds.length) return
+
     const targetPreviewId = preview.id
     const epoch = previewEpochRef.current
-    const targetFilter = outcomeFilterRef.current
-    const targetPage = pageRef.current
     abortPendingRowRequests()
     invalidatePendingNoEmailMutation()
     const request = beginRequest()
     if (!request) return
     const mutationSeq = ++mutationSeqRef.current
     pendingMutationRef.current = request
+    updatingRowsRef.current = true
+    mutatingRowIdsRef.current = targetRowIds
     setUpdatingRows(true)
+    setMutatingRowIds(targetRowIds)
     setActionError('')
     setNotice('')
     try {
       await apiClient.patch(
         `/organizer/events/${eventId}/roster_import_previews/${targetPreviewId}/resolve_no_email`,
-        { row_ids: rowIds, choice },
+        { row_ids: targetRowIds, choice },
         request.config
       )
       if (!mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
-      const loaded = await loadPreviewRows(targetPreviewId, targetFilter, targetPage, { expectedEpoch: epoch })
+      const mutatedSet = new Set(targetRowIds)
+      setSelectedRowIds(prev => prev.filter(id => !mutatedSet.has(id)))
+      const loaded = await loadPreviewRows(
+        targetPreviewId,
+        outcomeFilterRef.current,
+        pageRef.current,
+        { expectedEpoch: epoch, preserveSelection: true, excludedSelectionIds: mutatedSet }
+      )
       if (!loaded || !mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
       setNotice(
         choice === 'issue_without_email'
-          ? `Marked ${rowIds.length} row(s) as Issue without email.`
-          : `Returned ${rowIds.length} row(s) to Needs review.`
+          ? `Marked ${targetRowIds.length} row(s) as Issue without email.`
+          : `Returned ${targetRowIds.length} row(s) to Needs review.`
       )
     } catch (error) {
       if (!mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
@@ -449,7 +554,12 @@ function RosterImportSession({ eventId, identity }) {
       setActionError(errorMessage(error, 'Could not update no-email selection.'))
     } finally {
       if (pendingMutationRef.current === request) pendingMutationRef.current = null
-      if (mountedRef.current && mutationSeq === mutationSeqRef.current) setUpdatingRows(false)
+      if (mountedRef.current && mutationSeq === mutationSeqRef.current) {
+        updatingRowsRef.current = false
+        mutatingRowIdsRef.current = []
+        setUpdatingRows(false)
+        setMutatingRowIds([])
+      }
       request.release()
     }
   }
@@ -488,8 +598,8 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleFilterChange = tab => {
-    if (!preview) return
-    invalidatePendingNoEmailMutation()
+    if (!preview || discarding) return
+    setActionError('')
     outcomeFilterRef.current = tab
     pageRef.current = 1
     setOutcomeFilter(tab)
@@ -499,8 +609,8 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handlePageChange = nextPage => {
-    if (!preview) return
-    invalidatePendingNoEmailMutation()
+    if (!preview || discarding) return
+    setActionError('')
     pageRef.current = nextPage
     setPage(nextPage)
     setSelectedRowIds([])
@@ -508,11 +618,28 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleToggleRowSelection = (rowId, checked) => {
-    invalidatePendingNoEmailMutation()
+    if (!preview || preview.active === false || discarding || !current()) return
+    if (
+      loadedViewRef.current.previewId !== preview.id ||
+      loadedViewRef.current.filter !== outcomeFilterRef.current ||
+      loadedViewRef.current.page !== pageRef.current
+    ) {
+      return
+    }
+    if (mutatingRowIdsRef.current.includes(rowId)) return
     setSelectedRowIds(prev => (checked ? (prev.includes(rowId) ? prev : [...prev, rowId]) : prev.filter(id => id !== rowId)))
   }
 
   const resolvableInView = rows.filter(r => r.resolvable_for_no_email && r.email_choice !== 'issue_without_email')
+  const rowsMatchView = Boolean(
+    preview &&
+    preview.active !== false &&
+    loadedView.previewId === preview.id &&
+    loadedView.filter === outcomeFilter &&
+    loadedView.page === page
+  )
+  const rowActionsDisabled = updatingRows || discarding || loadingRows || !rowsMatchView
+  const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && rowsMatchView)
 
   if (loading || loadError) {
     return (
@@ -628,6 +755,19 @@ function RosterImportSession({ eventId, identity }) {
               </select>
             </div>
           </div>
+
+          {parsingFile && headers.length === 0 && (
+            <div className="flex items-center justify-between gap-3 border-t border-neutral-200 pt-4">
+              <p role="status" className="text-sm text-neutral-600">Reading CSV locally…</p>
+              <button
+                type="button"
+                onClick={handleClearFile}
+                className="rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                Clear file
+              </button>
+            </div>
+          )}
 
           {headers.length > 0 && (
             <div className="space-y-4 border-t border-neutral-200 pt-4">
@@ -853,7 +993,7 @@ function RosterImportSession({ eventId, identity }) {
                   {selectedRowIds.length > 0 && (
                     <button
                       type="button"
-                      disabled={updatingRows || discarding}
+                      disabled={rowActionsDisabled}
                       onClick={() => handleResolveNoEmail(selectedRowIds, 'issue_without_email')}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
                     >
@@ -863,7 +1003,7 @@ function RosterImportSession({ eventId, identity }) {
                   )}
                   <button
                     type="button"
-                    disabled={updatingRows || discarding}
+                    disabled={rowActionsDisabled}
                     onClick={() => handleResolveNoEmail(resolvableInView.map(r => r.id), 'issue_without_email')}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
                   >
@@ -890,22 +1030,30 @@ function RosterImportSession({ eventId, identity }) {
               ))}
             </div>
 
-            <div role="group" aria-label="Filter preview rows by outcome" className="flex flex-wrap gap-1.5">
-              {['all', 'ready', 'repeated', 'excluded', 'review', 'invalid'].map(tab => (
-                <button
-                  key={tab}
-                  type="button"
-                  aria-pressed={outcomeFilter === tab}
-                  onClick={() => handleFilterChange(tab)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize ${
-                    outcomeFilter === tab
-                      ? 'bg-neutral-900 text-white'
-                      : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
-                  }`}
-                >
-                  {tab === 'all' ? `All (${preview.counts.total})` : tab}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="group" aria-label="Filter preview rows by outcome" className="flex flex-wrap gap-1.5">
+                {['all', 'ready', 'repeated', 'excluded', 'review', 'invalid'].map(tab => (
+                  <button
+                    key={tab}
+                    type="button"
+                    disabled={discarding}
+                    aria-pressed={outcomeFilter === tab}
+                    onClick={() => handleFilterChange(tab)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize disabled:opacity-50 ${
+                      outcomeFilter === tab
+                        ? 'bg-neutral-900 text-white'
+                        : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {tab === 'all' ? `All (${preview.counts.total})` : tab}
+                  </button>
+                ))}
+              </div>
+              {loadingRows && (
+                <p role="status" className="text-xs text-neutral-600">
+                  Loading preview rows…
+                </p>
+              )}
             </div>
 
             <div className="overflow-x-auto rounded-lg border border-neutral-200">
@@ -932,6 +1080,7 @@ function RosterImportSession({ eventId, identity }) {
                               type="checkbox"
                               aria-label={`Select row ${row.row_number}`}
                               checked={checked}
+                              disabled={!canToggleRowSelection || mutatingRowIds.includes(row.id)}
                               onChange={e => handleToggleRowSelection(row.id, e.target.checked)}
                             />
                           )}
@@ -978,7 +1127,7 @@ function RosterImportSession({ eventId, identity }) {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={page <= 1}
+                    disabled={page <= 1 || discarding}
                     onClick={() => handlePageChange(page - 1)}
                     className="rounded border border-neutral-300 px-2.5 py-1 disabled:opacity-50"
                   >
@@ -986,7 +1135,7 @@ function RosterImportSession({ eventId, identity }) {
                   </button>
                   <button
                     type="button"
-                    disabled={page >= pagination.total_pages}
+                    disabled={page >= pagination.total_pages || discarding}
                     onClick={() => handlePageChange(page + 1)}
                     className="rounded border border-neutral-300 px-2.5 py-1 disabled:opacity-50"
                   >

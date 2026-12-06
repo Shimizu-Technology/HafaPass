@@ -1,0 +1,58 @@
+import { describe, it, expect } from 'vitest'
+import {
+  normalizeRosterCell,
+  parseCsvText,
+  suggestColumnMapping,
+  extractDistinctStatusValues,
+} from './rosterCsvMapper'
+
+describe('rosterCsvMapper', () => {
+  it('preserves a leading comma-only logical record as the header row to match Rails CSV', () => {
+    const csv = ',\nFull Name,Email\nAlice Cruz,alice@example.test\n'
+    const parsed = parseCsvText(csv)
+
+    expect(parsed.columnCount).toBe(2)
+    expect(parsed.headers).toEqual(['', ''])
+    expect(parsed.dataRows).toEqual([
+      ['Full Name', 'Email'],
+      ['Alice Cruz', 'alice@example.test'],
+    ])
+  })
+
+  it('rejects a leading empty line as missing headers to match Rails CSV', () => {
+    const csv = '\nFull Name,Email\nAlice Cruz,alice@example.test\n'
+    const parsed = parseCsvText(csv)
+
+    expect(parsed).toEqual({ headers: [], dataRows: [], columnCount: 0 })
+  })
+
+  it('skips ASCII-blank data rows after the header but preserves non-ASCII whitespace rows like Rails String#strip', () => {
+    const csv = 'Full Name,Email\n,\n   ,\t \n\u00A0,\nAlice Cruz,alice@example.test\n'
+    const parsed = parseCsvText(csv)
+
+    expect(parsed.headers).toEqual(['Full Name', 'Email'])
+    expect(parsed.dataRows).toEqual([
+      ['\u00A0', ''],
+      ['Alice Cruz', 'alice@example.test'],
+    ])
+  })
+
+  it('normalizes status values with the same ASCII whitespace rules as Rails String#strip', () => {
+    const csv = '\uFEFFFull Name,Status\nAlice, Confirmed \nBob,Confirmed\u00A0\nCara,   \nDave,Confirmed\u3000\n'
+    const parsed = parseCsvText(csv)
+    const mapping = suggestColumnMapping(parsed.headers)
+
+    expect(mapping.full_name_column).toBe('0')
+    expect(mapping.status_column).toBe('1')
+
+    const statuses = extractDistinctStatusValues(parsed.dataRows, mapping.status_column)
+    expect(statuses).toHaveLength(3)
+    expect(statuses).toEqual(expect.arrayContaining([
+      { value: 'Confirmed', count: 1 },
+      { value: 'Confirmed\u00A0', count: 1 },
+      { value: 'Confirmed\u3000', count: 1 },
+    ]))
+    expect(normalizeRosterCell('  Confirmed\u00A0 ')).toBe('Confirmed\u00A0')
+    expect(normalizeRosterCell(' \t Confirmed \r\n ')).toBe('Confirmed')
+  })
+})

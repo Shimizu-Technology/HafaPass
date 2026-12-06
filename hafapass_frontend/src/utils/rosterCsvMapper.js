@@ -36,20 +36,37 @@ const ALIASES = {
   ],
 }
 
+// Matches Ruby String#strip (ASCII whitespace: \0, \t, \n, \v, \f, \r, space)
+// so browser blank-row skipping and status discovery match PreviewBuilder exactly.
+function isRailsWhitespaceCode(code) {
+  return code === 0x00 || code === 0x20 || (code >= 0x09 && code <= 0x0d)
+}
+
+export function normalizeRosterCell(value) {
+  const str = String(value ?? '')
+  let start = 0
+  let end = str.length
+  while (start < end && isRailsWhitespaceCode(str.charCodeAt(start))) start += 1
+  while (end > start && isRailsWhitespaceCode(str.charCodeAt(end - 1))) end -= 1
+  return str.slice(start, end)
+}
+
 function normalizeHeader(value) {
-  return String(value || '')
+  return normalizeRosterCell(value)
     .replace(/^\uFEFF/, '')
-    .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, ' ')
+    .trim()
 }
 
 // RFC-4180-compatible CSV parser that preserves Unicode, leading zeros, and quoted newlines.
+// Uses the same leading logical record and blank data-row rules as Rails CSV in PreviewBuilder.
 export function parseCsvText(rawText) {
   const text = String(rawText || '').replace(/^\uFEFF/, '')
   const rows = []
   let row = []
   let field = ''
+  let fieldStarted = false
   let inQuotes = false
 
   for (let i = 0; i < text.length; i += 1) {
@@ -67,37 +84,49 @@ export function parseCsvText(rawText) {
       }
     } else if (ch === '"') {
       inQuotes = true
+      fieldStarted = true
     } else if (ch === ',') {
       row.push(field)
       field = ''
+      fieldStarted = false
     } else if (ch === '\r') {
       if (text[i + 1] === '\n') i += 1
-      row.push(field)
-      rows.push(row)
+      if (row.length === 0 && field.length === 0 && !fieldStarted) {
+        rows.push([])
+      } else {
+        row.push(field)
+        rows.push(row)
+      }
       row = []
       field = ''
+      fieldStarted = false
     } else if (ch === '\n') {
-      row.push(field)
-      rows.push(row)
+      if (row.length === 0 && field.length === 0 && !fieldStarted) {
+        rows.push([])
+      } else {
+        row.push(field)
+        rows.push(row)
+      }
       row = []
       field = ''
+      fieldStarted = false
     } else {
       field += ch
+      fieldStarted = true
     }
   }
 
-  if (field.length > 0 || row.length > 0) {
+  if (field.length > 0 || row.length > 0 || fieldStarted) {
     row.push(field)
     rows.push(row)
   }
 
-  const nonEmpty = rows.filter(r => r.some(cell => String(cell || '').trim() !== ''))
-  if (nonEmpty.length === 0) {
+  if (rows.length === 0 || rows[0].length === 0) {
     return { headers: [], dataRows: [], columnCount: 0 }
   }
 
-  const headers = nonEmpty[0].map(h => String(h || '').trim())
-  const dataRows = nonEmpty.slice(1)
+  const headers = rows[0].map(h => normalizeRosterCell(h))
+  const dataRows = rows.slice(1).filter(r => r.some(cell => normalizeRosterCell(cell) !== ''))
   return {
     headers,
     dataRows,
@@ -140,7 +169,7 @@ export function extractDistinctStatusValues(dataRows, statusColumnIndex) {
 
   const counts = new Map()
   for (const row of dataRows) {
-    const val = String(row[idx] ?? '').trim()
+    const val = normalizeRosterCell(row[idx])
     if (!val) continue
     counts.set(val, (counts.get(val) || 0) + 1)
   }
