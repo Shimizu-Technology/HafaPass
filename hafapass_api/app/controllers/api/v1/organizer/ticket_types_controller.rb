@@ -108,9 +108,8 @@ module Api
             @event.organization.lock!("FOR KEY SHARE")
             @event.lock!("FOR NO KEY UPDATE")
             @ticket_type.lock!
-            was_pass = @ticket_type.is_pass?
             destroyed = @ticket_type.destroy
-            RosterImportPreview.shorten_deadlines_for!(@event) if destroyed && was_pass
+            RosterImportPreview.shorten_deadlines_for!(@event) if destroyed
             raise ActiveRecord::Rollback unless destroyed
           end
           if destroyed

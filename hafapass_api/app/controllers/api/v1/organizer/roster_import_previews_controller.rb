@@ -66,6 +66,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   def create
     parsed_mapping = parse_json_param(params[:mapping])
     parsed_statuses = parse_statuses_param(params[:accepted_statuses])
+    RosterImportBodyLimit.drain_remaining!(request.env)
 
     preview = RosterImports::PreviewBuilder.call(
       organization: current_organization,
@@ -152,17 +153,21 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       now = Time.current
       rows = []
       total = 0
+      total_pages = 0
+      effective_page = page
       if preview.active?(at: now, event_end: event_end)
         scope = preview.rows.order(:row_number)
         scope = scope.where(outcome: outcome) if RosterImportRow::OUTCOMES.include?(outcome)
         total = scope.count
-        rows = scope.offset((page - 1) * per_page).limit(per_page).map { |row| serialize_row(row) }
+        total_pages = (total.to_f / per_page).ceil
+        effective_page = total_pages.positive? ? [page, total_pages].min : 1
+        rows = scope.offset((effective_page - 1) * per_page).limit(per_page).map { |row| serialize_row(row) }
       end
 
       render json: {
         preview: serialize_preview(preview, at: now, event_end: event_end),
         rows: rows,
-        pagination: { page: page, per_page: per_page, total_count: total, total_pages: (total.to_f / per_page).ceil }
+        pagination: { page: effective_page, per_page: per_page, total_count: total, total_pages: total_pages }
       }, status: status
     end
   rescue ActiveRecord::RecordNotFound

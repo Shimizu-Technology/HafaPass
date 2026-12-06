@@ -622,5 +622,133 @@ RSpec.describe RosterImports::PreviewBuilder do
       expect(MessageDelivery.count).to eq(0)
       expect(elapsed_ms).to be < 15_000
     end
+
+    it "rejects an over-wide blank record after a valid participant row with too_many_columns" do
+      wide_blank = "," * RosterImports::Config::MAX_COLUMNS
+      csv = "Full Name,Email\nAna Cruz,ana@example.test\n#{wide_blank}\n"
+
+      expect do
+        described_class.call(
+          organization: organization,
+          event: event,
+          actor: owner,
+          uploaded_file: build_upload(csv),
+          source_scope: "gi",
+          mapping: { name_mode: "full", full_name_column: "0", email_column: "1" },
+          eligible_only_confirmed: true
+        )
+      end.to raise_error(described_class::ValidationError) { |err| expect(err.code).to eq("too_many_columns") }
+    end
+
+    it "normalizes status once before control-character and selection checks while still rejecting embedded controls" do
+      csv = "Full Name,Email,Status\n" \
+        "Ana Cruz,ana@example.test,\"Confirmed\t\"\n" \
+        "Ben Cruz,ben@example.test,\"Con\tfirmed\"\n"
+
+      preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", status_column: "2" },
+        accepted_statuses: ["Confirmed"]
+      )
+
+      rows = preview.rows.order(:row_number).to_a
+      expect(rows[0]).to have_attributes(outcome: "ready", reason_code: nil, email: "ana@example.test")
+      expect(rows[1]).to have_attributes(outcome: "invalid", reason_code: "control_characters", email: nil)
+    end
+
+    it "rejects unsupported characters in email domain labels while allowing tagged valid addresses" do
+      csv = "Full Name,Email\n" \
+        "Underscore Domain,ana@my_club.example\n" \
+        "Tagged Valid,ana+roster@my-club.example\n"
+
+      preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" },
+        eligible_only_confirmed: true
+      )
+
+      rows = preview.rows.order(:row_number).to_a
+      expect(rows[0]).to have_attributes(outcome: "review", reason_code: "invalid_email", email: nil)
+      expect(rows[1]).to have_attributes(outcome: "ready", reason_code: nil, email: "ana+roster@my-club.example")
+    end
+
+    it "rejects mixed malformed row_ids in EmailChoiceUpdater without modifying rows, revision, or audit logs" do
+      csv = "Full Name,Email\nNo Email Athlete,\nSecond Athlete,\n"
+      preview = described_class.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" },
+        eligible_only_confirmed: true
+      )
+      first_row, second_row = preview.rows.order(:row_number).to_a
+      audit_count_before = AuditLog.where(action: "roster_import.no_email_resolved").count
+
+      expect do
+        RosterImports::EmailChoiceUpdater.call(
+          organization: organization,
+          event: event,
+          preview: preview,
+          actor: owner,
+          row_ids: [first_row.id.to_s, "abc"],
+          choice: "issue_without_email"
+        )
+      end.to raise_error(RosterImports::EmailChoiceUpdater::Error) { |err| expect(err.code).to eq("invalid_row_ids") }
+
+      expect(first_row.reload).to have_attributes(outcome: "review", email_choice: "needs_resolution")
+      expect(preview.reload.revision).to eq(1)
+      expect(AuditLog.where(action: "roster_import.no_email_resolved").count).to eq(audit_count_before)
+
+      # Integer IDs and numeric string IDs still succeed
+      updated = RosterImports::EmailChoiceUpdater.call(
+        organization: organization,
+        event: event,
+        preview: preview,
+        actor: owner,
+        row_ids: [first_row.id, second_row.id.to_s],
+        choice: "issue_without_email"
+      )
+      expect(updated.revision).to eq(2)
+      expect(updated.ready_count).to eq(2)
+    end
+
+    it "rejects a lengthless multipart body whose trailing epilogue exceeds max_bytes in RosterImportBodyLimit" do
+      boundary = "----EpilogueTestBoundary"
+      multipart_part = "--#{boundary}\r\n" \
+        "Content-Disposition: form-data; name=\"csv_file\"; filename=\"small.csv\"\r\n" \
+        "Content-Type: text/csv\r\n\r\n" \
+        "Full Name,Email\nAna,ana@example.test\n\r\n" \
+        "--#{boundary}--\r\n"
+      epilogue = "X" * 2_048
+      full_body = multipart_part + epilogue
+
+      inner_app = lambda do |env|
+        Rack::Multipart.parse_multipart(env)
+        [201, { "content-type" => "application/json" }, ["{}"]]
+      end
+      middleware = RosterImportBodyLimit.new(inner_app, max_bytes: multipart_part.bytesize + 128)
+      env = {
+        "REQUEST_METHOD" => "POST",
+        "SCRIPT_NAME" => "",
+        "PATH_INFO" => "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+        "CONTENT_TYPE" => "multipart/form-data; boundary=#{boundary}",
+        "rack.input" => StringIO.new(full_body)
+      }
+
+      status, headers, body = middleware.call(env)
+      expect(status).to eq(413)
+      expect(headers["cache-control"]).to include("no-store")
+      expect(JSON.parse(body.join)["code"]).to eq("file_too_large")
+    end
   end
 end

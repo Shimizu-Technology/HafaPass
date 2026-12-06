@@ -55,4 +55,10 @@ describe('rosterCsvMapper', () => {
     expect(normalizeRosterCell('  Confirmed\u00A0 ')).toBe('Confirmed\u00A0')
     expect(normalizeRosterCell(' \t Confirmed \r\n ')).toBe('Confirmed')
   })
+
+  it('normalizes hyphenated alias candidates so E-Mail, E-Mail Address, and Email headers all match', () => {
+    expect(suggestColumnMapping(['Full Name', 'E-Mail']).email_column).toBe('1')
+    expect(suggestColumnMapping(['Full Name', 'E-Mail Address']).email_column).toBe('1')
+    expect(suggestColumnMapping(['Full Name', 'Email']).email_column).toBe('1')
+  })
 })

@@ -454,7 +454,7 @@ module RosterImports
               { member_id: member_digest, scope => registration_digest }.compact.each do |partner_slot, partner_digest|
                 if digests.key?(partner_slot)
                   raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
-                elsif outcome == "invalid"
+                elsif %w[invalid excluded].include?(outcome)
                   unverified_links << [partner_slot, partner_digest]
                 else
                   raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)

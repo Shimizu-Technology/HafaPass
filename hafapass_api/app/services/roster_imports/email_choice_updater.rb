@@ -26,7 +26,15 @@ module RosterImports
       @event = event
       @preview = preview
       @actor = actor
-      @row_ids = Array(row_ids).filter_map { |id| Integer(id.to_s, 10, exception: false) }.uniq
+      @has_invalid_row_id = false
+      @row_ids = Array(row_ids).each_with_object([]) do |raw_id, parsed|
+        id = parse_row_id(raw_id)
+        if id.nil?
+          @has_invalid_row_id = true
+        else
+          parsed << id
+        end
+      end.uniq
       @choice = choice
       @request = request
       @at = at
@@ -42,6 +50,10 @@ module RosterImports
           "Provide an explicit choice of 'issue_without_email' or 'needs_resolution'. Upload a fresh CSV to supply an email address.",
           code: "invalid_choice"
         )
+      end
+
+      if @has_invalid_row_id
+        raise Error.new("One or more selected row IDs are invalid.", code: "invalid_row_ids")
       end
 
       if row_ids.empty?
@@ -114,5 +126,16 @@ module RosterImports
     private
 
     attr_reader :organization, :event, :preview, :actor, :row_ids, :choice, :request, :at
+
+    def parse_row_id(raw_id)
+      return raw_id if raw_id.is_a?(Integer) && raw_id.positive?
+      return nil unless raw_id.is_a?(String)
+
+      trimmed = raw_id.strip
+      return nil unless /\A\d+\z/.match?(trimmed)
+
+      parsed = Integer(trimmed, 10, exception: false)
+      parsed&.positive? ? parsed : nil
+    end
   end
 end

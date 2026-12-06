@@ -65,6 +65,14 @@ threads threads_count, threads_count
 # Specifies the `port` that Puma will listen on to receive requests; default is 3000.
 port ENV.fetch("PORT", 3000)
 
+# Cap HTTP request bodies at the Puma parser layer (including chunked /
+# lengthless requests) before Puma buffers arbitrary data to disk.
+# 12 MiB preserves the largest direct multipart upload route in the app
+# (Api::V1::Admin::TinMatchingController#import, 12,000,000-byte result files
+# plus multipart framing; image uploads use presigned S3 POST), while
+# RosterImportBodyLimit enforces the stricter 5.5 MiB cap on roster CSV routes.
+http_content_length_limit 12_582_912
+
 # Allow puma to be restarted by `bin/rails restart` command.
 plugin :tmp_restart
 

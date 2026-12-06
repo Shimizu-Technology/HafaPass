@@ -137,7 +137,7 @@ export function parseCsvText(rawText) {
 export function suggestColumnMapping(headers) {
   const normalized = headers.map(normalizeHeader)
   const findCol = fieldKey => {
-    const candidates = ALIASES[fieldKey] || []
+    const candidates = (ALIASES[fieldKey] || []).map(normalizeHeader)
     const idx = normalized.findIndex(h => candidates.includes(h))
     return idx >= 0 ? String(idx) : ''
   }

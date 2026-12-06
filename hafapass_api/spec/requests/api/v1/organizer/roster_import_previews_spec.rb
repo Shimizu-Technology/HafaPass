@@ -506,6 +506,51 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     expect(response.parsed_body["code"]).to eq("file_too_large")
     expect(response.headers["Cache-Control"]).to include("no-store")
 
+    # 1b. Streamed overflow without oversized CONTENT_LENGTH exercises BoundedInput through the full request stack
+    stream_boundary = "----HafaPassStreamOverflowBoundary"
+    oversized_body = "--#{stream_boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"csv_file\"; filename=\"large.csv\"\r\n" \
+      "Content-Type: text/csv\r\n\r\n" \
+      "Full Name,Email\n" + ("A,a@example.test\n" * ((RosterImportBodyLimit::MAX_BODY_BYTES / 17) + 200)) +
+      "\r\n--#{stream_boundary}--\r\n"
+    expect(oversized_body.bytesize).to be > RosterImportBodyLimit::MAX_BODY_BYTES
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: oversized_body,
+      headers: auth_headers_for(owner).merge(
+        "CONTENT_TYPE" => "multipart/form-data; boundary=#{stream_boundary}",
+        "CONTENT_LENGTH" => nil
+      )
+    expect(response).to have_http_status(:payload_too_large)
+    expect(response.parsed_body["code"]).to eq("file_too_large")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    # 1c. Oversized trailing multipart epilogue after closing boundary returns 413 without persisting a preview
+    epilogue_boundary = "----HafaPassEpilogueBoundary"
+    valid_prefix = "--#{epilogue_boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"source_scope\"\r\n\r\ngi\r\n" \
+      "--#{epilogue_boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"mapping\"\r\n\r\n" \
+      "{\"name_mode\":\"full\",\"full_name_column\":\"0\",\"email_column\":\"1\"}\r\n" \
+      "--#{epilogue_boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"eligible_only_confirmed\"\r\n\r\ntrue\r\n" \
+      "--#{epilogue_boundary}\r\n" \
+      "Content-Disposition: form-data; name=\"csv_file\"; filename=\"ok.csv\"\r\n" \
+      "Content-Type: text/csv\r\n\r\n" \
+      "Full Name,Email\nAna Cruz,ana@example.test\n\r\n" \
+      "--#{epilogue_boundary}--\r\n"
+    epilogue_body = valid_prefix + ("Z" * (RosterImportBodyLimit::MAX_BODY_BYTES - valid_prefix.bytesize + 256))
+    previews_before = RosterImportPreview.count
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: epilogue_body,
+      headers: auth_headers_for(owner).merge(
+        "CONTENT_TYPE" => "multipart/form-data; boundary=#{epilogue_boundary}",
+        "CONTENT_LENGTH" => nil
+      )
+    expect(response).to have_http_status(:payload_too_large)
+    expect(response.parsed_body["code"]).to eq("file_too_large")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(RosterImportPreview.count).to eq(previews_before)
+
     # 2. Malformed/truncated multipart body cleans up Rack tempfiles, leaks no filename, returns 400 no-store
     events = []
     subscriber = ActiveSupport::Notifications.subscribe("roster_import.upload_request") do |*, payload|
@@ -549,5 +594,100 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
 
     roster_ctx = AuditDisplayContext.call(action: "roster_import.preview_created", record: double("Preview", class: double(name: "RosterImportPreview")), event: event)
     expect(roster_ctx).to eq({})
+  end
+
+  it "clamps page to total_pages on preview show when a later page becomes empty" do
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload("Full Name,Email\nAna Cruz,\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview_id = response.parsed_body.dig("preview", "id")
+
+    get "/api/v1/organizer/events/#{event.id}/roster_import_previews/#{preview_id}",
+      params: { outcome: "review", page: 2, per_page: 50 },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["pagination"]).to include("page" => 1, "total_pages" => 1, "total_count" => 1)
+    expect(response.parsed_body["rows"].size).to eq(1)
+  end
+
+  it "shortens roster preview cutoffs when deleting the last regular ticket type on a mixed event" do
+    now = Time.current.change(usec: 0)
+    mixed_event = create(:event,
+      organization: organization,
+      status: :published,
+      starts_at: now + 1.hour,
+      ends_at: now + 60.hours)
+    included_night = create(:event,
+      organization: organization,
+      status: :published,
+      starts_at: now + 30.minutes,
+      ends_at: now + 2.hours)
+    regular_type = create(:ticket_type, event: mixed_event, name: "Single Entry", is_pass: false)
+    pass_type = create(:ticket_type, event: mixed_event, name: "Festival Pass", is_pass: true)
+    pass_type.ticket_type_included_events.create!(included_event: included_night)
+
+    post "/api/v1/organizer/events/#{mixed_event.id}/roster_import_previews",
+      params: {
+        csv_file: csv_upload("Full Name,Email\nAna Cruz,ana@example.test\n"),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1" }.to_json,
+        eligible_only_confirmed: "true"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
+    expect(preview.expires_at).to be_within(5.seconds).of(now + 60.hours)
+
+    # Deleting the last regular ticket type makes the event pass-only; effective end drops to included_night.ends_at (+2h)
+    delete "/api/v1/organizer/events/#{mixed_event.id}/ticket_types/#{regular_type.id}",
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:no_content)
+    expect(preview.reload.expires_at).to be_within(5.seconds).of(included_night.ends_at)
+
+    # After the shorter cutoff passes, restoring mixed mode must NOT revive the expired preview
+    travel_to(included_night.ends_at + 10.minutes) do
+      create(:ticket_type, event: mixed_event, name: "Restored Single Entry", is_pass: false)
+      get "/api/v1/organizer/events/#{mixed_event.id}/roster_import_previews/#{preview.id}",
+        headers: auth_headers_for(owner)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("preview", "active")).to be(false)
+      expect(response.parsed_body["rows"]).to eq([])
+    end
+  end
+
+  it "parses offsetless event schedule times against the locked event timezone when timezone changes before lock acquisition" do
+    tz_event = create(:event,
+      organization: organization,
+      status: :draft,
+      timezone: "Pacific/Guam",
+      starts_at: 3.days.from_now.change(sec: 0),
+      ends_at: 3.days.from_now.change(sec: 0) + 2.hours)
+
+    # Simulate another committed request changing timezone from Pacific/Guam (+10) to Asia/Tokyo (+9)
+    # after set_event loads the record and before the update transaction locks @event.
+    allow_any_instance_of(Event).to receive(:lock!).and_wrap_original do |orig, *args|
+      Event.where(id: tz_event.id).update_all(timezone: "Asia/Tokyo")
+      orig.call(*args)
+    end
+
+    patch "/api/v1/organizer/events/#{tz_event.id}",
+      params: {
+        starts_at: "2027-06-15T18:00:00",
+        ends_at: "2027-06-15T20:00:00"
+      },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+
+    tz_event.reload
+    expect(tz_event.timezone).to eq("Asia/Tokyo")
+    # 18:00 Asia/Tokyo (+09:00) == 09:00 UTC (NOT 08:00 UTC from stale Pacific/Guam +10:00)
+    expect(tz_event.starts_at.utc).to eq(Time.utc(2027, 6, 15, 9, 0, 0))
+    expect(tz_event.ends_at.utc).to eq(Time.utc(2027, 6, 15, 11, 0, 0))
   end
 end

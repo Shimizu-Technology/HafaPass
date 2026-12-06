@@ -149,7 +149,7 @@ module Api
             updated = false
             ActiveRecord::Base.transaction do
               current_organization.lock!("FOR KEY SHARE")
-              attributes = parsed_event_params
+              attributes = parsed_event_params(parse_times: false)
               can_manage = OrganizationAuthorization.allowed?(
                 user: current_user, organization: current_organization, permission: :manage_events, event: @event
               )
@@ -178,6 +178,8 @@ module Api
 
                 [@event]
               end
+
+              parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event.timezone || "Pacific/Guam")
 
               @event.ticket_types.order(:id).lock.load
               attributes["transfers_enabled"] = false if can_manage && !LaunchCapabilities.enabled?(:ticket_transfers)
@@ -895,13 +897,12 @@ module Api
           permitted
         end
 
-        def parsed_event_params
+        def parsed_event_params(parse_times: true)
           attributes = event_params.to_h
           # An empty link field keeps the current link instead of clearing it.
           attributes.delete("slug") if attributes.key?("slug") && attributes["slug"].blank?
-          timezone = attributes["timezone"].presence || @event&.timezone || "Pacific/Guam"
-          %w[starts_at ends_at doors_open_at].each do |key|
-            attributes[key] = EventTimeParser.call(attributes[key], timezone: timezone) if attributes.key?(key)
+          if parse_times
+            parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event&.timezone || "Pacific/Guam")
           end
           %w[re_entry_max_count re_entry_cooldown_minutes re_entry_cutoff_time].each do |key|
             attributes[key] = nil if attributes.key?(key) && attributes[key].blank?
@@ -910,6 +911,12 @@ module Api
             attributes["re_entry_cutoff_time"] = attributes["re_entry_cutoff_time"].to_s.strip
           end
           attributes
+        end
+
+        def parse_schedule_times!(attributes, timezone:)
+          %w[starts_at ends_at doors_open_at].each do |key|
+            attributes[key] = EventTimeParser.call(attributes[key], timezone: timezone) if attributes.key?(key)
+          end
         rescue EventTimeParser::ParseError => e
           raise ActionController::BadRequest, e.message
         end

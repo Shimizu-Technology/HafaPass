@@ -47,17 +47,40 @@ const INACTIVE_PREVIEW_MESSAGE = 'This preview has expired or been invalidated. 
 const errorMessage = (error, fallback) =>
   error.response?.data?.errors?.join(', ') || error.response?.data?.error || fallback
 
+const isIntakeDisabledError = error =>
+  error.response?.status === 422 && error.response?.data?.code === 'roster_import_disabled'
+
 const isTerminalPreviewError = error =>
   [401, 403, 404].includes(error.response?.status) ||
-  error.response?.data?.code === 'preview_not_active'
+  error.response?.data?.code === 'preview_not_active' ||
+  isIntakeDisabledError(error)
 
-const computeExpiryDeadlineMs = nextPreview => {
+const computeExpiryDeadlineMs = (nextPreview, requestSentAtMs = Date.now()) => {
   if (!nextPreview || nextPreview.active === false || !nextPreview.expires_at) return null
   const expiresAtMs = Date.parse(nextPreview.expires_at)
   if (Number.isNaN(expiresAtMs)) return null
-  const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : Date.now()
-  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - Date.now() : expiresAtMs - serverNowMs
-  return Date.now() + remainingMs
+  const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : requestSentAtMs
+  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - requestSentAtMs : expiresAtMs - serverNowMs
+  return requestSentAtMs + remainingMs
+}
+
+const visualStatusKey = value =>
+  value.replace(/[\s\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u200B-\u200D\uFEFF]+/g, ' ')
+
+const formatCollidingStatusLabel = value => {
+  if (value.includes('\u00A0')) {
+    return `${value.replace(/\u00A0/g, '⍽')} (no-break space)`
+  }
+  if (/[\u1680\u2000-\u200A\u202F\u205F\u3000\u200B-\u200D\uFEFF]/.test(value)) {
+    const marked = value.replace(/[\u1680\u2000-\u200A\u202F\u205F\u3000\u200B-\u200D\uFEFF]/g, ch =>
+      `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`
+    )
+    return `${marked} (special whitespace)`
+  }
+  if (/\s{2,}/.test(value)) {
+    return `${value.replace(/ /g, '·')} (multiple spaces)`
+  }
+  return `${value} (regular space)`
 }
 
 function RosterImportSession({ eventId, identity }) {
@@ -65,6 +88,7 @@ function RosterImportSession({ eventId, identity }) {
   const fileInputRef = useRef(null)
   const mountedRef = useRef(true)
   const pendingLoad = useRef(null)
+  const initialLoadSeqRef = useRef(0)
   const pendingRowsRef = useRef(null)
   const pendingMutationRef = useRef(null)
   const pendingDiscardRef = useRef(null)
@@ -172,9 +196,11 @@ function RosterImportSession({ eventId, identity }) {
     if (fileInputRef.current) fileInputRef.current.value = ''
   }, [])
 
-  const clearPrivateState = useCallback(() => {
-    abortAllPendingRequests()
-    clearLocalFileState()
+  const clearPreviewState = useCallback(() => {
+    previewEpochRef.current += 1
+    invalidatePendingNoEmailMutation()
+    abortPendingRowRequests()
+    abortPendingDiscard()
     activePreviewIdRef.current = null
     outcomeFilterRef.current = 'all'
     pageRef.current = 1
@@ -187,7 +213,13 @@ function RosterImportSession({ eventId, identity }) {
     setLoadedView({ previewId: null, filter: 'all', page: 1 })
     setPagination({ page: 1, per_page: 50, total_count: 0, total_pages: 1 })
     setSelectedRowIds([])
-  }, [abortAllPendingRequests, clearLocalFileState])
+  }, [abortPendingDiscard, abortPendingRowRequests, invalidatePendingNoEmailMutation])
+
+  const clearPrivateState = useCallback(() => {
+    abortAllPendingRequests()
+    clearLocalFileState()
+    clearPreviewState()
+  }, [abortAllPendingRequests, clearLocalFileState, clearPreviewState])
 
   const reconcileLoadedView = useCallback(previewId => {
     if (activePreviewIdRef.current === previewId && loadedViewRef.current.previewId === previewId) {
@@ -216,7 +248,7 @@ function RosterImportSession({ eventId, identity }) {
     previewId,
     filter = 'all',
     nextPage = 1,
-    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null } = {}
+    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false } = {}
   ) => {
     const epoch = expectedEpoch ?? previewEpochRef.current
     abortPendingRowRequests()
@@ -229,6 +261,7 @@ function RosterImportSession({ eventId, identity }) {
     try {
       const params = { page: nextPage, per_page: 50 }
       if (filter !== 'all') params.outcome = filter
+      const requestSentAtMs = Date.now()
       const response = await apiClient.get(
         `/organizer/events/${eventId}/roster_import_previews/${previewId}`,
         { ...request.config, params }
@@ -240,24 +273,41 @@ function RosterImportSession({ eventId, identity }) {
       const nextPreview = response.data.preview
       if (nextPreview && nextPreview.id !== previewId) return false
       if (nextPreview?.active === false) {
-        clearPrivateState()
+        clearPreviewState()
         setActionError(INACTIVE_PREVIEW_MESSAGE)
         return false
       }
-      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview)
+      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
       if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
-        clearPrivateState()
+        clearPreviewState()
         setActionError(EXPIRY_CLEARED_MESSAGE)
         return false
       }
       const nextRows = response.data.rows || []
-      const nextView = { previewId, filter, page: nextPage }
+      const nextPagination = response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 }
+      const totalPages = nextPagination.total_pages || 0
+      if (nextRows.length === 0 && totalPages > 0 && nextPage > totalPages) {
+        pageRef.current = totalPages
+        setPage(totalPages)
+        return await loadPreviewRows(previewId, filter, totalPages, {
+          expectedEpoch: epoch,
+          preserveSelection,
+          excludedSelectionIds,
+          isInitialLoad,
+        })
+      }
+      const effectivePage = nextPagination.page || nextPage
+      if (effectivePage !== pageRef.current) {
+        pageRef.current = effectivePage
+        setPage(effectivePage)
+      }
+      const nextView = { previewId, filter, page: effectivePage }
       loadedViewRef.current = nextView
       setLoadedView(nextView)
       setPreview(nextPreview)
       setPreviewExpiryDeadlineMs(nextDeadlineMs)
       setRows(nextRows)
-      setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
+      setPagination(nextPagination)
       if (preserveSelection) {
         const selectableIds = new Set(
           nextRows
@@ -274,11 +324,28 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== previewId) {
         return false
       }
-      if (isTerminalPreviewError(error)) {
+      if (isIntakeDisabledError(error)) {
         loadingRowsRef.current = false
         setLoadingRows(false)
         clearPrivateState()
-        setActionError(errorMessage(error, 'Could not load preview rows.'))
+        setIntakeEnabled(false)
+        setActionError(errorMessage(error, 'Roster import intake is currently disabled for this environment.'))
+        return false
+      }
+      if (isTerminalPreviewError(error)) {
+        loadingRowsRef.current = false
+        setLoadingRows(false)
+        if (error.response?.data?.code === 'preview_not_active') {
+          clearPreviewState()
+          setActionError(errorMessage(error, 'Could not load preview rows.'))
+        } else {
+          clearPrivateState()
+          if (isInitialLoad) {
+            setLoadError(errorMessage(error, 'Could not load participant import workspace.'))
+          } else {
+            setActionError(errorMessage(error, 'Could not load preview rows.'))
+          }
+        }
         return false
       }
       reconcileLoadedView(previewId)
@@ -292,25 +359,27 @@ function RosterImportSession({ eventId, identity }) {
       }
       request.release()
     }
-  }, [abortPendingRowRequests, beginRequest, clearPrivateState, eventId, reconcileLoadedView])
+  }, [abortPendingRowRequests, beginRequest, clearPreviewState, clearPrivateState, eventId, reconcileLoadedView])
 
   const fetchInitial = useCallback(async () => {
     abortAllPendingRequests()
     const request = beginRequest()
     if (!request) return
+    const loadSeq = ++initialLoadSeqRef.current
     pendingLoad.current = request
     setLoading(true)
     setLoadError('')
     try {
+      const requestSentAtMs = Date.now()
       const [eventRes, previewsRes] = await Promise.all([
         apiClient.get(`/organizer/events/${eventId}`, request.config),
         apiClient.get(`/organizer/events/${eventId}/roster_import_previews`, request.config),
       ])
-      if (!mountedRef.current || !request.current()) return
+      if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
       const activePreview = (previewsRes.data.previews || []).find(p => p.active)
-      const activeDeadlineMs = computeExpiryDeadlineMs(activePreview)
+      const activeDeadlineMs = computeExpiryDeadlineMs(activePreview, requestSentAtMs)
       const nextEpoch = ++previewEpochRef.current
       if (activePreview && (activeDeadlineMs === null || activeDeadlineMs > Date.now())) {
         activePreviewIdRef.current = activePreview.id
@@ -322,7 +391,7 @@ function RosterImportSession({ eventId, identity }) {
         setPreviewExpiryDeadlineMs(activeDeadlineMs)
         setOutcomeFilter('all')
         setPage(1)
-        await loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch })
+        await loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch, isInitialLoad: true })
       } else {
         activePreviewIdRef.current = null
         outcomeFilterRef.current = 'all'
@@ -335,16 +404,16 @@ function RosterImportSession({ eventId, identity }) {
         setSelectedRowIds([])
       }
     } catch (error) {
-      if (!mountedRef.current || !request.current()) return
+      if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
       setLoading(false)
       if ([401, 403, 404].includes(error.response?.status)) clearPrivateState()
       setLoadError(errorMessage(error, 'Could not load participant import workspace.'))
     } finally {
-      if (mountedRef.current && request.current()) setLoading(false)
+      if (mountedRef.current && loadSeq === initialLoadSeqRef.current && current()) setLoading(false)
       if (pendingLoad.current === request) pendingLoad.current = null
       request.release()
     }
-  }, [abortAllPendingRequests, beginRequest, clearPrivateState, eventId, loadPreviewRows])
+  }, [abortAllPendingRequests, beginRequest, clearPrivateState, current, eventId, loadPreviewRows])
 
   useEffect(() => { fetchInitial() }, [fetchInitial])
 
@@ -358,7 +427,7 @@ function RosterImportSession({ eventId, identity }) {
       if (!mountedRef.current || !current()) return false
       if (activePreviewIdRef.current !== scheduledPreviewId) return false
       if (Date.now() < previewExpiryDeadlineMs) return false
-      clearPrivateState()
+      clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return true
     }
@@ -389,7 +458,7 @@ function RosterImportSession({ eventId, identity }) {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [clearPrivateState, current, preview, previewExpiryDeadlineMs])
+  }, [clearPreviewState, current, preview, previewExpiryDeadlineMs])
 
   const handleFileChange = async e => {
     invalidatePendingNoEmailMutation()
@@ -487,6 +556,11 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const detectedStatusValues = extractDistinctStatusValues(localDataRows, mapping.status_column)
+  const statusVisualCounts = detectedStatusValues.reduce((counts, item) => {
+    const key = visualStatusKey(item.value)
+    counts.set(key, (counts.get(key) || 0) + 1)
+    return counts
+  }, new Map())
   const hasStatusColumn = mapping.status_column !== ''
   const sourceScopeValid = sourceScope === 'gi' || sourceScope === 'no_gi'
   const nameMappingValid = mapping.name_mode === 'full'
@@ -523,6 +597,7 @@ function RosterImportSession({ eventId, identity }) {
       formData.append('accepted_statuses', JSON.stringify(hasStatusColumn ? acceptedStatuses : []))
       formData.append('eligible_only_confirmed', String(!hasStatusColumn && eligibleOnlyConfirmed))
 
+      const requestSentAtMs = Date.now()
       const response = await apiClient.post(
         `/organizer/events/${eventId}/roster_import_previews`,
         formData,
@@ -534,13 +609,13 @@ function RosterImportSession({ eventId, identity }) {
       if (!mountedRef.current || !request.current() || submitSeq !== submitSeqRef.current) return
       const nextPreview = response.data.preview
       if (nextPreview?.active === false) {
-        clearPrivateState()
+        clearPreviewState()
         setActionError(INACTIVE_PREVIEW_MESSAGE)
         return
       }
-      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview)
+      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
       if (nextDeadlineMs !== null && nextDeadlineMs <= Date.now()) {
-        clearPrivateState()
+        clearPreviewState()
         setActionError(EXPIRY_CLEARED_MESSAGE)
         return
       }
@@ -565,6 +640,12 @@ function RosterImportSession({ eventId, identity }) {
       setNotice('Preview created. No tickets, inventory holds, or emails were created.')
     } catch (error) {
       if (!mountedRef.current || !request.current() || submitSeq !== submitSeqRef.current) return
+      if (isIntakeDisabledError(error)) {
+        clearPrivateState()
+        setIntakeEnabled(false)
+        setActionError(errorMessage(error, 'Roster import intake is currently disabled for this environment.'))
+        return
+      }
       if ([401, 403, 404].includes(error.response?.status)) {
         clearPrivateState()
         setActionError(errorMessage(error, 'Could not build participant preview.'))
@@ -601,7 +682,7 @@ function RosterImportSession({ eventId, identity }) {
       return
     }
     if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
-      clearPrivateState()
+      clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
     }
@@ -655,8 +736,18 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
-      if (isTerminalPreviewError(error)) {
+      if (isIntakeDisabledError(error)) {
         clearPrivateState()
+        setIntakeEnabled(false)
+        setActionError(errorMessage(error, 'Roster import intake is currently disabled for this environment.'))
+        return
+      }
+      if (isTerminalPreviewError(error)) {
+        if (error.response?.data?.code === 'preview_not_active') {
+          clearPreviewState()
+        } else {
+          clearPrivateState()
+        }
         setActionError(errorMessage(error, 'Could not update no-email selection.'))
         return
       }
@@ -705,8 +796,18 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
-      if (isTerminalPreviewError(error)) {
+      if (isIntakeDisabledError(error)) {
         clearPrivateState()
+        setIntakeEnabled(false)
+        setActionError(errorMessage(error, 'Roster import intake is currently disabled for this environment.'))
+        return
+      }
+      if (isTerminalPreviewError(error)) {
+        if (error.response?.data?.code === 'preview_not_active') {
+          clearPreviewState()
+        } else {
+          clearPrivateState()
+        }
         setActionError(errorMessage(error, 'Could not discard preview.'))
         return
       }
@@ -722,7 +823,7 @@ function RosterImportSession({ eventId, identity }) {
   const handleFilterChange = tab => {
     if (!preview || discarding) return
     if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
-      clearPrivateState()
+      clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
     }
@@ -738,7 +839,7 @@ function RosterImportSession({ eventId, identity }) {
   const handlePageChange = nextPage => {
     if (!preview || discarding) return
     if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
-      clearPrivateState()
+      clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
     }
@@ -752,7 +853,7 @@ function RosterImportSession({ eventId, identity }) {
   const handleToggleRowSelection = (rowId, checked) => {
     if (!preview || preview.active === false || discarding || !current()) return
     if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= Date.now()) {
-      clearPrivateState()
+      clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
     }
@@ -1059,20 +1160,25 @@ function RosterImportSession({ eventId, identity }) {
                   </p>
                   {detectedStatusValues.length > 0 ? (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {detectedStatusValues.map(item => (
-                        <label
-                          key={item.value}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs text-neutral-800"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={acceptedStatuses.includes(item.value)}
-                            onChange={() => toggleStatusValue(item.value)}
-                          />
-                          <span>{item.value}</span>
-                          <span className="text-neutral-500">({item.count})</span>
-                        </label>
-                      ))}
+                      {detectedStatusValues.map(item => {
+                        const displayLabel = statusVisualCounts.get(visualStatusKey(item.value)) > 1
+                          ? formatCollidingStatusLabel(item.value)
+                          : item.value
+                        return (
+                          <label
+                            key={item.value}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs text-neutral-800"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={acceptedStatuses.includes(item.value)}
+                              onChange={() => toggleStatusValue(item.value)}
+                            />
+                            <span>{displayLabel}</span>
+                            <span className="text-neutral-500">({item.count})</span>
+                          </label>
+                        )
+                      })}
                     </div>
                   ) : (
                     <p className="mt-2 text-xs text-amber-800">

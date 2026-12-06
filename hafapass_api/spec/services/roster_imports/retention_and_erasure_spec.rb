@@ -624,6 +624,41 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         expect_erasure_refusal("subject_mismatch", gi, foreign)
       end
 
+      it "refuses an excluded-only link to a second registration without ready corroboration" do
+        bind_official_case("0010")
+        status_mapping = full_mapping.merge(status_column: "4")
+        excluded_link = build_preview(
+          target_event: event,
+          source_scope: "no_gi",
+          mapping: status_mapping,
+          accepted_statuses: ["Confirmed"],
+          csv: "Name,Email,MemberID,RegNo,Status\nLinked Athlete,foreign@example.test,0010,N999,Waitlisted\n"
+        )
+        uncorroborated_target = alias_preview("Linked Athlete,,,N999", source_scope: "no_gi")
+        expect(excluded_link.rows.first.outcome).to eq("excluded")
+
+        expect_erasure_refusal("conflicting_alias_group", gi, excluded_link, uncorroborated_target)
+        expect(RosterImportRow.exists?(uncorroborated_target.rows.first.id)).to be(true)
+      end
+
+      it "erases the second registration when a ready row corroborates the excluded link" do
+        bind_official_case("0010")
+        status_mapping = full_mapping.merge(status_column: "4")
+        excluded_link = build_preview(
+          target_event: event,
+          source_scope: "no_gi",
+          mapping: status_mapping,
+          accepted_statuses: ["Confirmed"],
+          csv: "Name,Email,MemberID,RegNo,Status\nLinked Athlete,solo@example.test,0010,N999,Waitlisted\n"
+        )
+        corroborating_ready = alias_preview("Linked Athlete,solo@example.test,0010,N999", source_scope: "no_gi")
+        uncorroborated_target = alias_preview("Linked Athlete,,,N999", source_scope: "no_gi")
+        expected_ids = [gi, excluded_link, corroborating_ready, uncorroborated_target].flat_map { |preview| preview.rows.ids }
+
+        result = RosterImports::IndividualEraser.call(**erasure)
+        expect(result.erased_row_ids).to match_array(expected_ids)
+      end
+
       it "honors an email hold reached only through a linked row" do
         bind_official_case("0010")
         held = alias_preview("Linked Athlete,held@example.test,,G010")
@@ -1456,6 +1491,32 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       # Unrelated cross-tenant hold does NOT block restore replay of verified no-email erasure
       expect(RosterImports::RestoreReconciliation.replay!(no_email_evidence, expected_database: db_name)).to eq(1)
       expect(RosterImportRow.exists?(no_email_restore_row.id)).to be(false)
+
+      # Missing privacy request in restored database stops replay even when row has no email/contact hold state
+      missing_case_row = restore_preview.rows.create!(
+        event: event,
+        row_number: 99,
+        outcome: "review",
+        reason_code: "missing_email",
+        display_name: "Missing Case Subject",
+        email: nil,
+        email_choice: "needs_resolution",
+        contact_hold_state: "absent",
+        source_scope: "gi"
+      )
+      missing_case_evidence = [{
+        erasure_operation_id: SecureRandom.uuid,
+        organization_id: organization.id,
+        event_id: event.id,
+        privacy_request_id: PrivacyRequest.maximum(:id).to_i + 9999,
+        erased_row_ids: [missing_case_row.id],
+        invalidated_preview_ids: [restore_preview.id]
+      }]
+      expect {
+        RosterImports::RestoreReconciliation.replay!(missing_case_evidence, expected_database: db_name)
+      }.to raise_error(RosterImports::RestoreReconciliation::Error, /verified deletion privacy request/)
+      expect(RosterImportRow.exists?(missing_case_row.id)).to be(true)
+      missing_case_row.destroy!
 
       # Authentic hold on suppressed excluded email DOES block restore replay
       authentic_hold = LegalHold.place!(

@@ -22,6 +22,7 @@ module RosterImports
     CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/
     RESERVED_PLACEHOLDER_DOMAIN = "@hafapass.invalid"
     EMAIL_REGEX = /\A[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)*@[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)+\z/
+    DOMAIN_LABEL_REGEX = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
 
     def self.call(**)
       new(**).call
@@ -185,20 +186,22 @@ module RosterImports
       data_row_number = 0
 
       while (raw_row = csv.shift)
-        next if raw_row.nil? || raw_row.all? { |cell| cell.nil? || cell.strip.empty? }
+        next if raw_row.nil?
+
+        if raw_row.size > Config::MAX_COLUMNS
+          raise ValidationError.new(
+            "A row exceeds the #{Config::MAX_COLUMNS}-column limit.",
+            code: "too_many_columns"
+          )
+        end
+
+        next if raw_row.all? { |cell| cell.nil? || cell.strip.empty? }
 
         data_row_number += 1
         if data_row_number > Config::MAX_DATA_ROWS
           raise ValidationError.new(
             "CSV exceeds the #{Config::MAX_DATA_ROWS} data-row limit. Split the export into smaller files.",
             code: "too_many_rows"
-          )
-        end
-
-        if raw_row.size > Config::MAX_COLUMNS
-          raise ValidationError.new(
-            "A row exceeds the #{Config::MAX_COLUMNS}-column limit.",
-            code: "too_many_columns"
           )
         end
 
@@ -256,8 +259,10 @@ module RosterImports
         )
       end
 
+      trimmed_status = raw_status.to_s.strip
+
       # 2. Control characters in IDs or status
-      if contains_control_chars?(raw_member_id) || contains_control_chars?(raw_reg_num) || contains_control_chars?(raw_status)
+      if contains_control_chars?(raw_member_id) || contains_control_chars?(raw_reg_num) || contains_control_chars?(trimmed_status)
         return build_row_attrs(
           row_number: row_number,
           outcome: "invalid",
@@ -273,7 +278,6 @@ module RosterImports
 
       # 3. Status filtering (if status column mapped)
       if parsed_mapping[:status_col].present?
-        trimmed_status = raw_status.to_s.strip
         unless accepted_set.include?(trimmed_status)
           reason = trimmed_status.empty? ? "status_unknown" : "status_excluded"
           return build_row_attrs(
@@ -530,7 +534,7 @@ module RosterImports
       return [nil, "invalid_email"] if downcased.end_with?(RESERVED_PLACEHOLDER_DOMAIN)
       return [nil, "invalid_email"] unless EMAIL_REGEX.match?(downcased)
       domain = downcased.split("@", 2).last
-      return [nil, "invalid_email"] if domain.split(".").any? { |label| label.start_with?("-") || label.end_with?("-") }
+      return [nil, "invalid_email"] unless domain.split(".").all? { |label| DOMAIN_LABEL_REGEX.match?(label) }
 
       [downcased, nil]
     end

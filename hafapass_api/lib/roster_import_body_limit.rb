@@ -98,6 +98,19 @@ class RosterImportBodyLimit
       @bytes_read = 0
       @io.rewind if @io.respond_to?(:rewind)
     end
+
+    def drain!
+      buf = +"".b
+      while (chunk = read(65_536, buf))
+        break if chunk.empty?
+      end
+      nil
+    end
+  end
+
+  def self.drain_remaining!(env)
+    input = env.is_a?(Hash) ? env["rack.input"] : nil
+    input.drain! if input.is_a?(BoundedInput)
   end
 
   def self.match?(env)
@@ -190,6 +203,10 @@ class RosterImportBodyLimit
 
     begin
       status, headers, body = @app.call(env)
+      # Cover any trailing multipart epilogue bytes that Rack::Multipart stopped
+      # reading at the closing boundary. The controller also drains before
+      # mutating state so oversized epilogues never persist a preview.
+      bounded_input.drain! if bounded_input && bounded_input.bytes_read.positive? && status < 400
       status_for_metrics = status
       if status == 400 && malformed_exception?(env["action_dispatch.exception"])
         outcome_code = "malformed_upload"
