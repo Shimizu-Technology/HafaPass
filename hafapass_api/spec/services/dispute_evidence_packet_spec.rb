@@ -571,6 +571,58 @@ RSpec.describe DisputeEvidencePacket do
     end
   end
 
+  describe "accepted policy version that differs from the current registry" do
+    let(:current_clause) { "Chargebacks: Please contact us before disputing a charge with your bank." }
+
+    it "marks the accepted document unavailable and omits current refund clauses in JSON and PDF" do
+      order.update!(buyer_terms_version: "2000-01-legacy-terms")
+
+      packet = described_class.new(dispute, generated_at: Time.utc(2026, 10, 21, 12, 0, 0))
+      refund_policy = packet.to_h.fetch("refund_policy")
+
+      expect(refund_policy).to include(
+        "policy_version" => "2000-01-legacy-terms",
+        "current_registry_version" => PolicyRegistry.version,
+        "matches_current_registry" => false,
+        "accepted_document_available" => false,
+        "title" => nil,
+        "summary" => nil,
+        "default_rule" => nil,
+        "chargeback_clause" => nil,
+        "event_status" => "published"
+      )
+      expect(refund_policy["accepted_document_note"]).to include("2000-01-legacy-terms", "unavailable")
+      expect(JSON.generate(packet.to_h)).not_to include("Each event's organizer sets its refund rules", "Please contact us before disputing a charge")
+
+      text = pdf_text(packet.to_pdf).gsub(/\s+/, " ")
+      expect(text).to include(
+        "Order Terms Version: 2000-01-legacy-terms",
+        "Accepted Version Matches Registry: No",
+        "Accepted Policy Document: Unavailable for the accepted version"
+      )
+      expect(text).not_to include("Each event's organizer sets its refund rules", "Please contact us before disputing a charge")
+    end
+
+    it "treats an order without a recorded terms version as unavailable" do
+      order.update!(buyer_terms_version: nil)
+
+      refund_policy = described_class.new(dispute).to_h.fetch("refund_policy")
+
+      expect(refund_policy).to include("matches_current_registry" => false, "accepted_document_available" => false, "title" => nil, "default_rule" => nil)
+      expect(refund_policy["accepted_document_note"]).to include("No accepted policy version")
+    end
+
+    it "keeps current clauses and states the match when the accepted version is current" do
+      packet = described_class.new(dispute)
+      refund_policy = packet.to_h.fetch("refund_policy")
+
+      expect(refund_policy).to include("matches_current_registry" => true, "accepted_document_available" => true, "accepted_document_note" => nil)
+      expect(refund_policy["default_rule"]).to be_present
+      text = pdf_text(packet.to_pdf).gsub(/\s+/, " ")
+      expect(text).to include("Accepted Version Matches Registry: Yes", "Each event's organizer sets its refund rules")
+    end
+  end
+
   describe "graceful handling when optional records are absent" do
     it "compiles JSON and renders PDF without error for a minimal disputed order" do
       minimal_order = create(

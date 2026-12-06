@@ -134,6 +134,28 @@ RSpec.describe "Admin dispute evidence packet export", type: :request do
       )
     end
 
+    it "omits current refund clauses from JSON and PDF exports when the accepted policy version is not current" do
+      order.update!(buyer_terms_version: "2000-01-legacy-terms")
+
+      get "/api/v1/admin/disputes/#{dispute.id}/evidence_packet", params: { format: "json" }, headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      refund_policy = JSON.parse(response.body).fetch("refund_policy")
+      expect(refund_policy).to include(
+        "policy_version" => "2000-01-legacy-terms",
+        "matches_current_registry" => false,
+        "accepted_document_available" => false,
+        "title" => nil,
+        "default_rule" => nil,
+        "chargeback_clause" => nil
+      )
+
+      get "/api/v1/admin/disputes/#{dispute.id}/evidence_packet", params: { format: "pdf" }, headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n").gsub(/\s+/, " ")
+      expect(text).to include("Accepted Version Matches Registry: No", "Unavailable for the accepted version")
+      expect(text).not_to include("Each event's organizer sets its refund rules")
+    end
+
     it "defaults to json when format is omitted" do
       get "/api/v1/admin/disputes/#{dispute.id}/evidence_packet", headers: auth_headers(admin)
 

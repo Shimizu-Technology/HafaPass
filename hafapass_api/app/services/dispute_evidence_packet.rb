@@ -264,8 +264,14 @@ class DisputeEvidencePacket
     }
   end
 
+  # The registry only holds the current policy text and no archive of earlier versions exists.
+  # Clauses are therefore included only when the order's accepted version is the current registry
+  # version. Otherwise the packet records that the accepted document is unavailable and omits the
+  # clauses entirely, so newer policy text is never presented as what the buyer accepted.
   def refund_policy_section
-    refunds_doc = PolicyRegistry.public_documents["refunds"] || {}
+    accepted_version = order.buyer_terms_version.presence
+    matches_current = accepted_version.present? && accepted_version == PolicyRegistry.version
+    refunds_doc = matches_current ? (PolicyRegistry.public_documents["refunds"] || {}) : {}
     sections = Array(refunds_doc["sections"])
     default_rule = sections.find { |sec| sec["heading"] == "Who sets the refund rules" }&.dig("body")
     chargeback_clause = sections.find { |sec| sec["heading"] == "Chargebacks" }&.dig("body")
@@ -273,7 +279,9 @@ class DisputeEvidencePacket
     {
       "policy_version" => order.buyer_terms_version,
       "current_registry_version" => PolicyRegistry.version,
-      "matches_current_registry" => order.buyer_terms_version.present? && order.buyer_terms_version == PolicyRegistry.version,
+      "matches_current_registry" => matches_current,
+      "accepted_document_available" => matches_current,
+      "accepted_document_note" => (accepted_version_note(accepted_version) unless matches_current),
       "title" => refunds_doc["title"],
       "summary" => refunds_doc["summary"],
       "default_rule" => default_rule,
@@ -282,6 +290,15 @@ class DisputeEvidencePacket
       "fee_policy_snapshot" => order.fee_policy_snapshot,
       "buyer_fee_percent_snapshot" => order.buyer_fee_percent_snapshot
     }
+  end
+
+  def accepted_version_note(accepted_version)
+    if accepted_version.blank?
+      "No accepted policy version is recorded for this order. The refund policy text is omitted."
+    else
+      "The document accepted at version #{accepted_version} is unavailable. The current registry version " \
+        "(#{PolicyRegistry.version}) differs, so its refund clauses are omitted rather than shown as the buyer's accepted policy."
+    end
   end
 
   # Deliberately omits outbound_payload, encrypted_outbound_payload, outbound_wire_body,

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Download, FileJson, Loader2 } from 'lucide-react'
 import apiClient from '../../api/client'
@@ -27,18 +27,33 @@ function defaultExportFilename(dispute, format) {
   return `hafapass-dispute-evidence-${safeRef}.${format}`
 }
 
-async function readBlobError(failure, fallback) {
+function readBlobText(blob) {
+  if (typeof blob.text === 'function') return blob.text()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsText(blob)
+  })
+}
+
+// Blob requests return error bodies as a Blob. Decode a JSON body so callers can read
+// response.data.error, including the admin-authority check in request.handleError.
+async function decodeBlobFailure(failure) {
   const data = failure?.response?.data
-  if (data && typeof data === 'object' && typeof data.error === 'string') return data.error
-  if (data instanceof Blob && typeof data.text === 'function') {
-    try {
-      const parsed = JSON.parse(await data.text())
-      if (typeof parsed?.error === 'string' && parsed.error.trim()) return parsed.error
-    } catch {
-      return fallback
-    }
+  if (!(data instanceof Blob)) return failure
+  try {
+    const parsed = JSON.parse(await readBlobText(data))
+    if (parsed && typeof parsed === 'object') return { ...failure, response: { ...failure.response, data: parsed } }
+  } catch {
+    // An unreadable body keeps the original failure and the generic message.
   }
-  return fallback
+  return failure
+}
+
+function exportFailureMessage(failure, fallback) {
+  const message = failure?.response?.data?.error
+  return typeof message === 'string' && message.trim() ? message : fallback
 }
 
 function AdminDisputesSession({ identity, resourcePath }) {
@@ -47,14 +62,18 @@ function AdminDisputesSession({ identity, resourcePath }) {
   const setFilter = changes => setSearchParams(compactParams({ ...filters, ...changes }), { replace: true })
   const list = useAdminList(identity, resourcePath, '/admin/disputes', compactParams({ ...filters, page: filters.page || 1 }))
   const [exportingKey, setExportingKey] = useState('')
+  const exportInFlight = useRef(false)
   const [exportError, setExportError] = useState('')
   const disputes = list.data?.disputes || []
   const counts = list.data?.status_counts || {}
   const filtered = filters.status || filters.q
+  const exportBusy = Boolean(exportingKey)
 
   const exportEvidencePacket = async (dispute, format) => {
+    if (exportingKey || exportInFlight.current) return
     const request = list.beginRequest()
     if (!request) return
+    exportInFlight.current = true
     const key = `${dispute.id}:${format}`
     setExportingKey(key)
     setExportError('')
@@ -73,11 +92,13 @@ function AdminDisputesSession({ identity, resourcePath }) {
       )
       saveBlob(blob, filename)
     } catch (failure) {
-      if (!request.current() || request.handleError(failure)) return
-      const message = await readBlobError(failure, 'The dispute evidence packet could not be exported. Try again.')
-      if (request.current()) setExportError(message)
+      if (!request.current()) return
+      const decoded = await decodeBlobFailure(failure)
+      if (!request.current() || request.handleError(decoded)) return
+      setExportError(exportFailureMessage(decoded, 'The dispute evidence packet could not be exported. Try again.'))
     } finally {
-      if (request.current()) setExportingKey(current => (current === key ? '' : current))
+      exportInFlight.current = false
+      setExportingKey('')
       request.release()
     }
   }
@@ -116,7 +137,6 @@ function AdminDisputesSession({ identity, resourcePath }) {
                   {disputes.map(dispute => {
                     const pdfKey = `${dispute.id}:pdf`
                     const jsonKey = `${dispute.id}:json`
-                    const busyForRow = exportingKey === pdfKey || exportingKey === jsonKey
                     return (
                       <tr key={dispute.id} className={foldRow}>
                         <td data-label="Opened" className={foldCell}><span><span className="block text-neutral-900">{formatDate(dispute.opened_at)}</span><span className="block font-mono text-xs text-content-muted [overflow-wrap:anywhere]">{dispute.provider_dispute_id}</span></span></td>
@@ -132,7 +152,7 @@ function AdminDisputesSession({ identity, resourcePath }) {
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              disabled={busyForRow}
+                              disabled={exportBusy}
                               onClick={() => exportEvidencePacket(dispute, 'pdf')}
                               aria-label={`Download Evidence Packet (PDF) for ${dispute.provider_dispute_id}`}
                               className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -142,7 +162,7 @@ function AdminDisputesSession({ identity, resourcePath }) {
                             </button>
                             <button
                               type="button"
-                              disabled={busyForRow}
+                              disabled={exportBusy}
                               onClick={() => exportEvidencePacket(dispute, 'json')}
                               aria-label={`Export JSON for ${dispute.provider_dispute_id}`}
                               className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 ring-1 ring-neutral-200 transition-colors hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"

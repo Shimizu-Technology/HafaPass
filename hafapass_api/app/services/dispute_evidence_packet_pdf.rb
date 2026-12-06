@@ -206,14 +206,22 @@ class DisputeEvidencePacketPdf
 
   def render_refund_policy_section(pdf)
     rp = packet.fetch("refund_policy")
+    available = rp["accepted_document_available"] == true
     section_heading(pdf, "5. Refund & Cancellation Policy Snapshot")
     render_key_values(pdf, [
-      ["Policy Document", rp["title"]],
       ["Order Terms Version", rp["policy_version"]],
       ["Registry Version", rp["current_registry_version"]],
+      ["Accepted Version Matches Registry", rp["matches_current_registry"] ? "Yes" : "No"],
+      ["Accepted Policy Document", available ? rp["title"] : "Unavailable for the accepted version"],
       ["Event Status", humanize(rp["event_status"])],
       ["Fee Policy Snapshot", "#{humanize(rp['fee_policy_snapshot'])} (Buyer fee share: #{rp['buyer_fee_percent_snapshot']}%)"]
     ])
+    unless available
+      pdf.text clean(rp["accepted_document_note"].to_s), size: 8.5, leading: 2, color: DARK_TEXT
+      pdf.move_down 6
+      return
+    end
+
     if rp["default_rule"].present?
       pdf.text clean(rp["default_rule"]), size: 8.5, leading: 2, color: DARK_TEXT
       pdf.move_down 4
