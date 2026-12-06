@@ -203,15 +203,21 @@ RSpec.describe RuntimeRecoveryJob do
   it "retries only safe jobs interrupted by a dead runner and preserves ordinary failures for review" do
     first = MessageDeliveryJob.perform_later(123)
     second = StripeProcessingFeeJob.perform_later(456)
-    [first, second].each do |job|
+    purge_options = { event_id: 17, cursor: [17, 42, 105] }
+    purge = PurgeRosterImportsJob.perform_later(**purge_options)
+    [first, second, purge].each do |job|
       row = SolidQueue::Job.find_by!(active_job_id: job.job_id)
       row.ready_execution.destroy!
-      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: job == first ?
-        "SolidQueue::Processes::ProcessPrunedError" : "StripeProcessingFees::EvidenceError", message: "fixture" })
+      exception_class = job == second ? "StripeProcessingFees::EvidenceError" : "SolidQueue::Processes::ProcessPrunedError"
+      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: exception_class, message: "fixture" })
     end
     described_class.perform_now
     expect(SolidQueue::Job.find_by!(active_job_id: first.job_id).ready_execution).to be_present
     expect(SolidQueue::Job.find_by!(active_job_id: second.job_id).failed_execution).to be_present
+    recovered_purge = SolidQueue::Job.find_by!(active_job_id: purge.job_id)
+    expect(recovered_purge.failed_execution).to be_nil
+    expect(recovered_purge.ready_execution || recovered_purge.blocked_execution).to be_present
+    expect(ActiveJob::Arguments.deserialize(recovered_purge.arguments.fetch("arguments"))).to eq([purge_options])
   end
 
   it "recovers orphaned claimed messages with the original acceptance identity" do

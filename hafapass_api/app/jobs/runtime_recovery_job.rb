@@ -5,7 +5,7 @@ class RuntimeRecoveryJob < ApplicationJob
   # reinterpret an arbitrary failed charge/refund/payout as permission to POST.
   SAFE_INTERRUPTED_JOBS = %w[MessageDeliveryJob StripeProcessingFeeJob SweepPendingStripeFeesJob
     ExpireInventoryHoldsJob ExpireSeatHoldsJob EventReminderJob CommunicationCampaignJob AudienceMailingJob
-    PurgeMarketplaceAnalyticsJob RuntimeRetentionJob RuntimeRecoveryJob].freeze
+    PurgeMarketplaceAnalyticsJob PurgeRosterImportsJob RuntimeRetentionJob RuntimeRecoveryJob].freeze
   INTERRUPTED_ERRORS = %w[SolidQueue::Processes::ProcessPrunedError SolidQueue::Processes::ThreadTerminatedError
     SolidQueue::Processes::ProcessMissingError].freeze
   BATCH_SIZE = 50
