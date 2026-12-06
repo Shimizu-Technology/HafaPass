@@ -178,6 +178,7 @@ class MessageDelivery < ApplicationRecord
   # follow it, never a Support replay (RosterImports::MailReleaser).
   ROSTER_RECONCILIATION_SETTLED_SQL = <<~SQL.squish.freeze
     message_deliveries.reconciled_at IS NOT NULL
+      AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id ~ '^[[:space:]]*$')
       AND (message_deliveries.delivery_lane = 'bulk_transactional' OR message_deliveries.roster_participant_ticket_id IS NOT NULL)
   SQL
 
