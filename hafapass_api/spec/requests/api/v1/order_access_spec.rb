@@ -39,7 +39,13 @@ RSpec.describe "Buyer order access", type: :request do
     directions_uri = URI.parse(directions_href)
     expect(directions_uri.host).to eq("www.google.com")
     expect(directions_uri.path).to eq("/maps/dir/")
-    expect(directions_href).not_to include(guest_token, "guest_token", order.id.to_s, order.buyer_email)
+    expect(directions_uri.fragment).to be_nil
+    expect(Rack::Utils.parse_query(directions_uri.query)).to eq(
+      "api" => "1",
+      "destination" => "Tumon Bay Beach, 123 Pale San Vitores Rd, Tumon",
+      "hl" => "en"
+    )
+    expect(directions_href).not_to include(guest_token, "guest_token", order.buyer_email)
 
     expect(link.path).to eq("/orders/#{order.id}/confirmation")
     get "/api/v1/orders/#{order.id}", headers: headers

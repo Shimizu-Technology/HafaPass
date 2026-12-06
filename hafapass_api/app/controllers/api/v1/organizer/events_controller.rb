@@ -144,12 +144,17 @@ module Api
         end
 
         def update
+          can_manage_before_lock = OrganizationAuthorization.allowed?(
+            user: current_user, organization: current_organization, permission: :manage_events, event: @event
+          )
+          base_attributes = parsed_event_params(parse_times: false, resolve_map_location: can_manage_before_lock)
+
           updated = false
           Passes::Locking.with_lock_retry do
             updated = false
             ActiveRecord::Base.transaction do
               current_organization.lock!("FOR KEY SHARE")
-              attributes = parsed_event_params(parse_times: false)
+              attributes = base_attributes.deep_dup
 
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
               pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
@@ -902,7 +907,7 @@ module Api
           permitted
         end
 
-        def parsed_event_params(parse_times: true)
+        def parsed_event_params(parse_times: true, resolve_map_location: true)
           attributes = event_params.to_h
           # An empty link field keeps the current link instead of clearing it.
           attributes.delete("slug") if attributes.key?("slug") && attributes["slug"].blank?
@@ -916,7 +921,7 @@ module Api
             attributes["re_entry_cutoff_time"] = attributes["re_entry_cutoff_time"].to_s.strip
           end
           map_location = attributes.delete("map_location")
-          if map_location.present?
+          if resolve_map_location && map_location.present?
             parsed = MapLocationParser.call(map_location)
             raise ActionController::BadRequest, parsed.error unless parsed.success?
 

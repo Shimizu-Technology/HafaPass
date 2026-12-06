@@ -309,6 +309,62 @@ RSpec.describe "Venue directions API and emails", type: :request do
       expect(change.before_data).to include("latitude" => 13.514321, "getting_there_notes" => "Use North Gate")
       expect(change.after_data).to include("latitude" => 13.52, "getting_there_notes" => "Use South Gate instead")
     end
+
+    it "does not call MapLocationParser when a non-manage_events member sends map_location on PATCH" do
+      marketer = create(:user)
+      create(:organization_membership, organization: organization, user: marketer, role: :marketer)
+      event = create(:event, :published, organization: organization, organizer_profile: profile,
+        title: "Original Title", latitude: nil, longitude: nil)
+
+      expect(MapLocationParser).not_to receive(:call)
+
+      patch "/api/v1/organizer/events/#{event.id}", params: {
+        title: "Updated Title",
+        map_location: "https://maps.app.goo.gl/should-not-resolve"
+      }, headers: auth_headers(marketer).merge("X-Organization-Id" => organization.id.to_s)
+
+      expect(response).to have_http_status(:ok)
+      expect(event.reload.title).to eq("Updated Title")
+      expect(event.latitude).to be_nil
+      expect(event.longitude).to be_nil
+    end
+
+    it "resolves map_location before acquiring event or ticket-type locks on PATCH" do
+      event = create(:event, :published, organization: organization, organizer_profile: profile,
+        latitude: nil, longitude: nil)
+      create(:ticket_type, event: event)
+
+      baseline_open_transactions = ActiveRecord::Base.connection.open_transactions
+      lock_sql_before_parse = nil
+      open_transactions_during_parse = nil
+      seen_lock_sql = []
+
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        seen_lock_sql << sql if sql.match?(/\bFOR\s+(?:NO\s+KEY\s+UPDATE|KEY\s+SHARE|UPDATE)\b/i)
+      end
+
+      allow(MapLocationParser).to receive(:call).with("https://maps.app.goo.gl/tumonpin").and_wrap_original do |_orig, _input|
+        lock_sql_before_parse = seen_lock_sql.dup
+        open_transactions_during_parse = ActiveRecord::Base.connection.open_transactions
+        MapLocationParser::Result.new(latitude: BigDecimal("13.514321"), longitude: BigDecimal("144.806543"), error: nil)
+      end
+
+      begin
+        patch "/api/v1/organizer/events/#{event.id}", params: {
+          map_location: "https://maps.app.goo.gl/tumonpin"
+        }, headers: auth_headers(organizer)
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(lock_sql_before_parse).to eq([])
+      expect(open_transactions_during_parse).to eq(baseline_open_transactions)
+      expect(seen_lock_sql.any? { |sql| sql.match?(/\bFOR\s+NO\s+KEY\s+UPDATE\b/i) }).to be(true)
+      expect(event.reload.latitude).to eq(BigDecimal("13.514321"))
+      expect(event.longitude).to eq(BigDecimal("144.806543"))
+    end
   end
 
   describe "buyer emails" do
