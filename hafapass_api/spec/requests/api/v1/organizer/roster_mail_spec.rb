@@ -206,6 +206,127 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
     end
   end
 
+  it "emits mail_release_enabled on the preview index that enables the roster mail panel, for both flag values" do
+    org_headers = auth_headers_for(owner)
+    [false, true].each do |enabled|
+      with_mail_release_enabled(enabled) do
+        get "/api/v1/organizer/events/#{event.id}/roster_import_previews", headers: org_headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to include("mail_release_enabled" => enabled)
+      end
+    end
+  end
+
+  it "makes no provider call from a pending replay after not_sent, then dispatches the authorized replacement" do
+    pt = issue_participant!(name: "Not Sent Athlete", email: "notsent@example.test", member_id: "API-NS-1")
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: [pt.id] }, headers: org_headers
+      delivery_id = response.parsed_body["items"].first["delivery_id"]
+
+      allow(EmailService).to receive(:configured?).and_return(true)
+      provider_calls = []
+      allow(Resend::Emails).to receive(:send) do |payload, **|
+        provider_calls << Array(payload[:to] || payload["to"])
+        raise Net::ReadTimeout, "timeout" if provider_calls.size == 1
+
+        { "id" => "re_replacement_#{provider_calls.size}" }
+      end
+      MessageDeliveryJob.perform_now(delivery_id)
+
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/replay_unknown",
+        params: { delivery_id: delivery_id }, headers: org_headers
+      expect(response).to have_http_status(:accepted)
+
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/reconcile",
+        params: { delivery_id: delivery_id, outcome: "not_sent" }, headers: org_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["credentials_rotated"]).to be(false)
+
+      # The replay job queued before reconciliation runs before any replacement.
+      MessageDeliveryJob.perform_now(delivery_id)
+      expect(provider_calls.size).to eq(1)
+      expect(MessageDelivery.find(delivery_id).status).to eq("cancelled")
+
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/authorize_replacement",
+        params: { delivery_id: delivery_id }, headers: org_headers
+      expect(response).to have_http_status(:accepted)
+      replacement_id = response.parsed_body["replacement_delivery_id"]
+      MessageDeliveryJob.perform_now(replacement_id)
+      expect(MessageDelivery.find(replacement_id).status).to eq("sent")
+      expect(provider_calls.size).to eq(2)
+    end
+  end
+
+  it "reports the persisted status after reconciliation settles a pending receipt" do
+    pt = issue_participant!(name: "Receipt Athlete", email: "receipt@example.test", member_id: "API-RC-1")
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: [pt.id] }, headers: org_headers
+      delivery_id = response.parsed_body["items"].first["delivery_id"]
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout, "timeout")
+      MessageDeliveryJob.perform_now(delivery_id)
+      MessageProviderEvent.create!(provider: "resend", provider_event_id: "receipt-#{delivery_id}",
+        provider_message_id: "re_receipt_accepted", event_type: "email.delivered", occurred_at: Time.current,
+        received_at: Time.current, payload: {})
+
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/reconcile",
+        params: { delivery_id: delivery_id, outcome: "accepted", provider_id: "re_receipt_accepted" },
+        headers: org_headers
+      expect(response).to have_http_status(:ok)
+      expect(MessageDelivery.find(delivery_id).status).to eq("delivered")
+      expect(response.parsed_body["status"]).to eq("delivered")
+    end
+  end
+
+  it "stops offering release and correction once the roster order is fully refunded" do
+    held = issue_participant!(name: "Refunded Held", email: "refunded-held@example.test", member_id: "API-RF-1")
+    released = issue_participant!(name: "Refunded Released", email: "refunded-rel@example.test", member_id: "API-RF-2")
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: [released.id] }, headers: org_headers
+      [held, released].each { |pt| pt.order.update_columns(status: Order.statuses.fetch("refunded")) }
+
+      get "/api/v1/organizer/events/#{event.id}/roster_mail", headers: org_headers
+      rows = response.parsed_body["participant_tickets"].index_by { |row| row["id"] }
+      [held, released].each do |pt|
+        expect(rows.fetch(pt.id)).to include("status" => "active", "can_release" => false, "can_correct" => false)
+      end
+    end
+  end
+
+  it "withholds name-bearing organizer references for erased participants" do
+    pt = issue_participant!(name: "Reference Athlete", email: "reference@example.test", member_id: "API-REF-1")
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: [pt.id], release_reference: "Jane.Doe" }, headers: org_headers
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/correct_recipient",
+        params: { participant_ticket_id: pt.id, new_email: "reference2@example.test", correction_reference: "Jane.Doe.fix" },
+        headers: org_headers
+      expect(response).to have_http_status(:accepted)
+
+      get "/api/v1/organizer/events/#{event.id}/roster_mail", headers: org_headers
+      expect(response.body).to include("Jane.Doe")
+
+      pt.reload.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
+      get "/api/v1/organizer/events/#{event.id}/roster_mail", headers: org_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("Jane.Doe")
+      row = response.parsed_body["participant_tickets"].find { |item| item["id"] == pt.id }
+      expect(row).to include("confirmation_release_reference" => nil, "last_correction_reference" => nil)
+      expect(row["active_delivery"]).to include("release_reference" => nil, "correction_reference" => nil)
+    end
+  end
+
   it "rejects explicit release requests exceeding MAX_BATCH_LIMIT (500) with 422 batch_too_large (SF-2)" do
     org_headers = auth_headers_for(owner)
 

@@ -425,14 +425,45 @@ RSpec.describe "RosterImports a1.03 mail release, idempotency, guards, and exist
           orig.call(target, **kwargs)
         end
 
-        expect { releaser.call }.to raise_error(RosterImports::MailReleaser::Error) do |err|
-          expect(err.code).to eq("participant_erased")
-        end
+        # A later under-lock rejection after a commit returns a partial result
+        # naming both the released and the rejected target.
+        result = releaser.call
+        expect(result.released_count).to eq(1)
+        expect(result.rejected_count).to eq(1)
+        expect(result.items.map { |item| [item.participant_ticket_id, item.outcome, item.reason_code] })
+          .to eq([[first_pt.id, "released", nil], [second_pt.id, "rejected", "participant_erased"]])
 
-        # First target committed before the concurrent race on target 2 AND was enqueued in ensure (not stranded)
+        # First target committed before the concurrent race on target 2 AND was enqueued (not stranded)
         expect(first_pt.reload.confirmation_state).to eq("released")
         first_delivery = first_pt.active_message_delivery
         expect(first_delivery).to be_present
+        enqueued_delivery_ids = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }.map { |j| j[:args].first }
+        expect(enqueued_delivery_ids).to eq([first_delivery.id])
+      end
+    end
+
+    it "enqueues already-committed deliveries in ensure when an unexpected error interrupts the batch (SF-3)" do
+      first_issued = issue_manual_participant!(name: "First Crash", email: "first-crash@example.test", member_id: "M-SF3-5")
+      second_issued = issue_manual_participant!(name: "Second Crash", email: "second-crash@example.test", member_id: "M-SF3-6")
+      first_pt = RosterParticipantTicket.find_by!(order_id: first_issued.order.id)
+      second_pt = RosterParticipantTicket.find_by!(order_id: second_issued.order.id)
+
+      with_mail_release_enabled(true) do
+        releaser = RosterImports::MailReleaser.new(
+          organization: organization, event: event, actor: owner, participant_ticket_ids: [first_pt.id, second_pt.id]
+        )
+        call_count = 0
+        allow(releaser).to receive(:release_one!).and_wrap_original do |orig, target, **kwargs|
+          call_count += 1
+          raise ActiveRecord::ConnectionNotEstablished, "connection lost" if call_count == 2
+
+          orig.call(target, **kwargs)
+        end
+
+        expect { releaser.call }.to raise_error(ActiveRecord::ConnectionNotEstablished)
+        first_delivery = first_pt.reload.active_message_delivery
+        expect(first_pt.confirmation_state).to eq("released")
+        expect(second_pt.reload.confirmation_state).to eq("held")
         enqueued_delivery_ids = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }.map { |j| j[:args].first }
         expect(enqueued_delivery_ids).to eq([first_delivery.id])
       end
@@ -543,12 +574,20 @@ RSpec.describe "RosterImports a1.03 mail release, idempotency, guards, and exist
         status: :queued
       )
 
+      # Scope the monitor to the job's own prepare_delivery_payload call (the
+      # job renders a separately loaded instance, not change_delivery).
       order_locks_during_render = 0
+      monitored_renders = []
+      rendering = false
+      allow(EmailService).to receive(:prepare_delivery_payload).and_wrap_original do |orig, d|
+        monitored_renders << d.rendering_under_delivery_lock
+        rendering = true
+        orig.call(d)
+      ensure
+        rendering = false
+      end
       subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
-        if change_delivery.rendering_under_delivery_lock &&
-            payload[:sql].to_s.match?(/FROM "orders".*FOR UPDATE/i)
-          order_locks_during_render += 1
-        end
+        order_locks_during_render += 1 if rendering && payload[:sql].to_s.match?(/FROM "orders".*FOR (NO KEY )?UPDATE/i)
       end
 
       begin
@@ -557,6 +596,7 @@ RSpec.describe "RosterImports a1.03 mail release, idempotency, guards, and exist
         ActiveSupport::Notifications.unsubscribe(subscriber)
       end
 
+      expect(monitored_renders).to eq([true])
       expect(order_locks_during_render).to eq(0)
       expect(change_delivery.reload.status).to eq("sent")
       expect(guest_order.reload.guest_access_expires_at).to be >= expected_min_expiry - 1.second

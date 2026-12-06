@@ -1071,6 +1071,20 @@ class AuditActions
         "roster_issuance.manual_issued" => "Issued a complimentary participant ticket manually."
       }
 
+    # Organizer references, reasons, provider IDs, wire digests, and the
+    # credential-rotation flag stay in the private record only.
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true, include_event_title: false,
+      metadata: %w[roster_participant_ticket_id message_delivery_id previous_delivery_id replacement_delivery_id
+        reconcile_outcome manifest_generation delivery_lane suppressed], actions: {
+        "roster_mail.released" => "Released a held participant confirmation email.",
+        "roster_mail.recipient_corrected" => "Corrected a participant confirmation recipient.",
+        "roster_mail.unknown_replayed" => "Replayed a participant confirmation with an unknown provider outcome.",
+        "roster_mail.delivery_reconciled" => "Reconciled a participant confirmation delivery.",
+        "roster_mail.credentials_rotated" => "Rotated a participant's exposed ticket credentials.",
+        "roster_mail.replacement_authorized" => "Authorized a replacement participant confirmation."
+      }
+
     define registry, area: "privacy", audience: %w[admin_only],
       tenant: true, event_required: true,
       metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count

@@ -5,15 +5,22 @@ require "time"
 class EmailRateSlot < ApplicationRecord
   DEFAULT_SLOT = "resend"
   BACKOFF_SLOT = "resend_backoff"
+  DISPATCH_GAP_SLOT = "resend_bulk_dispatch"
   DEFAULT_BACKOFF_SECONDS = 30.0
+  # Caps HåfaPass's own fallback backoff. Provider-supplied Retry-After or
+  # ratelimit-reset timing is honored up to MAX_PROVIDER_BACKOFF_SECONDS so a
+  # valid provider wait is never shortened; the ceiling only guards against a
+  # malformed header parking the bulk lane for hours.
   MAX_BACKOFF_SECONDS = 300.0
+  MAX_PROVIDER_BACKOFF_SECONDS = 3600.0
   MIN_BACKOFF_SECONDS = 1.0
 
   # Reserve future starts atomically, then release the row before waiting or I/O.
   # Only the dedicated bulk worker uses this lane; priority mail bypasses it.
   def self.dispatch!(name: DEFAULT_SLOT, spacing: nil)
-    wait_seconds = reserve!(name: name, spacing: spacing)
-    sleep(wait_seconds) if wait_seconds.positive?
+    # Always sleep (even for zero) so the marketing lane keeps one pause point
+    # outside any transaction per provider request.
+    sleep(reserve!(name: name, spacing: spacing))
     yield
   end
 
@@ -44,6 +51,18 @@ class EmailRateSlot < ApplicationRecord
     end
   end
 
+  # Claims the next actual dispatch start for the paced bulk lane. Unlike
+  # reservations made at enqueue time, this is consumed only when a worker is
+  # about to send, so overdue jobs that resume together are still spaced.
+  def self.claim_dispatch_start!(spacing:, name: DISPATCH_GAP_SLOT)
+    slot = create_or_find_by!(name: name) { |row| row.available_at = Time.current }
+    slot.with_lock do
+      start = [slot.available_at, Time.current].max
+      slot.update!(available_at: start + spacing.to_f.clamp(0.5, 30.0))
+      start
+    end
+  end
+
   def self.peek_available_at(name: DEFAULT_SLOT)
     where(name: name).pick(:available_at)
   end
@@ -70,7 +89,7 @@ class EmailRateSlot < ApplicationRecord
   # timing when present or applying bounded exponential fallback backoff when omitted.
   def self.backoff!(seconds: nil, name: DEFAULT_SLOT)
     delay = if seconds.present? && seconds.to_f.positive?
-      seconds.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS)
+      seconds.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_PROVIDER_BACKOFF_SECONDS)
     else
       DEFAULT_BACKOFF_SECONDS
     end
@@ -94,7 +113,7 @@ class EmailRateSlot < ApplicationRecord
     return nil unless error
 
     if error.respond_to?(:retry_after) && error.retry_after.to_i.positive?
-      return error.retry_after.to_i.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS)
+      return error.retry_after.to_i.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_PROVIDER_BACKOFF_SECONDS)
     end
 
     headers = error.respond_to?(:headers) && error.headers.is_a?(Hash) ? error.headers : {}
@@ -103,12 +122,12 @@ class EmailRateSlot < ApplicationRecord
     if (raw_retry = normalized["retry-after"].to_s.strip.presence)
       if raw_retry.match?(/\A\d+(?:\.\d+)?\z/)
         val = raw_retry.to_f
-        return val.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS) if val.positive?
+        return val.clamp(MIN_BACKOFF_SECONDS, MAX_PROVIDER_BACKOFF_SECONDS) if val.positive?
       else
         begin
           parsed = Time.httpdate(raw_retry)
           delta = parsed - now
-          return delta.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS) if delta.positive?
+          return delta.clamp(MIN_BACKOFF_SECONDS, MAX_PROVIDER_BACKOFF_SECONDS) if delta.positive?
         rescue ArgumentError
           nil
         end
@@ -122,7 +141,7 @@ class EmailRateSlot < ApplicationRecord
     end
     if raw_reset&.positive?
       delta = raw_reset > (now.to_i - 60) ? (raw_reset - now.to_i) : raw_reset
-      return delta.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS) if delta.positive?
+      return delta.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_PROVIDER_BACKOFF_SECONDS) if delta.positive?
     end
 
     nil

@@ -67,6 +67,7 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       released_count: result.released_count,
       already_released_count: result.already_released_count,
       skipped_count: result.skipped_count,
+      rejected_count: result.rejected_count,
       items: result.items.map do |item|
         {
           participant_ticket_id: item.participant_ticket_id,
@@ -260,13 +261,16 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       delivery.sent? || delivery.delivered? || delivery.delayed? ||
       delivery.bounced? || delivery.complained?
     )
+    # Matches the services' ticket_voided rejection: a fully refunded roster
+    # order keeps its participant ticket active but can no longer send mail.
+    order_closed = order.nil? || order.cancelled? || order.refunded? || order.expired?
     can_release = RosterImports::Config.mail_release_enabled? &&
-      !erased &&
+      !erased && !order_closed &&
       !event_mail_expired &&
       !@event.cancelled? && !@event.archived? &&
       pt.active_status? && pt.confirmation_held? && !pt.no_email?
     can_correct = RosterImports::Config.mail_release_enabled? &&
-      !erased &&
+      !erased && !order_closed &&
       !@event.cancelled? && !@event.archived? &&
       pt.active_status? && !pt.no_email? &&
       order&.user_id.nil? &&
@@ -287,9 +291,11 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       confirmation_state: pt.confirmation_state,
       status: pt.status,
       confirmation_released_at: pt.confirmation_released_at,
-      confirmation_release_reference: pt.confirmation_release_reference,
+      # Organizer-supplied references can carry personal data (for example a
+      # name), so they are withheld once the participant is erased.
+      confirmation_release_reference: erased ? nil : pt.confirmation_release_reference,
       last_corrected_at: pt.last_corrected_at,
-      last_correction_reference: pt.last_correction_reference,
+      last_correction_reference: erased ? nil : pt.last_correction_reference,
       can_release: can_release,
       can_correct: can_correct,
       requires_credential_rotation_on_correct: provider_exposed,
@@ -298,7 +304,8 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
   end
 
   def serialize_delivery(delivery, now:, redacted: false)
-    hide_recipient = redacted || delivery.privacy_redacted? || MessageDelivery.placeholder_email?(delivery.recipient)
+    redacted ||= delivery.privacy_redacted?
+    hide_recipient = redacted || MessageDelivery.placeholder_email?(delivery.recipient)
     {
       id: delivery.id,
       status: delivery.status,
@@ -312,8 +319,8 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       superseded_at: delivery.superseded_at,
       superseded_reason: delivery.superseded_reason,
       supersedes_message_delivery_id: delivery.supersedes_message_delivery_id,
-      release_reference: delivery.release_reference,
-      correction_reference: delivery.correction_reference,
+      release_reference: redacted ? nil : delivery.release_reference,
+      correction_reference: redacted ? nil : delivery.correction_reference,
       sent_at: delivery.sent_at,
       delivered_at: delivery.delivered_at,
       bounced_at: delivery.bounced_at,

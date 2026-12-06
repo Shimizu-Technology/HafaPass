@@ -51,6 +51,7 @@ module RosterImports
         ensure_authorized!(actor: actor, organization: organization, event: event)
 
         delivery = nil
+        pending_slot = nil
         ActiveRecord::Base.transaction do
           User.lock("FOR NO KEY UPDATE").find(actor.id)
           locked_org = Organization.lock("FOR NO KEY UPDATE").find(organization.id)
@@ -89,6 +90,23 @@ module RosterImports
             MessageWirePayload.verify!(delivery, delivery.effective_outbound_payload)
           end
 
+          # A replay already waiting on its reserved slot keeps that slot: a
+          # repeated request must not consume more shared capacity or push the
+          # pending replay later. Without a pending job, reserve again so a lost
+          # enqueue stays retryable.
+          if delivery.replay_requested_at.present? && delivery.paced_slot_at.present? &&
+              MailPacer.job_pending?(delivery.id)
+            pending_slot = delivery.paced_slot_at
+            next
+          end
+
+          if (expires_at = replay_window_expires_at(delivery)) && next_paced_slot_estimate(now) >= expires_at
+            raise Error.new(
+              "The next paced send slot falls outside the provider replay window; reconcile the attempt instead.",
+              code: "replay_window_expired"
+            )
+          end
+
           delivery.update_columns(replay_requested_at: now, updated_at: now)
           AuditLogger.record!(
             action: "roster_mail.unknown_replayed",
@@ -105,7 +123,7 @@ module RosterImports
           )
         end
 
-        scheduled_at = MailPacer.enqueue!(delivery)
+        scheduled_at = pending_slot || MailPacer.enqueue!(delivery)
         ReplayResult.new(
           delivery_id: delivery.id,
           idempotency_key: delivery.idempotency_key,
@@ -129,7 +147,8 @@ module RosterImports
         end
 
         ref = normalize_reference(correction_reference)
-        should_rotate = rotate_credentials == true || rotate_credentials.to_s == "true" || normalized_outcome == "rotate_only"
+        rotate_only = normalized_outcome == "rotate_only"
+        should_rotate = rotate_credentials == true || rotate_credentials.to_s == "true" || rotate_only
         rotated_ticket_id = nil
         delivery_for_receipts = nil
         result = nil
@@ -161,6 +180,13 @@ module RosterImports
 
           case normalized_outcome
           when "accepted"
+            unless provider_attempt_evidence?(locked_delivery)
+              raise Error.new(
+                "Delivery has no provider attempt to reconcile as accepted.",
+                code: "no_provider_attempt",
+                status: :conflict
+              )
+            end
             cleaned_provider_id = provider_id.to_s.strip.presence || locked_delivery.provider_id.to_s.strip.presence
             if cleaned_provider_id.blank?
               raise Error.new("A non-blank provider_id is required when reconciling as accepted.", code: "provider_id_required")
@@ -226,7 +252,7 @@ module RosterImports
           end
 
           AuditLogger.record!(
-            action: normalized_outcome == "rotate_only" ? "roster_mail.credentials_rotated" : "roster_mail.delivery_reconciled",
+            action: rotate_only ? "roster_mail.credentials_rotated" : "roster_mail.delivery_reconciled",
             auditable: locked_delivery,
             organization: locked_org,
             event: locked_event,
@@ -255,7 +281,12 @@ module RosterImports
           )
         end
 
-        MessageProviderEventProcessor.reconcile_for!(delivery_for_receipts) if delivery_for_receipts
+        if delivery_for_receipts
+          MessageProviderEventProcessor.reconcile_for!(delivery_for_receipts)
+          # A settled pending receipt can move the row past the status captured
+          # under lock (for example sent -> delivered); report the persisted state.
+          result = result.with(status: MessageDelivery.where(id: delivery_for_receipts.id).pick(:status))
+        end
         Wallet::PassSync.tickets_changed([rotated_ticket_id]) if rotated_ticket_id
         result
       end
@@ -545,6 +576,26 @@ module RosterImports
           request: request,
           metadata: { changed_fields: ["display_credential_version"], correction_reference: correction_reference }
         )
+      end
+
+      # Acceptance can only be recorded for an attempt that reached (or may have
+      # reached) the provider; a queued row whose first job has not run has none.
+      def provider_attempt_evidence?(delivery)
+        delivery.provider_id.present? || delivery.unconfirmed_provider_result? ||
+          delivery.provider_attempted_at.present? || delivery.attempts.positive? ||
+          delivery.sent? || delivery.delivered? || delivery.delayed? ||
+          delivery.bounced? || delivery.complained?
+      end
+
+      def replay_window_expires_at(delivery)
+        anchor = delivery.provider_attempted_at || delivery.created_at
+        anchor && anchor + MessageDelivery::PROVIDER_REPLAY_WINDOW
+      end
+
+      # Non-reserving estimate of the next paced slot (shared slot or active 429
+      # cooldown). The worker still rechecks expiry for delays after enqueue.
+      def next_paced_slot_estimate(now)
+        [now, EmailRateSlot.peek_available_at, EmailRateSlot.peek_backoff_until].compact.max
       end
 
       def normalize_reference(raw)

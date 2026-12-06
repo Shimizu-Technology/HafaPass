@@ -23,9 +23,13 @@ module RosterImports
     MAX_BATCH_LIMIT = 500
     MAX_REFERENCE_LENGTH = 128
     ROSTER_CONFIRMATION_TEMPLATES = (MessageDelivery::TICKET_EMAIL_TEMPLATES + %w[ticket_delivery]).freeze
+    # Templates addressed to the order's buyer (ticket_delivery keeps its
+    # attendee-recipient contract and is not compared against buyer_email).
+    BUYER_RECIPIENT_TEMPLATES = MessageDelivery::TICKET_EMAIL_TEMPLATES
 
     ItemResult = Data.define(:participant_ticket_id, :order_id, :outcome, :delivery_id, :scheduled_at, :reason_code)
-    Result = Data.define(:release_reference, :released_count, :already_released_count, :skipped_count, :items)
+    Result = Data.define(:release_reference, :released_count, :already_released_count, :skipped_count,
+      :rejected_count, :items)
 
     def self.call(**)
       new(**).call
@@ -61,6 +65,20 @@ module RosterImports
 
       if roster_confirmation_lane && pt.active_message_delivery_id.present? && pt.active_message_delivery_id != delivery.id
         return "Delivery was superseded by a newer confirmation"
+      end
+
+      # A pending resend queued before a recipient correction still carries the
+      # old address while rendering the order's current access; never send it.
+      if order && BUYER_RECIPIENT_TEMPLATES.include?(delivery.template) &&
+          delivery.recipient.to_s.strip.downcase != order.buyer_email.to_s.strip.downcase
+        return "Recipient was corrected after this confirmation was queued"
+      end
+
+      # Organizer reconciliation (not_sent, or rotate_only on an uncertain
+      # attempt) settles the original: it may not be replayed or recovered,
+      # only replaced through explicit replacement authorization.
+      if delivery.reconciled_at.present? && delivery.provider_id.blank? && (delivery.queued? || delivery.failed?)
+        return "Delivery was reconciled; authorize a replacement instead of resending it"
       end
 
       event = delivery.event || order&.event
@@ -108,10 +126,25 @@ module RosterImports
       released_count = 0
       already_released_count = 0
       skipped_count = 0
+      rejected_count = 0
 
       begin
         targets.each do |target|
-          item_result, delivery_to_enqueue = release_one!(target, explicit_target: explicit_target)
+          begin
+            item_result, delivery_to_enqueue = release_one!(target, explicit_target: explicit_target)
+          rescue Error => e
+            # Nothing committed yet: keep the all-or-nothing rejection. Once an
+            # earlier item has committed, report it alongside the rejection so
+            # the organizer can see what was released and will send.
+            raise if released_count.zero? || e.code == "forbidden"
+
+            items << ItemResult.new(
+              participant_ticket_id: target.id, order_id: target.order_id,
+              outcome: "rejected", delivery_id: nil, scheduled_at: nil, reason_code: e.code
+            )
+            rejected_count += 1
+            next
+          end
           items << item_result
           case item_result.outcome
           when "released"
@@ -148,6 +181,7 @@ module RosterImports
           released_count: released_count,
           already_released_count: already_released_count,
           skipped_count: skipped_count,
+          rejected_count: rejected_count,
           items: scheduled_items
         )
       ensure
@@ -315,6 +349,10 @@ module RosterImports
           RosterParticipant.lock("FOR UPDATE").find_by(id: target.roster_participant_id)
         end
         locked_pt = RosterParticipantTicket.lock("FOR UPDATE").find(target.id)
+        # The order lock wait can cross event end; recheck with the current time
+        # before issuing access or writing release state.
+        now = at || Time.current
+        ensure_event_eligible!(locked_event, now: now)
 
         if (ineligibility = target_ineligibility(pt: locked_pt, order: locked_order, participant: locked_participant))
           if explicit_target

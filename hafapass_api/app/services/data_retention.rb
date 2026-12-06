@@ -181,6 +181,9 @@ class DataRetention
     anonymize_message_deliveries!(deliveries, recipient: replacement, raise_on_in_flight: privacy_emails.present?) do |delivery|
       anonymize_delivery_receipts_locked!(delivery, stamp_retention: true)
     end
+    # Organizer-supplied roster mail references may name the participant.
+    update_unheld(RosterParticipantTicket.where(order_id: order.id),
+      confirmation_release_reference: nil, last_correction_reference: nil, updated_at: Time.current)
     update_unheld(Payment.where(order_id: order.id), provider_payload: {}, failure_message: nil, stripe_checkout_url: nil, updated_at: Time.current)
     refunds = Refund.where(order_id: order.id)
     refunds = refunds.where(requested_by_id: [nil, privacy_user_id]) if privacy_user_id
@@ -421,6 +424,8 @@ class DataRetention
           encrypted_outbound_wire_body: nil,
           wire_body_digest: nil,
           last_error: nil,
+          release_reference: nil,
+          correction_reference: nil,
           send_lease_token: nil,
           send_lease_expires_at: nil
         }

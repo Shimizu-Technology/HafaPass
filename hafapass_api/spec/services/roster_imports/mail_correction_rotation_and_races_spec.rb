@@ -404,6 +404,17 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
   describe "two-connection PostgreSQL races: correction and rendering vs erasure", :concurrency do
     self.use_transactional_tests = false
 
+    def pop_within(queue, what)
+      queue.pop(timeout: LockRaceHelpers::RACE_DEADLINE_SECONDS) || raise("timed out waiting for #{what}")
+    end
+
+    def stop_race_threads(*threads)
+      threads.compact.each do |thread|
+        thread.kill if thread.alive?
+        thread.join(5)
+      end
+    end
+
     it "serializes concurrent RecipientCorrector vs IndividualEraser cleanly without deadlocking" do
       pt = issue_participant!(name: "Race Athlete", email: "race@example.test", member_id: "RACE-1")
       privacy_case = create_verified_erasure_case!(email: "race@example.test", member_id: "RACE-1", order: pt.order)
@@ -413,64 +424,92 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
           organization: organization, event: event, actor: owner, participant_ticket_ids: [pt.id]
         )
 
-        # Interleaving: Eraser holds Organization lock; Corrector blocks on Organization then sees erased ticket.
-        org_locked = Queue.new
+        eraser_holds_org = Queue.new
         release_eraser = Queue.new
-        corrector_outcome = Queue.new
+        corrector_pid = Queue.new
+        outcomes = Queue.new
+        eraser_thread = nil
+        corrector_thread = nil
 
-        eraser_thread = Thread.new do
-          ActiveRecord::Base.connection_pool.with_connection do |conn|
-            conn.execute("SET lock_timeout = '5s'")
-            LegalHold.with_retention_lock(organization_id: organization.id) do
-              Organization.lock("FOR NO KEY UPDATE").find(organization.id)
-              org_locked << true
-              release_eraser.pop
-              # Complete erasure inside same transaction
-              RosterParticipantTicket.where(id: pt.id).lock("FOR UPDATE").update_all(
-                roster_participant_id: nil,
-                confirmation_state: "erased",
-                status: "erased",
-                erased_at: Time.current,
-                updated_at: Time.current
-              )
-              RosterParticipantAlias.where(roster_participant_id: pt.roster_participant_id).delete_all
-              RosterParticipant.where(id: pt.roster_participant_id).delete_all
-            end
+        # Pause the real IndividualEraser right after it takes the Organization
+        # row lock (its next lock is the Event row), so the corrector has to
+        # queue behind it instead of merely starting later.
+        allow(Event).to receive(:lock).and_wrap_original do |orig, *args|
+          if Thread.current[:roster_race_eraser]
+            Thread.current[:roster_race_eraser] = false
+            eraser_holds_org << true
+            pop_within(release_eraser, "the eraser release signal")
           end
+          orig.call(*args)
         end
 
-        org_locked.pop
-
-        corrector_thread = Thread.new do
-          ActiveRecord::Base.connection_pool.with_connection do |conn|
-            conn.execute("SET lock_timeout = '5s'")
-            begin
-              RosterImports::RecipientCorrector.call(
-                organization: organization,
-                event: event,
-                actor: owner,
-                participant_ticket_id: pt.id,
-                new_email: "after-race@example.test"
-              )
-              corrector_outcome << :succeeded
-            rescue RosterImports::RecipientCorrector::Error => e
-              corrector_outcome << e.code
-            rescue StandardError => e
-              corrector_outcome << "#{e.class}: #{e.message}"
+        begin
+          eraser_thread = Thread.new do
+            Thread.current[:roster_race_eraser] = true
+            ActiveRecord::Base.connection_pool.with_connection do |conn|
+              conn.execute("SET lock_timeout = '#{LockRaceHelpers::RACE_LOCK_TIMEOUT}'")
+              begin
+                RosterImports::IndividualEraser.call(
+                  event: event,
+                  privacy_request_id: privacy_case.id,
+                  reference_type: "member_id",
+                  reference_value: "RACE-1",
+                  actor: admin
+                )
+                outcomes << [:eraser, :committed]
+              ensure
+                conn.execute("RESET lock_timeout")
+              end
             end
+          rescue StandardError => e
+            outcomes << [:eraser, "#{e.class}: #{e.message}"]
           end
+
+          pop_within(eraser_holds_org, "the eraser to hold the organization lock")
+
+          corrector_thread = Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do |conn|
+              corrector_pid << conn.select_value("SELECT pg_backend_pid()")
+              conn.execute("SET lock_timeout = '#{LockRaceHelpers::RACE_LOCK_TIMEOUT}'")
+              begin
+                RosterImports::RecipientCorrector.call(
+                  organization: organization,
+                  event: event,
+                  actor: owner,
+                  participant_ticket_id: pt.id,
+                  new_email: "after-race@example.test"
+                )
+                outcomes << [:corrector, :succeeded]
+              rescue RosterImports::RecipientCorrector::Error => e
+                outcomes << [:corrector, e.code]
+              ensure
+                conn.execute("RESET lock_timeout")
+              end
+            end
+          rescue StandardError => e
+            outcomes << [:corrector, "#{e.class}: #{e.message}"]
+          end
+
+          # Require observed contention: PostgreSQL must report the corrector
+          # blocked behind the paused eraser before erasure may finish.
+          pid = pop_within(corrector_pid, "the corrector backend pid")
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + LockRaceHelpers::RACE_DEADLINE_SECONDS
+          until ActiveRecord::Base.connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
+            raise "corrector never blocked behind the eraser" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+            sleep 0.02
+          end
+          release_eraser << true
+
+          results = Array.new(2) { pop_within(outcomes, "race outcomes") }.to_h
+          expect(results[:eraser]).to eq(:committed)
+          expect(results[:corrector]).to eq("participant_erased")
+          expect(pt.reload.erased?).to be(true)
+          expect(pt.order.reload.buyer_email).to eq("race@example.test")
+        ensure
+          release_eraser << true
+          stop_race_threads(eraser_thread, corrector_thread)
         end
-
-        # Confirm corrector is waiting on the shared Organization lock (not deadlocked)
-        sleep 0.1
-        release_eraser << true
-
-        eraser_thread.join(10)
-        corrector_thread.join(10)
-
-        expect(corrector_outcome.pop).to eq("participant_erased")
-        expect(pt.reload.erased?).to be(true)
-        expect(privacy_case.reload.status).to eq("verified")
       end
     end
 
@@ -487,62 +526,78 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
         order_locked = Queue.new
         rendered_done = Queue.new
         erasure_committed = Queue.new
-        render_error = Queue.new
+        outcomes = Queue.new
         send_called = false
+        erasure_thread = nil
+        render_thread = nil
 
         allow(Resend::Emails).to receive(:send) do
           send_called = true
           { "id" => "re_should_never_happen" }
         end
 
-        # Connection A holds Order FOR UPDATE and RosterParticipantTicket FOR UPDATE,
-        # simulating an in-progress privacy erasure/anonymization transaction.
-        erasure_thread = Thread.new do
-          ActiveRecord::Base.connection_pool.with_connection do |conn|
-            conn.execute("SET lock_timeout = '5s'")
-            Order.transaction do
-              Order.lock("FOR UPDATE").find(pt.order_id)
-              RosterParticipantTicket.lock("FOR UPDATE").find(pt.id)
-              order_locked << true
-              # Wait until Connection B finishes rendering while we STILL hold the Order lock!
-              rendered_done.pop
-              RosterParticipantTicket.where(id: pt.id).update_all(
-                confirmation_state: "erased",
-                status: "erased",
-                erased_at: Time.current,
-                updated_at: Time.current
-              )
+        begin
+          # Connection A holds Order FOR UPDATE and RosterParticipantTicket FOR UPDATE,
+          # simulating an in-progress privacy erasure/anonymization transaction.
+          erasure_thread = Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do
+              Order.transaction do
+                Order.connection.execute("SET LOCAL lock_timeout = '#{LockRaceHelpers::RACE_LOCK_TIMEOUT}'")
+                Order.lock("FOR UPDATE").find(pt.order_id)
+                RosterParticipantTicket.lock("FOR UPDATE").find(pt.id)
+                order_locked << true
+                # Wait (bounded) until Connection B finishes rendering while we STILL hold the Order lock.
+                pop_within(rendered_done, "rendering to finish under the delivery lock")
+                RosterParticipantTicket.where(id: pt.id).update_all(
+                  confirmation_state: "erased",
+                  status: "erased",
+                  erased_at: Time.current,
+                  updated_at: Time.current
+                )
+              end
+              erasure_committed << true
             end
-            erasure_committed << true
+            outcomes << [:erasure, :committed]
+          rescue StandardError => e
+            outcomes << [:erasure, "#{e.class}: #{e.message}"]
           end
-        end
 
-        order_locked.pop
+          pop_within(order_locked, "the erasure transaction to lock the order")
 
-        # Intercept right after prepare_delivery_payload completes (still inside delivery lock)
-        allow(EmailService).to receive(:prepare_delivery_payload).and_wrap_original do |orig, d|
-          payload = orig.call(d)
+          # Intercept right after prepare_delivery_payload completes (still inside delivery lock)
+          allow(EmailService).to receive(:prepare_delivery_payload).and_wrap_original do |orig, d|
+            payload = orig.call(d)
+            rendered_done << true
+            pop_within(erasure_committed, "the erasure commit")
+            payload
+          end
+
+          render_thread = Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do |conn|
+              conn.execute("SET lock_timeout = '500ms'")
+              begin
+                MessageDeliveryJob.perform_now(delivery.id)
+                outcomes << [:render, :finished]
+              ensure
+                conn.execute("RESET lock_timeout")
+              end
+            end
+          rescue StandardError => e
+            # Unblock the erasure thread so it releases its row locks promptly.
+            rendered_done << true
+            outcomes << [:render, "#{e.class}: #{e.message}"]
+          end
+
+          results = Array.new(2) { pop_within(outcomes, "race outcomes") }.to_h
+          expect(results).to eq(erasure: :committed, render: :finished)
+          expect(send_called).to be(false)
+          expect(delivery.reload.status).to eq("cancelled")
+          expect(delivery.last_error).to include("erased")
+        ensure
           rendered_done << true
-          erasure_committed.pop
-          payload
+          erasure_committed << true
+          stop_race_threads(erasure_thread, render_thread)
         end
-
-        render_thread = Thread.new do
-          ActiveRecord::Base.connection_pool.with_connection do |conn|
-            conn.execute("SET lock_timeout = '500ms'")
-            MessageDeliveryJob.perform_now(delivery.id)
-          end
-        rescue StandardError => e
-          render_error << e
-        end
-
-        erasure_thread.join(10)
-        render_thread.join(10)
-
-        expect(render_error).to be_empty
-        expect(send_called).to be(false)
-        expect(delivery.reload.status).to eq("cancelled")
-        expect(delivery.last_error).to include("erased")
       end
     end
 

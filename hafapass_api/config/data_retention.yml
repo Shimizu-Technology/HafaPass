@@ -626,7 +626,9 @@
         "transport_context_digest",
         "outbound_wire_body",
         "encrypted_outbound_wire_body",
-        "wire_body_digest"
+        "wire_body_digest",
+        "release_reference",
+        "correction_reference"
       ],
       "reviewed_non_pii_columns": [
         "payload_digest"
@@ -1419,7 +1421,10 @@
       "period": "7_years_after_year_end",
       "trigger": "created_at",
       "action": "keep",
-      "pii_columns": []
+      "pii_columns": [
+        "confirmation_release_reference",
+        "last_correction_reference"
+      ]
     },
     "roster_commit_runs": {
       "category": "logs/audit",
@@ -2482,8 +2487,8 @@
       "delivery_lane": "non-personal",
       "roster_participant_ticket_id": "system",
       "supersedes_message_delivery_id": "system",
-      "release_reference": "non-personal",
-      "correction_reference": "non-personal",
+      "release_reference": "pii",
+      "correction_reference": "pii",
       "superseded_at": "system",
       "superseded_reason": "non-personal"
     },
@@ -4015,11 +4020,11 @@
       "erased_at": "system",
       "confirmation_released_at": "system",
       "confirmation_released_by_id": "system",
-      "confirmation_release_reference": "non-personal",
+      "confirmation_release_reference": "pii",
       "active_message_delivery_id": "system",
       "last_corrected_at": "system",
       "last_corrected_by_id": "system",
-      "last_correction_reference": "non-personal",
+      "last_correction_reference": "pii",
       "created_at": "system",
       "updated_at": "system"
     },

@@ -575,16 +575,18 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
         expect(bulk_delivery.attempts).to eq(0)
         expect(enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }).to be_empty
 
-        # (a2) Mid-flight kill switch (flag flips OFF right before dispatch gate after lease is claimed)
-        # releases the lease cleanly, leaves status queued, and makes zero Resend calls.
-        gate_flips = 0
+        # (a2) Mid-flight kill switch: the flag flips OFF only once a claimed
+        # lease is observed (the dispatch gate), so the assertions prove the
+        # pause released a real lease and returned the attempt it claimed.
+        lease_observed = false
         allow(RosterImports::Config).to receive(:mail_release_enabled?).and_wrap_original do |_orig, **|
-          gate_flips += 1
-          # Allow Stage A (pre_lock) + Stage B (prepare) then flip OFF at Stage C (dispatch gate)
-          gate_flips <= 2
+          leased = MessageDelivery.where(id: bulk_delivery.id).where.not(send_lease_token: nil).pick(:attempts)
+          lease_observed ||= leased == 1
+          leased.nil?
         end
         MessageDeliveryJob.perform_now(bulk_delivery.id)
         bulk_delivery.reload
+        expect(lease_observed).to be(true)
         expect(resend_calls).to be_empty
         expect(bulk_delivery.status).to eq("queued")
         expect(bulk_delivery.send_lease_token).to be_nil

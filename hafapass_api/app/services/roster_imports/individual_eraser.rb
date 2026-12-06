@@ -326,6 +326,9 @@ module RosterImports
               confirmation_state: "erased",
               status: "erased",
               erased_at: now,
+              # Organizer-supplied references may name the participant.
+              confirmation_release_reference: nil,
+              last_correction_reference: nil,
               updated_at: now
             )
           end

@@ -128,6 +128,9 @@ class RuntimeRecoveryJob < ApplicationJob
     failures = SolidQueue::FailedExecution.joins(:job)
     interrupted = failures.where(solid_queue_jobs: { class_name: SAFE_INTERRUPTED_JOBS })
       .where("error::jsonb ->> 'exception_class' IN (?)", INTERRUPTED_ERRORS)
+    # The release switch OFF halts bulk roster recovery, including executions a
+    # dead worker interrupted; standard deliveries keep retrying.
+    interrupted = interrupted.where.not(interrupted_bulk_roster_delivery_sql) unless RosterImports::Config.mail_release_enabled?
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
     recover_cancellation_refund_runs
@@ -601,6 +604,16 @@ class RuntimeRecoveryJob < ApplicationJob
         send_lease_expires_at: nil
       )
     end
+  end
+
+  def interrupted_bulk_roster_delivery_sql
+    <<~SQL.squish
+      solid_queue_jobs.class_name = 'MessageDeliveryJob' AND EXISTS (
+        SELECT 1 FROM message_deliveries
+        WHERE message_deliveries.delivery_lane = 'bulk_transactional'
+          AND message_deliveries.id::text = solid_queue_jobs.arguments::jsonb -> 'arguments' ->> 0
+      )
+    SQL
   end
 
   def enqueue_paced_unless_pending(delivery)

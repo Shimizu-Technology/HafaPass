@@ -58,7 +58,8 @@ class MessageDelivery < ApplicationRecord
   validate :consistent_wire_body
 
   attr_accessor :preparing_outbound_payload, :rendering_under_delivery_lock,
-    :dispatch_previously_unknown, :dispatch_expected_attempts, :dispatch_provider_io_started
+    :dispatch_previously_unknown, :dispatch_expected_attempts, :dispatch_provider_io_started,
+    :dispatch_prior_attempt_state
 
   TICKET_EMAIL_TEMPLATES = %w[order_confirmation fulfillment_resend].freeze
   # Keep this classification in sync with docs/EMAIL_COMPLIANCE.md.

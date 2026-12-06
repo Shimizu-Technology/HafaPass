@@ -312,7 +312,7 @@ function RosterImportSession({ eventId, identity }) {
     if (mountedRef.current) setLoadingMailStatus(false)
   }, [])
 
-  const abortAllPendingRequests = useCallback(() => {
+  const abortImportRequests = useCallback(() => {
     previewEpochRef.current += 1
     pendingLoad.current?.controller.abort()
     pendingLoad.current = null
@@ -321,8 +321,12 @@ function RosterImportSession({ eventId, identity }) {
     abortPendingSubmit()
     abortPendingDiscard()
     abortPendingCommitRuns()
+  }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
+
+  const abortAllPendingRequests = useCallback(() => {
+    abortImportRequests()
     abortPendingMailStatus()
-  }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingMailStatus, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
+  }, [abortImportRequests, abortPendingMailStatus])
 
   const clearLocalFileState = useCallback(() => {
     fileParseSeqRef.current += 1
@@ -357,8 +361,10 @@ function RosterImportSession({ eventId, identity }) {
     setPreviewRefreshRequired(false)
   }, [abortPendingDiscard, abortPendingRowRequests, invalidatePendingNoEmailMutation])
 
-  const clearPrivateState = useCallback(() => {
-    abortAllPendingRequests()
+  // Import-only cleanup: a successful preview discard keeps roster mail (and
+  // its pending status request) available without a page reload.
+  const clearImportState = useCallback(() => {
+    abortImportRequests()
     clearLocalFileState()
     clearPreviewState()
     commitKeyRef.current = { signature: null, key: null }
@@ -370,6 +376,10 @@ function RosterImportSession({ eventId, identity }) {
     setParticipantQuery('')
     setParticipantResults([])
     setParticipantSearchDone(false)
+  }, [abortImportRequests, clearLocalFileState, clearPreviewState])
+
+  const clearMailState = useCallback(() => {
+    abortPendingMailStatus()
     setMailReleaseEnabled(false)
     setMailStatus(null)
     mailPageRef.current = 1
@@ -380,7 +390,13 @@ function RosterImportSession({ eventId, identity }) {
     setCorrectingTicketId(null)
     setCorrectionEmail('')
     setCorrectionReason('')
-  }, [abortAllPendingRequests, clearLocalFileState, clearPreviewState])
+  }, [abortPendingMailStatus])
+
+  // Full cleanup for access loss or disabled intake.
+  const clearPrivateState = useCallback(() => {
+    clearImportState()
+    clearMailState()
+  }, [clearImportState, clearMailState])
 
   const reconcileLoadedView = useCallback(previewId => {
     if (activePreviewIdRef.current === previewId && loadedViewRef.current.previewId === previewId) {
@@ -1194,7 +1210,7 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
-      clearPrivateState()
+      clearImportState()
       setNotice('Preview discarded and staged rows cleared.')
     } catch (error) {
       if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current ||
@@ -1451,13 +1467,20 @@ function RosterImportSession({ eventId, identity }) {
       setConfirmingBatchRelease(false)
     } catch (error) {
       if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
+      if ([401, 403, 404].includes(error.response?.status)) {
+        // Access was lost: drop loaded names, addresses, and any correction
+        // draft, and report outside the (now hidden) mail panel.
+        clearPrivateState()
+        setActionError(errorMessage(error, 'You no longer have access to roster confirmation mail for this event.'))
+        return
+      }
       setMailError(errorMessage(error, 'Could not load roster confirmation mail status.'))
     } finally {
       if (pendingMailStatusRef.current === request) pendingMailStatusRef.current = null
       if (mountedRef.current && seq === mailStatusSeqRef.current) setLoadingMailStatus(false)
       request.release()
     }
-  }, [beginRequest, canIssue, current, eventId, mailReleaseEnabled])
+  }, [beginRequest, canIssue, clearPrivateState, current, eventId, mailReleaseEnabled])
 
   useEffect(() => {
     if (mailReleaseEnabled && canIssue && !loading && !loadError) {
@@ -1493,12 +1516,16 @@ function RosterImportSession({ eventId, identity }) {
       if (!mountedRef.current || !request.current()) return
       const released = response.data?.released_count ?? 0
       const alreadyReleased = response.data?.already_released_count ?? 0
+      const rejected = response.data?.rejected_count ?? 0
+      const releaseNotice = released > 0
+        ? `Released ${released} confirmation email${released === 1 ? '' : 's'} into the paced delivery queue.`
+        : alreadyReleased > 0
+          ? 'Selected participant confirmation was already released; no duplicate email was created.'
+          : 'No eligible held confirmations were released.'
       setMailNotice(
-        released > 0
-          ? `Released ${released} confirmation email${released === 1 ? '' : 's'} into the paced delivery queue.`
-          : alreadyReleased > 0
-            ? 'Selected participant confirmation was already released; no duplicate email was created.'
-            : 'No eligible held confirmations were released.'
+        rejected > 0
+          ? `${releaseNotice} ${rejected} participant${rejected === 1 ? ' was' : 's were'} no longer eligible and stayed held.`
+          : releaseNotice
       )
       await loadMailStatus(mailPageRef.current)
     } catch (error) {
@@ -1540,7 +1567,9 @@ function RosterImportSession({ eventId, identity }) {
         {
           participant_ticket_id: item.id,
           new_email: trimmedEmail,
-          rotate_credentials: Boolean(item.requires_credential_rotation_on_correct),
+          // Only request rotation explicitly; when omitted the server still
+          // rotates if any earlier delivery exposed the current credentials.
+          rotate_credentials: item.requires_credential_rotation_on_correct ? true : undefined,
           reason: correctionReason.trim() || undefined,
         },
         request.config
@@ -1549,16 +1578,27 @@ function RosterImportSession({ eventId, identity }) {
       setCorrectingTicketId(null)
       setCorrectionEmail('')
       setCorrectionReason('')
+      const data = response.data || {}
+      // A privacy-suppressed replacement has an ID but no scheduled send.
+      const replacementQueued = Boolean(data.replacement_delivery_id && data.scheduled_at)
+      const replacementSuppressed = Boolean(data.replacement_delivery_id && !data.scheduled_at)
+      const suppressedNote = 'The replacement confirmation was not sent because the new address is suppressed.'
       setMailNotice(
-        response.data?.credentials_rotated
-          ? 'Recipient updated, previous ticket links and QR codes rotated, and replacement confirmation queued.'
-          : response.data?.previous_delivery_id && response.data?.replacement_delivery_id
-            ? 'Recipient updated, previous unsent email cancelled, and replacement confirmation queued.'
-            : response.data?.previous_delivery_id
-              ? 'Recipient updated and previous unsent email cancelled.'
-              : response.data?.replacement_delivery_id
-                ? 'Recipient updated and replacement confirmation queued.'
-                : 'Recipient email updated. Confirmation remains held until released.'
+        data.credentials_rotated
+          ? replacementQueued
+            ? 'Recipient updated, previous ticket links and QR codes rotated, and replacement confirmation queued.'
+            : replacementSuppressed
+              ? `Recipient updated and previous ticket links and QR codes rotated. ${suppressedNote}`
+              : 'Recipient updated and previous ticket links and QR codes rotated.'
+          : replacementSuppressed
+            ? `Recipient updated${data.previous_delivery_id ? ' and previous unsent email cancelled' : ''}. ${suppressedNote}`
+            : data.previous_delivery_id && replacementQueued
+              ? 'Recipient updated, previous unsent email cancelled, and replacement confirmation queued.'
+              : data.previous_delivery_id
+                ? 'Recipient updated and previous unsent email cancelled.'
+                : replacementQueued
+                  ? 'Recipient updated and replacement confirmation queued.'
+                  : 'Recipient email updated. Confirmation remains held until released.'
       )
       await loadMailStatus(mailPageRef.current)
     } catch (error) {

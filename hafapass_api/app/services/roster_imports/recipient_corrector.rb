@@ -98,9 +98,20 @@ module RosterImports
           RosterParticipant.lock("FOR UPDATE").find_by(id: pt_lookup.roster_participant_id)
         end
         locked_pt = RosterParticipantTicket.lock("FOR UPDATE").find(pt_lookup.id)
+        # Lock the active delivery together with every other ticket email for
+        # this order (for example a separate fulfillment_resend) in ID order.
+        related_deliveries = MessageDelivery
+          .where(order_id: locked_order.id)
+          .where("template IN (?) OR roster_participant_ticket_id = ? OR id = ?",
+            MessageDelivery::TICKET_EMAIL_TEMPLATES, locked_pt.id, locked_pt.active_message_delivery_id)
+          .order(:id)
+          .lock("FOR UPDATE")
+          .to_a
         old_delivery = if locked_pt.active_message_delivery_id.present?
-          MessageDelivery.lock("FOR UPDATE").find_by(id: locked_pt.active_message_delivery_id)
+          related_deliveries.find { |d| d.id == locked_pt.active_message_delivery_id } ||
+            MessageDelivery.lock("FOR UPDATE").find_by(id: locked_pt.active_message_delivery_id)
         end
+        sibling_deliveries = related_deliveries.reject { |d| d.id == old_delivery&.id }
 
         if locked_pt.erased? || locked_participant&.erased?
           raise Error.new("Participant roster record was erased; recipient cannot be corrected.", code: "participant_erased")
@@ -140,12 +151,23 @@ module RosterImports
           end
         end
 
-        provider_exposed = old_delivery.present? && (
-          old_delivery.provider_id.present? ||
-          old_delivery.sent? || old_delivery.delivered? || old_delivery.delayed? ||
-          old_delivery.bounced? || old_delivery.complained?
+        if sibling_deliveries.any? { |d| d.active_send_lease?(now) }
+          raise Error.new(
+            "Another ticket email for this order is in flight; wait for its send lease to settle before correcting the recipient.",
+            code: "delivery_in_flight",
+            status: :conflict
+          )
+        end
+
+        # Credentials sent anywhere other than the new address since the last
+        # roster rotation (including earlier replacements and resends) must be
+        # rotated; an unknown sibling attempt may have been accepted.
+        provider_exposed = credentials_exposed_elsewhere?(
+          [old_delivery, *sibling_deliveries].compact,
+          recipient: normalized_email,
+          ticket: locked_ticket
         )
-        should_rotate = if provider_exposed && normalized_email != previous_email
+        should_rotate = if provider_exposed
           if @rotate_credentials == false || @rotate_credentials.to_s == "false"
             raise Error.new(
               "Credential rotation is required when correcting a recipient after provider acceptance.",
@@ -353,6 +375,22 @@ module RosterImports
         request: request,
         metadata: { changed_fields: ["display_credential_version"], correction_reference: correction_reference }
       )
+    end
+
+    def credentials_exposed_elsewhere?(deliveries, recipient:, ticket:)
+      rotated_at = AuditLog.where(action: "ticket.scan_credential_rotated", auditable_type: "Ticket", auditable_id: ticket.id)
+        .where("metadata ? 'correction_reference'")
+        .maximum(:occurred_at)
+      deliveries.any? do |delivery|
+        exposed = delivery.provider_id.present? ||
+          delivery.sent? || delivery.delivered? || delivery.delayed? ||
+          delivery.bounced? || delivery.complained? || delivery.unconfirmed_provider_result?
+        next false unless exposed
+        next false if delivery.recipient.to_s.strip.downcase == recipient
+
+        exposed_at = delivery.provider_attempted_at || delivery.sent_at || delivery.created_at
+        rotated_at.nil? || exposed_at >= rotated_at
+      end
     end
 
     def create_replacement_delivery!(order:, event:, ticket:, pt:, old_delivery:, recipient:, rotated:, now:)

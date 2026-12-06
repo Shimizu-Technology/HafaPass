@@ -2997,8 +2997,11 @@ describe('RosterImportPage', () => {
         return Promise.resolve({
           data: {
             participant_ticket_id: body.participant_ticket_id,
+            previous_delivery_id: 902,
+            replacement_delivery_id: 903,
             credentials_rotated: body.rotate_credentials,
             manifest_generation: 4,
+            scheduled_at: '2027-01-01T00:00:02Z',
           },
         })
       }
@@ -3043,6 +3046,138 @@ describe('RosterImportPage', () => {
       }),
       expect.anything()
     )
+  })
+
+  const mailStatusResponse = (participantTickets) => ({
+    data: {
+      mail_release_enabled: true,
+      event_mail_expired: false,
+      counts: {
+        total: participantTickets.length, held: 0, released: participantTickets.length, no_email: 0,
+        deliveries: { queued: 0, sent: participantTickets.length, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+      },
+      quota: {
+        min_spacing_seconds: 1.0, max_requests_per_second: 1.0, max_batch_size: 100, next_batch_size: 0,
+        organization_sent_or_queued_last_24h: 1, headroom_status: 'available', sufficient_headroom_for_single: true,
+        sufficient_headroom_for_next_batch: true, sufficient_headroom_for_held: true,
+      },
+      participant_tickets: participantTickets,
+      pagination: { page: 1, per_page: 50, total_count: participantTickets.length, total_pages: 1 },
+    },
+  })
+
+  const sentMailTicket = {
+    id: 751,
+    order_id: 851,
+    order_reference: 'HP-MAIL-1',
+    display_name: 'Private Mail Athlete',
+    recipient_email: 'private-mail@example.test',
+    confirmation_state: 'released',
+    status: 'active',
+    can_release: false,
+    can_correct: true,
+    requires_credential_rotation_on_correct: false,
+    active_delivery: { id: 951, status: 'sent', provider_outcome_unknown: false },
+  }
+
+  it('keeps roster mail available after a successful preview discard', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true,
+            previews: [{
+              id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+              counts: { total: 2, ready: 2, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+            }],
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') return Promise.resolve(mailStatusResponse([sentMailTicket]))
+      return baseGet(url, config)
+    })
+    apiClient.delete.mockResolvedValueOnce({ data: { preview: { id: 77, status: 'invalidated', active: false } } })
+
+    renderRosterImport()
+    expect(await screen.findByText('HP-MAIL-1')).toBeInTheDocument()
+    expect(await screen.findByText('田中 太郎')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+    expect(await screen.findByText('Preview discarded and staged rows cleared.')).toBeInTheDocument()
+    expect(screen.queryByText('田中 太郎')).not.toBeInTheDocument()
+    expect(screen.getByText(/4\. Paced roster confirmation mail/i)).toBeInTheDocument()
+    expect(screen.getByText('HP-MAIL-1')).toBeInTheDocument()
+  })
+
+  it('clears loaded roster mail data and the correction draft when a refresh is denied with 403', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let mailCalls = 0
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCalls += 1
+        if (mailCalls === 1) return Promise.resolve(mailStatusResponse([sentMailTicket]))
+        return Promise.reject({ response: { status: 403, data: { error: 'Only the organization owner can manage roster confirmation mail.' } } })
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Correct email/i }))
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'draft-secret@example.test')
+
+    await user.click(screen.getByRole('button', { name: /Refresh/i }))
+
+    expect(await screen.findByText('Only the organization owner can manage roster confirmation mail.')).toBeInTheDocument()
+    expect(screen.queryByText('Private Mail Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText('private-mail@example.test')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('draft-secret@example.test')).not.toBeInTheDocument()
+    expect(screen.queryByText(/4\. Paced roster confirmation mail/i)).not.toBeInTheDocument()
+  })
+
+  it('reports a privacy-suppressed replacement as not sent instead of queued', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        return Promise.resolve(mailStatusResponse([{ ...sentMailTicket, requires_credential_rotation_on_correct: true }]))
+      }
+      return baseGet(url, config)
+    })
+    apiClient.post.mockResolvedValue({
+      data: {
+        participant_ticket_id: 751, previous_delivery_id: 951, replacement_delivery_id: 952,
+        credentials_rotated: true, manifest_generation: 5, scheduled_at: null,
+      },
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Correct email/i }))
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'suppressed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByText(
+      'Recipient updated and previous ticket links and QR codes rotated. The replacement confirmation was not sent because the new address is suppressed.'
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/replacement confirmation queued/i)).not.toBeInTheDocument()
   })
 
   it('caps batch release button at 100, requires explicit confirmation, blocks on insufficient headroom, and reports held-ticket corrections accurately (SF3 + copy nits)', async () => {

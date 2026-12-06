@@ -45,8 +45,21 @@ module RosterImports
       )
       if delivery.content_replay_blocked_at.nil?
         delivery.metadata = (delivery.metadata.is_a?(Hash) ? delivery.metadata : {}).merge("paced_slot_at" => iso)
+        # The SQL update above already persisted the slot; keep the instance
+        # clean so a later with_lock (lock!) does not refuse unsaved changes.
+        delivery.clear_attribute_changes([:metadata])
       end
       slot_time
+    end
+
+    # True when Solid Queue already holds an unfinished MessageDeliveryJob for
+    # this delivery. Other adapters cannot be inspected, so report false and
+    # let callers enqueue (duplicate jobs are fenced by the send lease).
+    def job_pending?(delivery_id)
+      return false unless ActiveJob::Base.queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+
+      SolidQueue::Job.where(finished_at: nil, class_name: "MessageDeliveryJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [delivery_id].to_json).exists?
     end
 
     def record_enqueue_failure(delivery, error)
@@ -62,18 +75,12 @@ module RosterImports
     def quota_status(event: nil, now: Time.current)
       daily_quota = Config.mail_daily_quota_limit
       window_start = now - 24.hours
-      counted_statuses = [:queued, :sent, :delivered, :delayed, :bounced, :complained]
-      platform_sent_last_24h = MessageDelivery.where(channel: "email")
-        .where("COALESCE(sent_at, provider_attempted_at, created_at) >= ?", window_start)
-        .where(status: counted_statuses)
-        .count
+      platform_sent_last_24h = quota_counted_scope(MessageDelivery.where(channel: "email"), window_start).count
       org_sent_last_24h = if event&.organization_id.present?
-        MessageDelivery.where(channel: "email")
-          .joins(:event)
-          .where(events: { organization_id: event.organization_id })
-          .where("COALESCE(message_deliveries.sent_at, message_deliveries.provider_attempted_at, message_deliveries.created_at) >= ?", window_start)
-          .where(status: counted_statuses)
-          .count
+        quota_counted_scope(
+          MessageDelivery.where(channel: "email").joins(:event).where(events: { organization_id: event.organization_id }),
+          window_start
+        ).count
       else
         0
       end
@@ -110,6 +117,29 @@ module RosterImports
         sufficient_headroom_for_next_batch: sufficient_for_next_batch,
         sufficient_headroom_for_held: sufficient_for_held
       }
+    end
+
+    # Counts mail that has used or will use provider quota: anything the
+    # provider accepted in the window regardless of its latest status (a later
+    # non-address failure keeps the accepted send), settled statuses in the
+    # window, and every queued delivery still waiting for its first acceptance
+    # regardless of age. Failures before provider acceptance are excluded.
+    def quota_counted_scope(scope, window_start)
+      table = MessageDelivery.quoted_table_name
+      window_sql = "COALESCE(#{table}.sent_at, #{table}.provider_attempted_at, #{table}.created_at) >= :window_start"
+      accepted_sql = "NULLIF(BTRIM(#{table}.provider_id), '') IS NOT NULL"
+      scope.where(
+        <<~SQL.squish,
+          ((#{accepted_sql}) AND #{window_sql})
+          OR (#{table}.status IN (:settled) AND #{window_sql})
+          OR (#{table}.status = :queued AND NOT (#{accepted_sql}) AND #{table}.superseded_at IS NULL
+            AND #{table}.attempts < :max_attempts)
+        SQL
+        window_start: window_start,
+        settled: MessageDelivery.statuses.values_at("sent", "delivered", "delayed", "bounced", "complained"),
+        queued: MessageDelivery.statuses.fetch("queued"),
+        max_attempts: MessageDeliveryJob::MAX_RETRY_ATTEMPTS
+      )
     end
   end
 end
