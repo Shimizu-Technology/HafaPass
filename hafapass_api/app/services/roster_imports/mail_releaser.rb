@@ -100,52 +100,76 @@ module RosterImports
 
       targets = resolve_targets
       explicit_target = participant_ticket_ids.any? || order_ids.any?
+      prevalidate_explicit_targets!(targets) if explicit_target
 
       items = []
       to_enqueue = []
+      attempted_enqueue_ids = {}
       released_count = 0
       already_released_count = 0
       skipped_count = 0
 
-      targets.each do |target|
-        item_result, delivery_to_enqueue = release_one!(target, explicit_target: explicit_target)
-        items << item_result
-        case item_result.outcome
-        when "released"
-          released_count += 1
-          to_enqueue << [item_result, delivery_to_enqueue] if delivery_to_enqueue
-        when "already_released"
-          already_released_count += 1
-        else
-          skipped_count += 1
+      begin
+        targets.each do |target|
+          item_result, delivery_to_enqueue = release_one!(target, explicit_target: explicit_target)
+          items << item_result
+          case item_result.outcome
+          when "released"
+            released_count += 1
+            to_enqueue << [item_result, delivery_to_enqueue] if delivery_to_enqueue
+          when "already_released"
+            already_released_count += 1
+          else
+            skipped_count += 1
+          end
+        end
+
+        # Enqueue strictly after transaction commits so workers always observe
+        # committed confirmation_state="released" and GuestOrderAccess window.
+        scheduled_items = items.dup
+        to_enqueue.each do |item_result, delivery|
+          attempted_enqueue_ids[delivery.id] = true
+          scheduled_at = MailPacer.enqueue!(delivery)
+          idx = scheduled_items.index(item_result)
+          if idx
+            scheduled_items[idx] = ItemResult.new(
+              participant_ticket_id: item_result.participant_ticket_id,
+              order_id: item_result.order_id,
+              outcome: item_result.outcome,
+              delivery_id: item_result.delivery_id,
+              scheduled_at: scheduled_at,
+              reason_code: item_result.reason_code
+            )
+          end
+        end
+
+        Result.new(
+          release_reference: release_reference,
+          released_count: released_count,
+          already_released_count: already_released_count,
+          skipped_count: skipped_count,
+          items: scheduled_items
+        )
+      ensure
+        # If an unexpected error interrupts the loop mid-batch after earlier items
+        # committed, best-effort enqueue those committed deliveries so they are not
+        # stranded waiting for RuntimeRecoveryJob (unless the kill switch is OFF).
+        if Config.mail_release_enabled?
+          to_enqueue.each do |_item_result, delivery|
+            next if attempted_enqueue_ids[delivery.id]
+
+            attempted_enqueue_ids[delivery.id] = true
+            begin
+              MailPacer.enqueue!(delivery)
+            rescue StandardError => enqueue_error
+              Rails.logger.error(
+                "[RosterMailReleaser] Failed best-effort enqueue for committed delivery #{delivery.id}: " \
+                "#{enqueue_error.class}: #{enqueue_error.message}"
+              )
+            end
+          end
         end
       end
-
-      # Enqueue strictly after transaction commits so workers always observe
-      # committed confirmation_state="released" and GuestOrderAccess window.
-      scheduled_items = items.dup
-      to_enqueue.each do |item_result, delivery|
-        scheduled_at = MailPacer.enqueue!(delivery)
-        idx = scheduled_items.index(item_result)
-        if idx
-          scheduled_items[idx] = ItemResult.new(
-            participant_ticket_id: item_result.participant_ticket_id,
-            order_id: item_result.order_id,
-            outcome: item_result.outcome,
-            delivery_id: item_result.delivery_id,
-            scheduled_at: scheduled_at,
-            reason_code: item_result.reason_code
-          )
-        end
-      end
-
-      Result.new(
-        release_reference: release_reference,
-        released_count: released_count,
-        already_released_count: already_released_count,
-        skipped_count: skipped_count,
-        items: scheduled_items
-      )
     end
 
     private
@@ -201,13 +225,27 @@ module RosterImports
     def resolve_targets
       scope = RosterParticipantTicket.where(organization_id: organization.id, event_id: event.id)
       if participant_ticket_ids.any?
-        records = scope.where(id: participant_ticket_ids).order(:order_id, :id).to_a
+        if participant_ticket_ids.size > MAX_BATCH_LIMIT
+          raise Error.new(
+            "Cannot release more than #{MAX_BATCH_LIMIT} participant tickets in a single request.",
+            code: "batch_too_large",
+            status: :unprocessable_entity
+          )
+        end
+        records = scope.includes(:order, :roster_participant).where(id: participant_ticket_ids).order(:order_id, :id).to_a
         if records.size != participant_ticket_ids.size
           raise Error.new("One or more participant tickets were not found for this event.", code: "not_found", status: :not_found)
         end
         records
       elsif order_ids.any?
-        records = scope.where(order_id: order_ids).order(:order_id, :id).to_a
+        if order_ids.size > MAX_BATCH_LIMIT
+          raise Error.new(
+            "Cannot release more than #{MAX_BATCH_LIMIT} roster orders in a single request.",
+            code: "batch_too_large",
+            status: :unprocessable_entity
+          )
+        end
+        records = scope.includes(:order, :roster_participant).where(order_id: order_ids).order(:order_id, :id).to_a
         if records.size != order_ids.size
           raise Error.new("One or more roster orders were not found for this event.", code: "not_found", status: :not_found)
         end
@@ -215,6 +253,44 @@ module RosterImports
       else
         scope.where(status: "active", confirmation_state: "held").order(:order_id, :id).limit(limit).to_a
       end
+    end
+
+    def prevalidate_explicit_targets!(targets)
+      targets.each do |target|
+        ineligibility = target_ineligibility(
+          pt: target,
+          order: target.order,
+          participant: target.roster_participant
+        )
+        next unless ineligibility
+
+        raise Error.new(ineligibility[:message], code: ineligibility[:code], status: :unprocessable_entity)
+      end
+    end
+
+    def target_ineligibility(pt:, order:, participant:)
+      if pt.erased? || participant&.erased?
+        return {
+          code: "participant_erased",
+          message: "Participant roster record was erased; confirmation mail cannot be released."
+        }
+      end
+
+      if pt.voided? || order.nil? || order.cancelled? || order.refunded? || order.expired?
+        return {
+          code: "ticket_voided",
+          message: "Participant ticket or order is voided/cancelled; confirmation mail cannot be released."
+        }
+      end
+
+      if pt.no_email? || order.roster_no_email? || MessageDelivery.placeholder_email?(order.buyer_email)
+        return {
+          code: "no_email_participant",
+          message: "Participant is marked no-email; ticket remains valid at the door without confirmation mail."
+        }
+      end
+
+      nil
     end
 
     def release_one!(target, explicit_target:)
@@ -240,47 +316,17 @@ module RosterImports
         end
         locked_pt = RosterParticipantTicket.lock("FOR UPDATE").find(target.id)
 
-        if locked_pt.erased? || locked_participant&.erased?
+        if (ineligibility = target_ineligibility(pt: locked_pt, order: locked_order, participant: locked_participant))
           if explicit_target
             raise Error.new(
-              "Participant roster record was erased; confirmation mail cannot be released.",
-              code: "participant_erased",
+              ineligibility[:message],
+              code: ineligibility[:code],
               status: :unprocessable_entity
             )
           end
           item_result = ItemResult.new(
             participant_ticket_id: locked_pt.id, order_id: locked_order.id,
-            outcome: "skipped", delivery_id: nil, scheduled_at: nil, reason_code: "participant_erased"
-          )
-          next
-        end
-
-        if locked_pt.voided? || locked_order.cancelled? || locked_order.refunded? || locked_order.expired?
-          if explicit_target
-            raise Error.new(
-              "Participant ticket or order is voided/cancelled; confirmation mail cannot be released.",
-              code: "ticket_voided",
-              status: :unprocessable_entity
-            )
-          end
-          item_result = ItemResult.new(
-            participant_ticket_id: locked_pt.id, order_id: locked_order.id,
-            outcome: "skipped", delivery_id: nil, scheduled_at: nil, reason_code: "ticket_voided"
-          )
-          next
-        end
-
-        if locked_pt.no_email? || locked_order.roster_no_email? || MessageDelivery.placeholder_email?(locked_order.buyer_email)
-          if explicit_target
-            raise Error.new(
-              "Participant is marked no-email; ticket remains valid at the door without confirmation mail.",
-              code: "no_email_participant",
-              status: :unprocessable_entity
-            )
-          end
-          item_result = ItemResult.new(
-            participant_ticket_id: locked_pt.id, order_id: locked_order.id,
-            outcome: "skipped", delivery_id: nil, scheduled_at: nil, reason_code: "no_email_participant"
+            outcome: "skipped", delivery_id: nil, scheduled_at: nil, reason_code: ineligibility[:code]
           )
           next
         end

@@ -548,6 +548,8 @@ class RuntimeRecoveryJob < ApplicationJob
       self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional"),
       paced: false
     )
+    return unless RosterImports::Config.mail_release_enabled?
+
     recover_delivery_lane(
       self.class.recoverable_deliveries.where(delivery_lane: "bulk_transactional"),
       paced: true

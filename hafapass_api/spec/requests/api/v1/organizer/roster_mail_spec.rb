@@ -119,6 +119,7 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["mail_release_enabled"]).to be(true)
       expect(response.parsed_body.dig("quota", "sufficient_headroom_for_held")).to be(true)
+      expect(response.parsed_body["quota"]).not_to have_key("rate_slot_available_at")
 
       # 2. Release held ticket
       post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
@@ -170,7 +171,7 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
     end
   end
 
-  it "redacts erased participant name and email from GET /roster_mail including active_delivery.recipient (SF2)" do
+  it "redacts erased participant name, email, and last_error from GET /roster_mail including active_delivery (SF2 / SF-A)" do
     pt = issue_participant!(name: "Erased Secret Athlete", email: "erased-secret@example.test", member_id: "API-ERASE-1")
     org_headers = auth_headers_for(owner)
 
@@ -180,8 +181,10 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
         headers: org_headers
       expect(response).to have_http_status(:accepted)
       delivery_id = response.parsed_body["items"].first["delivery_id"]
-      # Verify the delivery row still holds the raw recipient email prior to async redaction
-      expect(MessageDelivery.find(delivery_id).recipient).to eq("erased-secret@example.test")
+      delivery = MessageDelivery.find(delivery_id)
+      # Verify the delivery row holds raw recipient email and an error containing that email prior to async redaction
+      expect(delivery.recipient).to eq("erased-secret@example.test")
+      delivery.update!(last_error: "550 5.1.1 Mailbox unavailable for erased-secret@example.test")
 
       # Mark participant ticket erased
       pt.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
@@ -199,6 +202,19 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
       expect(row["can_correct"]).to be(false)
       expect(row.dig("active_delivery", "id")).to eq(delivery_id)
       expect(row.dig("active_delivery", "recipient")).to be_nil
+      expect(row.dig("active_delivery", "last_error")).to be_nil
+    end
+  end
+
+  it "rejects explicit release requests exceeding MAX_BATCH_LIMIT (500) with 422 batch_too_large (SF-2)" do
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: (1..501).to_a },
+        headers: org_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("batch_too_large")
     end
   end
 end

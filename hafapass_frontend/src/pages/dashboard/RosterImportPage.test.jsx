@@ -3161,6 +3161,123 @@ describe('RosterImportPage', () => {
     )
   })
 
+  it('paginates roster confirmation mail table via Previous/Next and preserves current page after release refresh (SF-4)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    const requestedPages = []
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        const reqPage = config?.params?.page ?? 1
+        requestedPages.push({ page: reqPage, per_page: config?.params?.per_page })
+        const isPage2 = reqPage === 2
+        return Promise.resolve({
+          data: {
+            mail_release_enabled: true,
+            event_mail_expired: false,
+            counts: {
+              total: 55,
+              held: 55,
+              released: 0,
+              no_email: 0,
+              deliveries: { queued: 0, sent: 0, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+            },
+            quota: {
+              min_spacing_seconds: 1.0,
+              max_requests_per_second: 1.0,
+              max_batch_size: 100,
+              next_batch_size: 55,
+              organization_sent_or_queued_last_24h: 0,
+              headroom_status: 'available',
+              sufficient_headroom_for_single: true,
+              sufficient_headroom_for_next_batch: true,
+              sufficient_headroom_for_held: true,
+            },
+            pagination: {
+              page: isPage2 ? 2 : 1,
+              per_page: 50,
+              total_count: 55,
+              total_pages: 2,
+            },
+            participant_tickets: isPage2
+              ? [
+                  {
+                    id: 751,
+                    order_id: 851,
+                    order_reference: 'HP-PAGE2-1',
+                    display_name: 'Page Two Athlete',
+                    recipient_email: 'page2@example.test',
+                    confirmation_state: 'held',
+                    status: 'active',
+                    can_release: true,
+                    can_correct: true,
+                    requires_credential_rotation_on_correct: false,
+                    active_delivery: null,
+                  },
+                ]
+              : [
+                  {
+                    id: 701,
+                    order_id: 801,
+                    order_reference: 'HP-PAGE1-1',
+                    display_name: 'Page One Athlete',
+                    recipient_email: 'page1@example.test',
+                    confirmation_state: 'held',
+                    status: 'active',
+                    can_release: true,
+                    can_correct: true,
+                    requires_credential_rotation_on_correct: false,
+                    active_delivery: null,
+                  },
+                ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        return Promise.resolve({
+          data: { release_reference: 'roster-release/page2', released_count: 1, already_released_count: 0, skipped_count: 0, items: [] },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    expect(await screen.findByText('Page One Athlete')).toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: 'Roster confirmation mail pagination' })
+    expect(nav).toHaveTextContent('Page 1 of 2 · 55 total')
+    expect(requestedPages[0]).toEqual({ page: 1, per_page: 50 })
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous' })
+    const nextBtn = screen.getByRole('button', { name: 'Next' })
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).toBeEnabled()
+
+    // Click Next -> fetches page=2, per_page=50 and renders page 2 rows
+    await user.click(nextBtn)
+    expect(await screen.findByText('Page Two Athlete')).toBeInTheDocument()
+    expect(screen.queryByText('Page One Athlete')).not.toBeInTheDocument()
+    expect(nav).toHaveTextContent('Page 2 of 2 · 55 total')
+    expect(requestedPages[1]).toEqual({ page: 2, per_page: 50 })
+    expect(prevBtn).toBeEnabled()
+    expect(nextBtn).toBeDisabled()
+
+    // Releasing a row on page 2 refreshes page=2 rather than snapping back to page 1
+    await user.click(screen.getByRole('button', { name: /^Release$/i }))
+    await waitFor(() => expect(requestedPages).toHaveLength(3))
+    expect(requestedPages[2]).toEqual({ page: 2, per_page: 50 })
+    expect(screen.getByText('Page Two Athlete')).toBeInTheDocument()
+  })
+
   it('loads an existing paused_stock commit run on initial reload with Resume/Cancel controls and disables duplicate commit (SF-1)', async () => {
     const user = userEvent.setup()
     const baseGet = apiClient.get.getMockImplementation()

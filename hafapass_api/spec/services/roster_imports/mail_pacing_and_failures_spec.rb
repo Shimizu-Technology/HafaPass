@@ -146,9 +146,7 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
     it "executes a 12-ticket batch cleanly on real SolidQueueAdapter without double-reserving slots or deferring forever (B1)" do
       with_mail_release_enabled do
         previous_adapter = ActiveJob::Base.queue_adapter
-        previous_job_adapter = MessageDeliveryJob.queue_adapter
         ActiveJob::Base.queue_adapter = :solid_queue
-        MessageDeliveryJob.queue_adapter = ActiveJob::QueueAdapters::SolidQueueAdapter.new
         allow(EmailService).to receive(:configured?).and_return(true)
         sent_ids = []
         allow(Resend::Emails).to receive(:send) do |_params|
@@ -203,7 +201,6 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
           travel_back
           SolidQueue::Job.delete_all
           ActiveJob::Base.queue_adapter = previous_adapter
-          MessageDeliveryJob.queue_adapter = previous_job_adapter
         end
       end
     end
@@ -211,9 +208,7 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
     it "defers subsequent batch tickets past an active 429 cooldown on SolidQueueAdapter, then sends cleanly once cooldown passes (B1)" do
       with_mail_release_enabled do
         previous_adapter = ActiveJob::Base.queue_adapter
-        previous_job_adapter = MessageDeliveryJob.queue_adapter
         ActiveJob::Base.queue_adapter = :solid_queue
-        MessageDeliveryJob.queue_adapter = ActiveJob::QueueAdapters::SolidQueueAdapter.new
         allow(EmailService).to receive(:configured?).and_return(true)
 
         begin
@@ -252,7 +247,6 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
           travel_back
           SolidQueue::Job.delete_all
           ActiveJob::Base.queue_adapter = previous_adapter
-          MessageDeliveryJob.queue_adapter = previous_job_adapter
         end
       end
     end
@@ -294,6 +288,7 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
         expect(quota).not_to have_key(:sent_or_queued_last_24h)
         expect(quota).not_to have_key(:daily_quota_limit)
         expect(quota).not_to have_key(:remaining_daily_headroom)
+        expect(quota).not_to have_key(:rate_slot_available_at)
         expect(quota[:organization_sent_or_queued_last_24h]).to eq(1)
         expect(quota[:next_batch_size]).to eq(1)
         expect(quota[:max_batch_size]).to eq(RosterImports::MailReleaser::DEFAULT_BATCH_LIMIT)
@@ -527,6 +522,110 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
         recovered_paid = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob && j[:args] == [paid_delivery.id] }
         expect(recovered_paid.size).to eq(1)
         expect(recovered_paid.sole[:queue]).to eq("emails")
+      end
+    end
+
+    it "enforces kill switch at dispatch and recovery while keeping :emails unaffected and resuming cleanly when re-enabled (SF-1)" do
+      prev_flag = ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"]
+      prev_spacing = ENV["ROSTER_MAIL_MIN_SPACING_SECONDS"]
+      ENV["ROSTER_MAIL_MIN_SPACING_SECONDS"] = "2.0"
+
+      begin
+        # 1. Release while flag is ON
+        ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = "true"
+        pt_kill = issue_pilot_ticket!(601)
+        rel = RosterImports::MailReleaser.call(
+          organization: organization, event: event, actor: owner, participant_ticket_ids: [pt_kill.id]
+        )
+        bulk_delivery = MessageDelivery.find(rel.items.sole.delivery_id)
+        expect(bulk_delivery.delivery_lane).to eq("bulk_transactional")
+
+        # Also create a normal paid receipt on :emails
+        paid_order = create(:order, event: event, user: nil, status: :completed, buyer_email: "paid-killswitch@example.test")
+        create(:ticket, order: paid_order, event: event, ticket_type: spectator_type)
+        paid_delivery = MessageDelivery.create!(
+          order: paid_order,
+          event: event,
+          channel: "email",
+          template: "order_confirmation",
+          delivery_lane: "standard",
+          recipient: "paid-killswitch@example.test",
+          provider: "resend",
+          idempotency_key: "sf1-killswitch-paid/#{paid_order.id}",
+          status: :queued
+        )
+
+        # 2. Flip kill switch OFF before execution
+        ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = "false"
+        clear_enqueued_jobs
+        resend_calls = []
+        allow(Resend::Emails).to receive(:send) do |payload, **_opts|
+          resend_calls.concat(Array(payload["to"] || payload[:to]))
+          { "id" => "re_ks_#{resend_calls.size}" }
+        end
+
+        # (a) Already-queued bulk delivery executes with ZERO Resend calls, no stuck lease, stays queued
+        MessageDeliveryJob.perform_now(bulk_delivery.id)
+        bulk_delivery.reload
+        expect(resend_calls).to be_empty
+        expect(bulk_delivery.status).to eq("queued")
+        expect(bulk_delivery.send_lease_token).to be_nil
+        expect(bulk_delivery.send_lease_expires_at).to be_nil
+        expect(bulk_delivery.provider_outcome_unknown).to be(false)
+        expect(bulk_delivery.attempts).to eq(0)
+        expect(enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }).to be_empty
+
+        # (a2) Mid-flight kill switch (flag flips OFF right before dispatch gate after lease is claimed)
+        # releases the lease cleanly, leaves status queued, and makes zero Resend calls.
+        gate_flips = 0
+        allow(RosterImports::Config).to receive(:mail_release_enabled?).and_wrap_original do |_orig, **|
+          gate_flips += 1
+          # Allow Stage A (pre_lock) + Stage B (prepare) then flip OFF at Stage C (dispatch gate)
+          gate_flips <= 2
+        end
+        MessageDeliveryJob.perform_now(bulk_delivery.id)
+        bulk_delivery.reload
+        expect(resend_calls).to be_empty
+        expect(bulk_delivery.status).to eq("queued")
+        expect(bulk_delivery.send_lease_token).to be_nil
+        expect(bulk_delivery.send_lease_expires_at).to be_nil
+        expect(bulk_delivery.provider_outcome_unknown).to be(false)
+        expect(bulk_delivery.attempts).to eq(0)
+        allow(RosterImports::Config).to receive(:mail_release_enabled?).and_call_original
+
+        # (b) RuntimeRecoveryJob skips bulk_transactional while flag is OFF, but still recovers :emails
+        allow(RuntimeConfiguration).to receive(:solid_queue?).and_return(true)
+        clear_enqueued_jobs
+        RuntimeRecoveryJob.perform_now
+
+        bulk_recovered = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob && j[:args] == [bulk_delivery.id] }
+        paid_recovered = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob && j[:args] == [paid_delivery.id] }
+        expect(bulk_recovered).to be_empty
+        expect(paid_recovered.size).to eq(1)
+        expect(paid_recovered.sole[:queue]).to eq("emails")
+
+        # Standard :emails delivery sends normally while kill switch is OFF
+        MessageDeliveryJob.perform_now(paid_delivery.id)
+        expect(paid_delivery.reload.status).to eq("sent")
+        expect(resend_calls).to eq(["paid-killswitch@example.test"])
+
+        # (c) Flip kill switch back ON -> RuntimeRecoveryJob recovers bulk delivery and it sends cleanly
+        ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = "true"
+        clear_enqueued_jobs
+        RuntimeRecoveryJob.perform_now
+
+        resumed_bulk = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob && j[:args] == [bulk_delivery.id] }
+        expect(resumed_bulk.size).to eq(1)
+        expect(resumed_bulk.sole[:queue]).to eq("marketing")
+
+        MessageDeliveryJob.perform_now(bulk_delivery.id)
+        bulk_delivery.reload
+        expect(bulk_delivery.status).to eq("sent")
+        expect(bulk_delivery.provider_id).to eq("re_ks_2")
+        expect(resend_calls).to eq(["paid-killswitch@example.test", "pilot601@example.test"])
+      ensure
+        prev_flag.nil? ? ENV.delete("ROSTER_IMPORT_MAIL_RELEASE_ENABLED") : ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = prev_flag
+        prev_spacing.nil? ? ENV.delete("ROSTER_MAIL_MIN_SPACING_SECONDS") : ENV["ROSTER_MAIL_MIN_SPACING_SECONDS"] = prev_spacing
       end
     end
   end

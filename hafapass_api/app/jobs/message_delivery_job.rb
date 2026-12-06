@@ -90,7 +90,10 @@ class MessageDeliveryJob < ApplicationJob
 
     def apply_blocked_dispatch!(delivery, blocked, previously_unknown:, clear_lease:)
       job = new
-      if blocked[:waitlist_offer_close]
+      if blocked[:pause_for_kill_switch]
+        job.send(:pause_delivery_for_kill_switch!, delivery,
+          previously_unknown: previously_unknown, clear_lease: clear_lease)
+      elsif blocked[:waitlist_offer_close]
         job.send(:release_closed_waitlist_offer!, delivery, reason: blocked[:reason],
           clear_lease: clear_lease, previously_unknown: previously_unknown)
       else
@@ -183,8 +186,14 @@ class MessageDeliveryJob < ApplicationJob
     # Pace before taking any domain lock or starting the bounded send lease.
     if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
       EmailRateSlot.dispatch! { nil }
-    elsif delivery.bulk_transactional? && EmailService.configured? && !terminal?(delivery)
-      return if pace_bulk_transactional_before_lock(delivery) == :deferred
+    elsif delivery.bulk_transactional? && !terminal?(delivery)
+      if bulk_roster_mail_paused?(delivery)
+        log_bulk_mail_release_paused(delivery, stage: :pre_lock)
+        return
+      end
+      if EmailService.configured?
+        return if pace_bulk_transactional_before_lock(delivery) == :deferred
+      end
     end
     ensure_guest_order_access_before_lock!(delivery)
     lease_token = SecureRandom.uuid
@@ -326,6 +335,10 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if bulk_roster_mail_paused?(delivery)
+        log_bulk_mail_release_paused(delivery, stage: :prepare)
+        next :paused
+      end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
         if delivery.provider == "resend" && !delivery.prepared_wire_present?
           raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"
@@ -453,7 +466,9 @@ class MessageDeliveryJob < ApplicationJob
         next false
       end
       if (blocked = evaluate_dispatch_gate(delivery))
-        if blocked[:waitlist_offer_close]
+        if blocked[:pause_for_kill_switch]
+          pause_delivery_for_kill_switch!(delivery, previously_unknown: previously_unknown, clear_lease: true)
+        elsif blocked[:waitlist_offer_close]
           release_closed_waitlist_offer!(delivery, reason: blocked[:reason], clear_lease: true,
             previously_unknown: previously_unknown)
         else
@@ -543,6 +558,10 @@ class MessageDeliveryJob < ApplicationJob
   private
 
   def pace_bulk_transactional_before_lock(delivery)
+    if bulk_roster_mail_paused?(delivery)
+      log_bulk_mail_release_paused(delivery, stage: :pace)
+      return :deferred
+    end
     return :proceed if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
 
     now = Time.current
@@ -660,6 +679,35 @@ class MessageDeliveryJob < ApplicationJob
     [(slot_time - Time.current).ceil, base_wait.ceil, 1].max
   end
 
+  def bulk_roster_mail_paused?(delivery)
+    delivery.bulk_transactional? && !RosterImports::Config.mail_release_enabled?
+  end
+
+  def log_bulk_mail_release_paused(delivery, stage:)
+    Rails.logger.warn(
+      "[MessageDeliveryJob] Paused bulk_transactional delivery #{delivery.id} " \
+      "(stage=#{stage} status=#{delivery.status} reason=roster_mail_release_disabled)"
+    )
+  end
+
+  def pause_delivery_for_kill_switch!(delivery, previously_unknown:, clear_lease:)
+    log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    return unless clear_lease
+
+    attrs = {
+      status: :queued,
+      provider_outcome_unknown: previously_unknown == true,
+      send_lease_token: nil,
+      send_lease_expires_at: nil
+    }
+    unless previously_unknown
+      reverted_attempts = [delivery.attempts - 1, 0].max
+      attrs[:attempts] = reverted_attempts
+      attrs[:provider_attempted_at] = nil if reverted_attempts.zero?
+    end
+    delivery.update!(attrs)
+  end
+
   def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
     attrs = { status: status, last_error: reason }
     attrs[:suppressed_at] = Time.current if status == :suppressed
@@ -743,6 +791,13 @@ class MessageDeliveryJob < ApplicationJob
     end
     if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
       return { status: :cancelled, reason: roster_reason }
+    end
+    if bulk_roster_mail_paused?(delivery)
+      return {
+        pause_for_kill_switch: true,
+        status: :queued,
+        reason: "Roster confirmation mail release is disabled"
+      }
     end
     template_eligibility = self.class.evaluate_template_eligibility(delivery, phase: :dispatch)
     unless template_eligibility[:allowed]

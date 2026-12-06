@@ -183,16 +183,19 @@ function RosterImportSession({ eventId, identity }) {
   const pendingDiscardRef = useRef(null)
   const pendingSubmitRef = useRef(null)
   const pendingCommitRunsRef = useRef(null)
+  const pendingMailStatusRef = useRef(null)
   const rowsRequestSeqRef = useRef(0)
   const mutationSeqRef = useRef(0)
   const discardSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const commitRunsSeqRef = useRef(0)
+  const mailStatusSeqRef = useRef(0)
   const fileParseSeqRef = useRef(0)
   const previewEpochRef = useRef(0)
   const activePreviewIdRef = useRef(null)
   const outcomeFilterRef = useRef('all')
   const pageRef = useRef(1)
+  const mailPageRef = useRef(1)
   const loadedViewRef = useRef({ previewId: null, filter: 'all', page: 1 })
   const loadingRowsRef = useRef(false)
   const updatingRowsRef = useRef(false)
@@ -210,6 +213,7 @@ function RosterImportSession({ eventId, identity }) {
 
   // Roster mail release, delivery status, and recipient correction state (flag-gated)
   const [mailStatus, setMailStatus] = useState(null)
+  const [mailPage, setMailPage] = useState(1)
   const [loadingMailStatus, setLoadingMailStatus] = useState(false)
   const [releasingMail, setReleasingMail] = useState(false)
   const [confirmingBatchRelease, setConfirmingBatchRelease] = useState(false)
@@ -301,6 +305,13 @@ function RosterImportSession({ eventId, identity }) {
     pendingCommitRunsRef.current = null
   }, [])
 
+  const abortPendingMailStatus = useCallback(() => {
+    mailStatusSeqRef.current += 1
+    pendingMailStatusRef.current?.controller.abort()
+    pendingMailStatusRef.current = null
+    if (mountedRef.current) setLoadingMailStatus(false)
+  }, [])
+
   const abortAllPendingRequests = useCallback(() => {
     previewEpochRef.current += 1
     pendingLoad.current?.controller.abort()
@@ -310,7 +321,8 @@ function RosterImportSession({ eventId, identity }) {
     abortPendingSubmit()
     abortPendingDiscard()
     abortPendingCommitRuns()
-  }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
+    abortPendingMailStatus()
+  }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingMailStatus, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
 
   const clearLocalFileState = useCallback(() => {
     fileParseSeqRef.current += 1
@@ -360,6 +372,8 @@ function RosterImportSession({ eventId, identity }) {
     setParticipantSearchDone(false)
     setMailReleaseEnabled(false)
     setMailStatus(null)
+    mailPageRef.current = 1
+    setMailPage(1)
     setConfirmingBatchRelease(false)
     setMailError('')
     setMailNotice('')
@@ -587,6 +601,8 @@ function RosterImportSession({ eventId, identity }) {
       setIssuanceEnabled(nextIssuanceEnabled)
       setMailReleaseEnabled(nextMailEnabled)
       setCanIssue(nextCanIssue)
+      mailPageRef.current = 1
+      setMailPage(1)
       const latestPreview = (previewsRes.data.previews || [])[0]
       const activePreview = latestPreview?.active ? latestPreview : null
       const activeDeadline = computeExpiryDeadline(activePreview, requestSentAt)
@@ -1411,31 +1427,51 @@ function RosterImportSession({ eventId, identity }) {
     }
   }
 
-  const loadMailStatus = useCallback(async () => {
+  const loadMailStatus = useCallback(async (targetPage = mailPageRef.current) => {
     if (!mailReleaseEnabled || !canIssue || !current()) return
+    const requestedPage = Number.isInteger(targetPage) && targetPage > 0 ? targetPage : 1
+    mailStatusSeqRef.current += 1
+    const seq = mailStatusSeqRef.current
+    pendingMailStatusRef.current?.controller.abort()
     const request = beginRequest()
     if (!request) return
+    pendingMailStatusRef.current = request
     setLoadingMailStatus(true)
     setMailError('')
     try {
-      const response = await apiClient.get(`/organizer/events/${eventId}/roster_mail`, request.config)
-      if (!mountedRef.current || !request.current()) return
+      const response = await apiClient.get(`/organizer/events/${eventId}/roster_mail`, {
+        ...request.config,
+        params: { page: requestedPage, per_page: 50 },
+      })
+      if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
+      const effectivePage = response.data?.pagination?.page || requestedPage
+      mailPageRef.current = effectivePage
+      setMailPage(effectivePage)
       setMailStatus(response.data)
       setConfirmingBatchRelease(false)
     } catch (error) {
-      if (!mountedRef.current || !request.current()) return
+      if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
       setMailError(errorMessage(error, 'Could not load roster confirmation mail status.'))
     } finally {
-      if (mountedRef.current) setLoadingMailStatus(false)
+      if (pendingMailStatusRef.current === request) pendingMailStatusRef.current = null
+      if (mountedRef.current && seq === mailStatusSeqRef.current) setLoadingMailStatus(false)
       request.release()
     }
   }, [beginRequest, canIssue, current, eventId, mailReleaseEnabled])
 
   useEffect(() => {
     if (mailReleaseEnabled && canIssue && !loading && !loadError) {
-      loadMailStatus()
+      loadMailStatus(1)
     }
   }, [canIssue, loadError, loadMailStatus, loading, mailReleaseEnabled])
+
+  const handleMailPageChange = nextPage => {
+    if (loadingMailStatus || releasingMail) return
+    const clamped = Math.max(1, nextPage)
+    mailPageRef.current = clamped
+    setMailPage(clamped)
+    loadMailStatus(clamped)
+  }
 
   const handleReleaseMail = async (participantTicketIds = null, { limit = null } = {}) => {
     if (!mailReleaseEnabled || !canIssue || releasingMail || !current()) return
@@ -1464,7 +1500,7 @@ function RosterImportSession({ eventId, identity }) {
             ? 'Selected participant confirmation was already released; no duplicate email was created.'
             : 'No eligible held confirmations were released.'
       )
-      await loadMailStatus()
+      await loadMailStatus(mailPageRef.current)
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
       setMailError(errorMessage(error, 'Could not release roster confirmation mail.'))
@@ -1524,7 +1560,7 @@ function RosterImportSession({ eventId, identity }) {
                 ? 'Recipient updated and replacement confirmation queued.'
                 : 'Recipient email updated. Confirmation remains held until released.'
       )
-      await loadMailStatus()
+      await loadMailStatus(mailPageRef.current)
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
       setMailError(errorMessage(error, 'Could not correct recipient email.'))
@@ -1568,16 +1604,18 @@ function RosterImportSession({ eventId, identity }) {
   const hasHeadroomForNextBatch = mailStatus?.quota
     ? (mailStatus.quota.sufficient_headroom_for_next_batch !== false &&
       mailStatus.quota.headroom_status !== 'exhausted' &&
-      mailStatus.quota.headroom_status !== 'insufficient' &&
-      (typeof mailStatus.quota.remaining_daily_headroom !== 'number' ||
-        mailStatus.quota.remaining_daily_headroom >= nextReleaseBatchCount))
+      mailStatus.quota.headroom_status !== 'insufficient')
     : true
   const hasHeadroomForSingle = mailStatus?.quota
     ? (mailStatus.quota.sufficient_headroom_for_single !== false &&
-      mailStatus.quota.headroom_status !== 'exhausted' &&
-      (typeof mailStatus.quota.remaining_daily_headroom !== 'number' ||
-        mailStatus.quota.remaining_daily_headroom >= 1))
+      mailStatus.quota.headroom_status !== 'exhausted')
     : true
+  const mailPagination = mailStatus?.pagination || {
+    page: mailPage,
+    per_page: 50,
+    total_count: (mailStatus?.participant_tickets || []).length,
+    total_pages: 1,
+  }
   const batchReleaseDisabled =
     releasingMail ||
     loadingMailStatus ||
@@ -2460,7 +2498,7 @@ function RosterImportSession({ eventId, identity }) {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={loadMailStatus}
+                  onClick={() => loadMailStatus(mailPageRef.current)}
                   disabled={loadingMailStatus || releasingMail}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
                 >
@@ -2692,6 +2730,32 @@ function RosterImportSession({ eventId, identity }) {
                     </tbody>
                   </table>
                 </div>
+
+                {mailPagination.total_pages > 1 && (
+                  <nav aria-label="Roster confirmation mail pagination" className="flex items-center justify-between text-xs text-neutral-600">
+                    <span>
+                      Page {mailPagination.page} of {mailPagination.total_pages} · {mailPagination.total_count} total
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={mailPage <= 1 || loadingMailStatus || releasingMail}
+                        onClick={() => handleMailPageChange(mailPage - 1)}
+                        className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mailPage >= mailPagination.total_pages || loadingMailStatus || releasingMail}
+                        onClick={() => handleMailPageChange(mailPage + 1)}
+                        className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </nav>
+                )}
               </>
             )}
           </div>

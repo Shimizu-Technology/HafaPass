@@ -95,7 +95,6 @@ module RosterImports
       else
         "available"
       end
-      slot_available_at = EmailRateSlot.peek_available_at
 
       {
         mail_release_enabled: Config.mail_release_enabled?,
@@ -109,8 +108,7 @@ module RosterImports
         headroom_status: headroom_status,
         sufficient_headroom_for_single: sufficient_for_single,
         sufficient_headroom_for_next_batch: sufficient_for_next_batch,
-        sufficient_headroom_for_held: sufficient_for_held,
-        rate_slot_available_at: slot_available_at
+        sufficient_headroom_for_held: sufficient_for_held
       }
     end
   end

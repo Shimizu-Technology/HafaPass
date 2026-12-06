@@ -346,6 +346,97 @@ RSpec.describe "RosterImports a1.03 mail release, idempotency, guards, and exist
         expect(MessageDelivery.count).to eq(0)
       end
     end
+
+    it "rejects > 500 explicit participant_ticket_ids or order_ids with 422 batch_too_large (SF-2)" do
+      with_mail_release_enabled(true) do
+        expect {
+          RosterImports::MailReleaser.call(
+            organization: organization,
+            event: event,
+            actor: owner,
+            participant_ticket_ids: (1..501).to_a
+          )
+        }.to raise_error(RosterImports::MailReleaser::Error) do |err|
+          expect(err.code).to eq("batch_too_large")
+          expect(err.status).to eq(:unprocessable_entity)
+        end
+
+        expect {
+          RosterImports::MailReleaser.call(
+            organization: organization,
+            event: event,
+            actor: owner,
+            order_ids: (1..501).to_a
+          )
+        }.to raise_error(RosterImports::MailReleaser::Error) do |err|
+          expect(err.code).to eq("batch_too_large")
+          expect(err.status).to eq(:unprocessable_entity)
+        end
+      end
+    end
+
+    it "pre-validates explicit multi-target batches so one erased target fails with 422 and commits zero releases (SF-3)" do
+      valid_issued = issue_manual_participant!(name: "Valid Target", email: "valid-sf3@example.test", member_id: "M-SF3-1")
+      erased_issued = issue_manual_participant!(name: "Erased Target", email: "erased-sf3@example.test", member_id: "M-SF3-2")
+      valid_pt = RosterParticipantTicket.find_by!(order_id: valid_issued.order.id)
+      erased_pt = RosterParticipantTicket.find_by!(order_id: erased_issued.order.id)
+      erased_pt.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
+
+      with_mail_release_enabled(true) do
+        expect {
+          RosterImports::MailReleaser.call(
+            organization: organization,
+            event: event,
+            actor: owner,
+            participant_ticket_ids: [valid_pt.id, erased_pt.id]
+          )
+        }.to raise_error(RosterImports::MailReleaser::Error) do |err|
+          expect(err.code).to eq("participant_erased")
+          expect(err.status).to eq(:unprocessable_entity)
+        end
+
+        expect(valid_pt.reload.confirmation_state).to eq("held")
+        expect(valid_pt.active_message_delivery_id).to be_nil
+        expect(erased_pt.reload.confirmation_state).to eq("erased")
+        expect(MessageDelivery.count).to eq(0)
+        expect(enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }).to be_empty
+      end
+    end
+
+    it "enqueues already-committed deliveries in ensure if a concurrent mid-batch error interrupts an explicit release (SF-3)" do
+      first_issued = issue_manual_participant!(name: "First Target", email: "first-sf3@example.test", member_id: "M-SF3-3")
+      second_issued = issue_manual_participant!(name: "Second Target", email: "second-sf3@example.test", member_id: "M-SF3-4")
+      first_pt = RosterParticipantTicket.find_by!(order_id: first_issued.order.id)
+      second_pt = RosterParticipantTicket.find_by!(order_id: second_issued.order.id)
+
+      with_mail_release_enabled(true) do
+        releaser = RosterImports::MailReleaser.new(
+          organization: organization,
+          event: event,
+          actor: owner,
+          participant_ticket_ids: [first_pt.id, second_pt.id]
+        )
+        call_count = 0
+        allow(releaser).to receive(:release_one!).and_wrap_original do |orig, target, **kwargs|
+          call_count += 1
+          if call_count == 2
+            second_pt.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
+          end
+          orig.call(target, **kwargs)
+        end
+
+        expect { releaser.call }.to raise_error(RosterImports::MailReleaser::Error) do |err|
+          expect(err.code).to eq("participant_erased")
+        end
+
+        # First target committed before the concurrent race on target 2 AND was enqueued in ensure (not stranded)
+        expect(first_pt.reload.confirmation_state).to eq("released")
+        first_delivery = first_pt.active_message_delivery
+        expect(first_delivery).to be_present
+        enqueued_delivery_ids = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob }.map { |j| j[:args].first }
+        expect(enqueued_delivery_ids).to eq([first_delivery.id])
+      end
+    end
   end
 
   describe "existing guest, online door-card, and authorized resend links (including older orders)" do

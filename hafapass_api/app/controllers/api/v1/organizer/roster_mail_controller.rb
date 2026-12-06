@@ -320,7 +320,7 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       failed_at: delivery.failed_at,
       suppressed_at: delivery.suppressed_at,
       reconciled_at: delivery.reconciled_at,
-      last_error: delivery.last_error
+      last_error: hide_recipient ? nil : delivery.last_error
     }
   end
 end
