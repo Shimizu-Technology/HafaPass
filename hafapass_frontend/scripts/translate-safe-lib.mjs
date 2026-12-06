@@ -12,6 +12,9 @@ export const TRANSLATE_TIMEOUT_MS = 120_000
 
 const JSON_PLACEHOLDER = /\{\{\s*([^}]+?)\s*\}\}/g
 const YAML_PLACEHOLDER_OR_ESCAPE = /%%|%\{(\w+)\}/g
+const DOCUMENT_YAML_PLACEHOLDER_OR_ESCAPE = /%%|%\{(\w+)\}|(%@)/g
+const TRADITIONAL_CHINESE_REGIONS = ['tw', 'hk', 'mo']
+export const RELEASE_GATE_LOCALES = []
 const UNSAFE_TAG_NAMES = new Set(['script', 'iframe', 'object', 'embed', 'style', 'svg', 'math'])
 const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
 const UNSAFE_SCHEME = /^\s*(?:javascript|data|vbscript)\s*:/i
@@ -36,6 +39,14 @@ function valueKind(value) {
 
 export function extractPlaceholders(text, kind = 'json') {
   const source = String(text)
+  if (kind === 'document-yaml') {
+    const found = []
+    for (const match of source.matchAll(DOCUMENT_YAML_PLACEHOLDER_OR_ESCAPE)) {
+      if (match[1] !== undefined) found.push(`%{${match[1]}}`)
+      else if (match[2] !== undefined) found.push(match[2])
+    }
+    return found.sort()
+  }
   if (kind === 'yaml') {
     const found = []
     for (const match of source.matchAll(YAML_PLACEHOLDER_OR_ESCAPE)) {
@@ -741,6 +752,225 @@ export function yamlProblems(englishSource, translatedSource, file, options = {}
     strictKeys: options.strictKeys ?? true,
     intentionalIdentical: options.intentionalIdentical || null,
   })
+}
+
+export function documentYamlProblems(englishSource, translatedSource, file, options = {}) {
+  const locale = options.locale || 'en'
+  let englishObj = englishSource
+  if (typeof englishSource === 'string') {
+    try {
+      englishObj = parseYaml(englishSource, { uniqueKeys: true, version: '1.1' })
+    } catch (error) {
+      return [`${file}: English document source is not valid YAML (${error.message.split('\n')[0]})`]
+    }
+  }
+  if (!isPlainObject(englishObj)) return [`${file}: English document source root must be a YAML mapping`]
+  const enTopKeys = Object.keys(englishObj)
+  if (enTopKeys.length !== 1 || enTopKeys[0] !== 'en' || !isPlainObject(englishObj.en)) {
+    return [`${file}: English document source must have a single 'en' root mapping`]
+  }
+  const enBody = englishObj.en
+
+  let translated
+  try {
+    translated = parseYaml(translatedSource, { uniqueKeys: true, version: '1.1' })
+  } catch (error) {
+    return [`${file}: not valid YAML (${error.message.split('\n')[0]})`]
+  }
+  if (!isPlainObject(translated)) return [`${file}: root must be a YAML mapping`]
+
+  const trTopKeys = Object.keys(translated)
+  if (trTopKeys.length !== 1 || trTopKeys[0] !== locale || !isPlainObject(translated[locale])) {
+    return [`${file}: expected single top-level locale root '${locale}', got [${trTopKeys.join(', ')}]`]
+  }
+  const trBody = translated[locale]
+  if (
+    Object.keys(enBody).length === 1
+    && Object.keys(enBody)[0] === 'ticket_documents'
+    && isPlainObject(enBody.ticket_documents)
+    && !(Object.keys(trBody).length === 1 && Object.keys(trBody)[0] === 'ticket_documents' && isPlainObject(trBody.ticket_documents))
+  ) {
+    return [`${file}: expected single 'ticket_documents' mapping under '${locale}', got [${Object.keys(trBody).join(', ')}]`]
+  }
+
+  return compareCatalog(enBody, trBody, {
+    file,
+    kind: 'document-yaml',
+    locale,
+    strictKeys: options.strictKeys ?? true,
+    intentionalIdentical: options.intentionalIdentical || null,
+  })
+}
+
+export function normalizeLocaleCode(tag) {
+  const parts = String(tag || '').trim().replace(/_/g, '-').toLowerCase().split('-')
+  switch (parts[0]) {
+    case 'en':
+    case 'ko':
+    case 'ja':
+    case 'pt':
+      return parts[0]
+    case 'tl':
+    case 'fil':
+      return 'tl'
+    case 'zh': {
+      const rest = parts.slice(1)
+      if (rest.includes('hans')) return 'zh'
+      if (rest.includes('hant') || rest.some(part => TRADITIONAL_CHINESE_REGIONS.includes(part))) return 'zh-Hant'
+      return 'zh'
+    }
+    default:
+      return null
+  }
+}
+
+export function resolveEnabledReleaseLocales({
+  env = process.env,
+  baseLocales = RELEASE_GATE_LOCALES,
+  explicitLocales = [],
+} = {}) {
+  const raw = [
+    ...baseLocales,
+    ...String(env.HAFAPASS_PARITY_ROLLOUT_LOCALES || '').split(','),
+    ...String(env.VITE_ENABLED_LOCALES || '').split(','),
+    ...String(env.HAFAPASS_ENABLED_LOCALES || '').split(','),
+    ...(Array.isArray(explicitLocales) ? explicitLocales : String(explicitLocales || '').split(',')),
+  ]
+  const resolved = []
+  const seen = new Set()
+  for (const item of raw) {
+    const code = normalizeLocaleCode(item)
+    if (!code || code === 'en' || seen.has(code)) continue
+    seen.add(code)
+    resolved.push(code)
+  }
+  return resolved
+}
+
+export function verifyCommittedCatalogParity({
+  root,
+  apiRoot = resolve(root, '../hafapass_api'),
+  env = process.env,
+  baseLocales = RELEASE_GATE_LOCALES,
+  explicitLocales = [],
+} = {}) {
+  const targets = translationTargets(root)
+  const problems = []
+
+  const explicitRaw = [
+    ...String(env.HAFAPASS_PARITY_ROLLOUT_LOCALES || '').split(','),
+    ...(Array.isArray(explicitLocales) ? explicitLocales : String(explicitLocales || '').split(',')),
+  ].map(item => item.trim()).filter(Boolean)
+
+  for (const rawCode of explicitRaw) {
+    const normalized = normalizeLocaleCode(rawCode)
+    if (!normalized || (normalized !== 'en' && !targets.locales.includes(normalized))) {
+      problems.push(`unsupported locale '${rawCode}' requested for parity verification`)
+    }
+  }
+
+  const releaseLocales = resolveEnabledReleaseLocales({ env, baseLocales, explicitLocales })
+
+  const intentionalPath = resolve(root, 'src/locales/intentional-identical.json')
+  let intentionalIdentical = {}
+  if (existsSync(intentionalPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(intentionalPath, 'utf-8'))
+      if (isPlainObject(parsed)) intentionalIdentical = parsed
+      else problems.push(`${intentionalPath}: root must be a JSON object`)
+    } catch {
+      problems.push(`${intentionalPath}: not valid JSON`)
+    }
+  }
+
+  const enDocPath = resolve(apiRoot, 'config/locales/ticket_documents.en.yml')
+  const hasEnDoc = existsSync(enDocPath)
+  const enDocRaw = hasEnDoc ? readFileSync(enDocPath, 'utf-8') : null
+  if (!hasEnDoc) {
+    problems.push(`${enDocPath}: missing English ticket document source`)
+  } else {
+    const selfProblems = documentYamlProblems(enDocRaw, enDocRaw, enDocPath, { locale: 'en', strictKeys: true })
+    problems.push(...selfProblems)
+  }
+
+  for (const locale of releaseLocales) {
+    const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+    const allowlist = isPlainObject(intentionalIdentical[locale]) ? intentionalIdentical[locale] : {}
+    const combinedEnglish = {}
+    const combinedTranslated = {}
+
+    for (const target of localeTargets) {
+      if (!existsSync(target.path)) {
+        problems.push(`${target.path}: missing required release locale catalog`)
+        continue
+      }
+      const englishRaw = readFileSync(target.sourcePath, 'utf-8')
+      const translatedRaw = readFileSync(target.path, 'utf-8')
+      const englishParsed = target.kind === 'json'
+        ? JSON.parse(englishRaw)
+        : parseYaml(englishRaw, { uniqueKeys: true, version: '1.1' })
+      const fileProblems = target.kind === 'json'
+        ? jsonProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
+        : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
+      problems.push(...fileProblems)
+
+      Object.assign(combinedEnglish, flattenLeafStrings(englishParsed))
+      try {
+        const translatedParsed = target.kind === 'json'
+          ? JSON.parse(translatedRaw)
+          : parseYaml(translatedRaw, { uniqueKeys: true, version: '1.1' })
+        Object.assign(combinedTranslated, flattenLeafStrings(translatedParsed))
+      } catch {
+        // Parse errors are already reported above.
+      }
+    }
+
+    const docPath = resolve(apiRoot, `config/locales/ticket_documents.${locale}.yml`)
+    if (!existsSync(docPath)) {
+      problems.push(`${docPath}: missing required release locale document catalog`)
+    } else if (hasEnDoc) {
+      problems.push(...documentYamlProblems(enDocRaw, readFileSync(docPath, 'utf-8'), docPath, { locale, strictKeys: true }))
+    }
+
+    for (const [key, reason] of Object.entries(allowlist)) {
+      if (typeof reason !== 'string' || reason.trim().length < 15) {
+        problems.push(`${locale}: intentional-identical reason for ${key} must be at least 15 characters`)
+      }
+      if (!(key in combinedEnglish)) {
+        problems.push(`${locale}: stale intentional-identical key ${key} does not exist in English source`)
+      } else if (combinedTranslated[key] !== combinedEnglish[key]) {
+        problems.push(`${locale}: stale intentional-identical key ${key} is no longer identical to English`)
+      }
+    }
+  }
+
+  for (const locale of targets.locales.filter(code => !releaseLocales.includes(code))) {
+    const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+    for (const target of localeTargets) {
+      if (!existsSync(target.path)) {
+        problems.push(`${target.path}: missing committed locale catalog`)
+        continue
+      }
+      const englishRaw = readFileSync(target.sourcePath, 'utf-8')
+      const translatedRaw = readFileSync(target.path, 'utf-8')
+      const fileProblems = target.kind === 'json'
+        ? jsonProblems(JSON.parse(englishRaw), translatedRaw, target.path, { locale, strictKeys: false })
+        : yamlProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false, requiredRoot: 'emails' })
+      problems.push(...fileProblems)
+    }
+
+    const docPath = resolve(apiRoot, `config/locales/ticket_documents.${locale}.yml`)
+    if (hasEnDoc && existsSync(docPath)) {
+      problems.push(...documentYamlProblems(enDocRaw, readFileSync(docPath, 'utf-8'), docPath, { locale, strictKeys: false }))
+    }
+  }
+
+  return {
+    ok: problems.length === 0,
+    releaseLocales,
+    checkedLocales: targets.locales,
+    problems,
+  }
 }
 
 export function translationTargets(root) {

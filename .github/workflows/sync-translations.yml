@@ -1,0 +1,168 @@
+name: Sync Translations
+
+# Trusted catalog generation workflow.
+# Triggered ONLY via manual workflow_dispatch on trusted repository branches —
+# NEVER on pull_request or pull_request_target so General Translation secrets
+# are never exposed to fork PRs.
+on:
+  workflow_dispatch:
+    inputs:
+      locales:
+        description: "Comma-separated target locales (ko,ja,zh-Hant,zh,tl,pt) or 'all'"
+        required: true
+        default: "all"
+        type: string
+      dry_run:
+        description: "Run hygiene + offline parity checks only (true = zero GT calls, zero writes)"
+        required: true
+        default: true
+        type: boolean
+      rebind_lock:
+        description: "Reset gt-lock.json and rebind to the dedicated HafaPass GT project (post-Copa T8 only)"
+        required: true
+        default: false
+        type: boolean
+      force:
+        description: "Pass --force to gt translate (invalidates GT cache; use deliberately)"
+        required: true
+        default: false
+        type: boolean
+      release_locales:
+        description: "Optional comma-separated release-gated locales that must pass complete JSON + email + document YAML parity"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: sync-translations-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-catalogs:
+    name: Translations / Sync and validate catalogs
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Shimizu-Technology/HafaPass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout trusted branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: hafapass_frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: hafapass_frontend
+        run: npm ci
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        with:
+          ruby-version: "3.3.14"
+          bundler-cache: true
+          working-directory: hafapass_api
+
+      - name: Run payload hygiene, GT sync, and strict T3 validation
+        working-directory: hafapass_frontend
+        env:
+          GT_API_KEY: ${{ secrets.GT_API_KEY }}
+          GT_PROJECT_ID: ${{ secrets.GT_PROJECT_ID }}
+          SYNC_LOCALES: ${{ inputs.locales }}
+          SYNC_DRY_RUN: ${{ inputs.dry_run }}
+          SYNC_REBIND_LOCK: ${{ inputs.rebind_lock }}
+          SYNC_FORCE: ${{ inputs.force }}
+          SYNC_RELEASE_LOCALES: ${{ inputs.release_locales }}
+        run: |
+          node scripts/sync-translations.mjs \
+            --locales="$SYNC_LOCALES" \
+            --dry-run="$SYNC_DRY_RUN" \
+            --rebind-lock="$SYNC_REBIND_LOCK" \
+            --force="$SYNC_FORCE" \
+            --release-locales="$SYNC_RELEASE_LOCALES" \
+            --source-sha="$GITHUB_SHA" \
+            --summary-path="$GITHUB_STEP_SUMMARY" \
+            --report-path="$RUNNER_TEMP/sync-report.json"
+
+      - name: Enforce offline frontend and Rails catalog parity gates
+        env:
+          HAFAPASS_PARITY_ROLLOUT_LOCALES: ${{ inputs.release_locales }}
+        run: |
+          (cd hafapass_frontend && npm run verify:translations)
+          (cd hafapass_api && bundle exec rails translations:verify_parity)
+
+      - name: Open or update translation sync PR from the same source revision
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_LOCALES: ${{ inputs.locales }}
+          SYNC_REBIND_LOCK: ${{ inputs.rebind_lock }}
+          BASE_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git add \
+            hafapass_frontend/src/locales \
+            hafapass_frontend/gt-lock.json \
+            hafapass_api/config/email_locales \
+            hafapass_api/config/locales
+
+          if git diff --cached --quiet; then
+            echo "No catalog changes produced for revision ${GITHUB_SHA}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          locales_slug="$(echo "$SYNC_LOCALES" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9-' '-' | sed 's/^-//;s/-$//')"
+          branch="translations/sync-${locales_slug:-all}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$branch"
+          commit_msg="chore(translations): sync ${SYNC_LOCALES} catalogs from ${GITHUB_SHA:0:12}"
+          if [ "$SYNC_REBIND_LOCK" = "true" ]; then
+            commit_msg="chore(translations): rebind gt-lock and sync ${SYNC_LOCALES} from ${GITHUB_SHA:0:12}"
+          fi
+          git commit -m "$commit_msg"
+          git push --force-with-lease origin "$branch"
+
+          pr_title="chore(translations): sync ${SYNC_LOCALES} catalogs (${GITHUB_SHA:0:12})"
+          pr_body="$(cat <<EOF
+          ## Summary
+          Automated translation catalog sync generated from trusted source revision \`${GITHUB_SHA}\` on \`${BASE_REF}\`.
+
+          - Requested locales: \`${SYNC_LOCALES}\`
+          - Lock rebind: \`${SYNC_REBIND_LOCK}\`
+          - Validation: payload hygiene, strict T3 frontend JSON + Rails email YAML + \`gt-lock.json\` v2 checks, and Rails \`translations:verify_parity\` passed.
+
+          ## Review Checklist
+          - Confirm frontend JSON (\`hafapass_frontend/src/locales/\`), \`hafapass_frontend/gt-lock.json\`, and Rails email YAML (\`hafapass_api/config/email_locales/\`) are all from the same revision \`${GITHUB_SHA}\`.
+          - Complete independent cross-family review before promoting any locale into \`RELEASE_GATE_LOCALES\`.
+          EOF
+          )"
+
+          existing_pr="$(gh pr list --head "$branch" --base "$BASE_REF" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --title "$pr_title" --body "$pr_body"
+            echo "Updated PR #${existing_pr} on branch \`${branch}\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            pr_url="$(gh pr create --base "$BASE_REF" --head "$branch" --title "$pr_title" --body "$pr_body")"
+            echo "Opened PR ${pr_url} on branch \`${branch}\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Record failure and retry ownership
+        if: failure()
+        run: |
+          {
+            echo ""
+            echo "### Sync Failed"
+            echo "- **Source revision:** \`${GITHUB_SHA}\`"
+            echo "- **Retry owner:** @leonshimizu (release lead)"
+            echo "- **Action:** Inspect the failing step above (hygiene, GT quota/network, lock rebind, or strict T3 parity), resolve the root cause, and re-run \`Sync Translations\` manually from the trusted base branch."
+          } >> "$GITHUB_STEP_SUMMARY"

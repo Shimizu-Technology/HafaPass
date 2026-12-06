@@ -386,6 +386,7 @@ Rails.application.routes.draw do
         end
         get "monitoring", to: "monitoring#show"
         post "monitoring/test_alert", to: "monitoring#test_alert"
+        get "translations/rollout_status", to: "translations#rollout_status"
         resource :dashboard, only: [:show], controller: "dashboard"
         resources :events, only: [:index, :update] do
           member do

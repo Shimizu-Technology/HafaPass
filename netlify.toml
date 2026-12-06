@@ -20,9 +20,10 @@
 [build]
   ignore = "bash scripts/netlify-ignore-build.sh"
   base = "hafapass_frontend"
-  # Translations stay off at build time until General Translation is funded and
-  # each language is reviewed (docs/TRANSLATIONS.md). Use build:no-translate so a
-  # deploy never makes paid GT calls even when GT_API_KEY is set on the site.
+  # Netlify deploys build solely from committed, validated catalogs:
+  # build:no-translate runs offline strict catalog parity validation against
+  # enabled release locales (without mutating files or calling General
+  # Translation, even if GT_API_KEY is set) before vite build. See docs/TRANSLATIONS.md.
   command = "npm run build:no-translate"
   publish = "hafapass_frontend/dist"
   edge_functions = "hafapass_frontend/netlify/edge-functions"

@@ -1,0 +1,434 @@
+// @vitest-environment node
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parse as parseYaml } from 'yaml'
+import {
+  checkPayloadHygiene,
+  formatSyncMarkdownSummary,
+  runCatalogSync,
+} from '../../scripts/sync-translations-lib.mjs'
+import { verifyCommittedCatalogParity } from '../../scripts/translate-safe-lib.mjs'
+
+const testDir = dirname(fileURLToPath(import.meta.url))
+const realFrontendRoot = resolve(testDir, '../..')
+const realRepoRoot = resolve(realFrontendRoot, '..')
+
+const tempDirs = []
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true })
+  }
+})
+
+function createFixtureWorkspace({ includeJaDoc = true, includeTlDoc = false } = {}) {
+  const base = mkdtempSync(join(tmpdir(), 'hafapass-sync-test-'))
+  tempDirs.push(base)
+  const frontend = join(base, 'hafapass_frontend')
+  const api = join(base, 'hafapass_api')
+
+  mkdirSync(join(frontend, 'src/locales'), { recursive: true })
+  mkdirSync(join(api, 'config/email_locales'), { recursive: true })
+  mkdirSync(join(api, 'config/locales'), { recursive: true })
+
+  const locales = ['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']
+  writeFileSync(join(frontend, 'gt.config.json'), JSON.stringify({
+    defaultLocale: 'en',
+    locales,
+    customMapping: { tl: { code: 'fil', name: 'Filipino' } },
+    files: {
+      json: { include: ['src/locales/[locale].json'] },
+      yaml: { include: ['../hafapass_api/config/email_locales/[locale].yml'] },
+    },
+  }, null, 2))
+
+  writeFileSync(join(frontend, 'src/locales/en.json'), JSON.stringify({
+    greeting: 'Welcome {{name}}',
+    buyButton: 'Buy tickets',
+  }, null, 2))
+
+  writeFileSync(join(frontend, 'src/locales/en.metadata.json'), JSON.stringify({
+    greeting: { context: 'Buyer welcome message on event page.' },
+  }, null, 2))
+
+  writeFileSync(join(frontend, 'src/locales/intentional-identical.json'), JSON.stringify(
+    Object.fromEntries(locales.map(locale => [locale, {}])),
+    null,
+    2,
+  ))
+
+  writeFileSync(join(api, 'config/email_locales/en.yml'), 'emails:\n  subject: "Tickets for %{event}"\n  footer: "Thank you"\n')
+  writeFileSync(join(api, 'config/email_locales/en.metadata.yml'), 'emails:\n  subject:\n    context: "Order confirmation subject"\n')
+  writeFileSync(join(api, 'config/locales/ticket_documents.en.yml'), [
+    'en:',
+    '  ticket_documents:',
+    '    pdf:',
+    '      seller_line: "Sold by %{seller}"',
+    '    wallet:',
+    '      status_change: "Ticket status: %@"',
+    '',
+  ].join('\n'))
+
+  for (const locale of locales) {
+    writeFileSync(join(frontend, `src/locales/${locale}.json`), JSON.stringify({
+      greeting: `[${locale}] {{name}}`,
+      buyButton: `[${locale}] Buy`,
+    }, null, 2))
+    writeFileSync(
+      join(api, `config/email_locales/${locale}.yml`),
+      `emails:\n  subject: "[${locale}] %{event}"\n  footer: "[${locale}] Thanks"\n`,
+    )
+  }
+
+  if (includeJaDoc) {
+    writeFileSync(join(api, 'config/locales/ticket_documents.ja.yml'), [
+      'ja:',
+      '  ticket_documents:',
+      '    pdf:',
+      '      seller_line: "販売者: %{seller}"',
+      '    wallet:',
+      '      status_change: "チケット状況: %@"',
+      '',
+    ].join('\n'))
+  }
+
+  if (includeTlDoc) {
+    writeFileSync(join(api, 'config/locales/ticket_documents.tl.yml'), [
+      'tl:',
+      '  ticket_documents:',
+      '    pdf:',
+      '      seller_line: "Ibinebenta ng %{seller}"',
+      '    wallet:',
+      '      status_change: "Katayuan ng tiket: %@"',
+      '',
+    ].join('\n'))
+  }
+
+  const lockEntries = [
+    {
+      fileId: 'file-json',
+      versionId: 'ver-1',
+      fileName: 'src/locales/en.json',
+      translations: Object.fromEntries(locales.map(locale => [
+        locale === 'tl' ? 'fil' : locale,
+        { fileName: `src/locales/${locale}.json`, updatedAt: '2026-10-20T00:00:00Z' },
+      ])),
+    },
+    {
+      fileId: 'file-yaml',
+      versionId: 'ver-1',
+      fileName: '../hafapass_api/config/email_locales/en.yml',
+      translations: Object.fromEntries(locales.map(locale => [
+        locale === 'tl' ? 'fil' : locale,
+        { fileName: `../hafapass_api/config/email_locales/${locale}.yml`, updatedAt: '2026-10-20T00:00:00Z' },
+      ])),
+    },
+  ]
+  writeFileSync(join(frontend, 'gt-lock.json'), JSON.stringify({
+    version: 2,
+    branchId: 'brc_old_marianas_open_lock',
+    entries: lockEntries,
+  }, null, 2))
+
+  return { base, frontend, api, locales }
+}
+
+function writeValidLock(frontend, branchId, locales) {
+  writeFileSync(join(frontend, 'gt-lock.json'), JSON.stringify({
+    version: 2,
+    branchId,
+    entries: [
+      {
+        fileId: 'file-json-new',
+        versionId: 'ver-2',
+        fileName: 'src/locales/en.json',
+        translations: Object.fromEntries(locales.map(locale => [
+          locale === 'tl' ? 'fil' : locale,
+          { fileName: `src/locales/${locale}.json`, updatedAt: '2027-02-01T00:00:00Z' },
+        ])),
+      },
+      {
+        fileId: 'file-yaml-new',
+        versionId: 'ver-2',
+        fileName: '../hafapass_api/config/email_locales/en.yml',
+        translations: Object.fromEntries(locales.map(locale => [
+          locale === 'tl' ? 'fil' : locale,
+          { fileName: `../hafapass_api/config/email_locales/${locale}.yml`, updatedAt: '2027-02-01T00:00:00Z' },
+        ])),
+      },
+    ],
+  }, null, 2))
+}
+
+describe('trusted catalog sync workflow and offline parity gate', () => {
+  it('passes payload hygiene and bootstrap offline parity on the committed repository', () => {
+    const hygiene = checkPayloadHygiene({ root: realFrontendRoot })
+    expect(hygiene.ok, hygiene.problems.join('\n')).toBe(true)
+
+    const parity = verifyCommittedCatalogParity({ root: realFrontendRoot, env: { VITE_ENABLED_LOCALES: 'en' } })
+    expect(parity.ok, parity.problems.join('\n')).toBe(true)
+    expect(parity.releaseLocales).toEqual([])
+  })
+
+  it('triggers .github/workflows/sync-translations.yml ONLY on workflow_dispatch with safe defaults', () => {
+    const workflowRaw = readFileSync(resolve(realRepoRoot, '.github/workflows/sync-translations.yml'), 'utf-8')
+    const workflow = parseYaml(workflowRaw)
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch'])
+    expect(workflow.on.workflow_dispatch.inputs.dry_run.default).toBe(true)
+    expect(workflow.on.workflow_dispatch.inputs.rebind_lock.default).toBe(false)
+    expect(workflowRaw).not.toMatch(/\bpull_request(?:_target)?\s*:/)
+  })
+
+  it('blocks GT invocation if payload hygiene detects a secret, personal email, or orphan metadata key', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const syntheticStripeKey = ['sk', 'live', '1234567890abcdef123456'].join('_')
+    writeFileSync(join(frontend, 'src/locales/en.json'), JSON.stringify({
+      greeting: 'Welcome {{name}} — contact alice@gmail.com',
+      buyButton: `Buy ${syntheticStripeKey}`,
+    }, null, 2))
+    writeFileSync(join(frontend, 'src/locales/en.metadata.json'), JSON.stringify({
+      orphanKey: { context: 'Does not exist in en.json' },
+    }, null, 2))
+
+    const runGt = vi.fn()
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_test_secret_value', GT_PROJECT_ID: 'prj_test' },
+      runGt,
+    })
+
+    expect(report.ok).toBe(false)
+    expect(report.failedStep).toBe('hygiene')
+    expect(runGt).not.toHaveBeenCalled()
+    expect(report.errors.some(err => err.includes('Stripe key'))).toBe(true)
+    expect(report.errors.some(err => err.includes('@gmail.com'))).toBe(true)
+    expect(report.errors.some(err => err.includes('orphan metadata key "orphanKey"'))).toBe(true)
+  })
+
+  it('runs dry-run mode without invoking GT, requiring credentials, or mutating disk', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const beforeLock = readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')
+    const runGt = vi.fn()
+
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      releaseLocales: ['ja'],
+      dryRun: true,
+      rebindLock: true,
+      env: {},
+      runGt,
+    })
+
+    expect(report.ok, report.errors.join('\n')).toBe(true)
+    expect(report.status).toBe('dry-run')
+    expect(report.gtArgs).toEqual(['gt', 'translate', '--omit-config-ids', '--locales', 'ja', '--no-save-local', '--force'])
+    expect(runGt).not.toHaveBeenCalled()
+    expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(beforeLock)
+  })
+
+  it('restores all snapshotted files atomically and records retry ownership on GT error or invalid output', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const originalJaJson = readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')
+    const originalJaYaml = readFileSync(join(api, 'config/email_locales/ja.yml'), 'utf-8')
+    const originalLock = readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')
+
+    // Case 1: GT CLI throws while leaking API key in message
+    const throwingGt = vi.fn(() => {
+      writeFileSync(join(frontend, 'src/locales/ja.json'), '{"corrupted": true}')
+      throw new Error('GT API failed with key gt_live_secret_token_999')
+    })
+
+    const failedRun = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      sourceRevision: 'a'.repeat(40),
+      env: { GT_API_KEY: 'gt_live_secret_token_999', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: throwingGt,
+    })
+
+    expect(failedRun.ok).toBe(false)
+    expect(failedRun.failedStep).toBe('gt_translate')
+    expect(failedRun.restored).toBe(true)
+    expect(failedRun.retryOwner).toContain('@leonshimizu')
+    expect(failedRun.errors[0]).toContain('[REDACTED:GT_API_KEY]')
+    expect(failedRun.errors[0]).not.toContain('gt_live_secret_token_999')
+    expect(readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')).toBe(originalJaJson)
+    expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(originalLock)
+
+    const md = formatSyncMarkdownSummary(failedRun)
+    expect(md).toContain('Retry Ownership')
+    expect(md).toContain('@leonshimizu')
+
+    // Case 2: GT succeeds with broken email placeholder -> strict T3 validation restores everything
+    const brokenPlaceholderGt = vi.fn(() => {
+      writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+        greeting: 'ようこそ {{name}}',
+        buyButton: 'チケット購入',
+      }, null, 2))
+      writeFileSync(
+        join(api, 'config/email_locales/ja.yml'),
+        'emails:\n  subject: "チケット %{wrong_placeholder}"\n  footer: "ありがとう"\n',
+      )
+      writeValidLock(frontend, 'brc_new_hafapass', ['ja'])
+    })
+
+    const invalidRun = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: brokenPlaceholderGt,
+    })
+
+    expect(invalidRun.ok).toBe(false)
+    expect(invalidRun.failedStep).toBe('validation')
+    expect(invalidRun.restored).toBe(true)
+    expect(invalidRun.errors.some(err => err.includes('changed its %{placeholders}'))).toBe(true)
+    expect(readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')).toBe(originalJaJson)
+    expect(readFileSync(join(api, 'config/email_locales/ja.yml'), 'utf-8')).toBe(originalJaYaml)
+    expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(originalLock)
+  })
+
+  it('blocks incomplete release locales when ticket_documents.<locale>.yml is missing and restores files', () => {
+    const { frontend, api } = createFixtureWorkspace({ includeTlDoc: false })
+    const originalTlJson = readFileSync(join(frontend, 'src/locales/tl.json'), 'utf-8')
+
+    const stubGt = vi.fn(() => {
+      writeFileSync(join(frontend, 'src/locales/tl.json'), JSON.stringify({
+        greeting: 'Maligayang pagdating {{name}}',
+        buyButton: 'Bumili ng tiket',
+      }, null, 2))
+      writeFileSync(
+        join(api, 'config/email_locales/tl.yml'),
+        'emails:\n  subject: "Mga tiket para sa %{event}"\n  footer: "Salamat"\n',
+      )
+      writeValidLock(frontend, 'brc_new_hafapass', ['tl'])
+    })
+
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'tl',
+      releaseLocales: ['tl'],
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: stubGt,
+    })
+
+    expect(report.ok).toBe(false)
+    expect(report.failedStep).toBe('validation')
+    expect(report.restored).toBe(true)
+    expect(report.errors.some(err => err.includes('ticket_documents.tl.yml'))).toBe(true)
+    expect(readFileSync(join(frontend, 'src/locales/tl.json'), 'utf-8')).toBe(originalTlJson)
+  })
+
+  it('rebinds gt-lock.json to a new branchId and preserves hand-reviewed overrides across a second incremental run', () => {
+    const { frontend, api, locales } = createFixtureWorkspace({ includeJaDoc: true })
+
+    // Reject if rebind keeps the old branchId
+    const staleBranchGt = vi.fn(() => {
+      writeValidLock(frontend, 'brc_old_marianas_open_lock', locales)
+    })
+    const rejectedRebind = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'all',
+      dryRun: false,
+      rebindLock: true,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: staleBranchGt,
+    })
+    expect(rejectedRebind.ok).toBe(false)
+    expect(rejectedRebind.failedStep).toBe('rebind_check')
+    expect(rejectedRebind.restored).toBe(true)
+
+    // Run 1: Clean lock rebind to new dedicated HafaPass GT project branchId
+    const rebindGt = vi.fn((args) => {
+      expect(args).toContain('--no-save-local')
+      expect(args).toContain('--force')
+      writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+        greeting: 'ようこそ {{name}}',
+        buyButton: 'チケットを購入',
+      }, null, 2))
+      writeFileSync(
+        join(api, 'config/email_locales/ja.yml'),
+        'emails:\n  subject: "%{event} のチケット"\n  footer: "ありがとうございます"\n',
+      )
+      writeValidLock(frontend, 'brc_dedicated_hafapass_001', locales)
+    })
+
+    const firstRun = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'all',
+      releaseLocales: ['ja'],
+      dryRun: false,
+      rebindLock: true,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: rebindGt,
+    })
+    expect(firstRun.ok, firstRun.errors.join('\n')).toBe(true)
+    expect(firstRun.status).toBe('rebound')
+    expect(firstRun.previousBranchId).toBe('brc_old_marianas_open_lock')
+    expect(firstRun.newBranchId).toBe('brc_dedicated_hafapass_001')
+
+    // Apply a hand-reviewed override before Run 2 (incremental sync without --force)
+    writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+      greeting: 'ようこそ {{name}}様',
+      buyButton: 'チケットを購入する',
+    }, null, 2))
+
+    const incrementalGt = vi.fn((args) => {
+      expect(args).not.toContain('--no-save-local')
+      expect(args).not.toContain('--force')
+      // Incremental run keeps the dedicated branchId and preserves the local override.
+      const current = JSON.parse(readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8'))
+      expect(current.buyButton).toBe('チケットを購入する')
+    })
+
+    const secondRun = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'all',
+      releaseLocales: ['ja'],
+      dryRun: false,
+      rebindLock: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: incrementalGt,
+    })
+    expect(secondRun.ok, secondRun.errors.join('\n')).toBe(true)
+    expect(secondRun.status).toBe('synced')
+    expect(JSON.parse(readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')).buyButton).toBe('チケットを購入する')
+  })
+
+  it('fails offline build parity when an enabled release locale has broken document placeholders (%@)', () => {
+    const { frontend, api } = createFixtureWorkspace({ includeJaDoc: true })
+    writeFileSync(join(api, 'config/locales/ticket_documents.ja.yml'), [
+      'ja:',
+      '  ticket_documents:',
+      '    pdf:',
+      '      seller_line: "販売者: %{seller}"',
+      '    wallet:',
+      '      status_change: "チケット状況"',
+      '',
+    ].join('\n'))
+
+    const parity = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(parity.ok).toBe(false)
+    expect(parity.problems.some(err => err.includes('ticket_documents.ja.yml') && err.includes('status_change'))).toBe(true)
+  })
+})

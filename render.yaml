@@ -112,6 +112,11 @@ services:
     sync: false
   - key: APPLE_PASS_ICON_PATH
     sync: false
+  # General Translation API credentials (provisioned separately post-Copa for T8).
+  - key: GT_API_KEY
+    sync: false
+  - key: GT_PROJECT_ID
+    sync: false
   plan: 0.5c-512mb
 envVarGroups:
 - name: hafapass-staging-runtime
@@ -134,3 +139,15 @@ envVarGroups:
     value: https://hafapass-api.onrender.com
   - key: HAFAPASS_RUNTIME
     value: embedded
+  # Translation rollout flags stay OFF by default until post-Copa T8/T9 activation.
+  # Shared via this envVarGroup across Puma, embedded Solid Queue worker, and bin/rails tasks.
+  - key: HAFAPASS_ENABLED_LOCALES
+    value: en
+  - key: HAFAPASS_PREVIEW_LOCALES
+    value: ''
+  - key: HAFAPASS_MACHINE_TRANSLATION
+    value: 'false'
+  - key: HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS
+    value: ''
+  - key: HAFAPASS_ROLLOUT_ID
+    value: ''
