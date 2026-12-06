@@ -29,6 +29,9 @@ Supply these variables from the deployment's secret/configuration store:
 | `ADMIN_EMAILS` | Approved testers' verified Clerk email addresses for initial administrator access |
 | `HAFAPASS_LAUNCH_SCOPE` | Omit or set `general_admission` |
 | `HAFAPASS_LAUNCH_CAPABILITIES` | Optional comma list of capabilities enabled on top of the scope, such as `ticket_transfers`; unknown names stop boot. See [Enabling single capabilities](LAUNCH_TESTING_CANDIDATE.md#enabling-single-capabilities) |
+| `HAFAPASS_ALLOWLIST_AGE_NO_REFUND_DISCLOSURE` | Optional comma-separated positive IDs of staging organizations testing the age no-refund disclosure |
+| `HAFAPASS_ALLOWLIST_SPONSOR_PUBLIC_CLAIMS` | Optional comma-separated positive IDs of staging organizations testing public sponsor claims |
+| `HAFAPASS_ALLOWLIST_CAPTAIN_ENTERED_PLAYER_LISTS` | Optional comma-separated positive IDs of staging organizations testing the captain player-list switch |
 | `SECRET_KEY_BASE` | A separate random staging secret longer than 64 characters; retain it across restarts and deploys |
 | `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | Required at boot. Use a dedicated staging key set shared by staging web and workers and retain it across deploys and rollbacks |
 | `HAFAPASS_ENCRYPTED_DELIVERY_WRITES` | Leave unset for the first dual-format deploy. Enable only for the controlled staging rehearsal after verifying key usability on web and workers |
@@ -36,6 +39,8 @@ Supply these variables from the deployment's secret/configuration store:
 | `ADMISSION_MANIFEST_PRIVATE_KEY_PEM` | A required RSA private staging signing key of at least 2048 bits; retain the same key across web/worker restarts and deploys |
 
 Database naming and explicit URL matching catch common accidental reuse. Operators must also verify that the selected hosts, database and any Redis credentials are separate from production. A name is not proof of isolation. A shared Redis database can mix queues and worker registration and invalidate readiness.
+
+Staging validates each allowlist at boot and keeps all three policy switches off globally. Leave `HAFAPASS_POLICY_REVISION_*` unset on staging. Setting a switch name in the launch scope's extra capabilities leaves its policy value unchanged. At Phase 1 acceptance, use an allowlisted staging organization and a second organization with all three switches off. Check the effective values in the organizer API and in `GET /api/v1/config` with explicit organization selection. Repeat the config request without a session and with a session lacking membership to verify that both receive only global values.
 
 Do not supply Stripe live credentials. Boot rejects live keys in both the live slots and generic/test aliases. Staging disables production provider capabilities even if stale keys and approval records exist: production Resend delivery, Stripe live, Clover, Apple Wallet and Google Wallet. With provider rehearsal off, Stripe test API calls are blocked and `SiteSetting.payment_mode` must stay at `simulate`. With a valid Stripe rehearsal configuration, that setting must be `test` instead. Readiness checks the selected mode. Payout submission is disabled in both arrangements, including simulated marking of payouts as paid.
 

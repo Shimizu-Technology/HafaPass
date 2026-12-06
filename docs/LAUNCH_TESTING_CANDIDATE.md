@@ -10,9 +10,15 @@ Assigned seating, recurring-event generation, catalog/registration/waiver sales 
 
 ### Enabling single capabilities
 
-`HAFAPASS_LAUNCH_CAPABILITIES` turns on named capabilities on top of the scope preset. It is a comma-separated list drawn from `assigned_seating`, `recurring_events`, `advanced_sales_tools`, `ticket_transfers` and `door_card`; for example, `HAFAPASS_LAUNCH_CAPABILITIES=ticket_transfers` keeps a general-admission launch but allows ticket transfers. Leave it unset to keep the preset unchanged. `full` already includes every capability.
+`HAFAPASS_LAUNCH_CAPABILITIES` turns on named capabilities on top of the scope preset. It is a comma-separated list drawn from `assigned_seating`, `recurring_events`, `advanced_sales_tools`, `ticket_transfers` and `door_card`. Set `HAFAPASS_LAUNCH_CAPABILITIES=ticket_transfers` to enable transfers under the general-admission scope. Leave it unset to keep the preset unchanged. `full` includes all of those capabilities.
 
 Production and staging refuse to boot when the list contains an unknown name, and readiness reports the launch scope as unconfigured. The list never half-applies: one unknown name disables every extra capability. `/api/v1/config` (`launch_capabilities`), the API guards, the publishing checklist and the interface all read the same per-capability result.
+
+The age no-refund disclosure, public sponsor claims and captain-entered player lists use separate policy switches. Each starts off globally under every launch scope. Each switch has its own [test organization allowlist](PRIVATE_TESTING_STAGING.md#separate-configuration-and-data). Remove the switch's revision and allowlist settings to turn it off for every organization.
+
+A separate, owner-approved policy promotion can declare switch revisions in the top-level `policy_switch_revisions` map in `hafapass_api/config/policies.yml`. Use each approved switch's lowercase name as the key and its revision identifier as a quoted string. Identifiers start with a letter or digit and may also contain periods, underscores and hyphens. Carry a switch's revision forward when a promotion changes only unrelated policies.
+
+In production, set `HAFAPASS_POLICY_REVISION_<SWITCH>` to the exact revision declared for that switch, using the uppercase switch name in the environment variable. Boot validates the setting against the owner-approved register without accessing the database. Global activation also requires an active production policy-register approval for the deployed digest. Adding or changing the map requires approval of the new digest. Expiry or revocation disables global activation at runtime. Keep revision settings unset in staging, where the allowlists enable rehearsal.
 
 With `ticket_transfers` on, organizers choose per event under **Edit event → Settings → Allow ticket transfers** (new events default to on). A holder sends the ticket from My Tickets or the order page; the recipient signs in with that email and accepts. Acceptance replaces both the ticket link and the QR code, so the sender's copy stops admitting. Transfers close when the event starts. With the capability off, the transfer actions are hidden, the API refuses them, and saving an event clears its transfer setting.
 
