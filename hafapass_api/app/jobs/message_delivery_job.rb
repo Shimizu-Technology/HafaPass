@@ -637,8 +637,9 @@ class MessageDeliveryJob < ApplicationJob
         expected_attempts: expected_attempts, previously_unknown: previously_unknown)
     end
     EmailRateSlot.sleep_until!(start)
-    if paced_cooldown_active?
-      return defer_paced_dispatch!(delivery, EmailRateSlot.peek_backoff_until, lease_token: lease_token,
+    backoff_until = EmailRateSlot.peek_backoff_until
+    if backoff_until.present? && backoff_until > Time.current
+      return defer_paced_dispatch!(delivery, backoff_until, lease_token: lease_token,
         expected_attempts: expected_attempts, previously_unknown: previously_unknown)
     end
 

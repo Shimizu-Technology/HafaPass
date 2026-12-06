@@ -148,7 +148,7 @@ module RosterImports
           end
         end
 
-        if sibling_deliveries.any? { |d| d.active_send_lease?(now) }
+        if sibling_deliveries.any? { |d| !CredentialExposure.holder_notice?(d) && d.active_send_lease?(now) }
           raise Error.new(
             "Another credential email for this order is in flight; wait for its send lease to settle before correcting the recipient.",
             code: "delivery_in_flight",
