@@ -9,6 +9,16 @@ class PrivacyRequest < ApplicationRecord
   # Keep all guest-challenge lock waits plus provider HTTP I/O inside a single
   # 19-second request deadline so worst-case waits stay below the 20s client timeout.
   GUEST_CHALLENGE_REQUEST_BUDGET = 19.seconds
+  EXTERNAL_CLEANUP_REVIEW_WINDOW = 7.days
+  EXTERNAL_CLEANUP_LEASE_DURATION = 30.seconds
+  EXTERNAL_CLEANUP_CLERK_STEP = "Clerk user deletion"
+  EXTERNAL_CLEANUP_S3_STEP = "S3 upload deletion"
+  EXTERNAL_CLEANUP_PROTECTED_S3_STEP = "Protected S3 upload"
+  LEGACY_EXTERNAL_CLEANUP_STEPS = [
+    EXTERNAL_CLEANUP_CLERK_STEP,
+    EXTERNAL_CLEANUP_S3_STEP,
+    EXTERNAL_CLEANUP_PROTECTED_S3_STEP
+  ].freeze
 
   class GuestChallengeLockTimeout < StandardError; end
 
@@ -16,6 +26,10 @@ class PrivacyRequest < ApplicationRecord
   belongs_to :order, optional: true
   belongs_to :verified_by, class_name: "User", optional: true
   belongs_to :executed_by, class_name: "User", optional: true
+  has_many :external_cleanup_targets, class_name: "PrivacyExternalCleanupTarget",
+    dependent: :restrict_with_exception
+
+  self.filter_attributes += [:external_cleanup_lease_token]
 
   validates :kind, inclusion: { in: KINDS }
   validates :status, inclusion: { in: STATUSES }
@@ -181,7 +195,182 @@ class PrivacyRequest < ApplicationRecord
     end == true
   end
 
+  def external_cleanup_lease_active?(now: Time.current)
+    external_cleanup_lease_token.present? &&
+      external_cleanup_lease_expires_at.present? &&
+      external_cleanup_lease_expires_at > now
+  end
+
+  def unresolved_external_cleanup?
+    return false unless kind == "deletion" && executed_at.present?
+
+    if association(:external_cleanup_targets).loaded?
+      external_cleanup_targets.any?(&:unresolved?)
+    else
+      external_cleanup_targets.unresolved.exists?
+    end
+  end
+
+  def external_cleanup_review_overdue?(now: Time.current)
+    unresolved_external_cleanup? &&
+      external_cleanup_review_at.present? &&
+      external_cleanup_review_at <= now
+  end
+
+  def legacy_external_cleanup_steps(targets: nil)
+    return [] unless kind == "deletion" && executed_at.present?
+
+    steps = Array(challenge_result["manual_steps"]).map(&:to_s)
+    known_targets = targets || external_cleanup_targets.to_a
+    has_clerk_target = known_targets.any? { |target| target.target_kind == "clerk_user" }
+    has_s3_target = known_targets.any? { |target| target.target_kind == "s3_upload" }
+
+    missing = []
+    missing << EXTERNAL_CLEANUP_CLERK_STEP if steps.include?(EXTERNAL_CLEANUP_CLERK_STEP) && !has_clerk_target
+    missing << EXTERNAL_CLEANUP_S3_STEP if steps.include?(EXTERNAL_CLEANUP_S3_STEP) && !has_s3_target
+    missing << EXTERNAL_CLEANUP_PROTECTED_S3_STEP if steps.include?(EXTERNAL_CLEANUP_PROTECTED_S3_STEP) && !has_s3_target
+    missing
+  end
+
+  def external_cleanup_summary(now: Time.current, targets: nil)
+    unless kind == "deletion" && executed_at.present?
+      return {
+        state: "none",
+        retry_eligible: false,
+        in_progress: false,
+        review_at: nil,
+        review_overdue: false,
+        legacy_reference_missing: false,
+        legacy_missing_steps: [],
+        counts: { total: 0, pending: 0, failed: 0, uncertain: 0, held: 0, settled: 0 },
+        providers: { clerk: nil, s3: nil }
+      }
+    end
+
+    known_targets = targets || external_cleanup_targets.to_a
+    legacy_steps = legacy_external_cleanup_steps(targets: known_targets)
+    counts = {
+      total: known_targets.size,
+      pending: known_targets.count { |t| t.status == "pending" },
+      failed: known_targets.count { |t| t.status == "failed" },
+      uncertain: known_targets.count { |t| t.status == "uncertain" },
+      held: known_targets.count { |t| t.status == "held" },
+      settled: known_targets.count(&:settled?)
+    }
+    unresolved_count = counts[:total] - counts[:settled]
+    in_progress = external_cleanup_lease_active?(now: now)
+    handoff_active = confirmation_handoff_lease_active_for_summary?(now: now)
+    review_at = unresolved_count.positive? ? external_cleanup_review_at : nil
+    review_overdue = unresolved_count.positive? && review_at.present? && review_at <= now
+
+    state = if known_targets.empty? && legacy_steps.empty?
+      "none"
+    elsif known_targets.empty? && legacy_steps.any?
+      "legacy_reference_missing"
+    elsif unresolved_count.zero? && legacy_steps.any?
+      "legacy_reference_missing"
+    elsif unresolved_count.zero?
+      "settled"
+    elsif in_progress
+      "in_progress"
+    elsif counts[:held] == unresolved_count
+      "held"
+    elsif counts[:failed].positive? || counts[:uncertain].positive?
+      "action_required"
+    else
+      "pending"
+    end
+
+    {
+      state: state,
+      retry_eligible: unresolved_count.positive? && !in_progress && !handoff_active,
+      in_progress: in_progress,
+      review_at: review_at&.iso8601,
+      review_overdue: review_overdue,
+      legacy_reference_missing: legacy_steps.any?,
+      legacy_missing_steps: legacy_steps,
+      counts: counts,
+      providers: {
+        clerk: summarize_external_provider(
+          known_targets.select { |t| t.target_kind == "clerk_user" },
+          legacy_missing: legacy_steps.include?(EXTERNAL_CLEANUP_CLERK_STEP)
+        ),
+        s3: summarize_external_provider(
+          known_targets.select { |t| t.target_kind == "s3_upload" },
+          legacy_missing: legacy_steps.include?(EXTERNAL_CLEANUP_S3_STEP) ||
+            legacy_steps.include?(EXTERNAL_CLEANUP_PROTECTED_S3_STEP)
+        )
+      }
+    }
+  end
+
   private
+
+  def confirmation_handoff_lease_active_for_summary?(now: Time.current)
+    return false unless challenge_result["confirmation_handoff_pending"] == true
+
+    raw_expires_at = challenge_result["confirmation_handoff_lease_expires_at"]
+    return false if raw_expires_at.blank?
+
+    Time.iso8601(raw_expires_at.to_s) > now
+  rescue ArgumentError
+    false
+  end
+
+  def summarize_external_provider(provider_targets, legacy_missing:)
+    if provider_targets.empty?
+      return nil unless legacy_missing
+
+      return {
+        status: "legacy_reference_missing",
+        total: 0,
+        settled: 0,
+        pending: 0,
+        failed: 0,
+        uncertain: 0,
+        held: 0,
+        attempts: 0,
+        last_attempted_at: nil,
+        last_outcome: nil,
+        legacy_reference_missing: true
+      }
+    end
+
+    settled = provider_targets.count(&:settled?)
+    pending = provider_targets.count { |t| t.status == "pending" }
+    failed = provider_targets.count { |t| t.status == "failed" }
+    uncertain = provider_targets.count { |t| t.status == "uncertain" }
+    held = provider_targets.count { |t| t.status == "held" }
+    unresolved = provider_targets.size - settled
+    status = if unresolved.zero?
+      "settled"
+    elsif failed.positive?
+      "failed"
+    elsif uncertain.positive?
+      "uncertain"
+    elsif held == unresolved
+      "held"
+    elsif pending.positive?
+      "pending"
+    else
+      "uncertain"
+    end
+    latest_attempted = provider_targets.select { |t| t.last_attempted_at.present? }.max_by(&:last_attempted_at)
+
+    {
+      status: status,
+      total: provider_targets.size,
+      settled: settled,
+      pending: pending,
+      failed: failed,
+      uncertain: uncertain,
+      held: held,
+      attempts: provider_targets.sum(&:attempt_count),
+      last_attempted_at: latest_attempted&.last_attempted_at&.iso8601,
+      last_outcome: latest_attempted&.last_outcome_code,
+      legacy_reference_missing: legacy_missing
+    }
+  end
 
   def challenge_result
     result.is_a?(Hash) ? result : {}

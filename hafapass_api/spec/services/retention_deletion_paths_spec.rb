@@ -40,9 +40,11 @@ RSpec.describe "Deletion path inventory" do
     ],
     "services/privacy_request_processor.rb" => [
       [/pass\.destroy!/, 1, "guarded under pass lock by RetentionGuard"],
-      [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"],
-      [/S3Service\.delete_upload!/, 2, "guarded by upload row and retention advisory locks"],
-      [/upload\.destroy!/, 1, "guarded under upload row and retention advisory locks"]
+      [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"]
+    ],
+    "services/privacy_external_cleanup_settler.rb" => [
+      [/S3Service\.delete_upload!/, 1, "guarded by case authorization, hold scope, deletion switches, lease ownership, and exact bound keys under LegalHold.with_retention_lock before releasing locks for network I/O"],
+      [/locked_upload\.destroy!/, 1, "guarded under LegalHold.with_retention_lock, case, target, event, and upload locks with hold, switch, lease, and exact-match rechecks"]
     ],
     "services/s3_service.rb" => [
       [/\.delete_object\b/, 3, "storage primitive: callers own guard; pending upload has lifecycle TTL"]

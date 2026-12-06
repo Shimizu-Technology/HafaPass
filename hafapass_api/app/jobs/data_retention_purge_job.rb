@@ -116,6 +116,7 @@ class DataRetentionPurgeJob < ApplicationJob
     if record.executed_at.nil?
       return !record.abandoned_guest_challenge?(at: at)
     end
+    return true if record.unresolved_external_cleanup? || record.external_cleanup_lease_active?
 
     result = record.result
     return false unless result.is_a?(Hash)

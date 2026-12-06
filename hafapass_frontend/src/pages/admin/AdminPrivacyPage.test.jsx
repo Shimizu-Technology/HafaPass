@@ -54,4 +54,137 @@ describe('admin privacy execution', () => {
     expect(await screen.findByText(/guest must enter the code/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Verify identity' })).not.toBeInTheDocument()
   })
+
+  it('shows coarse external cleanup status, overdue review alert, and triggers one-click retry when eligible', async () => {
+    const user = userEvent.setup()
+    const deletionReq = {
+      id: 19,
+      kind: 'deletion',
+      status: 'partially_completed',
+      requester_email: 'deleted+request-19@privacy.invalid',
+      user_id: 2,
+      verified_at: '2026-12-01T00:00:00Z',
+      executed_at: '2026-12-01T00:01:00Z',
+      result: { manual_steps: ['S3 upload deletion', 'Confirmation email'] },
+      external_cleanup: {
+        state: 'action_required',
+        retry_eligible: true,
+        in_progress: false,
+        review_at: '2026-12-08T00:01:00Z',
+        review_overdue: true,
+        legacy_reference_missing: false,
+        legacy_missing_steps: [],
+        counts: { total: 2, pending: 0, failed: 1, uncertain: 0, held: 0, settled: 1 },
+        providers: {
+          clerk: { status: 'settled', total: 1, settled: 1, pending: 0, failed: 0, uncertain: 0, held: 0, attempts: 1 },
+          s3: { status: 'failed', total: 1, settled: 0, pending: 0, failed: 1, uncertain: 0, held: 0, attempts: 2 },
+        },
+      },
+    }
+    apiClient.get.mockImplementation(path => Promise.resolve({
+      data: path.endsWith('/legal_holds') ? { holds: [] }
+        : path.endsWith('/privacy_requests') ? { requests: [deletionReq] }
+          : { request: deletionReq, preview: { blockers: [], dry_run: false, deletion_disabled: false, retained: [], deleted: [] } },
+    }))
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /deletion #19/ }))
+
+    expect(screen.getAllByText('Review overdue').length).toBeGreaterThan(0)
+    expect(screen.getByText(/Review overdue — operator follow-up required/)).toBeInTheDocument()
+    expect(screen.getByText(/Operator review date:/)).toBeInTheDocument()
+    expect(screen.getByText(/Clerk account:/)).toBeInTheDocument()
+    expect(screen.getByText(/Settled \(1\/1 settled · 1 attempt\)/)).toBeInTheDocument()
+    expect(screen.getByText(/S3 uploads:/)).toBeInTheDocument()
+    expect(screen.getByText(/Failed \(0\/1 settled · 2 attempts\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Manual completion: S3 upload deletion, Confirmation email/)).toBeInTheDocument()
+
+    const retryButton = screen.getByRole('button', { name: 'Retry external cleanup' })
+    expect(retryButton).toBeEnabled()
+    await user.click(retryButton)
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/admin/privacy_requests/19/retry_external_cleanup',
+      {},
+      expect.anything(),
+    ))
+  })
+
+  it('disables external cleanup retry when deletion is disabled on the server', async () => {
+    const user = userEvent.setup()
+    const deletionReq = {
+      id: 21,
+      kind: 'deletion',
+      status: 'partially_completed',
+      requester_email: 'deleted+request-21@privacy.invalid',
+      user_id: 2,
+      verified_at: '2026-12-01T00:00:00Z',
+      executed_at: '2026-12-01T00:01:00Z',
+      result: { manual_steps: ['Clerk user deletion'] },
+      external_cleanup: {
+        state: 'action_required',
+        retry_eligible: true,
+        in_progress: false,
+        review_at: '2026-12-08T00:01:00Z',
+        review_overdue: false,
+        legacy_reference_missing: false,
+        legacy_missing_steps: [],
+        counts: { total: 1, pending: 0, failed: 0, uncertain: 1, held: 0, settled: 0 },
+        providers: {
+          clerk: { status: 'uncertain', total: 1, settled: 0, pending: 0, failed: 0, uncertain: 1, held: 0, attempts: 1 },
+          s3: null,
+        },
+      },
+    }
+    apiClient.get.mockImplementation(path => Promise.resolve({
+      data: path.endsWith('/legal_holds') ? { holds: [] }
+        : path.endsWith('/privacy_requests') ? { requests: [deletionReq] }
+          : { request: deletionReq, preview: { blockers: [], dry_run: true, deletion_disabled: true, retained: [], deleted: [] } },
+    }))
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /deletion #21/ }))
+    expect(screen.getByText(/Uncertain \(needs verification\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry external cleanup' })).toBeDisabled()
+  })
+
+  it('identifies legacy cases without stored references without showing a retry button and keeps unrelated manual steps visible', async () => {
+    const user = userEvent.setup()
+    const legacyReq = {
+      id: 25,
+      kind: 'deletion',
+      status: 'partially_completed',
+      requester_email: 'deleted+request-25@privacy.invalid',
+      user_id: 2,
+      verified_at: '2026-11-01T00:00:00Z',
+      executed_at: '2026-11-01T00:01:00Z',
+      result: { manual_steps: ['Clerk user deletion', 'Confirmation email'] },
+      external_cleanup: {
+        state: 'legacy_reference_missing',
+        retry_eligible: false,
+        in_progress: false,
+        review_at: null,
+        review_overdue: false,
+        legacy_reference_missing: true,
+        legacy_missing_steps: ['Clerk user deletion'],
+        counts: { total: 0, pending: 0, failed: 0, uncertain: 0, held: 0, settled: 0 },
+        providers: {
+          clerk: { status: 'legacy_reference_missing', total: 0, settled: 0, pending: 0, failed: 0, uncertain: 0, held: 0, attempts: 0, legacy_reference_missing: true },
+          s3: null,
+        },
+      },
+    }
+    apiClient.get.mockImplementation(path => Promise.resolve({
+      data: path.endsWith('/legal_holds') ? { holds: [] }
+        : path.endsWith('/privacy_requests') ? { requests: [legacyReq] }
+          : { request: legacyReq, preview: { blockers: [], dry_run: false, deletion_disabled: false, retained: [], deleted: [] } },
+    }))
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /deletion #25/ }))
+
+    expect(screen.getByText(/Older case without stored encrypted references/)).toBeInTheDocument()
+    expect(screen.getByText(/Manual completion: Clerk user deletion, Confirmation email/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry external cleanup' })).not.toBeInTheDocument()
+  })
 })

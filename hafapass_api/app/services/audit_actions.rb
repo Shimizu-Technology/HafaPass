@@ -532,7 +532,8 @@ class AuditActions
       snapshots: %w[], metadata: %w[], actions: {
         "privacy_request.submitted" => "Submitted a privacy request.",
         "privacy_request.verified" => "Verified a privacy request.",
-        "privacy_request.executed" => "Executed a privacy request."
+        "privacy_request.executed" => "Executed a privacy request.",
+        "privacy_request.external_cleanup_retried" => "Retried external privacy cleanup."
       }
 
     define registry, area: "privacy", audience: %w[admin_only],

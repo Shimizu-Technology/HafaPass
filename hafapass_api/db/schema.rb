@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -2254,6 +2254,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.index ["email_digest"], name: "index_privacy_email_suppressions_on_email_digest", unique: true
   end
 
+  create_table "privacy_external_cleanup_targets", force: :cascade do |t|
+    t.bigint "privacy_request_id", null: false
+    t.string "target_kind", limit: 32, null: false
+    t.string "target_slot", limit: 64, null: false
+    t.string "status", limit: 32, default: "pending", null: false
+    t.text "encrypted_reference"
+    t.text "encrypted_hold_scope"
+    t.integer "attempt_count", default: 0, null: false
+    t.datetime "last_attempted_at"
+    t.string "last_outcome_code", limit: 64
+    t.datetime "settled_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["privacy_request_id", "status"], name: "index_privacy_ext_cleanup_targets_on_request_and_status"
+    t.index ["privacy_request_id", "target_slot"], name: "index_privacy_ext_cleanup_targets_on_request_and_slot", unique: true
+    t.check_constraint "attempt_count >= 0", name: "privacy_external_cleanup_targets_attempt_count_non_negative"
+    t.check_constraint "status::text = 'settled'::text AND encrypted_reference IS NULL AND encrypted_hold_scope IS NULL AND settled_at IS NOT NULL OR status::text <> 'settled'::text AND encrypted_reference IS NOT NULL AND encrypted_reference <> ''::text AND encrypted_hold_scope IS NOT NULL AND encrypted_hold_scope <> ''::text AND settled_at IS NULL", name: "privacy_external_cleanup_targets_reference_consistency"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::text, 'failed'::text, 'uncertain'::text, 'held'::text, 'settled'::text])", name: "privacy_external_cleanup_targets_status_valid"
+    t.check_constraint "target_kind::text = ANY (ARRAY['clerk_user'::text, 's3_upload'::text])", name: "privacy_external_cleanup_targets_kind_valid"
+  end
+
   create_table "privacy_requests", force: :cascade do |t|
     t.string "guest_challenge_digest"
     t.datetime "guest_challenge_expires_at"
@@ -2273,12 +2294,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.datetime "updated_at", null: false
     t.datetime "retention_anonymized_at"
     t.jsonb "verified_emails", default: [], null: false
+    t.datetime "external_cleanup_review_at"
+    t.string "external_cleanup_lease_token", limit: 64
+    t.datetime "external_cleanup_lease_expires_at"
     t.index ["executed_by_id"], name: "index_privacy_requests_on_executed_by_id"
+    t.index ["external_cleanup_review_at"], name: "index_privacy_requests_on_external_cleanup_review_at", where: "(external_cleanup_review_at IS NOT NULL)"
     t.index ["order_id"], name: "index_privacy_requests_on_order_id"
     t.index ["retention_anonymized_at"], name: "index_privacy_requests_on_retention_anonymized_at"
     t.index ["status", "created_at"], name: "index_privacy_requests_on_status_and_created_at"
     t.index ["user_id"], name: "index_privacy_requests_on_user_id"
     t.index ["verified_by_id"], name: "index_privacy_requests_on_verified_by_id"
+    t.check_constraint "external_cleanup_lease_token IS NULL AND external_cleanup_lease_expires_at IS NULL OR external_cleanup_lease_token IS NOT NULL AND external_cleanup_lease_token::text <> ''::text AND external_cleanup_lease_expires_at IS NOT NULL", name: "privacy_requests_external_cleanup_lease_consistency"
   end
 
   create_table "promo_code_ticket_types", force: :cascade do |t|
@@ -3753,6 +3779,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
   add_foreign_key "platform_invitations", "users", column: "accepted_by_user_id"
   add_foreign_key "platform_invitations", "users", column: "invited_by_user_id"
   add_foreign_key "pricing_tiers", "ticket_types"
+  add_foreign_key "privacy_external_cleanup_targets", "privacy_requests", on_delete: :restrict
   add_foreign_key "privacy_requests", "orders", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", column: "executed_by_id", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", column: "verified_by_id", on_delete: :restrict

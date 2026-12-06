@@ -6,6 +6,52 @@ import AdminSessionGate from './AdminSessionGate'
 
 const SCOPES = ['organization', 'event', 'order', 'user', 'buyer_email']
 
+const EXTERNAL_STATUS_LABELS = {
+  pending: 'Pending',
+  failed: 'Failed',
+  uncertain: 'Uncertain (needs verification)',
+  held: 'Paused by legal hold',
+  settled: 'Settled',
+  legacy_reference_missing: 'Manual follow-up required (no stored reference)',
+}
+
+function formatReviewDate(iso) {
+  if (!iso) return ''
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return iso
+  return parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+}
+
+function ExternalCleanupPanel({ externalCleanup, deletionDisabled, busy, onRetry }) {
+  if (!externalCleanup || externalCleanup.state === 'none') return null
+  const providers = [
+    externalCleanup.providers?.clerk && { key: 'clerk', label: 'Clerk account', data: externalCleanup.providers.clerk },
+    externalCleanup.providers?.s3 && { key: 's3', label: 'S3 uploads', data: externalCleanup.providers.s3 },
+  ].filter(Boolean)
+
+  return <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="External cleanup status">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">External cleanup</h3>
+      {externalCleanup.review_overdue && <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-900">Review overdue</span>}
+    </div>
+    {externalCleanup.review_overdue && <p role="alert" className="rounded bg-red-50 p-2 text-red-900">Review overdue — operator follow-up required. Passing the review date does not automatically retry or remove stored references.</p>}
+    {externalCleanup.review_at && <p className="text-content-muted">Operator review date: {formatReviewDate(externalCleanup.review_at)}</p>}
+    {externalCleanup.legacy_reference_missing && <p className="rounded bg-amber-50 p-2 text-amber-900">Older case without stored encrypted references — manual follow-up required ({externalCleanup.legacy_missing_steps?.join(', ')}).</p>}
+    {externalCleanup.in_progress && <p className="text-content-muted">External cleanup is currently in progress.</p>}
+    {providers.length > 0 && <ul className="space-y-1">
+      {providers.map(({ key, label, data }) => <li key={key}>
+        <strong>{label}:</strong> {EXTERNAL_STATUS_LABELS[data.status] || data.status}
+        {data.total > 0 && ` (${data.settled}/${data.total} settled${data.attempts > 0 ? ` · ${data.attempts} attempt${data.attempts === 1 ? '' : 's'}` : ''})`}
+      </li>)}
+    </ul>}
+    {externalCleanup.retry_eligible && <div className="pt-1">
+      <button type="button" disabled={busy || deletionDisabled || externalCleanup.in_progress} onClick={onRetry} className="btn-primary">
+        Retry external cleanup
+      </button>
+    </div>}
+  </div>
+}
+
 function AdminPrivacySession({ identity, resourcePath }) {
   const { beginRequest } = usePlatformRequests(identity, resourcePath)
   const [requests, setRequests] = useState([])
@@ -58,6 +104,11 @@ function AdminPrivacySession({ identity, resourcePath }) {
     if (selected.preview.deletion_disabled) return
     act(`/admin/privacy_requests/${selected.request.id}/execute`)
   }
+  const retryExternalCleanup = () => {
+    if (!selected) return
+    if (selected.preview.deletion_disabled) return
+    act(`/admin/privacy_requests/${selected.request.id}/retry_external_cleanup`)
+  }
   const place = async event => {
     event.preventDefault()
     if (await act('/admin/legal_holds', { scope_type: scope, scope_value: value, reason })) {
@@ -91,6 +142,8 @@ function AdminPrivacySession({ identity, resourcePath }) {
         {requests.length ? <ul className="mt-4 divide-y divide-neutral-200">{requests.map(item => <li key={item.id} className="py-3">
           <button type="button" onClick={() => choose(item.id)} className="min-h-11 w-full text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
             <span className="font-semibold capitalize">{item.kind} #{item.id}</span> · {item.status.replaceAll('_', ' ')}
+            {item.external_cleanup?.review_overdue && <span className="ml-2 inline-block rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-900">Review overdue</span>}
+            {item.external_cleanup?.legacy_reference_missing && <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">Manual follow-up needed</span>}
             <span className="mt-1 block break-all text-content-muted">{item.requester_email}</span>
           </button>
         </li>)}</ul> : <p className="mt-3 text-sm text-content-muted">No requests.</p>}
@@ -110,6 +163,12 @@ function AdminPrivacySession({ identity, resourcePath }) {
             {selected.request.kind === 'access' && selected.request.verified_at && <button type="button" onClick={download} className="btn-secondary">Download JSON</button>}
           </div>
           {selected.request.result?.manual_steps?.length > 0 && <p className="rounded-lg bg-amber-50 p-3">Manual completion: {selected.request.result.manual_steps.join(', ')}</p>}
+          {selected.request.kind === 'deletion' && selected.request.executed_at && <ExternalCleanupPanel
+            externalCleanup={selected.request.external_cleanup}
+            deletionDisabled={selected.preview.deletion_disabled}
+            busy={busy}
+            onRetry={retryExternalCleanup}
+          />}
         </div> : <p className="mt-3 text-sm text-content-muted">Select a request to inspect it.</p>}
       </section>
     </div>

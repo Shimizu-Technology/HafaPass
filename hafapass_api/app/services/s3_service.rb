@@ -66,12 +66,39 @@ class S3Service
       Rails.logger.warn("Pending image cleanup deferred to bucket lifecycle (#{error.class})")
     end
 
+    # Bounds S3 deletion timeout to remaining lease time without changing
+    # the single-argument delete_upload!(key) signature.
+    def with_deletion_context(timeout: 10.0)
+      previous = Thread.current[:s3_deletion_context]
+      effective_timeout = [[timeout.to_f, 10.0].min, 0.1].max
+      ctx = { timeout: effective_timeout, outcome_code: nil }
+      Thread.current[:s3_deletion_context] = ctx
+      yield ctx
+    ensure
+      Thread.current[:s3_deletion_context] = previous
+    end
+
     # Only keys recorded by our upload flow may be removed by a privacy request.
     def delete_upload!(key)
       raise UploadError, "Image storage is not configured" unless configured?
       raise UploadError, "Invalid upload key" unless key.to_s.match?(%r{\A(?:pending|uploads)/(?:events|organizations)/\d+/[0-9a-f-]+\.(?:jpg|jpeg|png|webp)\z})
 
-      s3_client.delete_object(bucket: bucket_name, key: key)
+      ctx = Thread.current[:s3_deletion_context]
+      client = if ctx && ctx[:timeout]
+        Aws::S3::Client.new(
+          region: ENV.fetch("AWS_REGION", "us-west-2"),
+          credentials: Aws::Credentials.new(ENV["AWS_ACCESS_KEY_ID"], ENV["AWS_SECRET_ACCESS_KEY"], ENV["AWS_SESSION_TOKEN"]),
+          http_open_timeout: ctx[:timeout],
+          http_read_timeout: ctx[:timeout],
+          retry_limit: 0
+        )
+      else
+        s3_client
+      end
+      client.delete_object(bucket: bucket_name, key: key)
+    rescue Aws::S3::Errors::NoSuchKey, Aws::S3::Errors::NotFound
+      ctx[:outcome_code] = "verified_absent" if ctx
+      nil
     end
 
     def delete_private_export!(key)

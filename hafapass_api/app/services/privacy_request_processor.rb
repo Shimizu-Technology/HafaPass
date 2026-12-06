@@ -42,6 +42,22 @@ class PrivacyRequestProcessor
     protected_delivery_ids
     unreadable_recipient_delivery_ids
   ].freeze
+  EXPORT_PRIVACY_REQUEST_FIELDS = %w[
+    id
+    kind
+    status
+    user_id
+    order_id
+    requester_email
+    verified_by_id
+    verified_at
+    executed_by_id
+    executed_at
+    created_at
+    updated_at
+    retention_anonymized_at
+    verified_emails
+  ].freeze
   CONFIRMATION_HANDOFF_LEASE = 2.minutes
   # MessageDeliveryJob uses `retry_on StandardError, wait: :polynomially_longer, attempts: 5`
   # (~6 minutes of total backoff plus jitter and execution time). Bound deferral on
@@ -406,12 +422,19 @@ class PrivacyRequestProcessor
       saved_events: @request.user ? EventFavorite.where(user_id: @request.user_id).map(&:attributes) : [],
       organizer_follows: @request.user ? OrganizerFollow.where(user_id: @request.user_id).map(&:attributes) : [],
       event_reminders: @request.user ? EventReminder.where(user_id: @request.user_id).map(&:attributes) : [],
-      image_uploads: @request.user ? ImageUploadReceipt.where(user_id: @request.user_id).map(&:attributes) : [],
+      image_uploads: @request.user && !@request.user.clerk_id.to_s.start_with?("deleted-user-") ?
+        ImageUploadReceipt.where(user_id: @request.user_id).map do |upload|
+          export_fields(upload, "id", "organization_id", "event_id", "public_url", "completed_at", "created_at")
+        end : [],
       marketing_withdrawals: MarketingUnsubscribe.where(email: buyer_emails).map(&:attributes),
       privacy_requests: @request.user ? PrivacyRequest.where(user_id: @request.user_id).map do |item|
-        item.attributes.except("result")
-      end : [@request.attributes.except("result")]
+        item.attributes.slice(*EXPORT_PRIVACY_REQUEST_FIELDS)
+      end : [@request.attributes.slice(*EXPORT_PRIVACY_REQUEST_FIELDS)]
     }
+  end
+
+  def retry_external_cleanup!(actor:, request: nil)
+    PrivacyExternalCleanupSettler.retry!(privacy_request: @request, actor: actor, request: request)
   end
 
   def execute!(actor:, request: nil, confirm_dry_run: false)
@@ -715,8 +738,19 @@ class PrivacyRequestProcessor
       end
 
       # Keep persisted executed state partially_completed until the final
-      # settlement and audit commit atomically together.
-      @request.update!(status: "partially_completed", result: updated_result)
+      # settlement and audit commit atomically together. Also invalidate any
+      # stalled initial external cleanup lease so a delayed synchronous worker
+      # cannot overwrite recovery or settle after handoff takeover.
+      recovery_attrs = {
+        status: "partially_completed",
+        result: updated_result,
+        external_cleanup_lease_token: nil,
+        external_cleanup_lease_expires_at: nil
+      }
+      if @request.unresolved_external_cleanup? && @request.external_cleanup_review_at.nil?
+        recovery_attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+      end
+      @request.update!(recovery_attrs)
       outcome = :handed_off
     end
 
@@ -892,6 +926,7 @@ class PrivacyRequestProcessor
 
   def active_deletion_lifecycle?(item)
     return false unless item.kind == "deletion" && item.executed_at.present?
+    return true if item.unresolved_external_cleanup? || item.external_cleanup_lease_active?
 
     item_result = item.result.is_a?(Hash) ? item.result : {}
     item_result["confirmation_handoff_pending"] == true ||
@@ -1576,10 +1611,6 @@ class PrivacyRequestProcessor
         validate_locked_execution_eligibility!
         user = @request.user
         clerk_id = user&.clerk_id
-        uploads = user ? ImageUploadReceipt.where(user_id: user.id).to_a : []
-        pending_external_steps = []
-        pending_external_steps << "S3 upload deletion" if uploads.any?
-        pending_external_steps << "Clerk user deletion" if clerk_id.present?
         # Lock every address affected by erasure, including saved follow identities
         # that no longer match the account's current contact address.
         consent_emails = buyer_emails + [user&.email]
@@ -1594,9 +1625,27 @@ class PrivacyRequestProcessor
           Event.where(id: orders.map(&:event_id)).order(:id).lock("FOR UPDATE").load
           orders.each(&:lock!)
           Ticket.where(order_id: orders.map(&:id)).order(:id).lock("FOR UPDATE").load
+          uploads = user ? ImageUploadReceipt.where(user_id: user.id).order(:id).lock("FOR UPDATE").to_a : []
+          pending_external_steps = []
+          pending_external_steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if uploads.any?
+          pending_external_steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if clerk_id.present?
           raise Blocked, "A legal hold or money operation now blocks deletion" if blockers.any?
           raise Blocked, "A protected record now blocks deletion" if
             RetentionGuard.protected_batch?(orders).values.any?
+
+          if clerk_id.present? || uploads.any?
+            PrivacyExternalCleanupTarget.require_usable_encryption!
+          end
+
+          external_hold_scope = {
+            "privacy_request_id" => @request.id,
+            "user_id" => user&.id,
+            "order_ids" => orders.map(&:id).uniq.sort,
+            "event_ids" => orders.map(&:event_id).compact.uniq.sort,
+            "organization_ids" => organization_ids.compact.uniq.sort,
+            "buyer_emails" => (buyer_emails + [user&.email]).compact
+              .map { |email| email.to_s.strip.downcase }.reject(&:blank?).uniq.sort
+          }
 
           current_plan = plan
           owned_orders = current_plan.orders.select { |order| buyer_owned?(order) }
@@ -1637,6 +1686,21 @@ class PrivacyRequestProcessor
             end
           end
           unreadable_recipient_delivery_ids = redact_references!(current_plan, user, owned_references, personal_values)
+          uploads.each do |upload|
+            PrivacyExternalCleanupTarget.create_s3_target!(
+              privacy_request: @request,
+              upload: upload,
+              hold_scope: external_hold_scope
+            )
+          end
+          if clerk_id.present?
+            PrivacyExternalCleanupTarget.create_clerk_target!(
+              privacy_request: @request,
+              clerk_id: clerk_id,
+              user_id: user.id,
+              hold_scope: external_hold_scope
+            )
+          end
           if user
             [EventFavorite, OrganizerFollow, EventReminder].each do |model|
               model.where(user_id: user.id).find_each do |record|
@@ -1692,75 +1756,35 @@ class PrivacyRequestProcessor
     end
     committed = true
 
-    manual = []
-    remaining_external_steps = pending_external_steps.dup
     begin
-      uploads.each do |upload|
-        begin
-          upload.with_lock do
-            LegalHold.with_retention_lock(organization_id: upload.event&.organization_id) do
-              if RetentionGuard.protected?(upload)
-                Rails.logger.info("[PrivacyRequest] skipped protected image_upload_receipts record")
-                manual << "Protected S3 upload"
-                next
-              end
-              S3Service.delete_upload!(upload.final_key)
-              S3Service.delete_upload!(upload.source_key)
-              DataRetention.update_unheld(Event.where(id: upload.event_id, cover_image_url: upload.public_url),
-                cover_image_url: nil) if upload.event_id
-              upload.destroy!
-            end
-          end
-        rescue S3Service::UploadError, Aws::S3::Errors::ServiceError, Seahorse::Client::NetworkingError
-          manual << "S3 upload deletion"
-        end
+      settlement = PrivacyExternalCleanupSettler.settle_initial!(privacy_request: @request, actor: actor)
+      if settlement[:post_commit_state] == :protected
+        @post_erasure_external_manual_steps = Array(settlement[:manual_steps]).uniq
       end
-      remaining_external_steps -= ["S3 upload deletion"]
-      if clerk_id
-        manual << "Clerk user deletion" unless ClerkIdentity.delete_user(clerk_id)
-      end
-      remaining_external_steps -= ["Clerk user deletion"]
-      deleted_uploads_count = uploads.count - ImageUploadReceipt.where(id: uploads.map(&:id)).count
-      post_commit_state = :ok
-      with_locked_request_and_retention do
-        if RetentionGuard.protected?(@request)
-          Rails.logger.info("[PrivacyRequest] skipped protected privacy_requests record")
-          @post_erasure_external_manual_steps = manual.uniq
-          post_commit_state = :protected
-          next
-        end
-        current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-        unless current_result["confirmation_handoff_pending"] == true
-          post_commit_state = :handoff_lost
-          next
-        end
-        updated_result = current_result.except("pending_external_cleanup_steps").merge(
-          "deleted_uploads" => deleted_uploads_count
-        )
-        merged_manual = Array(current_result["manual_steps"]) | manual.uniq
-        if merged_manual.any?
-          updated_result["manual_steps"] = merged_manual
-        else
-          updated_result = updated_result.except("manual_steps")
-        end
-        # Keep persisted executed state partially_completed until final audit commits.
-        @request.update!(
-          status: "partially_completed",
-          result: updated_result
-        )
-      end
-      post_commit_state
+      settlement[:post_commit_state]
     rescue Blocked
       raise
     rescue StandardError
+      remaining_steps = remaining_external_cleanup_steps_fallback(pending_external_steps)
       release_confirmation_handoff_lease!(
-        manual: manual,
-        remaining_external_steps: remaining_external_steps
+        manual: [],
+        remaining_external_steps: remaining_steps
       ) if committed
       raise
     end
-  rescue DataRetention::InFlightDelivery => error
+  rescue DataRetention::InFlightDelivery, PrivacyExternalCleanupTarget::EncryptionUnavailable => error
     raise Blocked, error.message
+  end
+
+  def remaining_external_cleanup_steps_fallback(default_steps)
+    unresolved = @request.external_cleanup_targets.unresolved.to_a
+    steps = []
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP if unresolved.any? { |t| t.target_kind == "s3_upload" && t.status == "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if unresolved.any? { |t| t.target_kind == "s3_upload" && t.status != "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if unresolved.any? { |t| t.target_kind == "clerk_user" }
+    steps
+  rescue StandardError
+    default_steps
   end
 
   def redact_references!(current_plan, _user, owned_references, personal_values)
