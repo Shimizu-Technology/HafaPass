@@ -574,8 +574,6 @@
       "following": "Following",
       "follow": "Follow",
       "location": "Location",
-      "directions": "Directions",
-      "opensGoogleMapsInANewTab": "(opens Google Maps in a new tab)",
       "offerUnavailable": "This waitlist offer is no longer available.",
       "doorsAt": "Doors {{time}}",
       "reservedUntil": "{{quantity}} × {{ticket}} until {{time}}.",
@@ -2722,5 +2720,20 @@
       "minorAgeModeAge": "Ask minor's age (0–17)",
       "minorAgeModeDob": "Ask minor's date of birth"
     }
+  },
+  "directions": {
+    "getDirections": "Get directions",
+    "chooseMapApp": "Choose a maps app",
+    "googleMaps": "Google Maps",
+    "appleMaps": "Apple Maps",
+    "waze": "Waze",
+    "copyAddress": "Copy address",
+    "addressCopied": "Address copied",
+    "copyFailed": "Unable to copy address",
+    "close": "Close",
+    "opensInNewTab": "opens in a new tab",
+    "gettingThere": "Getting there",
+    "savedVenueDirections": "Saved venue directions",
+    "savedDirectionsOfflineHint": "Venue directions saved earlier are still available while offline."
   }
 }
