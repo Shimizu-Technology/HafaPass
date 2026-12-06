@@ -194,9 +194,10 @@ Query params: `?page=2&per_page=10`
 |----------|----------|-------------|
 | `CLERK_SECRET_KEY` | Yes | Clerk backend API key for JWT verification |
 | `CLERK_PUBLISHABLE_KEY` | Yes | Clerk publishable key |
-| `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY` | Always in production (boot fails without it); staging only to collect W-9s | Active Record encryption primary key for organizer TINs |
-| `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY` | Always in production (boot fails without it); staging only to collect W-9s | Active Record encryption deterministic key |
-| `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | Always in production (boot fails without it); staging only to collect W-9s | Active Record encryption derivation salt |
+| `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY` | Required at boot in production and staging | Active Record encryption primary key for tax and email delivery data |
+| `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY` | Required at boot in production and staging | Active Record encryption deterministic key |
+| `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | Required at boot in production and staging | Active Record encryption derivation salt |
+| `HAFAPASS_ENCRYPTED_DELIVERY_WRITES` | Off by default | Enables encrypted email delivery content writes after the web and worker rollout described in [Private testing runtime](docs/PRIVATE_TESTING_STAGING.md#build-and-run) |
 | `DATABASE_URL` | Production | PostgreSQL connection string (uses local DB in dev) |
 | `HAFAPASS_RUNTIME` | Production | `embedded` in production (Solid Queue inside Puma); see [Single-service runtime](docs/SINGLE_SERVICE_RUNTIME.md) |
 | `REDIS_URL` | Only with `HAFAPASS_RUNTIME=sidekiq` | Redis URL for the future Sidekiq option; production doesn't use it |

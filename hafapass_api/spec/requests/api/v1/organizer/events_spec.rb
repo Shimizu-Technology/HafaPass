@@ -499,6 +499,7 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
     it "preserves a draft's scanner history and explains how to archive it instead" do
       event = create(:event, organizer_profile: organizer_profile)
       device = create(:scanner_device, event: event, user: user)
+      ticket_type = create(:ticket_type, event: event)
       expect(event.orders).to be_empty
       expect(event.tickets).to be_empty
 
@@ -512,6 +513,7 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       )
       expect(event.reload).to be_draft
       expect(device.reload.event_id).to eq(event.id)
+      expect(ticket_type.reload.event_id).to eq(event.id)
 
       post "/api/v1/organizer/events/#{event.id}/archive", headers: headers
 

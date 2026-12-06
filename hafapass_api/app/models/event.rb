@@ -46,6 +46,14 @@ class Event < ApplicationRecord
   has_many :inventory_allocations, through: :ticket_types
   has_many :inventory_holds, dependent: :restrict_with_error
   has_many :guest_list_entries, dependent: :destroy
+  has_many :roster_import_previews, dependent: :restrict_with_error
+  has_many :roster_import_rows, dependent: :restrict_with_error
+  has_one :roster_event_configuration, dependent: :restrict_with_error
+  has_many :roster_participants, dependent: :restrict_with_error
+  has_many :roster_participant_aliases, dependent: :restrict_with_error
+  has_many :roster_participant_tickets, dependent: :restrict_with_error
+  has_many :roster_commit_runs, dependent: :restrict_with_error
+  has_many :roster_manual_requests, dependent: :restrict_with_error
   has_many :waitlist_entries, dependent: :destroy
   has_many :event_state_changes, dependent: :restrict_with_error
   has_many :event_updates, dependent: :restrict_with_error

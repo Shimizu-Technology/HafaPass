@@ -168,7 +168,7 @@ describe('event overview', () => {
     expect(screen.getByRole('link', { name: 'View public page' })).toHaveAttribute('href', '/events/synthetic-reef-night')
     expect(screen.getByRole('button', { name: 'Copy event link' })).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Next steps' })).getByRole('link', { name: 'Open Door Scanner' })).toHaveAttribute('href', '/dashboard/scanner?event=37')
-    expect(tools().map(([label]) => label)).toEqual(['Edit event', 'Ticket types', 'Attendee list', 'Guest list', 'Waitlist', 'Door Scanner', 'Box office', 'Door kit', 'Promo codes', 'Questions & Waivers', 'Event team', 'Reports', 'End-of-night summary', 'Reports & Sales'])
+    expect(tools().map(([label]) => label)).toEqual(['Edit event', 'Ticket types', 'Attendee list', 'Guest list', 'Participant import', 'Waitlist', 'Door Scanner', 'Box office', 'Door kit', 'Promo codes', 'Questions & Waivers', 'Event team', 'Reports', 'End-of-night summary', 'Reports & Sales'])
     expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByText('Island events')).toBeInTheDocument()
     expect(requested('/organizer/events/37/admissions')).toBe(false)

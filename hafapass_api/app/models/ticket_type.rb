@@ -31,6 +31,7 @@ class TicketType < ApplicationRecord
   # Deleting a type a code names would widen a scoped code to every type, so
   # the organizer removes it from those codes first (kept_by_codes).
   has_many :promo_code_ticket_types
+  has_one :roster_event_configuration, dependent: :restrict_with_error
 
   # A blank per-order limit means this many for public online checkout; staff
   # sales (box office, guest list) treat blank as unlimited. See OrderCreator.
@@ -72,8 +73,10 @@ class TicketType < ApplicationRecord
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
+  validate :roster_reserved_invariants, on: :update
   # Prepended so the check runs before any dependent: :destroy association
   # deletes rows.
+  before_destroy :prevent_roster_reserved_destroy, prepend: true
   before_destroy :kept_by_codes, prepend: true
 
   delegate :machine_translation_eligible?, to: :event
@@ -89,6 +92,17 @@ class TicketType < ApplicationRecord
 
   def pass?
     is_pass?
+  end
+
+  def roster_reserved?
+    return false unless persisted?
+    if has_attribute?(:visibility) && has_attribute?(:price_cents) && has_attribute?(:is_pass)
+      return false unless visibility_in_database == "hidden" &&
+        price_cents_in_database.to_i.zero? &&
+        !is_pass_in_database
+    end
+
+    RosterEventConfiguration.exists?(ticket_type_id: id)
   end
 
   def admissions_for_pass
@@ -344,5 +358,33 @@ class TicketType < ApplicationRecord
     return if door_allocation.nil? || quantity_available.nil? || door_allocation <= quantity_available
 
     errors.add(:door_allocation, "cannot exceed total ticket inventory")
+  end
+
+  def roster_reserved_invariants
+    return unless will_save_change_to_max_per_buyer? ||
+      (will_save_change_to_visibility? && visibility != "hidden") ||
+      (will_save_change_to_price_cents? && price_cents != 0) ||
+      (will_save_change_to_is_pass? && is_pass?)
+    return unless roster_reserved?
+
+    if will_save_change_to_max_per_buyer?
+      errors.add(:max_per_buyer, "cannot be set or changed on a reserved participant roster ticket type")
+    end
+    if will_save_change_to_visibility? && visibility != "hidden"
+      errors.add(:visibility, "must remain hidden for a reserved participant roster ticket type")
+    end
+    if will_save_change_to_price_cents? && price_cents != 0
+      errors.add(:price_cents, "must remain $0.00 for a reserved participant roster ticket type")
+    end
+    if will_save_change_to_is_pass? && is_pass?
+      errors.add(:is_pass, "cannot be enabled on a reserved participant roster ticket type")
+    end
+  end
+
+  def prevent_roster_reserved_destroy
+    return unless roster_reserved?
+
+    errors.add(:base, "Reserved participant roster ticket types cannot be deleted")
+    throw :abort
   end
 end

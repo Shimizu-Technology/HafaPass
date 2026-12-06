@@ -118,10 +118,39 @@ RSpec.describe MessageDeliveryJob do
     expect(delivery.reload.attempts).to eq(0)
   end
 
+  it "clears uncertainty when the first attempt fails before entering transport" do
+    job = described_class.new
+    allow(job).to receive(:evaluate_dispatch_gate).and_raise(IOError, "Gate recheck failed")
+
+    expect { job.perform(delivery.id) }.to raise_error(IOError, "Gate recheck failed")
+
+    expect(Resend::Emails).not_to have_received(:send)
+    expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: false,
+      send_lease_token: nil, send_lease_expires_at: nil)
+    expect(delivery).not_to be_unconfirmed_provider_result
+  end
+
+  it "preserves an older ambiguous attempt when a retry fails before entering transport" do
+    allow(Resend::Emails).to receive(:send).and_raise(IOError, "Response lost")
+    expect { described_class.new.perform(delivery.id) }.to raise_error(IOError, "Response lost")
+    first_attempted_at = delivery.reload.provider_attempted_at
+    job = described_class.new
+    allow(job).to receive(:evaluate_dispatch_gate).and_raise(IOError, "Gate recheck failed")
+
+    expect { job.perform(delivery.id) }.to raise_error(IOError, "Gate recheck failed")
+
+    expect(Resend::Emails).to have_received(:send).once
+    expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: true,
+      provider_attempted_at: first_attempted_at)
+  end
+
   it "bounds stalled requests and keeps their acceptance unknown" do
     stub_const("MessageDeliveryJob::PROVIDER_TIMEOUT", 0.01)
+    allow(Timeout).to receive(:timeout).and_call_original
     allow(Resend::Emails).to receive(:send) { sleep 0.1 }
     expect { described_class.new.perform(delivery.id) }.to raise_error(Timeout::Error)
+    expect(Resend::Emails).to have_received(:send).once
+    expect(Timeout).to have_received(:timeout).with(0.01).once
     expect(delivery.reload).to have_attributes(status: "failed", provider_outcome_unknown: true,
       send_lease_token: nil, send_lease_expires_at: nil)
     expect(delivery.provider_attempted_at).to be_present
@@ -143,6 +172,20 @@ RSpec.describe MessageDeliveryJob do
     })
     described_class.new.perform(delivery.id)
     expect(delivery.reload).to be_sent
+  end
+
+  it "suppresses a recipient with an unclassified pending bounce at the transient bounce timestamp" do
+    previous = create(:message_delivery, recipient: delivery.recipient, provider: "resend",
+      provider_id: "mixed_bounce", status: :bounced, last_event_at: 1.minute.ago,
+      metadata: { "bounce_classification" => "transient" })
+    MessageProviderEvent.create!(provider: "resend", provider_event_id: "pending_unknown_bounce",
+      provider_message_id: previous.provider_id, message_delivery: previous, event_type: "email.bounced",
+      occurred_at: previous.last_event_at, received_at: Time.current, payload: {})
+
+    described_class.new.perform(delivery.id)
+
+    expect(delivery.reload).to be_suppressed
+    expect(Resend::Emails).not_to have_received(:send)
   end
 
   it "keeps a hard bounce suppressing when a transient bounce has the same provider timestamp" do

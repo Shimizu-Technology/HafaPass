@@ -6,6 +6,7 @@ module Api
       def show
         render json: { status: "ok", timestamp: Time.current.iso8601,
           revision: ApplicationRevision.configured? ? ApplicationRevision.current.downcase : nil }
+          .merge(TranslationRolloutStatus.public_payload)
       end
 
       # Anyone (and any uptime monitor) gets the same 200/503 verdict. The
