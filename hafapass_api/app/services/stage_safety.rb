@@ -4,6 +4,7 @@ require "uri"
 require "base64"
 require "openssl"
 require_relative "provider_rehearsal"
+require_relative "policy_registry"
 require_relative "launch_capabilities"
 
 # Staging runs the production runtime against separate data, with real test
@@ -11,7 +12,7 @@ require_relative "launch_capabilities"
 class StageSafety
   class ConfigurationError < StandardError; end
 
-  STAGING_LAUNCH_CAPABILITIES = %w[ticket_transfers].freeze
+  STAGING_LAUNCH_CAPABILITIES = (%w[ticket_transfers] + LaunchCapabilities::POLICY_SWITCHES).freeze
 
   class << self
     def call(runtime: false)
@@ -55,11 +56,10 @@ class StageSafety
 
     private
 
-    # Staging rehearses the production launch: general admission plus, at
-    # most, ticket transfers. Seating, sales tools, recurrence or door card
-    # payments enabled through HAFAPASS_LAUNCH_CAPABILITIES fail readiness.
+    # Staging keeps policy switches global-off and rehearses them by allowlist.
     def launch_scope?
-      ENV.fetch("HAFAPASS_LAUNCH_SCOPE", "general_admission") == "general_admission" && LaunchCapabilities.configured? &&
+      ENV.fetch("HAFAPASS_LAUNCH_SCOPE", "general_admission") == "general_admission" &&
+        LaunchCapabilities.configured?(allow_policy_activation: false) &&
         (LaunchCapabilities.additional_capabilities - STAGING_LAUNCH_CAPABILITIES).empty?
     end
 

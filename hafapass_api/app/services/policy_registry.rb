@@ -21,6 +21,16 @@ class PolicyRegistry
   # Drafting notes in square brackets belong in review_notes, never in the
   # public text; one left in a document is a technical blocker.
   REVIEW_MARKER = /\[[^\]\n]+\]/
+  # Share one lazy decision within a response. Each request or standalone
+  # evaluation gets a fresh check so approval expiry and revocation take effect.
+  class ProductionApproval
+    def approved?
+      return @approved if defined?(@approved)
+
+      @approved = PolicyRegistry.production_approved?
+    end
+  end
+
   class << self
     def version
       registry.fetch("version")
@@ -51,6 +61,10 @@ class PolicyRegistry
 
     def draft?
       status != "approved"
+    end
+
+    def policy_switch_revisions
+      registry.fetch("policy_switch_revisions", {}).deep_dup
     end
 
     # Legal-review items kept out of the public text, per document and section.
@@ -96,9 +110,14 @@ class PolicyRegistry
       ordered_terms = MATERIAL_SETTINGS.to_h { |key| [key, material_terms.fetch(key)] }
       # Publication fields are included so a status or effective-date change
       # also requires a fresh approval.
-      Digest::SHA256.hexdigest(JSON.generate({ "version" => version, "effective_date" => effective_date.to_s,
+      snapshot = { "version" => version, "effective_date" => effective_date.to_s,
         "status" => status, "documents" => templates,
-        "material_terms_digest" => Digest::SHA256.hexdigest(JSON.generate(ordered_terms)) }))
+        "material_terms_digest" => Digest::SHA256.hexdigest(JSON.generate(ordered_terms)) }
+      if registry.key?("policy_switch_revisions")
+        revisions = policy_switch_revisions
+        snapshot["policy_switch_revisions"] = revisions.is_a?(Hash) ? revisions.sort_by { |name, _| name.to_s }.to_h : revisions
+      end
+      Digest::SHA256.hexdigest(JSON.generate(snapshot))
     end
 
     def production_approved?
@@ -113,7 +132,7 @@ class PolicyRegistry
       snapshot(["organizer-agreement"])
     end
 
-    def organizer_payout_terms
+    def organizer_payout_terms(policy_approval: ProductionApproval.new)
       # The payout section carries the copy variant through promotion to any
       # approved version. The register digest covers the section and its terms.
       section = templates.fetch("organizer-agreement").fetch("sections")
@@ -122,7 +141,7 @@ class PolicyRegistry
       return if terms.blank? || draft? || effective_date.blank?
       return if Date.iso8601(effective_date) > Time.current.in_time_zone("Pacific/Guam").to_date
 
-      terms if production_approved?
+      terms if policy_approval.approved?
     rescue Date::Error
       nil
     end
