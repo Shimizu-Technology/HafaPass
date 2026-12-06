@@ -6,18 +6,24 @@
 // enforces release-locale completeness (including ticket_documents.*.yml), and
 // restores every snapshotted file atomically on any failure.
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import {
+  MANIFEST_RELATIVE_PATH,
+  SUPPORTED_TARGET_LOCALES,
   TRANSLATE_TIMEOUT_MS,
+  computeLocaleManifestEntry,
   flattenLeafStrings,
   normalizeLocaleCode,
+  readCatalogManifest,
   restore,
+  sha256File,
   snapshot,
   translationTargets,
   validate,
   verifyCommittedCatalogParity,
+  writeCatalogManifest,
 } from './translate-safe-lib.mjs'
 
 export const DEFAULT_RETRY_OWNER = '@leonshimizu (release lead)'
@@ -39,11 +45,22 @@ const ALLOWED_EMAIL_DOMAINS = new Set([
   'shimizu-technology.com',
   'hafapass.com',
 ])
-const REQUIRED_CONFIG_LOCALES = ['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']
+const REQUIRED_CONFIG_LOCALES = [...SUPPORTED_TARGET_LOCALES]
 
-function sha256File(filePath) {
-  if (!existsSync(filePath)) return null
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+function scanContentForHygiene(filePath, content, problems) {
+  for (const { label, regex } of SECRET_PATTERNS) {
+    regex.lastIndex = 0
+    if (regex.test(content)) {
+      problems.push(`payload hygiene: ${filePath} contains potential ${label}`)
+    }
+  }
+  EMAIL_PATTERN.lastIndex = 0
+  for (const match of content.matchAll(EMAIL_PATTERN)) {
+    const domain = match[1].toLowerCase()
+    if (!ALLOWED_EMAIL_DOMAINS.has(domain)) {
+      problems.push(`payload hygiene: ${filePath} contains non-placeholder email domain "@${domain}"`)
+    }
+  }
 }
 
 function collectEnglishSourcePaths({ root, apiRoot, targets }) {
@@ -123,7 +140,7 @@ export function checkPayloadHygiene({
     problems.push('gt.config.json: customMapping.tl.code must be "fil"')
   }
 
-  const filesToScan = [
+  const requiredEnglishFiles = [
     resolve(root, 'src/locales/en.json'),
     resolve(root, 'src/locales/en.metadata.json'),
     resolve(apiRoot, 'config/email_locales/en.yml'),
@@ -131,27 +148,35 @@ export function checkPayloadHygiene({
     resolve(apiRoot, 'config/locales/ticket_documents.en.yml'),
   ]
 
+  // Pinned gt@2.16.4 enables --save-local by default (collectUserEditDiffs.js),
+  // which can upload existing translated target catalogs as diffs/localContent.
+  // Scan ALL existing translated target catalogs alongside English sources before GT runs.
+  const targetCatalogFiles = new Set([
+    ...targets.files.filter(file => file.kind !== 'lock').map(file => resolve(file.path)),
+    ...SUPPORTED_TARGET_LOCALES.flatMap(locale => [
+      resolve(root, `src/locales/${locale}.json`),
+      resolve(apiRoot, `config/email_locales/${locale}.yml`),
+      resolve(apiRoot, `config/locales/ticket_documents.${locale}.yml`),
+    ]),
+  ])
+
   const scannedFiles = []
-  for (const filePath of filesToScan) {
+  const scannedSet = new Set()
+  for (const filePath of requiredEnglishFiles) {
     if (!existsSync(filePath)) {
       problems.push(`payload hygiene: missing English source/sidecar file ${filePath}`)
       continue
     }
+    scannedSet.add(filePath)
     scannedFiles.push(filePath)
-    const content = readFileSync(filePath, 'utf-8')
-    for (const { label, regex } of SECRET_PATTERNS) {
-      regex.lastIndex = 0
-      if (regex.test(content)) {
-        problems.push(`payload hygiene: ${filePath} contains potential ${label}`)
-      }
-    }
-    EMAIL_PATTERN.lastIndex = 0
-    for (const match of content.matchAll(EMAIL_PATTERN)) {
-      const domain = match[1].toLowerCase()
-      if (!ALLOWED_EMAIL_DOMAINS.has(domain)) {
-        problems.push(`payload hygiene: ${filePath} contains non-placeholder email domain "@${domain}"`)
-      }
-    }
+    scanContentForHygiene(filePath, readFileSync(filePath, 'utf-8'), problems)
+  }
+
+  for (const filePath of targetCatalogFiles) {
+    if (scannedSet.has(filePath) || !existsSync(filePath)) continue
+    scannedSet.add(filePath)
+    scannedFiles.push(filePath)
+    scanContentForHygiene(filePath, readFileSync(filePath, 'utf-8'), problems)
   }
 
   const enJsonPath = resolve(root, 'src/locales/en.json')
@@ -188,11 +213,17 @@ export function checkPayloadHygiene({
 }
 
 export function resolveSyncLocales(rawLocales, configuredLocales) {
+  if (rawLocales === undefined) {
+    return [...configuredLocales]
+  }
   const raw = Array.isArray(rawLocales)
     ? rawLocales.join(',')
-    : String(rawLocales ?? 'all').trim()
+    : String(rawLocales ?? '').trim()
 
-  if (!raw || raw.toLowerCase() === 'all') {
+  if (!raw) {
+    throw new Error('At least one target locale (or "all") must be specified.')
+  }
+  if (raw.toLowerCase() === 'all') {
     return [...configuredLocales]
   }
 
@@ -209,7 +240,7 @@ export function resolveSyncLocales(rawLocales, configuredLocales) {
     }
   }
   if (requested.length === 0) {
-    throw new Error('At least one target locale must be specified.')
+    throw new Error('At least one target locale (or "all") must be specified.')
   }
   return requested
 }
@@ -234,7 +265,20 @@ export function resolveReleaseLocales(rawReleaseLocales, configuredLocales) {
   return resolved
 }
 
-export function buildGtArgs({ requestedLocales, configuredLocales, rebindLock = false, force = false }) {
+export function buildSubsetGtConfig(config, requestedLocales) {
+  return {
+    ...config,
+    locales: [...requestedLocales],
+  }
+}
+
+export function buildGtArgs({
+  requestedLocales,
+  configuredLocales,
+  rebindLock = false,
+  force = false,
+  configPath = null,
+}) {
   const isSubset = configuredLocales.some(locale => !requestedLocales.includes(locale))
   if (rebindLock && isSubset) {
     throw new Error(
@@ -244,6 +288,9 @@ export function buildGtArgs({ requestedLocales, configuredLocales, rebindLock = 
   }
   const args = ['gt', 'translate', '--omit-config-ids']
   if (isSubset) {
+    if (configPath) {
+      args.push('--config', configPath)
+    }
     args.push('--locales', ...requestedLocales)
   }
   if (rebindLock) {
@@ -423,34 +470,77 @@ export function runCatalogSync({
 
   const englishSourcePaths = collectEnglishSourcePaths({ root, apiRoot, targets })
   const englishHashesBefore = new Map(englishSourcePaths.map(filePath => [filePath, sha256File(filePath)]))
+  const gtConfigPath = resolve(root, 'gt.config.json')
+  const gtConfigHashBefore = sha256File(gtConfigPath)
+  const nonRequestedTargetPaths = [
+    ...new Set(
+      targets.files
+        .filter(file => file.kind !== 'lock' && !requestedLocales.includes(file.locale))
+        .map(file => resolve(file.path)),
+    ),
+  ]
+  const nonRequestedHashesBefore = new Map(
+    nonRequestedTargetPaths.map(filePath => [filePath, sha256File(filePath)]),
+  )
+  const manifestPath = resolve(apiRoot, MANIFEST_RELATIVE_PATH)
   const snapshotPaths = [
     ...new Set([
-      resolve(root, 'gt.config.json'),
+      gtConfigPath,
+      manifestPath,
       ...englishSourcePaths,
       ...targets.files.map(file => file.path),
     ]),
   ]
   const saved = snapshot(snapshotPaths)
 
+  let subsetConfigDir = null
+  let effectiveGtArgs = gtArgs
   try {
+    if (isPartialSubset) {
+      const rawGtConfig = JSON.parse(readFileSync(gtConfigPath, 'utf-8'))
+      subsetConfigDir = mkdtempSync(join(tmpdir(), 'hafapass-gt-subset-'))
+      const subsetConfigPath = join(subsetConfigDir, 'gt.config.json')
+      writeFileSync(
+        subsetConfigPath,
+        `${JSON.stringify(buildSubsetGtConfig(rawGtConfig, requestedLocales), null, 2)}\n`,
+        'utf-8',
+      )
+      effectiveGtArgs = buildGtArgs({
+        requestedLocales,
+        configuredLocales: targets.locales,
+        rebindLock,
+        force,
+        configPath: subsetConfigPath,
+      })
+    }
+
     if (rebindLock && existsSync(lockPath)) {
       rmSync(lockPath, { force: true })
     }
 
-    runGt(gtArgs, { cwd: root, env, timeout })
+    runGt(effectiveGtArgs, { cwd: root, env, timeout })
 
-    // Verify GT did not mutate or delete any English source file.
-    const mutatedEnglish = []
+    // Verify GT did not mutate or delete any English source file, gt.config.json,
+    // or any non-requested sibling target catalog.
+    const unexpectedMutations = []
+    if (sha256File(gtConfigPath) !== gtConfigHashBefore) {
+      unexpectedMutations.push(`gt.config.json was unexpectedly mutated by GT: ${gtConfigPath}`)
+    }
     for (const [filePath, beforeHash] of englishHashesBefore) {
       if (sha256File(filePath) !== beforeHash) {
-        mutatedEnglish.push(`English source file was unexpectedly mutated by GT: ${filePath}`)
+        unexpectedMutations.push(`English source file was unexpectedly mutated by GT: ${filePath}`)
       }
     }
-    if (mutatedEnglish.length > 0) {
+    for (const [filePath, beforeHash] of nonRequestedHashesBefore) {
+      if (sha256File(filePath) !== beforeHash) {
+        unexpectedMutations.push(`Non-requested target catalog was unexpectedly mutated by GT: ${filePath}`)
+      }
+    }
+    if (unexpectedMutations.length > 0) {
       restore(saved)
       return makeFailure({
         failedStep: 'validation',
-        errors: mutatedEnglish,
+        errors: unexpectedMutations,
         restored: true,
         newBranchId: readLockBranchId(lockPath),
       })
@@ -491,7 +581,28 @@ export function runCatalogSync({
       })
     }
 
-    // Also verify complete release-locale parity across JSON + email YAML + ticket_documents.*.yml.
+    // Update translation_catalog_manifest.json for the freshly synced locales before
+    // enforcing complete release-locale parity (restored atomically if parity fails).
+    const existingManifest = readCatalogManifest(apiRoot)
+    if (existingManifest.error) {
+      restore(saved)
+      return makeFailure({
+        failedStep: 'validation',
+        errors: [existingManifest.error],
+        restored: true,
+        newBranchId,
+      })
+    }
+    const updatedManifest = {
+      version: 1,
+      locales: { ...(existingManifest.data?.locales || {}) },
+    }
+    for (const locale of requestedLocales) {
+      updatedManifest.locales[locale] = computeLocaleManifestEntry({ root, apiRoot, locale })
+    }
+    writeCatalogManifest(apiRoot, updatedManifest)
+
+    // Also verify complete release-locale parity across JSON + email YAML + ticket_documents.*.yml + manifest.
     const parity = verifyCommittedCatalogParity({
       root,
       apiRoot,
@@ -517,7 +628,7 @@ export function runCatalogSync({
       dryRun: false,
       rebindLock,
       force,
-      gtArgs,
+      gtArgs: effectiveGtArgs,
       previousBranchId,
       newBranchId,
       restored: false,
@@ -532,6 +643,108 @@ export function runCatalogSync({
       errors: [error?.message || String(error)],
       restored: true,
     })
+  } finally {
+    if (subsetConfigDir) {
+      rmSync(subsetConfigDir, { recursive: true, force: true })
+    }
+  }
+}
+
+export function approveCatalogLocales({
+  root,
+  apiRoot = resolve(root, '../hafapass_api'),
+  locales,
+  sourceRevision = null,
+  env = process.env,
+  retryOwner = DEFAULT_RETRY_OWNER,
+} = {}) {
+  const approvedLocales = resolveSyncLocales(locales, SUPPORTED_TARGET_LOCALES)
+  const makeFailure = ({ failedStep, errors, restored = false }) => ({
+    ok: false,
+    status: 'failed',
+    failedStep,
+    sourceRevision,
+    requestedLocales: approvedLocales,
+    releaseLocales: approvedLocales,
+    dryRun: true,
+    rebindLock: false,
+    force: false,
+    gtArgs: [],
+    previousBranchId: null,
+    newBranchId: null,
+    restored,
+    errors: errors.map(err => sanitizeErrorText(err, env)),
+    retryOwner,
+    retryAction: 'Resolve the hygiene or strict parity errors above, then re-run --approve-locales offline.',
+  })
+
+  const hygiene = checkPayloadHygiene({ root, apiRoot })
+  if (!hygiene.ok) {
+    return makeFailure({ failedStep: 'hygiene', errors: hygiene.problems })
+  }
+
+  const strictParity = verifyCommittedCatalogParity({
+    root,
+    apiRoot,
+    env: {},
+    baseLocales: [],
+    explicitLocales: approvedLocales,
+    skipManifestCheck: true,
+  })
+  if (!strictParity.ok) {
+    return makeFailure({ failedStep: 'validation', errors: strictParity.problems })
+  }
+
+  const existingManifest = readCatalogManifest(apiRoot)
+  if (existingManifest.error) {
+    return makeFailure({ failedStep: 'validation', errors: [existingManifest.error] })
+  }
+
+  const manifestPath = resolve(apiRoot, MANIFEST_RELATIVE_PATH)
+  const saved = snapshot([manifestPath])
+  try {
+    const updatedManifest = {
+      version: 1,
+      locales: { ...(existingManifest.data?.locales || {}) },
+    }
+    for (const locale of approvedLocales) {
+      updatedManifest.locales[locale] = computeLocaleManifestEntry({ root, apiRoot, locale })
+    }
+    writeCatalogManifest(apiRoot, updatedManifest)
+
+    const verified = verifyCommittedCatalogParity({
+      root,
+      apiRoot,
+      env: {},
+      baseLocales: [],
+      explicitLocales: approvedLocales,
+    })
+    if (!verified.ok) {
+      restore(saved)
+      return makeFailure({ failedStep: 'validation', errors: verified.problems, restored: true })
+    }
+
+    return {
+      ok: true,
+      status: 'approved',
+      sourceRevision,
+      requestedLocales: approvedLocales,
+      releaseLocales: approvedLocales,
+      dryRun: true,
+      rebindLock: false,
+      force: false,
+      gtArgs: [],
+      previousBranchId: null,
+      newBranchId: null,
+      restored: false,
+      errors: [],
+      retryOwner,
+      retryAction: null,
+      manifestPath,
+    }
+  } catch (error) {
+    restore(saved)
+    return makeFailure({ failedStep: 'validation', errors: [error?.message || String(error)], restored: true })
   }
 }
 

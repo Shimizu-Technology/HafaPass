@@ -642,4 +642,18 @@ describe('translate-safe', () => {
       expect.stringContaining('ticket_documents.ja.yml: not valid YAML'),
     ])
   })
+
+  it('requires the ticket_documents wrapper in English ticket document YAML independently even when both English and target omit it', () => {
+    const enWithoutWrapper = 'en:\n  pdf:\n    seller_line: "Sold by %{seller}"\n'
+    const jaWithoutWrapper = 'ja:\n  pdf:\n    seller_line: "販売者: %{seller}"\n'
+
+    expect(documentYamlProblems(enWithoutWrapper, jaWithoutWrapper, 'ticket_documents.ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining("English document source must have a single 'ticket_documents' mapping under 'en'"),
+    ])
+
+    const validEn = 'en:\n  ticket_documents:\n    pdf:\n      seller_line: "Sold by %{seller}"\n'
+    expect(documentYamlProblems(validEn, jaWithoutWrapper, 'ticket_documents.ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining("expected single 'ticket_documents' mapping under 'ja'"),
+    ])
+  })
 })

@@ -148,19 +148,29 @@ Catalog generation runs through one trusted workflow,
      locale codes fail fast before invoking GT) and rejects `rebind_lock=true`
      on partial locale subsets.
   2. Runs `checkPayloadHygiene` across `en.json`, `en.metadata.json`,
-     `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, and `gt.config.json`
-     (`tl` → `fil` mapping and all six target locales). Any secret, personal
-     email, or metadata hygiene failure aborts before invoking GT.
-  3. Snapshots `gt.config.json`, `gt-lock.json`, all target catalogs, and all
-     English source files (`en.json`, `en.metadata.json`, `en.yml`,
-     `en.metadata.yml`, `ticket_documents.en.yml`, and `receipt_dates.yml`),
-     recording SHA-256 hashes of every English source file.
-  4. Runs `npx gt translate --omit-config-ids` (plus `--locales <subset>` for
-     non-rebind metered single-locale runs such as `ja` or `ko`).
-  5. Verifies no English source file was mutated or deleted, then validates
-     every generated frontend JSON file, Rails email YAML file, and
-     `gt-lock.json` v2 schema with T3's strict parser (rejecting YAML aliases),
-     plus `ticket_documents.*.yml` for any requested `release_locales`.
+     `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, all existing
+     translated target catalogs (because pinned `gt@2.16.4` enables
+     `--save-local` by default), and `gt.config.json` (`tl` → `fil` mapping and
+     all six target locales). Any secret, personal email, or metadata hygiene
+     failure aborts before invoking GT.
+  3. Snapshots `gt.config.json`, `gt-lock.json`,
+     `hafapass_api/config/translation_catalog_manifest.json`, all target
+     catalogs, and all English source files (`en.json`, `en.metadata.json`,
+     `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, and
+     `receipt_dates.yml`), recording SHA-256 hashes of every English source file
+     and non-requested target catalog.
+  4. Runs `npx gt translate --omit-config-ids` (for non-rebind metered
+     subset runs such as `ja` or `ko`, passes a temporary subset `--config`
+     containing only the requested locales alongside `--locales <subset>` so
+     `gt@2.16.4`'s config-union behavior cannot translate sibling locales).
+  5. Verifies no English source file, `gt.config.json`, or non-requested target
+     catalog was mutated or deleted, validates every generated frontend JSON
+     file, Rails email YAML file, and `gt-lock.json` v2 schema with T3's strict
+     parser (rejecting YAML aliases), updates
+     `hafapass_api/config/translation_catalog_manifest.json` with current
+     source/target SHA-256 hashes for the synced locales, and verifies
+     `ticket_documents.*.yml` and manifest hashes for any requested
+     `release_locales`.
   6. On any GT failure, timeout, English source mutation, rebind mismatch, or
      parity error, restores all snapshotted files atomically, redacts
      credentials from logs, records retry ownership (`@leonshimizu` / release
@@ -213,6 +223,24 @@ Both hosts build and deploy solely from committed, validated catalogs:
   locale is missing or invalid in `config/email_locales/<locale>.yml` or
   `config/locales/ticket_documents.<locale>.yml`, the deploy aborts before
   migrating so Render keeps the last-good release.
+- **Source-change staleness approval manifest:**
+  `hafapass_api/config/translation_catalog_manifest.json` records SHA-256 hashes
+  of English source files and target catalogs for each approved locale. During
+  pre-Copa English-only bootstrap (`{"version": 1, "locales": {}}`), manifest
+  hash enforcement is inactive. Once a locale is enabled, both Netlify
+  (`verify-catalog-parity.mjs`) and Render (`TranslationCatalogParity`) require
+  the manifest entry for that locale to match the current English sources and
+  target catalogs — so an English wording edit (even with unchanged keys and
+  placeholders) fails build/deploy until the locale is re-synced or explicitly
+  re-approved offline after human review:
+  ```bash
+  cd hafapass_frontend
+  node scripts/sync-translations.mjs --approve-locales=ja
+  ```
+  `--approve-locales=<list>` is 100% offline (zero GT calls, zero GT secrets):
+  it runs payload hygiene and strict parity across frontend JSON, Rails email
+  YAML, and `ticket_documents.<locale>.yml` before updating
+  `hafapass_api/config/translation_catalog_manifest.json`.
 - **Bootstrap vs. hard gate:** During pre-Copa bootstrap, `RELEASE_GATE_LOCALES`
   is `[]` in both `hafapass_frontend/scripts/translate-safe-lib.mjs` (and
   `parity.test.js`) and `hafapass_api/app/services/translation_catalog_parity.rb`
@@ -248,14 +276,21 @@ and event IDs, and pinned Netlify deploy ID (required on every step unless
   `machine_translation_allowlist_count`,
   `machine_translation_allowlist_invalid_count`, and `rollout_id` from the
   serving process.
-- **Netlify `/release.json` (and `<meta name="hafapass-revision">`):** emits
-  build-time `revision`, `enabled_locales`, `rollout_id`, and `deploy_id` (from
-  Netlify's `DEPLOY_ID`).
+- **Netlify `/release.json` and HTML shell `<meta>` tags:** emits build-time
+  `revision`, `enabled_locales`, `rollout_id`, and `deploy_id` (from Netlify's
+  `DEPLOY_ID`) in `/release.json` and atomically embeds the exact same four
+  non-secret values as `<meta name="hafapass-revision">`,
+  `<meta name="hafapass-deploy-id">`, `<meta name="hafapass-rollout-id">`, and
+  `<meta name="hafapass-enabled-locales">` in `index.html`.
+  `verify-release-revisions.mjs` requires all four HTML `<meta>` tags to match
+  both `/release.json` and the expected values (even when
+  `--allow-unpinned-netlify-deploy` is used), catching any mixed mid-promotion
+  deployment.
 
 Example verification command:
 
 ```bash
-HAFAPASS_ADMIN_TOKEN="<admin-jwt>" \
+read -r -s -p "Admin token: " HAFAPASS_ADMIN_TOKEN && echo && export HAFAPASS_ADMIN_TOKEN
 node scripts/verify-release-revisions.mjs \
   --expected-sha="<candidate-git-sha>" \
   --expected-render-rollout-id="rollout-2027-02-01-step1" \
@@ -267,13 +302,16 @@ node scripts/verify-release-revisions.mjs \
   --expected-allowlist-scope="allowlist" \
   --expected-allowlist-event-ids="101,202" \
   --expected-netlify-deploy-id="<pinned-reviewed-netlify-deploy-id>"
+unset HAFAPASS_ADMIN_TOKEN
 ```
 
 - **Bearer token handling:** `verify-release-revisions.mjs` reads the admin
   bearer token ONLY from `HAFAPASS_ADMIN_TOKEN` (no `--admin-token` CLI flag, so
-  tokens never appear in argv or shell history). Clerk session tokens are
-  short-lived (typically ~60 seconds); mint a fresh admin token immediately
-  before running the command.
+  tokens never appear in process `argv`). Reading the token with a hidden
+  `read -r -s` prompt and running `unset HAFAPASS_ADMIN_TOKEN` afterward also
+  keeps the token out of shell history and the interactive shell environment.
+  Clerk session tokens are short-lived (typically ~60 seconds); mint a fresh
+  admin token immediately before running the command.
 - **Allowlist scope:** `--expected-allowlist-scope` (or
   `EXPECTED_ALLOWLIST_SCOPE`) accepts `"all"` or `"allowlist"` (optional; when
   omitted, inferred as `"all"` when `--expected-allowlist-event-ids` is empty

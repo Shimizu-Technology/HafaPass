@@ -80,7 +80,12 @@ export function releaseMetadataPlugin(revisionOrMetadata, extra = {}) {
   return {
     name: 'hafapass-release-metadata',
     transformIndexHtml() {
-      return [{ tag: 'meta', attrs: { name: 'hafapass-revision', content: metadata.revision || '' }, injectTo: 'head' }]
+      return [
+        { tag: 'meta', attrs: { name: 'hafapass-revision', content: metadata.revision || '' }, injectTo: 'head' },
+        { tag: 'meta', attrs: { name: 'hafapass-deploy-id', content: metadata.deploy_id || '' }, injectTo: 'head' },
+        { tag: 'meta', attrs: { name: 'hafapass-rollout-id', content: metadata.rollout_id || '' }, injectTo: 'head' },
+        { tag: 'meta', attrs: { name: 'hafapass-enabled-locales', content: metadata.enabled_locales.join(',') }, injectTo: 'head' },
+      ]
     },
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: 'release.json', source: JSON.stringify(metadata) })

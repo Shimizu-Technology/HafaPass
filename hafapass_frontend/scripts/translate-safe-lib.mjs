@@ -4,11 +4,15 @@
 // fails, times out, or writes anything that fails strict JSON/YAML parity against
 // the English source, every snapshotted file is restored exactly as it was.
 import { execSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 export const TRANSLATE_TIMEOUT_MS = 120_000
+export const SUPPORTED_TARGET_LOCALES = ['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']
+export const MANIFEST_RELATIVE_PATH = 'config/translation_catalog_manifest.json'
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/
 const YAML_PARSE_OPTIONS = { uniqueKeys: true, version: '1.1', maxAliasCount: 0 }
 
 const JSON_PLACEHOLDER = /\{\{\s*([^}]+?)\s*\}\}/g
@@ -771,6 +775,10 @@ export function documentYamlProblems(englishSource, translatedSource, file, opti
     return [`${file}: English document source must have a single 'en' root mapping`]
   }
   const enBody = englishObj.en
+  const enBodyKeys = Object.keys(enBody)
+  if (enBodyKeys.length !== 1 || enBodyKeys[0] !== 'ticket_documents' || !isPlainObject(enBody.ticket_documents)) {
+    return [`${file}: English document source must have a single 'ticket_documents' mapping under 'en', got [${enBodyKeys.join(', ')}]`]
+  }
 
   let translated
   try {
@@ -785,13 +793,9 @@ export function documentYamlProblems(englishSource, translatedSource, file, opti
     return [`${file}: expected single top-level locale root '${locale}', got [${trTopKeys.join(', ')}]`]
   }
   const trBody = translated[locale]
-  if (
-    Object.keys(enBody).length === 1
-    && Object.keys(enBody)[0] === 'ticket_documents'
-    && isPlainObject(enBody.ticket_documents)
-    && !(Object.keys(trBody).length === 1 && Object.keys(trBody)[0] === 'ticket_documents' && isPlainObject(trBody.ticket_documents))
-  ) {
-    return [`${file}: expected single 'ticket_documents' mapping under '${locale}', got [${Object.keys(trBody).join(', ')}]`]
+  const trBodyKeys = Object.keys(trBody)
+  if (trBodyKeys.length !== 1 || trBodyKeys[0] !== 'ticket_documents' || !isPlainObject(trBody.ticket_documents)) {
+    return [`${file}: expected single 'ticket_documents' mapping under '${locale}', got [${trBodyKeys.join(', ')}]`]
   }
 
   return compareCatalog(enBody, trBody, {
@@ -848,15 +852,159 @@ export function resolveEnabledReleaseLocales({
   return resolved
 }
 
+export function sha256File(filePath) {
+  if (!existsSync(filePath)) return null
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+export function computeLocaleManifestEntry({
+  root,
+  apiRoot = resolve(root, '../hafapass_api'),
+  locale,
+}) {
+  return {
+    sources: {
+      frontend_en_json: sha256File(resolve(root, 'src/locales/en.json')),
+      email_en_yml: sha256File(resolve(apiRoot, 'config/email_locales/en.yml')),
+      documents_en_yml: sha256File(resolve(apiRoot, 'config/locales/ticket_documents.en.yml')),
+    },
+    targets: {
+      frontend_json: sha256File(resolve(root, `src/locales/${locale}.json`)),
+      email_yml: sha256File(resolve(apiRoot, `config/email_locales/${locale}.yml`)),
+      documents_yml: sha256File(resolve(apiRoot, `config/locales/ticket_documents.${locale}.yml`)),
+    },
+  }
+}
+
+export function readCatalogManifest(apiRoot) {
+  const manifestPath = resolve(apiRoot, MANIFEST_RELATIVE_PATH)
+  if (!existsSync(manifestPath)) {
+    return { path: manifestPath, exists: false, data: null, error: null }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, 'utf-8'))
+  } catch (error) {
+    return {
+      path: manifestPath,
+      exists: true,
+      data: null,
+      error: `${MANIFEST_RELATIVE_PATH}: not valid JSON (${error.message.split('\n')[0]})`,
+    }
+  }
+  if (!isPlainObject(parsed) || parsed.version !== 1 || !isPlainObject(parsed.locales)) {
+    return {
+      path: manifestPath,
+      exists: true,
+      data: null,
+      error: `${MANIFEST_RELATIVE_PATH}: expected JSON object with version 1 and 'locales' mapping`,
+    }
+  }
+  return { path: manifestPath, exists: true, data: parsed, error: null }
+}
+
+export function writeCatalogManifest(apiRoot, manifestData) {
+  const manifestPath = resolve(apiRoot, MANIFEST_RELATIVE_PATH)
+  mkdirSync(dirname(manifestPath), { recursive: true })
+  const sortedLocales = {}
+  for (const locale of Object.keys(manifestData.locales || {}).sort()) {
+    sortedLocales[locale] = manifestData.locales[locale]
+  }
+  const normalized = {
+    version: 1,
+    locales: sortedLocales,
+  }
+  writeFileSync(manifestPath, `${JSON.stringify(normalized, null, 2)}\n`, 'utf-8')
+  return manifestPath
+}
+
+function validateManifestEntryForLocale(manifestData, { root, apiRoot, locale }) {
+  const entry = manifestData?.locales?.[locale]
+  if (!isPlainObject(entry)) {
+    return [
+      `${MANIFEST_RELATIVE_PATH}: missing approval manifest entry for enabled locale '${locale}' `
+      + `(run Sync Translations or --approve-locales=${locale} after review)`,
+    ]
+  }
+  if (!isPlainObject(entry.sources) || !isPlainObject(entry.targets)) {
+    return [`${MANIFEST_RELATIVE_PATH}: locale '${locale}' entry must include 'sources' and 'targets' mappings`]
+  }
+
+  const actual = computeLocaleManifestEntry({ root, apiRoot, locale })
+  const problems = []
+
+  for (const [key, actualHash] of Object.entries(actual.sources)) {
+    if (!actualHash) continue
+    const expectedHash = entry.sources[key]
+    if (typeof expectedHash !== 'string' || !SHA256_HEX_PATTERN.test(expectedHash)) {
+      problems.push(`${MANIFEST_RELATIVE_PATH}: locale '${locale}' is missing valid SHA-256 hash for source '${key}'`)
+    } else if (expectedHash !== actualHash) {
+      problems.push(
+        `${MANIFEST_RELATIVE_PATH}: locale '${locale}' is stale — English source '${key}' changed since last sync/approval `
+        + `(run Sync Translations or --approve-locales=${locale} after review)`,
+      )
+    }
+  }
+
+  for (const [key, actualHash] of Object.entries(actual.targets)) {
+    if (!actualHash) continue
+    const expectedHash = entry.targets[key]
+    if (typeof expectedHash !== 'string' || !SHA256_HEX_PATTERN.test(expectedHash)) {
+      problems.push(`${MANIFEST_RELATIVE_PATH}: locale '${locale}' is missing valid SHA-256 hash for target '${key}'`)
+    } else if (expectedHash !== actualHash) {
+      problems.push(
+        `${MANIFEST_RELATIVE_PATH}: locale '${locale}' target '${key}' was modified without updating the approval manifest `
+        + `(re-sync or run --approve-locales=${locale} after review)`,
+      )
+    }
+  }
+
+  return problems
+}
+
+function collectCanonicalLocaleTargets({ root, apiRoot, locale, configuredFiles }) {
+  const canonical = [
+    {
+      kind: 'json',
+      locale,
+      sourcePath: resolve(root, 'src/locales/en.json'),
+      path: resolve(root, `src/locales/${locale}.json`),
+    },
+    {
+      kind: 'yaml',
+      locale,
+      sourcePath: resolve(apiRoot, 'config/email_locales/en.yml'),
+      path: resolve(apiRoot, `config/email_locales/${locale}.yml`),
+    },
+  ]
+  const seenPaths = new Set(canonical.map(item => resolve(item.path)))
+  for (const file of configuredFiles) {
+    if (file.kind === 'lock' || file.locale !== locale) continue
+    const resolvedPath = resolve(file.path)
+    if (seenPaths.has(resolvedPath)) continue
+    seenPaths.add(resolvedPath)
+    canonical.push(file)
+  }
+  return canonical
+}
+
 export function verifyCommittedCatalogParity({
   root,
   apiRoot = resolve(root, '../hafapass_api'),
   env = process.env,
   baseLocales = RELEASE_GATE_LOCALES,
   explicitLocales = [],
+  skipManifestCheck = false,
 } = {}) {
-  const targets = translationTargets(root)
   const problems = []
+  let targets = { defaultLocale: 'en', locales: [], files: [], customMapping: {} }
+  try {
+    targets = translationTargets(root)
+  } catch (error) {
+    problems.push(`gt.config.json unreadable: ${error.message}`)
+  }
+
+  const knownLocales = new Set([...SUPPORTED_TARGET_LOCALES, ...targets.locales])
 
   const explicitRaw = [
     ...String(env.HAFAPASS_PARITY_ROLLOUT_LOCALES || '').split(','),
@@ -865,7 +1013,7 @@ export function verifyCommittedCatalogParity({
 
   for (const rawCode of explicitRaw) {
     const normalized = normalizeLocaleCode(rawCode)
-    if (!normalized || (normalized !== 'en' && !targets.locales.includes(normalized))) {
+    if (!normalized || (normalized !== 'en' && !knownLocales.has(normalized))) {
       problems.push(`unsupported locale '${rawCode}' requested for parity verification`)
     }
   }
@@ -884,6 +1032,15 @@ export function verifyCommittedCatalogParity({
     }
   }
 
+  const manifest = readCatalogManifest(apiRoot)
+  if (manifest.error) {
+    problems.push(manifest.error)
+  } else if (!skipManifestCheck && releaseLocales.length > 0 && !manifest.exists) {
+    problems.push(
+      `${MANIFEST_RELATIVE_PATH}: missing translation catalog approval manifest for enabled locales (${releaseLocales.join(', ')})`,
+    )
+  }
+
   const enDocPath = resolve(apiRoot, 'config/locales/ticket_documents.en.yml')
   const hasEnDoc = existsSync(enDocPath)
   const enDocRaw = hasEnDoc ? readFileSync(enDocPath, 'utf-8') : null
@@ -895,7 +1052,12 @@ export function verifyCommittedCatalogParity({
   }
 
   for (const locale of releaseLocales) {
-    const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+    const localeTargets = collectCanonicalLocaleTargets({
+      root,
+      apiRoot,
+      locale,
+      configuredFiles: targets.files,
+    })
     const allowlist = isPlainObject(intentionalIdentical[locale]) ? intentionalIdentical[locale] : {}
     const combinedEnglish = {}
     const combinedTranslated = {}
@@ -928,7 +1090,7 @@ export function verifyCommittedCatalogParity({
       }
       const fileProblems = target.kind === 'json'
         ? jsonProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
-        : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
+        : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist, requiredRoot: 'emails' })
       problems.push(...fileProblems)
 
       Object.assign(combinedEnglish, flattenLeafStrings(englishParsed))
@@ -949,6 +1111,10 @@ export function verifyCommittedCatalogParity({
       problems.push(...documentYamlProblems(enDocRaw, readFileSync(docPath, 'utf-8'), docPath, { locale, strictKeys: true }))
     }
 
+    if (!skipManifestCheck && manifest.data) {
+      problems.push(...validateManifestEntryForLocale(manifest.data, { root, apiRoot, locale }))
+    }
+
     for (const [key, reason] of Object.entries(allowlist)) {
       if (typeof reason !== 'string' || reason.trim().length < 15) {
         problems.push(`${locale}: intentional-identical reason for ${key} must be at least 15 characters`)
@@ -961,8 +1127,14 @@ export function verifyCommittedCatalogParity({
     }
   }
 
-  for (const locale of targets.locales.filter(code => !releaseLocales.includes(code))) {
-    const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
+  const allCheckedLocales = [...knownLocales]
+  for (const locale of allCheckedLocales.filter(code => !releaseLocales.includes(code))) {
+    const localeTargets = collectCanonicalLocaleTargets({
+      root,
+      apiRoot,
+      locale,
+      configuredFiles: targets.files,
+    })
     for (const target of localeTargets) {
       if (!existsSync(target.sourcePath)) {
         problems.push(`${target.sourcePath}: missing English source catalog`)
@@ -989,7 +1161,7 @@ export function verifyCommittedCatalogParity({
   return {
     ok: problems.length === 0,
     releaseLocales,
-    checkedLocales: targets.locales,
+    checkedLocales: allCheckedLocales,
     problems,
   }
 }

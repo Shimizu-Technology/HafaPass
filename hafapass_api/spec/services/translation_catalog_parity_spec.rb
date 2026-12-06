@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "digest"
 require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 require_relative "../../app/services/translation_catalog_parity"
@@ -9,7 +11,31 @@ require_relative "../../app/services/translation_catalog_parity"
 RSpec.describe TranslationCatalogParity do
   let(:api_root) { File.expand_path("../..", __dir__) }
 
-  def write_fixture_repo(dir, overrides: {})
+  def write_manifest_for_locales(dir, locales)
+    en_email_sha = Digest::SHA256.file(File.join(dir, "config/email_locales/en.yml")).hexdigest
+    en_doc_sha = Digest::SHA256.file(File.join(dir, "config/locales/ticket_documents.en.yml")).hexdigest
+    entries = {}
+    Array(locales).each do |locale|
+      email_path = File.join(dir, "config/email_locales/#{locale}.yml")
+      doc_path = File.join(dir, "config/locales/ticket_documents.#{locale}.yml")
+      entries[locale] = {
+        "sources" => {
+          "email_en_yml" => en_email_sha,
+          "documents_en_yml" => en_doc_sha
+        },
+        "targets" => {
+          "email_yml" => File.exist?(email_path) ? Digest::SHA256.file(email_path).hexdigest : nil,
+          "documents_yml" => File.exist?(doc_path) ? Digest::SHA256.file(doc_path).hexdigest : nil
+        }
+      }
+    end
+    File.write(
+      File.join(dir, "config/translation_catalog_manifest.json"),
+      "#{JSON.pretty_generate({ 'version' => 1, 'locales' => entries })}\n"
+    )
+  end
+
+  def write_fixture_repo(dir, overrides: {}, manifest_locales: nil)
     FileUtils.mkdir_p(File.join(dir, "config/email_locales"))
     FileUtils.mkdir_p(File.join(dir, "config/locales"))
 
@@ -30,6 +56,7 @@ RSpec.describe TranslationCatalogParity do
     File.write(File.join(dir, "config/email_locales/en.yml"), overrides.fetch(:en_email, en_email))
     File.write(File.join(dir, "config/locales/ticket_documents.en.yml"), overrides.fetch(:en_doc, en_doc))
 
+    locales_with_docs = []
     TranslationCatalogParity::TARGET_LOCALES.each do |locale|
       email_content = overrides.fetch(:"email_#{locale}", <<~YAML)
         emails:
@@ -41,7 +68,16 @@ RSpec.describe TranslationCatalogParity do
       next unless overrides.key?(:"doc_#{locale}")
 
       doc_content = overrides[:"doc_#{locale}"]
-      File.write(File.join(dir, "config/locales/ticket_documents.#{locale}.yml"), doc_content) unless doc_content.nil?
+      next if doc_content.nil?
+
+      File.write(File.join(dir, "config/locales/ticket_documents.#{locale}.yml"), doc_content)
+      locales_with_docs << locale
+    end
+
+    if overrides.key?(:manifest)
+      File.write(File.join(dir, "config/translation_catalog_manifest.json"), overrides[:manifest]) unless overrides[:manifest].nil?
+    else
+      write_manifest_for_locales(dir, manifest_locales.nil? ? locales_with_docs : manifest_locales)
     end
   end
 
@@ -170,6 +206,55 @@ RSpec.describe TranslationCatalogParity do
       expect(output).to be_empty
       expect(error).to include("Rails translation catalog parity failed")
       expect(error).to include("ticket_documents.tl.yml")
+    end
+  end
+
+  it "passes English-only bootstrap with empty locales manifest, and fails enabled locales on stale English wording or unapproved target edits" do
+    Dir.mktmpdir("hafapass-rails-parity-manifest") do |dir|
+      ja_doc = <<~YAML
+        ja:
+          ticket_documents:
+            pdf:
+              seller_line: "販売者: %{seller}"
+            wallet:
+              status_change: "チケット状況: %@"
+      YAML
+      write_fixture_repo(dir, overrides: { doc_ja: ja_doc }, manifest_locales: [])
+
+      # (a) English-only bootstrap passes with {"version": 1, "locales": {}}
+      bootstrap = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en" })
+      expect(bootstrap[:ok]).to be(true), bootstrap[:problems].join("\n")
+
+      # Missing manifest entry fails when ja is enabled
+      missing_entry = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en,ja" })
+      expect(missing_entry[:ok]).to be(false)
+      expect(missing_entry[:problems]).to include(match(/missing approval manifest entry for enabled locale 'ja'/))
+
+      # (b) Matching manifest hashes pass when ja is enabled
+      write_manifest_for_locales(dir, ["ja"])
+      approved = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en,ja" })
+      expect(approved[:ok]).to be(true), approved[:problems].join("\n")
+
+      # (c) Changing English wording with identical placeholders fails Rails parity as stale
+      updated_en_doc = <<~YAML
+        en:
+          ticket_documents:
+            pdf:
+              seller_line: "Sold by %{seller}"
+            wallet:
+              status_change: "Ticket revoked: %@"
+      YAML
+      File.write(File.join(dir, "config/locales/ticket_documents.en.yml"), updated_en_doc)
+      stale_source = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en,ja" })
+      expect(stale_source[:ok]).to be(false)
+      expect(stale_source[:problems]).to include(match(/locale 'ja' is stale.*documents_en_yml/))
+
+      # Restore English doc, then (d) modify target catalog without updating manifest -> fails
+      write_fixture_repo(dir, overrides: { doc_ja: ja_doc }, manifest_locales: ["ja"])
+      File.write(File.join(dir, "config/email_locales/ja.yml"), "emails:\n  greeting: \"更新済み %{name}\"\n  footer: \"ありがとう\"\n")
+      unapproved_target = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en,ja" })
+      expect(unapproved_target[:ok]).to be(false)
+      expect(unapproved_target[:problems]).to include(match(/locale 'ja' target 'email_yml' was modified without updating the approval manifest/))
     end
   end
 end

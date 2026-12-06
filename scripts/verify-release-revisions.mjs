@@ -149,18 +149,46 @@ function compareAllowlistTokenArrayExact(actual, expectedSorted, label, failures
   }
 }
 
-export function extractHtmlMetaRevision(html) {
+export function extractHtmlReleaseMetadata(html) {
   const source = String(html || '')
   const metaTags = source.matchAll(/<meta\b[^>]*>/gi)
+  const rawByName = new Map()
   for (const match of metaTags) {
     const tag = match[0]
     const nameMatch = tag.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
     const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? '').trim().toLowerCase()
-    if (name !== 'hafapass-revision') continue
+    if (!name || rawByName.has(name)) continue
     const contentMatch = tag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
-    return normalizeSha(contentMatch?.[1] ?? contentMatch?.[2] ?? '')
+    if (!contentMatch) continue
+    rawByName.set(name, contentMatch[1] ?? contentMatch[2] ?? '')
   }
-  return null
+
+  const hasRevision = rawByName.has('hafapass-revision')
+  const hasDeployId = rawByName.has('hafapass-deploy-id')
+  const hasRolloutId = rawByName.has('hafapass-rollout-id')
+  const hasEnabledLocales = rawByName.has('hafapass-enabled-locales')
+
+  const rawLocales = hasEnabledLocales ? rawByName.get('hafapass-enabled-locales') : null
+  const enabledLocales = rawLocales === null
+    ? null
+    : (rawLocales.trim() === '' ? [] : rawLocales.split(',').map(item => item.trim()))
+
+  return {
+    revision: hasRevision ? normalizeSha(rawByName.get('hafapass-revision')) : null,
+    deploy_id: hasDeployId ? parseNullableToken(rawByName.get('hafapass-deploy-id')) : null,
+    rollout_id: hasRolloutId ? parseNullableToken(rawByName.get('hafapass-rollout-id')) : null,
+    enabled_locales: enabledLocales,
+    present: {
+      revision: hasRevision,
+      deploy_id: hasDeployId,
+      rollout_id: hasRolloutId,
+      enabled_locales: hasEnabledLocales,
+    },
+  }
+}
+
+export function extractHtmlMetaRevision(html) {
+  return extractHtmlReleaseMetadata(html).revision
 }
 
 async function fetchJsonEndpoint({ url, label, headers = {}, timeoutMs, fetchImpl, failures }) {
@@ -415,10 +443,78 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
     }
   }
 
+  let netlifyHtmlMetadata = null
   if (checkIndexMeta && netlifyIndexHtml !== null) {
-    const metaRevision = extractHtmlMetaRevision(netlifyIndexHtml)
-    if (metaRevision !== expectedSha) {
-      failures.push(`Netlify HTML shell: <meta name="hafapass-revision"> expected ${expectedSha}, got ${JSON.stringify(metaRevision)}`)
+    netlifyHtmlMetadata = extractHtmlReleaseMetadata(netlifyIndexHtml)
+
+    if (!netlifyHtmlMetadata.present.revision || netlifyHtmlMetadata.revision !== expectedSha) {
+      failures.push(
+        `Netlify HTML shell: <meta name="hafapass-revision"> expected ${expectedSha}, got ${JSON.stringify(netlifyHtmlMetadata.revision)}`,
+      )
+    }
+
+    if (!netlifyHtmlMetadata.present.deploy_id) {
+      failures.push('Netlify HTML shell: missing <meta name="hafapass-deploy-id"> tag')
+    } else if (expectedNetlifyDeployId !== null && netlifyHtmlMetadata.deploy_id !== expectedNetlifyDeployId) {
+      failures.push(
+        `Netlify HTML shell: <meta name="hafapass-deploy-id"> expected pinned ${JSON.stringify(expectedNetlifyDeployId)}, `
+        + `got ${JSON.stringify(netlifyHtmlMetadata.deploy_id)}`,
+      )
+    }
+
+    if (!netlifyHtmlMetadata.present.rollout_id) {
+      failures.push('Netlify HTML shell: missing <meta name="hafapass-rollout-id"> tag')
+    } else if (netlifyHtmlMetadata.rollout_id !== expectedNetlifyRolloutId) {
+      failures.push(
+        `Netlify HTML shell: <meta name="hafapass-rollout-id"> expected ${JSON.stringify(expectedNetlifyRolloutId)}, `
+        + `got ${JSON.stringify(netlifyHtmlMetadata.rollout_id)}`,
+      )
+    }
+
+    if (!netlifyHtmlMetadata.present.enabled_locales) {
+      failures.push('Netlify HTML shell: missing <meta name="hafapass-enabled-locales"> tag')
+    } else {
+      compareStringArrayExact(
+        netlifyHtmlMetadata.enabled_locales,
+        expectedNetlifyLocales,
+        'Netlify HTML shell <meta name="hafapass-enabled-locales">',
+        failures,
+      )
+    }
+
+    // Atomic HTML-vs-/release.json deployment consistency check (enforced even with --allow-unpinned-netlify-deploy).
+    if (netlifyRelease) {
+      const releaseRevision = normalizeSha(netlifyRelease.revision)
+      if (netlifyHtmlMetadata.revision !== releaseRevision) {
+        failures.push(
+          `Netlify HTML shell and /release.json disagree on revision (mixed deployment): `
+          + `HTML=${JSON.stringify(netlifyHtmlMetadata.revision)}, release.json=${JSON.stringify(releaseRevision)}`,
+        )
+      }
+      const releaseDeployId = netlifyRelease.deploy_id ?? null
+      if (netlifyHtmlMetadata.present.deploy_id && netlifyHtmlMetadata.deploy_id !== releaseDeployId) {
+        failures.push(
+          `Netlify HTML shell and /release.json disagree on deploy_id (mixed deployment): `
+          + `HTML=${JSON.stringify(netlifyHtmlMetadata.deploy_id)}, release.json=${JSON.stringify(releaseDeployId)}`,
+        )
+      }
+      const releaseRolloutId = netlifyRelease.rollout_id ?? null
+      if (netlifyHtmlMetadata.present.rollout_id && netlifyHtmlMetadata.rollout_id !== releaseRolloutId) {
+        failures.push(
+          `Netlify HTML shell and /release.json disagree on rollout_id (mixed deployment): `
+          + `HTML=${JSON.stringify(netlifyHtmlMetadata.rollout_id)}, release.json=${JSON.stringify(releaseRolloutId)}`,
+        )
+      }
+      if (netlifyHtmlMetadata.present.enabled_locales && Array.isArray(netlifyRelease.enabled_locales)) {
+        const htmlSorted = [...netlifyHtmlMetadata.enabled_locales].sort()
+        const releaseSorted = [...netlifyRelease.enabled_locales].sort()
+        if (htmlSorted.length !== releaseSorted.length || htmlSorted.some((val, idx) => val !== releaseSorted[idx])) {
+          failures.push(
+            `Netlify HTML shell and /release.json disagree on enabled_locales (mixed deployment): `
+            + `HTML=[${htmlSorted.join(', ')}], release.json=[${releaseSorted.join(', ')}]`,
+          )
+        }
+      }
     }
   }
 
@@ -429,7 +525,8 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
       renderHealth,
       renderOperator,
       netlifyRelease,
-      netlifyMetaRevision: checkIndexMeta && netlifyIndexHtml !== null ? extractHtmlMetaRevision(netlifyIndexHtml) : null,
+      netlifyMetaRevision: netlifyHtmlMetadata ? netlifyHtmlMetadata.revision : null,
+      netlifyHtmlMetadata,
     },
   }
 }

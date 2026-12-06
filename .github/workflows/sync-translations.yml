@@ -87,15 +87,21 @@ jobs:
           SYNC_FORCE: ${{ inputs.force }}
           SYNC_RELEASE_LOCALES: ${{ inputs.release_locales }}
         run: |
-          node scripts/sync-translations.mjs \
-            --locales="$SYNC_LOCALES" \
-            --dry-run="true" \
-            --rebind-lock="$SYNC_REBIND_LOCK" \
-            --force="$SYNC_FORCE" \
-            --release-locales="$SYNC_RELEASE_LOCALES" \
-            --source-sha="$GITHUB_SHA" \
-            --summary-path="$GITHUB_STEP_SUMMARY" \
-            --report-path="$RUNNER_TEMP/sync-report.json"
+          args=(
+            "--locales=$SYNC_LOCALES"
+            "--dry-run=true"
+            "--rebind-lock=$SYNC_REBIND_LOCK"
+            "--force=$SYNC_FORCE"
+            "--source-sha=$GITHUB_SHA"
+            "--report-path=$RUNNER_TEMP/sync-report.json"
+          )
+          if [ -n "$SYNC_RELEASE_LOCALES" ]; then
+            args+=("--release-locales=$SYNC_RELEASE_LOCALES")
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            args+=("--summary-path=$GITHUB_STEP_SUMMARY")
+          fi
+          node scripts/sync-translations.mjs "${args[@]}"
 
       - name: Run payload hygiene, GT sync, and strict T3 validation
         if: ${{ !inputs.dry_run }}
@@ -108,15 +114,21 @@ jobs:
           SYNC_FORCE: ${{ inputs.force }}
           SYNC_RELEASE_LOCALES: ${{ inputs.release_locales }}
         run: |
-          node scripts/sync-translations.mjs \
-            --locales="$SYNC_LOCALES" \
-            --dry-run="false" \
-            --rebind-lock="$SYNC_REBIND_LOCK" \
-            --force="$SYNC_FORCE" \
-            --release-locales="$SYNC_RELEASE_LOCALES" \
-            --source-sha="$GITHUB_SHA" \
-            --summary-path="$GITHUB_STEP_SUMMARY" \
-            --report-path="$RUNNER_TEMP/sync-report.json"
+          args=(
+            "--locales=$SYNC_LOCALES"
+            "--dry-run=false"
+            "--rebind-lock=$SYNC_REBIND_LOCK"
+            "--force=$SYNC_FORCE"
+            "--source-sha=$GITHUB_SHA"
+            "--report-path=$RUNNER_TEMP/sync-report.json"
+          )
+          if [ -n "$SYNC_RELEASE_LOCALES" ]; then
+            args+=("--release-locales=$SYNC_RELEASE_LOCALES")
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            args+=("--summary-path=$GITHUB_STEP_SUMMARY")
+          fi
+          node scripts/sync-translations.mjs "${args[@]}"
 
       - name: Enforce offline frontend and Rails catalog parity gates
         env:
@@ -134,9 +146,10 @@ jobs:
             ':(glob)hafapass_frontend/src/locales/*.json' \
             'hafapass_frontend/gt-lock.json' \
             ':(glob)hafapass_api/config/email_locales/*.yml' \
-            ':(glob)hafapass_api/config/locales/*.yml'
+            ':(glob)hafapass_api/config/locales/*.yml' \
+            'hafapass_api/config/translation_catalog_manifest.json'
 
-          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml)'
+          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml|hafapass_api/config/translation_catalog_manifest\.json)'
           unexpected_files="$(git diff --cached --name-status --no-renames | grep -Ev "^[AM]$(printf '\t')${allowed_path_pattern}\$" || true)"
           if [ -n "$unexpected_files" ]; then
             echo "Refusing to package patch: staged diff includes disallowed status or path:" >&2
@@ -215,7 +228,7 @@ jobs:
           git apply --index "$patch_file"
 
           # Enforce that only added/modified expected catalog data paths are staged (no deletes/renames, no .rb/.js/workflow files).
-          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml)'
+          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml|hafapass_api/config/translation_catalog_manifest\.json)'
           unexpected_files="$(git diff --cached --name-status --no-renames | grep -Ev "^[AM]$(printf '\t')${allowed_path_pattern}\$" || true)"
           if [ -n "$unexpected_files" ]; then
             echo "Refusing to publish PR: patch touched unexpected files or status:" >&2

@@ -24,6 +24,16 @@ RSpec.describe "Health endpoints", type: :request do
     end
 
     it "reports default translation rollout posture with flags off" do
+      use_configured_switches
+      stub_const("ENV", ENV.to_h.except(
+        "HAFAPASS_ENABLED_LOCALES",
+        "HAFAPASS_LOCALE_PREVIEW_LOCALES",
+        "HAFAPASS_MACHINE_TRANSLATION",
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS",
+        "HAFAPASS_TRANSLATION_ALLOWLIST_EVENT_IDS",
+        "HAFAPASS_ROLLOUT_ID"
+      ))
+
       get "/api/v1/health"
 
       expect(response).to have_http_status(:ok)

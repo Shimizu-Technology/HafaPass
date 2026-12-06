@@ -63,7 +63,16 @@ RSpec.describe "Api::V1::Admin::Translations", type: :request do
     end
 
     it "defaults to English-only flags-off posture with allowlist scope 'all' when env vars are unset" do
+      use_configured_switches
       allow(ApplicationRevision).to receive(:current).and_return("c" * 40)
+      stub_const("ENV", ENV.to_h.except(
+        "HAFAPASS_ENABLED_LOCALES",
+        "HAFAPASS_LOCALE_PREVIEW_LOCALES",
+        "HAFAPASS_MACHINE_TRANSLATION",
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS",
+        "HAFAPASS_TRANSLATION_ALLOWLIST_EVENT_IDS",
+        "HAFAPASS_ROLLOUT_ID"
+      ))
 
       get "/api/v1/admin/translations/rollout_status", headers: auth_headers(admin)
 

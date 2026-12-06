@@ -76,9 +76,30 @@ describe('release source metadata', () => {
     })
   })
 
-  it('embeds the same revision in the shell so recovery can verify worker readiness', () => {
+  it('embeds matching revision, deploy_id, rollout_id, and enabled_locales meta tags in the HTML shell', () => {
     expect(releaseMetadataPlugin('a'.repeat(40)).transformIndexHtml()).toEqual([
       { tag: 'meta', attrs: { name: 'hafapass-revision', content: 'a'.repeat(40) }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-deploy-id', content: '' }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-rollout-id', content: '' }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-enabled-locales', content: 'en' }, injectTo: 'head' },
     ])
+
+    const metadata = resolveReleaseMetadata({
+      COMMIT_REF: 'B'.repeat(40),
+      VITE_ENABLED_LOCALES: 'en,ja',
+      HAFAPASS_ROLLOUT_ID: 'rollout-2027-02-01-step2',
+      DEPLOY_ID: '67a1b2c3d4e5f60008901234',
+      HAFAPASS_LOCALE_PREVIEW_LOCALES: 'ko',
+      HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS: '101,202',
+    })
+    const htmlTags = releaseMetadataPlugin(metadata).transformIndexHtml()
+    expect(htmlTags).toEqual([
+      { tag: 'meta', attrs: { name: 'hafapass-revision', content: 'b'.repeat(40) }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-deploy-id', content: '67a1b2c3d4e5f60008901234' }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-rollout-id', content: 'rollout-2027-02-01-step2' }, injectTo: 'head' },
+      { tag: 'meta', attrs: { name: 'hafapass-enabled-locales', content: 'en,ja' }, injectTo: 'head' },
+    ])
+    expect(JSON.stringify(htmlTags)).not.toContain('101')
+    expect(JSON.stringify(htmlTags)).not.toContain('ko')
   })
 })

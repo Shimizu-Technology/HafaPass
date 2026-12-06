@@ -1,17 +1,27 @@
 // @vitest-environment node
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse as parseYaml } from 'yaml'
+import { generateSettings } from '../../node_modules/gt/dist/config/generateSettings.js'
 import {
+  approveCatalogLocales,
   buildGtArgs,
   checkPayloadHygiene,
   formatSyncMarkdownSummary,
   runCatalogSync,
 } from '../../scripts/sync-translations-lib.mjs'
-import { verifyCommittedCatalogParity } from '../../scripts/translate-safe-lib.mjs'
+import { parseSyncCliArgs, runSyncCli } from '../../scripts/sync-translations.mjs'
+import {
+  computeLocaleManifestEntry,
+  verifyCommittedCatalogParity,
+  writeCatalogManifest,
+} from '../../scripts/translate-safe-lib.mjs'
+import { parseVerifyParityArgs } from '../../scripts/verify-catalog-parity.mjs'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
 const realFrontendRoot = resolve(testDir, '../..')
@@ -24,7 +34,7 @@ afterEach(() => {
   }
 })
 
-function createFixtureWorkspace({ includeJaDoc = true, includeTlDoc = false } = {}) {
+function createFixtureWorkspace({ includeJaDoc = true, includeTlDoc = false, manifestLocales = null } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'hafapass-sync-test-'))
   tempDirs.push(base)
   const frontend = join(base, 'hafapass_frontend')
@@ -133,6 +143,16 @@ function createFixtureWorkspace({ includeJaDoc = true, includeTlDoc = false } = 
     entries: lockEntries,
   }, null, 2))
 
+  const defaultManifestLocales = manifestLocales ?? [
+    ...(includeJaDoc ? ['ja'] : []),
+    ...(includeTlDoc ? ['tl'] : []),
+  ]
+  const manifestEntries = {}
+  for (const locale of defaultManifestLocales) {
+    manifestEntries[locale] = computeLocaleManifestEntry({ root: frontend, apiRoot: api, locale })
+  }
+  writeCatalogManifest(api, { version: 1, locales: manifestEntries })
+
   return { base, frontend, api, locales }
 }
 
@@ -222,6 +242,9 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
     expect(stagedEntryRegex.test('M\thafapass_frontend/gt-lock.json')).toBe(true)
     expect(stagedEntryRegex.test('A\thafapass_api/config/email_locales/ja.yml')).toBe(true)
     expect(stagedEntryRegex.test('M\thafapass_api/config/locales/ticket_documents.ja.yml')).toBe(true)
+    expect(stagedEntryRegex.test('M\thafapass_api/config/translation_catalog_manifest.json')).toBe(true)
+    expect(stagedEntryRegex.test('A\thafapass_api/config/translation_catalog_manifest.json')).toBe(true)
+    expect(stagedEntryRegex.test('D\thafapass_api/config/translation_catalog_manifest.json')).toBe(false)
     expect(stagedEntryRegex.test('D\thafapass_frontend/src/locales/ja.json')).toBe(false)
     expect(stagedEntryRegex.test('R100\thafapass_frontend/src/locales/en.json\thafapass_frontend/src/locales/ja.json')).toBe(false)
     expect(stagedEntryRegex.test('M\thafapass_api/config/locales/emails.rb')).toBe(false)
@@ -620,5 +643,346 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
     expect(bootstrapParity.ok).toBe(false)
     expect(bootstrapParity.problems.some(err => err.includes('English source is not valid JSON'))).toBe(true)
     expect(bootstrapParity.problems.some(err => err.includes('English source is not valid YAML'))).toBe(true)
+  })
+
+  it('rejects secrets or personal emails in translated target catalog files before runGt executes (--save-local hygiene)', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const syntheticGtKey = ['gt', 'secret_token_1234567890'].join('_')
+    writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+      greeting: 'ようこそ {{name}} — bob@gmail.com',
+      buyButton: 'チケット購入',
+    }, null, 2))
+    writeFileSync(
+      join(api, 'config/email_locales/ja.yml'),
+      `emails:\n  subject: "チケット %{event} ${syntheticGtKey}"\n  footer: "ありがとう"\n`,
+    )
+
+    const runGt = vi.fn()
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_test_key_valid', GT_PROJECT_ID: 'prj_test' },
+      runGt,
+    })
+
+    expect(report.ok).toBe(false)
+    expect(report.failedStep).toBe('hygiene')
+    expect(runGt).not.toHaveBeenCalled()
+    expect(report.errors.some(err => err.includes('ja.json') && err.includes('@gmail.com'))).toBe(true)
+    expect(report.errors.some(err => err.includes('ja.yml') && err.includes('General Translation API key'))).toBe(true)
+  })
+
+  it('passes a subset gt config to pinned gt@2.16.4 generateSettings so subset runs resolve ONLY requested locales and reject sibling mutations', async () => {
+    const { frontend, api } = createFixtureWorkspace({ includeJaDoc: true, includeTlDoc: true })
+    const originalGtConfig = readFileSync(join(frontend, 'gt.config.json'), 'utf-8')
+    const capturedSettings = []
+
+    const extractGtFlags = (args) => {
+      const flags = { omitConfigIds: args.includes('--omit-config-ids') }
+      const configIdx = args.indexOf('--config')
+      if (configIdx !== -1) flags.config = args[configIdx + 1]
+      const localesIdx = args.indexOf('--locales')
+      if (localesIdx !== -1) {
+        const list = []
+        for (let i = localesIdx + 1; i < args.length && !args[i].startsWith('--'); i += 1) {
+          list.push(args[i])
+        }
+        flags.locales = list
+      }
+      return flags
+    }
+
+    // 1. Subset locales=ja resolves ONLY ['ja'] via real gt@2.16.4 generateSettings
+    let pendingSettingsPromise = null
+    const jaReport = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: (args, { cwd }) => {
+        const flags = extractGtFlags(args)
+        expect(flags.config).toBeTruthy()
+        expect(flags.config).not.toBe(join(frontend, 'gt.config.json'))
+        // Snapshot the subset config contents before finally deletes the temp dir
+        const subsetConfig = JSON.parse(readFileSync(flags.config, 'utf-8'))
+        expect(subsetConfig.locales).toEqual(['ja'])
+        // Also run real gt@2.16.4 generateSettings against the exact temp config file while it exists
+        const tempCopy = join(frontend, '.test-subset-ja.json')
+        writeFileSync(tempCopy, JSON.stringify(subsetConfig, null, 2))
+        pendingSettingsPromise = generateSettings({ ...flags, config: tempCopy }, cwd).finally(() => {
+          rmSync(tempCopy, { force: true })
+        })
+      },
+    })
+    expect(jaReport.ok, jaReport.errors.join('\n')).toBe(true)
+    const jaSettings = await pendingSettingsPromise
+    capturedSettings.push(jaSettings)
+    expect(jaSettings.locales).toEqual(['ja'])
+    expect(readFileSync(join(frontend, 'gt.config.json'), 'utf-8')).toBe(originalGtConfig)
+
+    // 2. Subset locales=tl resolves ONLY ['tl'] with customMapping.tl.code === 'fil'
+    let tlSettingsPromise = null
+    const tlReport = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'tl',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: (args, { cwd }) => {
+        const flags = extractGtFlags(args)
+        const subsetConfig = JSON.parse(readFileSync(flags.config, 'utf-8'))
+        expect(subsetConfig.locales).toEqual(['tl'])
+        const tempCopy = join(frontend, '.test-subset-tl.json')
+        writeFileSync(tempCopy, JSON.stringify(subsetConfig, null, 2))
+        tlSettingsPromise = generateSettings({ ...flags, config: tempCopy }, cwd).finally(() => {
+          rmSync(tempCopy, { force: true })
+        })
+      },
+    })
+    expect(tlReport.ok, tlReport.errors.join('\n')).toBe(true)
+    const tlSettings = await tlSettingsPromise
+    expect(tlSettings.locales).toEqual(['tl'])
+    expect(tlSettings.customMapping?.tl?.code).toBe('fil')
+
+    // 3. Unexpected mutation to a non-requested sibling catalog (ko.json) during a ja-only run fails and restores
+    const originalKoJson = readFileSync(join(frontend, 'src/locales/ko.json'), 'utf-8')
+    const siblingMutateReport = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: () => {
+        writeFileSync(join(frontend, 'src/locales/ko.json'), JSON.stringify({
+          greeting: '[ko-mutated] {{name}}',
+          buyButton: '[ko-mutated] Buy',
+        }, null, 2))
+      },
+    })
+    expect(siblingMutateReport.ok).toBe(false)
+    expect(siblingMutateReport.failedStep).toBe('validation')
+    expect(siblingMutateReport.restored).toBe(true)
+    expect(siblingMutateReport.errors.some(err => err.includes('Non-requested target catalog') && err.includes('ko.json'))).toBe(true)
+    expect(readFileSync(join(frontend, 'src/locales/ko.json'), 'utf-8')).toBe(originalKoJson)
+  })
+
+  it('rejects missing or empty values for CLI flags in sync-translations.mjs before invoking runGt', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const runGt = vi.fn()
+
+    for (const badArgv of [
+      ['--no-dry-run', '--locales'],
+      ['--locales', '--force'],
+      ['--locales='],
+      ['--locales', '   '],
+      ['--release-locales'],
+      ['--release-locales='],
+      ['--source-sha'],
+      ['--report-path='],
+      ['--approve-locales'],
+      ['--approve-locales='],
+      ['--approve-locales=ja', '--no-dry-run'],
+      ['--approve-locales=ja', '--locales=ja'],
+    ]) {
+      expect(
+        () => runSyncCli({
+          argv: badArgv,
+          root: frontend,
+          apiRoot: api,
+          env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+          runGt,
+        }),
+        `expected ${badArgv.join(' ')} to fail`,
+      ).toThrow()
+    }
+    expect(runGt).not.toHaveBeenCalled()
+
+    // Omitting --locales completely still defaults to 'all'
+    expect(parseSyncCliArgs(['--dry-run=true'], {}).locales).toBe('all')
+  })
+
+  it('enforces strict parity independently of gt.config.json locales and files includes', () => {
+    // Case A: removing 'ja' from gt.config.json still enforces strict parity when VITE_ENABLED_LOCALES=en,ja
+    const ws1 = createFixtureWorkspace({ includeJaDoc: true })
+    const cfg1 = JSON.parse(readFileSync(join(ws1.frontend, 'gt.config.json'), 'utf-8'))
+    cfg1.locales = cfg1.locales.filter(code => code !== 'ja')
+    writeFileSync(join(ws1.frontend, 'gt.config.json'), JSON.stringify(cfg1, null, 2))
+    writeFileSync(join(ws1.frontend, 'src/locales/ja.json'), JSON.stringify({ greeting: 'Missing buyButton {{name}}' }, null, 2))
+
+    const removedLocaleParity = verifyCommittedCatalogParity({
+      root: ws1.frontend,
+      apiRoot: ws1.api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja-JP' },
+    })
+    expect(removedLocaleParity.ok).toBe(false)
+    expect(removedLocaleParity.problems.some(err => err.includes('ja.json') && err.includes('missing key buyButton'))).toBe(true)
+
+    // Case B: removing files.json.include and files.yaml.include from gt.config.json still enforces JSON + email YAML
+    const ws2 = createFixtureWorkspace({ includeJaDoc: true })
+    const cfg2 = JSON.parse(readFileSync(join(ws2.frontend, 'gt.config.json'), 'utf-8'))
+    cfg2.files = {}
+    writeFileSync(join(ws2.frontend, 'gt.config.json'), JSON.stringify(cfg2, null, 2))
+    writeFileSync(join(ws2.api, 'config/email_locales/ja.yml'), 'emails:\n  subject: "壊れた %{wrong}"\n  footer: "ありがとう"\n')
+
+    const removedFilesParity = verifyCommittedCatalogParity({
+      root: ws2.frontend,
+      apiRoot: ws2.api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(removedFilesParity.ok).toBe(false)
+    expect(removedFilesParity.problems.some(err => err.includes('email_locales/ja.yml') && err.includes('changed its %{placeholders}'))).toBe(true)
+  })
+
+  it('enforces translation_catalog_manifest.json staleness binding and supports offline --approve-locales re-binding', () => {
+    const { frontend, api } = createFixtureWorkspace({ includeJaDoc: true, manifestLocales: [] })
+
+    // (a) English-only bootstrap passes with {"version": 1, "locales": {}}
+    const bootstrap = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en' },
+    })
+    expect(bootstrap.ok, bootstrap.problems.join('\n')).toBe(true)
+
+    // Enabled ja fails when manifest entry is missing
+    const unapproved = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(unapproved.ok).toBe(false)
+    expect(unapproved.problems.some(err => err.includes("missing approval manifest entry for enabled locale 'ja'"))).toBe(true)
+
+    // (e) Offline --approve-locales=ja validates strict parity and writes manifest hashes (zero GT calls)
+    const approval = approveCatalogLocales({ root: frontend, apiRoot: api, locales: 'ja', env: {} })
+    expect(approval.ok, approval.errors.join('\n')).toBe(true)
+    expect(approval.status).toBe('approved')
+
+    // (b) Enabled ja with matching hashes passes
+    const approvedParity = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(approvedParity.ok, approvedParity.problems.join('\n')).toBe(true)
+
+    // (c) Changing English wording with identical placeholders fails frontend parity as stale
+    writeFileSync(join(api, 'config/locales/ticket_documents.en.yml'), [
+      'en:',
+      '  ticket_documents:',
+      '    pdf:',
+      '      seller_line: "Sold by %{seller}"',
+      '    wallet:',
+      '      status_change: "Ticket revoked: %@"',
+      '',
+    ].join('\n'))
+    const staleSource = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(staleSource.ok).toBe(false)
+    expect(staleSource.problems.some(err => err.includes("locale 'ja' is stale") && err.includes('documents_en_yml'))).toBe(true)
+
+    // Re-approving offline after review re-binds the hashes cleanly
+    const reapproval = runSyncCli({ argv: ['--approve-locales=ja'], root: frontend, apiRoot: api, env: {} })
+    expect(reapproval.ok, reapproval.errors.join('\n')).toBe(true)
+    expect(verifyCommittedCatalogParity({ root: frontend, apiRoot: api, env: { VITE_ENABLED_LOCALES: 'en,ja' } }).ok).toBe(true)
+
+    // (d) Modifying a target catalog without updating the manifest fails parity
+    writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+      greeting: '更新 {{name}}',
+      buyButton: '購入する',
+    }, null, 2))
+    const unapprovedTarget = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(unapprovedTarget.ok).toBe(false)
+    expect(unapprovedTarget.problems.some(err => err.includes("locale 'ja' target 'frontend_json' was modified without updating the approval manifest"))).toBe(true)
+
+    // Approving a broken target catalog refuses to update the manifest
+    const manifestBeforeBroken = readFileSync(join(api, 'config/translation_catalog_manifest.json'), 'utf-8')
+    writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+      greeting: '壊れた',
+      buyButton: '購入する',
+    }, null, 2))
+    const rejectedApproval = approveCatalogLocales({ root: frontend, apiRoot: api, locales: 'ja', env: {} })
+    expect(rejectedApproval.ok).toBe(false)
+    expect(readFileSync(join(api, 'config/translation_catalog_manifest.json'), 'utf-8')).toBe(manifestBeforeBroken)
+  })
+
+  it('rejects unknown/empty CLI flags in verify-catalog-parity.mjs and loads .env.production via Vite loadEnv with process.env precedence', () => {
+    // Finding #11: unknown flags, bare --locales, empty --locales=, invalid --mode fail with usage error
+    expect(parseVerifyParityArgs([])).toEqual({ explicitLocales: [], mode: 'production' })
+    expect(parseVerifyParityArgs(['--locales=ja,ko', '--mode', 'staging'])).toEqual({
+      explicitLocales: ['ja', 'ko'],
+      mode: 'staging',
+    })
+    for (const badArgv of [
+      ['--locale=ja'],
+      ['--locales'],
+      ['--locales='],
+      ['--locales', '--mode', 'production'],
+      ['--mode'],
+      ['--mode='],
+      ['--mode=local'],
+      ['ja'],
+    ]) {
+      expect(() => parseVerifyParityArgs(badArgv), `expected ${badArgv.join(' ')} to fail`).toThrow()
+    }
+
+    const verifyScript = resolve(realFrontendRoot, 'scripts/verify-catalog-parity.mjs')
+    let badCliExit = 0
+    try {
+      execFileSync(process.execPath, [verifyScript, '--locale=ja'], { cwd: realFrontendRoot, stdio: 'pipe' })
+    } catch (error) {
+      badCliExit = error.status
+      expect(String(error.stderr)).toContain('Unknown argument: --locale=ja')
+    }
+    expect(badCliExit).toBe(1)
+
+    // Finding #12: .env.production sets VITE_ENABLED_LOCALES=en,ja; without process.env override it enforces ja parity
+    // and fails on missing ticket_documents.ja.yml; with process.env.VITE_ENABLED_LOCALES=en it overrides .env.production.
+    const { frontend, api } = createFixtureWorkspace({ includeJaDoc: false, manifestLocales: [] })
+    writeFileSync(join(frontend, '.env.production'), 'VITE_ENABLED_LOCALES=en,ja\n', 'utf-8')
+
+    const cleanEnv = { ...process.env }
+    delete cleanEnv.VITE_ENABLED_LOCALES
+    delete cleanEnv.HAFAPASS_ENABLED_LOCALES
+    delete cleanEnv.HAFAPASS_PARITY_ROLLOUT_LOCALES
+
+    const runnerCode = `
+      import { runVerifyCatalogParity } from ${JSON.stringify(verifyScript)};
+      const res = runVerifyCatalogParity({
+        argv: [],
+        root: ${JSON.stringify(frontend)},
+        apiRoot: ${JSON.stringify(api)},
+      });
+      process.stdout.write(JSON.stringify(res));
+    `
+
+    const fromDotEnvRaw = execFileSync(process.execPath, ['--input-type=module', '-e', runnerCode], {
+      cwd: realFrontendRoot,
+      env: cleanEnv,
+      encoding: 'utf-8',
+    })
+    const fromDotEnv = JSON.parse(fromDotEnvRaw)
+    expect(fromDotEnv.ok).toBe(false)
+    expect(fromDotEnv.releaseLocales).toEqual(['ja'])
+    expect(fromDotEnv.problems.some(err => err.includes('ticket_documents.ja.yml'))).toBe(true)
+
+    const overriddenRaw = execFileSync(process.execPath, ['--input-type=module', '-e', runnerCode], {
+      cwd: realFrontendRoot,
+      env: { ...cleanEnv, VITE_ENABLED_LOCALES: 'en' },
+      encoding: 'utf-8',
+    })
+    const overridden = JSON.parse(overriddenRaw)
+    expect(overridden.ok, overridden.problems.join('\n')).toBe(true)
+    expect(overridden.releaseLocales).toEqual([])
   })
 })

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   extractHtmlMetaRevision,
+  extractHtmlReleaseMetadata,
   parseCliArgs,
   verifyReleaseRevisions,
 } from './verify-release-revisions.mjs'
@@ -19,11 +20,33 @@ function jsonResponse(body, status = 200) {
   }
 }
 
-function htmlResponse(revision, status = 200) {
+function htmlResponse(revisionOrMeta, status = 200) {
+  const meta = typeof revisionOrMeta === 'string'
+    ? {
+        revision: revisionOrMeta,
+        deploy_id: 'deploy-pinned-english-001',
+        rollout_id: 'rollout-netlify-step0',
+        enabled_locales: ['en'],
+      }
+    : {
+        revision: CANDIDATE_SHA,
+        deploy_id: 'deploy-pinned-english-001',
+        rollout_id: 'rollout-netlify-step0',
+        enabled_locales: ['en'],
+        ...revisionOrMeta,
+      }
+  const tags = [
+    meta.revision !== undefined ? `<meta name="hafapass-revision" content="${meta.revision ?? ''}">` : '',
+    meta.deploy_id !== undefined ? `<meta name="hafapass-deploy-id" content="${meta.deploy_id ?? ''}">` : '',
+    meta.rollout_id !== undefined ? `<meta name="hafapass-rollout-id" content="${meta.rollout_id ?? ''}">` : '',
+    meta.enabled_locales !== undefined
+      ? `<meta name="hafapass-enabled-locales" content="${Array.isArray(meta.enabled_locales) ? meta.enabled_locales.join(',') : (meta.enabled_locales ?? '')}">`
+      : '',
+  ].filter(Boolean).join('')
   return {
     status,
     async text() {
-      return `<!doctype html><html><head><meta name="hafapass-revision" content="${revision}"></head><body></body></html>`
+      return `<!doctype html><html><head>${tags}</head><body></body></html>`
     },
   }
 }
@@ -375,6 +398,12 @@ test('requires expectedNetlifyDeployId by default and warns when explicitly opte
           rollout_id: 'rollout-netlify-step0',
           deploy_id: 'deploy-any-unpinned-value',
         }),
+        'https://web.example.test/': () => htmlResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          rollout_id: 'rollout-netlify-step0',
+          deploy_id: 'deploy-any-unpinned-value',
+        }),
       }),
       warn: msg => warnings.push(msg),
     },
@@ -511,4 +540,100 @@ test('treats empty VERIFY_TIMEOUT_MS env var as unset default 15000 while still 
       /timeoutMs must be a finite positive integer/,
     )
   }
+})
+
+test('rejects mixed Netlify deployments where HTML shell and /release.json share SHA but disagree on deploy_id, rollout_id, or enabled_locales', async () => {
+  // 1. Different deploy_id between HTML and /release.json (even when --allow-unpinned-netlify-deploy is enabled!)
+  const mixedDeployUnpinned = await verifyReleaseRevisions(
+    baseOptions({
+      expectedNetlifyDeployId: '',
+      allowUnpinnedNetlifyDeploy: true,
+    }),
+    {
+      fetchImpl: makeFakeFetch({
+        'https://web.example.test/release.json': () => jsonResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          rollout_id: 'rollout-netlify-step0',
+          deploy_id: 'deploy-new-after-promotion',
+        }),
+        'https://web.example.test/': () => htmlResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          rollout_id: 'rollout-netlify-step0',
+          deploy_id: 'deploy-old-before-promotion',
+        }),
+      }),
+      warn: () => {},
+    },
+  )
+  assert.equal(mixedDeployUnpinned.ok, false)
+  assert.ok(
+    mixedDeployUnpinned.failures.some(msg => msg.includes('disagree on deploy_id (mixed deployment)')),
+    mixedDeployUnpinned.failures.join('\n'),
+  )
+
+  // 2. Different rollout_id between HTML and /release.json with same SHA
+  const mixedRollout = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://web.example.test/': () => htmlResponse({
+        revision: CANDIDATE_SHA,
+        enabled_locales: ['en'],
+        rollout_id: 'rollout-netlify-stale',
+        deploy_id: 'deploy-pinned-english-001',
+      }),
+    }),
+  })
+  assert.equal(mixedRollout.ok, false)
+  assert.ok(
+    mixedRollout.failures.some(msg => msg.includes('disagree on rollout_id (mixed deployment)')),
+    mixedRollout.failures.join('\n'),
+  )
+
+  // 3. Different enabled_locales between HTML and /release.json with same SHA
+  const mixedLocales = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://web.example.test/': () => htmlResponse({
+        revision: CANDIDATE_SHA,
+        enabled_locales: ['en', 'ja'],
+        rollout_id: 'rollout-netlify-step0',
+        deploy_id: 'deploy-pinned-english-001',
+      }),
+    }),
+  })
+  assert.equal(mixedLocales.ok, false)
+  assert.ok(
+    mixedLocales.failures.some(msg => msg.includes('disagree on enabled_locales (mixed deployment)')),
+    mixedLocales.failures.join('\n'),
+  )
+
+  // 4. Missing deploy_id / rollout_id / enabled_locales meta tags in HTML shell fails closed
+  const partialHtml = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://web.example.test/': () => htmlResponse({
+        revision: CANDIDATE_SHA,
+        deploy_id: undefined,
+        rollout_id: undefined,
+        enabled_locales: undefined,
+      }),
+    }),
+  })
+  assert.equal(partialHtml.ok, false)
+  assert.ok(partialHtml.failures.some(msg => msg.includes('missing <meta name="hafapass-deploy-id">')))
+  assert.ok(partialHtml.failures.some(msg => msg.includes('missing <meta name="hafapass-rollout-id">')))
+  assert.ok(partialHtml.failures.some(msg => msg.includes('missing <meta name="hafapass-enabled-locales">')))
+
+  const extracted = extractHtmlReleaseMetadata(
+    `<meta content="${CANDIDATE_SHA}" name="hafapass-revision">`
+    + `<meta name='hafapass-deploy-id' content='dep-42'>`
+    + `<meta name="hafapass-rollout-id" content="">`
+    + `<meta name="hafapass-enabled-locales" content="en,ja">`,
+  )
+  assert.deepEqual(extracted, {
+    revision: CANDIDATE_SHA,
+    deploy_id: 'dep-42',
+    rollout_id: null,
+    enabled_locales: ['en', 'ja'],
+    present: { revision: true, deploy_id: true, rollout_id: true, enabled_locales: true },
+  })
 })

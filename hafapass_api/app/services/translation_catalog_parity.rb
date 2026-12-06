@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
 require "pathname"
 require "psych"
 require "yaml"
@@ -21,6 +23,8 @@ module TranslationCatalogParity
   RELEASE_GATE_LOCALES = [].freeze
   TARGET_LOCALES = %w[ko ja zh-Hant zh tl pt].freeze
   TRADITIONAL_CHINESE_REGIONS = %w[tw hk mo].freeze
+  MANIFEST_RELATIVE_PATH = "config/translation_catalog_manifest.json"
+  SHA256_HEX_PATTERN = /\A[0-9a-f]{64}\z/
 
   DOCUMENT_PLACEHOLDER = /%%|(%\{\w+\}|%@)/
   EMAIL_PLACEHOLDER = /%%|(%\{\w+\})/
@@ -117,7 +121,14 @@ module TranslationCatalogParity
       end
     end
 
+    manifest = load_manifest(root)
+    problems << manifest[:error] if manifest[:error]
+
     if english_email_yaml && english_doc_yaml
+      if !release_locales.empty? && !manifest[:exists]
+        problems << "#{MANIFEST_RELATIVE_PATH}: missing translation catalog approval manifest for enabled locales (#{release_locales.join(', ')})"
+      end
+
       release_locales.each do |locale|
         email_path = email_locales_dir.join("#{locale}.yml")
         if !File.exist?(email_path)
@@ -144,6 +155,19 @@ module TranslationCatalogParity
               locale: locale,
               file: "config/locales/ticket_documents.#{locale}.yml",
               strict_keys: true
+            )
+          )
+        end
+
+        if manifest[:data]
+          problems.concat(
+            validate_manifest_locale(
+              manifest[:data],
+              locale: locale,
+              en_email_path: en_email_path,
+              en_doc_path: en_doc_path,
+              email_path: email_path,
+              doc_path: doc_path
             )
           )
         end
@@ -201,14 +225,17 @@ module TranslationCatalogParity
     en_body, en_err = unwrap_locale_root(en_parsed[:data], "en", "ticket_documents.en.yml")
     return [en_err] if en_err
 
+    unless en_body.keys == ["ticket_documents"] && en_body["ticket_documents"].is_a?(Hash)
+      return ["ticket_documents.en.yml: expected single 'ticket_documents' mapping under 'en', got #{en_body.keys.inspect}"]
+    end
+
     tr_parsed = safe_parse_yaml(translated_yaml, file)
     return [tr_parsed[:error]] if tr_parsed[:error]
 
     tr_body, tr_err = unwrap_locale_root(tr_parsed[:data], locale, file)
     return [tr_err] if tr_err
 
-    if en_body.keys == ["ticket_documents"] && en_body["ticket_documents"].is_a?(Hash) &&
-       !(tr_body.keys == ["ticket_documents"] && tr_body["ticket_documents"].is_a?(Hash))
+    unless tr_body.keys == ["ticket_documents"] && tr_body["ticket_documents"].is_a?(Hash)
       return ["#{file}: expected single 'ticket_documents' mapping under '#{locale}', got #{tr_body.keys.inspect}"]
     end
 
@@ -541,6 +568,81 @@ module TranslationCatalogParity
 
     errors << "has unclosed markup tag <#{stack.last}>" unless stack.empty?
     [tags.sort, links.sort, errors]
+  end
+
+  def sha256_file(path)
+    return nil unless File.exist?(path)
+
+    Digest::SHA256.file(path).hexdigest
+  end
+
+  def load_manifest(root)
+    manifest_path = root.join(MANIFEST_RELATIVE_PATH)
+    return { exists: false, data: nil, error: nil } unless File.exist?(manifest_path)
+
+    parsed = JSON.parse(File.read(manifest_path))
+    unless parsed.is_a?(Hash) && parsed["version"] == 1 && parsed["locales"].is_a?(Hash)
+      return {
+        exists: true,
+        data: nil,
+        error: "#{MANIFEST_RELATIVE_PATH}: expected JSON object with version 1 and 'locales' mapping"
+      }
+    end
+
+    { exists: true, data: parsed, error: nil }
+  rescue JSON::ParserError => e
+    { exists: true, data: nil, error: "#{MANIFEST_RELATIVE_PATH}: not valid JSON (#{e.message.lines.first&.strip})" }
+  end
+
+  def validate_manifest_locale(manifest_data, locale:, en_email_path:, en_doc_path:, email_path:, doc_path:)
+    entry = manifest_data.dig("locales", locale)
+    unless entry.is_a?(Hash)
+      return [
+        "#{MANIFEST_RELATIVE_PATH}: missing approval manifest entry for enabled locale '#{locale}' " \
+        "(run Sync Translations or --approve-locales=#{locale} after review)"
+      ]
+    end
+
+    sources = entry["sources"]
+    targets = entry["targets"]
+    unless sources.is_a?(Hash) && targets.is_a?(Hash)
+      return ["#{MANIFEST_RELATIVE_PATH}: locale '#{locale}' entry must include 'sources' and 'targets' mappings"]
+    end
+
+    problems = []
+    {
+      "email_en_yml" => en_email_path,
+      "documents_en_yml" => en_doc_path
+    }.each do |key, path|
+      actual = sha256_file(path)
+      next unless actual
+
+      expected = sources[key]
+      if !expected.is_a?(String) || !SHA256_HEX_PATTERN.match?(expected)
+        problems << "#{MANIFEST_RELATIVE_PATH}: locale '#{locale}' is missing valid SHA-256 hash for source '#{key}'"
+      elsif expected != actual
+        problems << "#{MANIFEST_RELATIVE_PATH}: locale '#{locale}' is stale — English source '#{key}' changed since last sync/approval " \
+                    "(run Sync Translations or --approve-locales=#{locale} after review)"
+      end
+    end
+
+    {
+      "email_yml" => email_path,
+      "documents_yml" => doc_path
+    }.each do |key, path|
+      actual = sha256_file(path)
+      next unless actual
+
+      expected = targets[key]
+      if !expected.is_a?(String) || !SHA256_HEX_PATTERN.match?(expected)
+        problems << "#{MANIFEST_RELATIVE_PATH}: locale '#{locale}' is missing valid SHA-256 hash for target '#{key}'"
+      elsif expected != actual
+        problems << "#{MANIFEST_RELATIVE_PATH}: locale '#{locale}' target '#{key}' was modified without updating the approval manifest " \
+                    "(re-sync or run --approve-locales=#{locale} after review)"
+      end
+    end
+
+    problems
   end
 
   def node_kind(value)
