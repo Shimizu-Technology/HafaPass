@@ -60,13 +60,36 @@ const getMonotonicNowMs = () =>
     ? performance.now()
     : Date.now()
 
-const computeExpiryDeadlineMs = (nextPreview, requestSentAtMs = getMonotonicNowMs()) => {
+const captureExpiryClocks = () => ({
+  monotonicMs: getMonotonicNowMs(),
+  wallMs: Date.now(),
+})
+
+const computeExpiryDeadline = (nextPreview, requestSentAt = captureExpiryClocks()) => {
   if (!nextPreview || nextPreview.active === false || !nextPreview.expires_at) return null
   const expiresAtMs = Date.parse(nextPreview.expires_at)
   if (Number.isNaN(expiresAtMs)) return null
   const serverNowMs = nextPreview.server_time ? Date.parse(nextPreview.server_time) : Number.NaN
-  const remainingMs = Number.isNaN(serverNowMs) ? expiresAtMs - Date.now() : expiresAtMs - serverNowMs
-  return requestSentAtMs + remainingMs
+  const remainingMs = Number.isNaN(serverNowMs)
+    ? expiresAtMs - requestSentAt.wallMs
+    : expiresAtMs - serverNowMs
+  return {
+    monotonicDeadlineMs: requestSentAt.monotonicMs + remainingMs,
+    wallDeadlineMs: requestSentAt.wallMs + remainingMs,
+  }
+}
+
+const getExpiryRemainingMs = deadline => {
+  if (!deadline) return null
+  return Math.min(
+    deadline.monotonicDeadlineMs - getMonotonicNowMs(),
+    deadline.wallDeadlineMs - Date.now()
+  )
+}
+
+const isExpiryDeadlinePassed = deadline => {
+  const remainingMs = getExpiryRemainingMs(deadline)
+  return remainingMs !== null && remainingMs <= 0
 }
 
 const formatColumnOptionLabel = (header, index) =>
@@ -135,7 +158,7 @@ function RosterImportSession({ eventId, identity }) {
 
   // Server preview & rows
   const [preview, setPreview] = useState(null)
-  const [previewExpiryDeadlineMs, setPreviewExpiryDeadlineMs] = useState(null)
+  const [previewExpiryDeadline, setPreviewExpiryDeadline] = useState(null)
   const [rows, setRows] = useState([])
   const [outcomeFilter, setOutcomeFilter] = useState('all')
   const [page, setPage] = useState(1)
@@ -215,7 +238,7 @@ function RosterImportSession({ eventId, identity }) {
     pageRef.current = 1
     loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
     setPreview(null)
-    setPreviewExpiryDeadlineMs(null)
+    setPreviewExpiryDeadline(null)
     setRows([])
     setOutcomeFilter('all')
     setPage(1)
@@ -271,7 +294,7 @@ function RosterImportSession({ eventId, identity }) {
     try {
       const params = { page: nextPage, per_page: 50 }
       if (filter !== 'all') params.outcome = filter
-      const requestSentAtMs = getMonotonicNowMs()
+      const requestSentAt = captureExpiryClocks()
       const response = await apiClient.get(
         `/organizer/events/${eventId}/roster_import_previews/${previewId}`,
         { ...request.config, params }
@@ -287,8 +310,8 @@ function RosterImportSession({ eventId, identity }) {
         setActionError(INACTIVE_PREVIEW_MESSAGE)
         return false
       }
-      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
-      if (nextDeadlineMs !== null && nextDeadlineMs <= getMonotonicNowMs()) {
+      const nextDeadline = computeExpiryDeadline(nextPreview, requestSentAt)
+      if (isExpiryDeadlinePassed(nextDeadline)) {
         clearPreviewState()
         setActionError(EXPIRY_CLEARED_MESSAGE)
         return false
@@ -316,7 +339,7 @@ function RosterImportSession({ eventId, identity }) {
       loadedViewRef.current = nextView
       setLoadedView(nextView)
       setPreview(nextPreview)
-      setPreviewExpiryDeadlineMs(nextDeadlineMs)
+      setPreviewExpiryDeadline(nextDeadline)
       setRows(nextRows)
       setPagination(nextPagination)
       setPreviewRefreshRequired(false)
@@ -384,7 +407,7 @@ function RosterImportSession({ eventId, identity }) {
     setLoading(true)
     setLoadError('')
     try {
-      const requestSentAtMs = getMonotonicNowMs()
+      const requestSentAt = captureExpiryClocks()
       const [eventRes, previewsRes] = await Promise.all([
         apiClient.get(`/organizer/events/${eventId}`, request.config),
         apiClient.get(`/organizer/events/${eventId}/roster_import_previews`, request.config),
@@ -393,16 +416,16 @@ function RosterImportSession({ eventId, identity }) {
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
       const activePreview = (previewsRes.data.previews || []).find(p => p.active)
-      const activeDeadlineMs = computeExpiryDeadlineMs(activePreview, requestSentAtMs)
+      const activeDeadline = computeExpiryDeadline(activePreview, requestSentAt)
       const nextEpoch = ++previewEpochRef.current
-      if (activePreview && (activeDeadlineMs === null || activeDeadlineMs > getMonotonicNowMs())) {
+      if (activePreview && !isExpiryDeadlinePassed(activeDeadline)) {
         activePreviewIdRef.current = activePreview.id
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
         loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
         setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(activePreview)
-        setPreviewExpiryDeadlineMs(activeDeadlineMs)
+        setPreviewExpiryDeadline(activeDeadline)
         setOutcomeFilter('all')
         setPage(1)
         await loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch, isInitialLoad: true })
@@ -413,7 +436,7 @@ function RosterImportSession({ eventId, identity }) {
         loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
         setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(null)
-        setPreviewExpiryDeadlineMs(null)
+        setPreviewExpiryDeadline(null)
         setRows([])
         setSelectedRowIds([])
       }
@@ -432,7 +455,7 @@ function RosterImportSession({ eventId, identity }) {
   useEffect(() => { fetchInitial() }, [fetchInitial])
 
   useEffect(() => {
-    if (!preview || preview.active === false || previewExpiryDeadlineMs === null) return undefined
+    if (!preview || preview.active === false || previewExpiryDeadline === null) return undefined
 
     const scheduledPreviewId = preview.id
     let timeoutId = null
@@ -440,7 +463,7 @@ function RosterImportSession({ eventId, identity }) {
     const expireIfDue = () => {
       if (!mountedRef.current || !current()) return false
       if (activePreviewIdRef.current !== scheduledPreviewId) return false
-      if (getMonotonicNowMs() < previewExpiryDeadlineMs) return false
+      if (!isExpiryDeadlinePassed(previewExpiryDeadline)) return false
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return true
@@ -448,7 +471,7 @@ function RosterImportSession({ eventId, identity }) {
 
     const schedule = () => {
       if (expireIfDue()) return
-      const remaining = Math.max(0, previewExpiryDeadlineMs - getMonotonicNowMs())
+      const remaining = Math.max(0, getExpiryRemainingMs(previewExpiryDeadline))
       const delay = Math.min(remaining, MAX_EXPIRY_TIMER_MS)
       timeoutId = window.setTimeout(() => {
         timeoutId = null
@@ -472,7 +495,7 @@ function RosterImportSession({ eventId, identity }) {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [clearPreviewState, current, preview, previewExpiryDeadlineMs])
+  }, [clearPreviewState, current, preview, previewExpiryDeadline])
 
   const handleFileChange = async e => {
     abortPendingRowRequests()
@@ -615,7 +638,7 @@ function RosterImportSession({ eventId, identity }) {
       formData.append('accepted_statuses', JSON.stringify(hasStatusColumn ? acceptedStatuses : []))
       formData.append('eligible_only_confirmed', String(!hasStatusColumn && eligibleOnlyConfirmed))
 
-      const requestSentAtMs = getMonotonicNowMs()
+      const requestSentAt = captureExpiryClocks()
       const response = await apiClient.post(
         `/organizer/events/${eventId}/roster_import_previews`,
         formData,
@@ -631,8 +654,8 @@ function RosterImportSession({ eventId, identity }) {
         setActionError(INACTIVE_PREVIEW_MESSAGE)
         return
       }
-      const nextDeadlineMs = computeExpiryDeadlineMs(nextPreview, requestSentAtMs)
-      if (nextDeadlineMs !== null && nextDeadlineMs <= getMonotonicNowMs()) {
+      const nextDeadline = computeExpiryDeadline(nextPreview, requestSentAt)
+      if (isExpiryDeadlinePassed(nextDeadline)) {
         // Request-start cutoff is a conservative display bound on create; recheck
         // the newly created preview via detail GET while keeping row data hidden.
         const nextEpoch = ++previewEpochRef.current
@@ -645,7 +668,7 @@ function RosterImportSession({ eventId, identity }) {
         loadedViewRef.current = { previewId: null, filter: 'all', page: 1 }
         setLoadedView({ previewId: null, filter: 'all', page: 1 })
         setPreview(null)
-        setPreviewExpiryDeadlineMs(null)
+        setPreviewExpiryDeadline(null)
         setRows([])
         setOutcomeFilter('all')
         setPage(1)
@@ -674,7 +697,7 @@ function RosterImportSession({ eventId, identity }) {
       loadedViewRef.current = nextView
       setLoadedView(nextView)
       setPreview(nextPreview)
-      setPreviewExpiryDeadlineMs(nextDeadlineMs)
+      setPreviewExpiryDeadline(nextDeadline)
       setRows(nextRows)
       setPagination(response.data.pagination || { page: 1, per_page: 50, total_count: 0, total_pages: 1 })
       setOutcomeFilter('all')
@@ -739,7 +762,7 @@ function RosterImportSession({ eventId, identity }) {
     ) {
       return
     }
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
+    if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -897,7 +920,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleFilterChange = tab => {
     if (!preview || discarding) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
+    if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -913,7 +936,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handlePageChange = nextPage => {
     if (!preview || discarding) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
+    if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return
@@ -933,7 +956,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleToggleRowSelection = (rowId, checked) => {
     if (!preview || preview.active === false || previewRefreshRequired || discarding || !current()) return
-    if (previewExpiryDeadlineMs !== null && previewExpiryDeadlineMs <= getMonotonicNowMs()) {
+    if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
       return

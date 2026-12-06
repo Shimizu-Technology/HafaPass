@@ -1626,6 +1626,64 @@ describe('RosterImportPage', () => {
     }
   })
 
+  it('clears private preview rows on wake/visibilitychange when wall-clock passes expiry while performance.now() stalls during sleep', async () => {
+    const monoMs = 1_000
+    let wallMs = Date.parse('2026-12-06T10:00:00Z')
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs)
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const sleepingPreview = {
+        id: 102,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: '2026-12-06T10:00:00Z',
+        expires_at: '2026-12-06T10:05:00Z', // 5m remaining
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [sleepingPreview] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/102') {
+          return Promise.resolve({
+            data: {
+              preview: sleepingPreview,
+              rows: [{ id: 1021, row_number: 1, outcome: 'ready', display_name: 'Sleeping Laptop Athlete', email: 'sleep@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
+              pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+            },
+          })
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      expect(await screen.findByText('Sleeping Laptop Athlete')).toBeInTheDocument()
+
+      // Simulate laptop sleep: performance.now() stays stalled while wall-clock advances past expiry
+      wallMs += 6 * 60_000
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByText('Sleeping Laptop Athlete')).not.toBeInTheDocument()
+      expect(await screen.findByRole('alert')).toHaveTextContent(/This preview has expired/i)
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+      perfSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
+
   it('rechecks an active create response via detail GET when pre-response processing time exceeds the request-start bound', async () => {
     let monoMs = 1_000
     const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
