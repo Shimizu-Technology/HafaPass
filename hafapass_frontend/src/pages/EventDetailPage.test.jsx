@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -216,6 +216,44 @@ describe('EventDetailPage buyer polish', () => {
     expect(google).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en')
     expect(google).toHaveAttribute('target', '_blank')
     expect(google).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('shows a static venue map preview when provided and opens Get directions when tapped', async () => {
+    const user = userEvent.setup()
+    mount({
+      ...baseEvent,
+      latitude: 13.514321,
+      longitude: 144.806543,
+      map_preview: {
+        url: '/api/v1/events/reef-night/map_preview?v=0123456789abcdef',
+        width: 1200,
+        height: 600,
+      },
+    })
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    const location = document.querySelector('.event-bento')
+    const mapImage = within(location).getByAltText('Map showing Tumon Bay Pavilion — open directions')
+    expect(mapImage).toHaveAttribute('width', '1200')
+    expect(mapImage).toHaveAttribute('height', '600')
+    expect(mapImage).toHaveAttribute('loading', 'lazy')
+    expect(mapImage.getAttribute('src')).toMatch(/\/api\/v1\/events\/reef-night\/map_preview\?v=0123456789abcdef$/)
+
+    const previewButton = within(location).getByRole('button', { name: /Map showing Tumon Bay Pavilion/ })
+    await user.click(previewButton)
+    const dialog = screen.getByRole('dialog', { name: 'Get directions' })
+    expect(within(dialog).getByRole('link', { name: /Google Maps/ })).toHaveAttribute(
+      'href',
+      'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en',
+    )
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Get directions' })).not.toBeInTheDocument()
+    expect(previewButton).toHaveFocus()
+
+    // Graceful degradation when the preview image errors: preview disappears while Get directions remains usable.
+    fireEvent.error(mapImage)
+    expect(within(location).queryByAltText(/Tumon Bay Pavilion/)).not.toBeInTheDocument()
+    expect(within(location).getByRole('button', { name: 'Get directions' })).toBeInTheDocument()
   })
 
   it('links the venue name to its venue page when the venue has one', async () => {

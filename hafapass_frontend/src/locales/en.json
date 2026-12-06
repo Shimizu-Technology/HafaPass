@@ -2734,6 +2734,9 @@
     "opensInNewTab": "opens in a new tab",
     "gettingThere": "Getting there",
     "savedVenueDirections": "Saved venue directions",
-    "savedDirectionsOfflineHint": "Venue directions saved earlier are still available while offline."
+    "savedDirectionsOfflineHint": "Venue directions saved earlier are still available while offline.",
+    "mapPreviewAlt": "Map showing {{venue}} — open directions",
+    "mapPreviewAltGeneric": "Venue location map — open directions",
+    "mapPreviewBadge": "Open directions"
   }
 }
