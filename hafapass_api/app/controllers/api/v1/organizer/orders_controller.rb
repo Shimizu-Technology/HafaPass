@@ -18,7 +18,7 @@ module Api
           if query.present?
             pattern = "%#{Order.sanitize_sql_like(query)}%"
             orders = orders.where(
-              "reference ILIKE :q OR buyer_name ILIKE :q OR buyer_email ILIKE :q OR CAST(orders.id AS TEXT) = :id",
+              "reference ILIKE :q OR buyer_name ILIKE :q OR (buyer_email ILIKE :q AND LOWER(buyer_email) NOT LIKE '%@hafapass.invalid') OR CAST(orders.id AS TEXT) = :id",
               q: pattern, id: query.delete_prefix("#")
             )
           end
@@ -45,7 +45,7 @@ module Api
           captured = order.payments.select { |payment| %w[succeeded partially_refunded refunded].include?(payment.status) }
           providers = captured.map(&:provider).uniq
           {
-              id: order.id, reference: order.reference, buyer_name: order.buyer_name, buyer_email: order.buyer_email,
+              id: order.id, reference: order.reference, buyer_name: order.buyer_name, buyer_email: order.public_buyer_email,
               payment_method: order.payment_method, payment_provider: providers.one? ? providers.first : nil,
               refunds: order.refunds.sort_by(&:id).reverse.map { |refund| {
                 id: refund.id, provider: refund.provider, status: refund.status, amount_cents: refund.amount_cents,

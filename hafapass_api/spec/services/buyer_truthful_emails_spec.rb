@@ -23,9 +23,12 @@ RSpec.describe "Buyer email states", :webmock do
   it "uses the same signed guest order access for every confirmation link" do
     ticket_for_order
     html = confirmation.fetch("html")
-    anchors = Nokogiri::HTML(html).css("a")
-    expect(anchors.map(&:text)).to eq(["View your order", "View your order"])
-    links = anchors.map { |link| URI.parse(link["href"]) }
+    anchors = Nokogiri::HTML(html).css("a").to_a
+    order_anchors, other_anchors = anchors.partition { |link| URI.parse(link["href"]).path == "/orders/#{order.id}/confirmation" }
+
+    expect(anchors.first.text).to eq("View your order")
+    expect(order_anchors.map(&:text)).to eq(["View your order", "View your order"])
+    links = order_anchors.map { |link| URI.parse(link["href"]) }
 
     expect(links.length).to eq(2)
     expect(links.map(&:to_s).uniq.length).to eq(1)
@@ -34,6 +37,15 @@ RSpec.describe "Buyer email states", :webmock do
     token = Rack::Utils.parse_query(links.first.fragment).fetch("guest_token")
     expect(GuestOrderAccess.find(token)).to eq(order)
     expect(html).not_to include("My Tickets", "/my-tickets", "/tickets/")
+
+    expect(other_anchors.map(&:text)).to eq(["Get directions"])
+    directions_href = other_anchors.sole["href"]
+    directions_uri = URI.parse(directions_href)
+    expect(directions_uri.scheme).to eq("https")
+    expect(directions_uri.host).to eq("www.google.com")
+    expect(directions_uri.path).to eq("/maps/dir/")
+    expect(directions_uri.fragment).to be_nil
+    expect(directions_href).not_to include(token, "guest_token", order.id.to_s, order.buyer_email)
   end
 
   it "keeps My Tickets and individual ticket links for account buyers" do

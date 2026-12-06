@@ -55,6 +55,12 @@ class SendWaiverRemindersJob < ApplicationJob
           next unless status.waiver_required? && !status.waiver_signed?
 
           signing_ticket = Waivers::TicketStatus.signing_ticket_for(ticket)
+          effective_email = status.active_link&.recipient_email.to_s.strip.downcase.presence ||
+            ticket.attendee_email.to_s.strip.downcase.presence ||
+            signing_ticket.attendee_email.to_s.strip.downcase.presence ||
+            signing_ticket.order.buyer_email.to_s.strip.downcase
+          next if effective_email.blank? || MessageDelivery.placeholder_email?(effective_email)
+
           admission_number = Waivers::TicketStatus.admission_number_for(ticket)
           key = [signing_ticket.id, admission_number]
           existing = candidates_by_key[key]
@@ -122,10 +128,15 @@ class SendWaiverRemindersJob < ApplicationJob
       end
 
       if link.nil?
+        target_email = attendee_email.to_s.strip.downcase.presence ||
+          signing_ticket.attendee_email.to_s.strip.downcase.presence ||
+          signing_ticket.order.buyer_email.to_s.strip.downcase
+        next if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+
         issued = Waivers::SigningLinks.issue!(
           ticket: signing_ticket,
           pass_admission_number: pass_admission_number,
-          recipient_email: attendee_email.presence || signing_ticket.attendee_email.presence || signing_ticket.order.buyer_email,
+          recipient_email: target_email,
           participant_name: attendee_name.presence || signing_ticket.attendee_name,
           locale: signing_ticket.order.locale,
           send_email: false
@@ -135,6 +146,7 @@ class SendWaiverRemindersJob < ApplicationJob
       end
 
       next if link.used_at.present? || link.revoked_at.present? || link.expired?(at: at)
+      next if link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
       next if link.public_send(timestamp_column).present?
 
       link.update!(timestamp_column => at)

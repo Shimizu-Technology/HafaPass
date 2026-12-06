@@ -1,17 +1,25 @@
 # frozen_string_literal: true
 
 require "digest"
+require "timeout"
 
 class EmailService
   # Local development and test never send real mail, so a reserved domain is safe.
   LOCAL_FROM_EMAIL = "tickets@example.test"
   class ProviderDisabled < StandardError; end
   class TransportContextChanged < StandardError; end
-  # The guest privacy code is sent inside the request that creates it. HTTP
-  # timeouts bound each read, not the whole exchange, so a response that
-  # trickles in could otherwise hold the request (and its open transaction)
-  # far longer. This caps the provider call's total wall-clock time; the
-  # resulting Timeout::Error rolls the transaction back.
+  class DispatchBlocked < MessageWirePayload::Unavailable; end
+  class GuestChallengeIneligible < StandardError; end
+
+  GUEST_CHALLENGE_SEND_FAILURES = [ProviderDisabled, MessageWirePayload::Unavailable,
+    MessageDeliveryJob::UnknownProviderResult, Resend::Error, HTTParty::Error, SocketError, EOFError, IOError, SystemCallError,
+    OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError, JSON::ParserError].freeze
+  # The guest privacy code is sent synchronously outside the ranked DB
+  # transaction. HTTP timeouts bound each read, not the whole exchange, so a
+  # slowly trickling response could otherwise stall the web worker far longer.
+  # This caps the provider call's total wall-clock time; Timeout::Error leaves
+  # the challenge inactive, marks the request blocked and the delivery failed
+  # (non-replayable), and answers with the retryable 503.
   GUEST_CHALLENGE_SEND_DEADLINE = 15.seconds
 
   class << self
@@ -140,6 +148,8 @@ class EmailService
     end
 
     def send_delivery_payload(delivery)
+      raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
+
       if delivery.provider == "simulated"
         raise ProviderDisabled, "Production email cannot simulate a delivery" if Rails.env.production?
 
@@ -148,15 +158,25 @@ class EmailService
       unless delivery.provider == "resend" && configured?
         raise ProviderDisabled, "The prepared email provider is unavailable"
       end
-      verify_transport_context!(delivery)
 
-      deliver_payload(delivery.outbound_payload, delivery: delivery)
+      dispatch_prepared_delivery(delivery)
     end
 
     # ── Async Methods (use these from controllers) ──────────────────
     # These enqueue background jobs for better performance
 
+    def default_delivery_provider
+      delivery_provider
+    end
+
     def send_order_confirmation_async(order, requested_by: nil, template: "order_confirmation")
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held?
+      return nil if MessageDelivery.roster_placeholder_email?(order.buyer_email)
+
+      if order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+        GuestOrderAccess.issue!(order)
+      end
+
       delivery = create_delivery(order: order, event: order.event, requested_by: requested_by, template: template,
         recipient: order.buyer_email, idempotency_key: template == "order_confirmation" ? "order-confirmation/#{order.id}" : nil)
       MessageDeliveryJob.perform_later(delivery.id)
@@ -173,43 +193,181 @@ class EmailService
       delivery
     end
 
-    def send_guest_privacy_challenge_now(privacy_request, code)
-      delivery = create_delivery(privacy_request: privacy_request, template: "guest_privacy_challenge",
-        recipient: privacy_request.requester_email,
-        idempotency_key: "guest-privacy-challenge/#{privacy_request.id}")
-      return delivery if delivery.suppressed?
+    def guest_challenge_recipient_suppressed?(destination, delivery)
+      # An earlier check may already be in this request's SQL query cache.
+      MessageDelivery.uncached do
+        PrivacyEmailSuppression.for?(destination) || delivery&.suppressed_recipient?
+      end
+    end
 
+    def send_guest_privacy_challenge_now(privacy_request, code, credential:, request_deadline: nil)
+      request_deadline ||= PrivacyRequest.guest_challenge_request_deadline
+      destination = PrivacyRequest.normalize_guest_email(privacy_request.requester_email)
+      delivery = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
+        next unless privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+
+        create_delivery(privacy_request: privacy_request, template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
+          recipient: destination, idempotency_key: privacy_request.guest_challenge_delivery_key)
+      end
+      raise GuestChallengeIneligible if delivery.nil? || delivery.suppressed?
+
+      lease_token = nil
+      lease_claimed = false
+      expected_attempts = nil
+      provider_io_started = false
       delivery.preparing_outbound_payload = true
       payload = send_guest_privacy_challenge(privacy_request, code: code, delivery: delivery)
       delivery.preparing_outbound_payload = false
-      if configured?
-        if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(payload)
-          raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
-        end
-        delivery.update!(provider: "resend", attempts: 1, provider_attempted_at: Time.current,
-          provider_outcome_unknown: true, transport_context_digest: transport_context_digest)
-        response = Timeout.timeout(GUEST_CHALLENGE_SEND_DEADLINE) do
-          Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
-        end
-        provider_id = response[:id] || response["id"] if response.respond_to?(:[])
-        raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID" if provider_id.blank?
+      if delivery.provider == "resend"
+        lease_token = SecureRandom.uuid
+        delivery.with_lock do
+          ensure_guest_challenge_sendable!(delivery)
 
-        delivery.update!(status: :sent, provider_id: provider_id, sent_at: Time.current, provider_outcome_unknown: false)
+          delivery.update!(
+            provider: "resend",
+            attempts: 1,
+            provider_attempted_at: Time.current,
+            provider_outcome_unknown: true,
+            transport_context_digest: transport_context_digest,
+            send_lease_token: lease_token,
+            send_lease_expires_at: Time.current + GUEST_CHALLENGE_SEND_DEADLINE + 5.seconds
+          )
+          lease_claimed = true
+          expected_attempts = delivery.attempts
+        end
+
+        provider_deadline = guest_challenge_dispatch_deadline!(privacy_request, delivery, payload,
+          credential: credential, expected_lease_token: lease_token, expected_attempts: expected_attempts,
+          request_deadline: request_deadline)
+
+        provider_io_started = true
+        response = Timeout.timeout(provider_deadline) do
+          send_resend_email(payload, idempotency_key: delivery.idempotency_key)
+        end
+        response_data = Hash.try_convert(response) || {}
+        provider_id = response_data[:id] || response_data["id"]
+        unless provider_id.is_a?(String) && provider_id.present?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider acceptance did not include a message ID"
+        end
+
+        delivery.with_lock do
+          if delivery.content_replay_blocked? || delivery.privacy_redacted? ||
+              MessageDeliveryJob.terminal?(delivery)
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Guest privacy challenge delivery state changed before acceptance settlement"
+          end
+          unless delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+            raise MessageDeliveryJob::UnknownProviderResult,
+              "Provider request lease changed; reconcile acceptance before replay"
+          end
+
+          delivery.update!(
+            status: :sent,
+            provider_id: provider_id,
+            sent_at: Time.current,
+            provider_outcome_unknown: false,
+            send_lease_token: nil,
+            send_lease_expires_at: nil
+          )
+        end
       else
-        raise ProviderDisabled, "Production email is disabled" if Rails.env.production?
+        raise ProviderDisabled unless delivery.provider == "simulated" && Rails.env.local? && !Rails.env.production?
 
-        delivery.update!(provider: "simulated", attempts: 1, status: :sent, sent_at: Time.current)
+        settled = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
+          delivery.with_lock do
+            ensure_guest_challenge_sendable!(delivery)
+            verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+            delivery.update!(attempts: 1, status: :sent, sent_at: Time.current)
+          end
+        end
+        raise GuestChallengeIneligible unless settled
       end
       delivery
-    rescue StandardError => error
-      delivery&.update_columns(status: MessageDelivery.statuses.fetch("failed"), last_error: error.class.name,
-        failed_at: Time.current) unless delivery&.suppressed?
+    rescue GuestChallengeIneligible, Timeout::Error, PrivacyRequest::GuestChallengeLockTimeout, *GUEST_CHALLENGE_SEND_FAILURES => error
+      if delivery&.persisted? && !delivery.suppressed?
+        delivery.with_lock do
+          next if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+            delivery.content_replay_blocked?
+
+          owns_attempt = if lease_claimed
+            delivery.send_lease_token == lease_token &&
+              delivery.send_lease_expires_at.present? &&
+              delivery.attempts == expected_attempts
+          else
+            delivery.send_lease_token.nil? &&
+              !delivery.active_send_lease? &&
+              delivery.attempts.zero? &&
+              !delivery.provider_outcome_unknown? &&
+              delivery.provider_attempted_at.nil?
+          end
+          next unless owns_attempt
+
+          delivery.update_columns(
+            status: MessageDelivery.statuses.fetch("failed"),
+            last_error: error.class.name,
+            failed_at: Time.current,
+            provider_outcome_unknown: lease_claimed && provider_io_started ? delivery.provider_outcome_unknown : false,
+            send_lease_token: nil,
+            send_lease_expires_at: nil,
+            updated_at: Time.current
+          )
+        end
+      end
       raise
+    ensure
+      delivery.preparing_outbound_payload = false if delivery
     end
+
+    def ensure_guest_challenge_sendable!(delivery)
+      if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
+          delivery.content_replay_blocked? || delivery.undeliverable_recipient? ||
+          delivery.attempts.positive? || delivery.provider_outcome_unknown? ||
+          delivery.provider_attempted_at.present? || delivery.send_lease_token.present? || delivery.active_send_lease?
+        raise MessageDeliveryJob::UnknownProviderResult,
+          "Guest privacy challenge delivery was already attempted or closed"
+      end
+    end
+    private :ensure_guest_challenge_sendable!
+
+    def guest_challenge_dispatch_deadline!(privacy_request, delivery, payload, credential:, expected_lease_token:,
+      expected_attempts:, request_deadline:)
+      deadline = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
+        activation_lock_reserve = PrivacyRequest.guest_challenge_lock_timeout_ms / 1000.0
+        remaining_for_provider = (request_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) - activation_lock_reserve
+        unless remaining_for_provider.positive?
+          raise Timeout::Error, "Guest privacy challenge request budget exhausted before provider send"
+        end
+
+        max_provider_deadline = [GUEST_CHALLENGE_SEND_DEADLINE.to_f, remaining_for_provider].min
+        verify_transport_lease_fence!(delivery, expected_lease_token: expected_lease_token,
+          expected_attempts: expected_attempts, max_deadline: max_provider_deadline,
+          check_privacy_redacted: true) do
+          unless configured? && (!Rails.env.staging? || ProviderRehearsal.email_payload_allowed?(payload))
+            raise ProviderDisabled
+          end
+
+          verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+        end
+      end
+      deadline || raise(GuestChallengeIneligible)
+    end
+    private :guest_challenge_dispatch_deadline!
+
+    def verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
+      destination = PrivacyRequest.normalize_guest_email(payload.fetch("to"))
+      unless privacy_request.matches_guest_challenge_delivery?(delivery, destination: destination) &&
+          !guest_challenge_recipient_suppressed?(destination, delivery) &&
+          privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+        raise GuestChallengeIneligible
+      end
+    end
+    private :verify_guest_challenge_recipient!
 
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)
       html = email_wrapper("Verify your HåfaPass privacy request") do
-        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It expires in 15 minutes.</p>"
+        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It is valid for up to 15 minutes.</p>"
       end
       deliver(to: privacy_request.requester_email, subject: "Verify your HåfaPass privacy request",
         html: html, tag: "privacy_request", delivery: delivery)
@@ -223,11 +381,13 @@ class EmailService
     end
 
     def send_privacy_request_confirmation(privacy_request, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       subject = "Your HåfaPass privacy request is complete"
       text = privacy_request.kind == "access" ?
         "Your data export is ready. Use the secure link below within seven days." :
         "We have processed your deletion request. Some financial records remain as explained in your request result."
-      if privacy_request.status == "partially_completed"
+      if privacy_confirmation_partial?(privacy_request)
         subject = "Update on your HåfaPass privacy request"
         text += " Some information still needs to be removed from connected services. HåfaPass support will follow up."
       end
@@ -238,9 +398,30 @@ class EmailService
         tag: "privacy_request", delivery: delivery)
     end
 
+    def privacy_confirmation_partial?(privacy_request)
+      return privacy_request.status == "partially_completed" unless privacy_request.kind == "deletion"
+
+      result = privacy_request.result.is_a?(Hash) ? privacy_request.result : {}
+      manual_steps = Array(result["manual_steps"]).map(&:to_s).reject(&:blank?) -
+        [PrivacyRequestProcessor::CONFIRMATION_CLEANUP_MANUAL_STEP]
+      pending_external = Array(result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?)
+      return true if manual_steps.any? || pending_external.any?
+
+      interim_pending = result["confirmation_handoff_pending"] == true ||
+        result["confirmation_cleanup_pending"] == true ||
+        result["execution_audit_pending"] == true
+      return false if interim_pending
+
+      privacy_request.status == "partially_completed"
+    end
+
     def send_ticket_email_async(ticket, requested_by: nil)
+      recipient = ticket&.attendee_email.to_s.strip
+      return nil if recipient.blank? || MessageDelivery.roster_placeholder_email?(recipient)
+      return nil if ticket.order&.roster_confirmation_held? || ticket.order&.roster_no_email?
+
       delivery = create_delivery(ticket: ticket, order: ticket.order, event: ticket.event, requested_by: requested_by,
-        template: "ticket_delivery", recipient: ticket.attendee_email)
+        template: "ticket_delivery", recipient: recipient)
       MessageDeliveryJob.perform_later(delivery.id)
       delivery
     rescue StandardError => e
@@ -249,13 +430,15 @@ class EmailService
     end
 
     def send_order_recovery_async(order_or_orders, truncated: false, idempotency_key: nil)
-      orders = Array(order_or_orders).compact
+      orders = Array(order_or_orders).compact.reject(&:roster_generic_recovery_blocked?)
       return nil if orders.empty?
 
       primary = orders.first
+      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
+
       metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
       metadata["truncated"] = true if truncated
-      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
       delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
         recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
       MessageDeliveryJob.perform_later(delivery.id) if delivery.queued?
@@ -430,12 +613,15 @@ class EmailService
     def send_ticket_transfer_async(transfer)
       delivery = create_delivery(ticket: transfer.ticket, order: transfer.ticket.order, event: transfer.ticket.event,
         template: "ticket_transfer", recipient: transfer.recipient_email,
-        metadata: { ticket_transfer_id: transfer.id }, idempotency_key: "ticket-transfer/#{transfer.id}")
+        metadata: { ticket_transfer_id: transfer.id, token_version: transfer.token_version },
+        idempotency_key: "ticket-transfer/#{transfer.id}")
       MessageDeliveryJob.perform_later(delivery.id)
       delivery
     end
 
     def send_waiver_sign_link_async(link, requested_by: nil, resend: false)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       key = resend ? "waiver-sign-link/#{link.id}/resend/#{SecureRandom.uuid}" : "waiver-sign-link/#{link.id}"
       delivery = create_delivery(
         ticket: link.ticket,
@@ -456,6 +642,8 @@ class EmailService
     end
 
     def send_waiver_reminder_async(link, milestone:)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       delivery = create_delivery(
         ticket: link.ticket,
         order: link.order,
@@ -683,6 +871,7 @@ class EmailService
 
     # ── Order Confirmation ──────────────────────────────────────────
     def send_order_confirmation(order, delivery: nil)
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held? || MessageDelivery.roster_placeholder_email?(order.buyer_email)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = order.event
@@ -701,7 +890,7 @@ class EmailService
           "order_confirmation.subject"
         end
         [build_order_confirmation_html(order, event, tickets, pdfs: pdfs, current_details: current_details,
-          catalog_items: catalog_items, catalog_only: catalog_only),
+          catalog_items: catalog_items, catalog_only: catalog_only, delivery: delivery),
           safe_subject(t(key, event: event_title(event)))]
       end
 
@@ -710,6 +899,7 @@ class EmailService
     end
 
     def send_order_recovery(order, delivery: nil)
+      return nil if order.nil? || order.roster_generic_recovery_blocked?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       html = build_order_recovery_html(order)
@@ -742,7 +932,7 @@ class EmailService
         .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
         .preload(:event)
         .index_by(&:id)
-      orders = ids.filter_map { |id| by_id[id] }
+      orders = ids.filter_map { |id| by_id[id] }.reject(&:roster_generic_recovery_blocked?)
       return if orders.empty?
       return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
@@ -767,9 +957,9 @@ class EmailService
       recipient = delivery&.recipient.presence || order.buyer_email
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_event_cancelled_html(change, order, holder: holder)
+          build_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_event_change_html(change, order, holder: holder)
+          build_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "event_change", delivery: delivery, order_id: order.id)
@@ -784,9 +974,9 @@ class EmailService
       recipient = holder ? delivery.recipient : (delivery&.recipient.presence || order.buyer_email)
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_pass_event_cancelled_html(change, order, holder: holder)
+          build_pass_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_pass_event_change_html(change, order, holder: holder)
+          build_pass_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "pass_event_change", delivery: delivery, order_id: order.id)
@@ -810,6 +1000,8 @@ class EmailService
 
     # ── Individual Ticket Email ─────────────────────────────────────
     def send_ticket_email(ticket, delivery: nil)
+      recipient = delivery&.recipient.presence || ticket&.attendee_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient) || ticket&.order&.roster_confirmation_held?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = ticket.event
@@ -872,6 +1064,8 @@ class EmailService
     end
 
     def send_ticket_transfer(transfer, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = "#{frontend_url}/ticket-transfers/accept?token=#{ERB::Util.url_encode(TicketTransferCredential.issue(transfer))}"
       event = transfer.ticket.event
       # The recipient may speak a different language from the sender.
@@ -899,6 +1093,8 @@ class EmailService
     end
 
     def send_waiver_sign_link(link, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = link.signing_url
       event = link.event
       ticket = link.ticket
@@ -928,6 +1124,8 @@ class EmailService
     end
 
     def send_waiver_reminder(link, milestone: "reminder_72h", delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = link.signing_url
       event = link.event
       ticket = link.ticket
@@ -952,6 +1150,8 @@ class EmailService
     end
 
     def send_waitlist_offer(offer, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       url = "#{frontend_url}/events/#{offer.event.slug}?waitlist_offer=#{ERB::Util.url_encode(WaitlistCredential.offer(offer))}"
       event = offer.event
       details = commercial_details(delivery)
@@ -994,6 +1194,8 @@ class EmailService
     end
 
     def send_communication_campaign(delivery)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       organization = delivery.event.organization
       token = MarketingUnsubscribe.token(organization: organization, email: delivery.recipient)
       unsubscribe_url = "#{frontend_url}/unsubscribe/#{ERB::Util.url_encode(token)}"
@@ -1020,13 +1222,15 @@ class EmailService
       url = if event.publicly_visible?
         "#{frontend_url}/events/#{ERB::Util.url_encode(event.slug)}"
       elsif order
-        order_access_url(order)
+        order_access_url(order, delivery: delivery)
       end
+      venue_line = [event.venue_name, format_event_date(event)].compact_blank.join(" · ")
       html = email_wrapper("Event reminder") do
         <<~HTML
           <h2 style="color:#1f2937">#{h(event.title)} is coming up</h2>
-          <p style="color:#6b7280">#{h(event.venue_name)} · #{h(format_event_date(event))}</p>
+          <p style="color:#6b7280">#{h(venue_line)}</p>
           #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{order && !event.publicly_visible? ? 'View your order' : 'View event'}</a></p>) : '<p>Contact the organizer for event details.</p>'}
+          #{event_venue_directions_html(event, include_address: true)}
         HTML
       end
       deliver(to: reminder.user.email, subject: safe_subject("Reminder: #{event.title}"), html: html,
@@ -1034,6 +1238,8 @@ class EmailService
     end
 
     def send_organization_invitation(membership, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       organization = membership.organization
       events = organization.events.where(id: membership.pending_event_ids).order(:starts_at)
       role = OrganizationRoles.label(membership.role)
@@ -1056,6 +1262,8 @@ class EmailService
     end
 
     def send_platform_invitation(invitation, delivery: nil)
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
       role = OrganizationRoles.platform_label(invitation.role)
       url = "#{frontend_url}/platform-invitations/accept?token=#{ERB::Util.url_encode(PlatformInvitations.token_for(invitation))}"
       html = email_wrapper("HåfaPass staff invitation") do
@@ -1156,11 +1364,12 @@ class EmailService
 
     # ── Unified delivery method ─────────────────────────────────────
     def deliver(to:, subject:, html:, tag: nil, delivery: nil, attachments: nil, **log_meta)
-      return if to.to_s.strip.downcase.end_with?("@boxoffice.local")
+      recipient = delivery ? delivery.recipient : to
+      return if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
 
       sender_name = log_meta[:sender_name].to_s.gsub(/[\r\n<>"\\]/, " ").squish.first(80)
       from = sender_name.present? ? %("#{sender_name} via HåfaPass" <#{from_email}>) : from_email
-      params = { from: from, to: delivery ? delivery.recipient : to, subject: subject, html: html }
+      params = { from: from, to: recipient, subject: subject, html: html }
       # Ticket PDFs travel as provider-fetched URLs (see TicketEmailAttachments).
       params[:attachments] = attachments if attachments.present?
       params[:reply_to] = ENV["MAILER_REPLY_TO"].to_s.strip.presence || SiteSetting::DEFAULT_SUPPORT_EMAIL
@@ -1177,11 +1386,8 @@ class EmailService
     end
 
     def deliver_payload(params, delivery: nil)
-      if Rails.env.staging? && configured? && !ProviderRehearsal.email_payload_allowed?(params)
-        raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
-      end
       unless configured?
-        if Rails.env.production? || (delivery&.provider == "resend" && delivery.outbound_payload.present?)
+        if Rails.env.production? || (delivery&.provider == "resend" && delivery.prepared_request?)
           raise ProviderDisabled, "Production email is disabled until current Resend evidence is approved"
         end
         Rails.logger.info("[EmailService SIMULATE] delivery=#{delivery&.id} template=#{delivery&.template}")
@@ -1190,11 +1396,164 @@ class EmailService
 
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
 
-      options = { idempotency_key: delivery.idempotency_key }
-      verify_transport_context!(delivery)
-      params = MessageWirePayload.for_delivery(delivery)
-      Resend::Emails.send(params, options: options)
+      dispatch_prepared_delivery(delivery)
     end
+
+    # Unified pre-transport verification for both MessageDeliveryJob and direct
+    # EmailService dispatch. Runs the shared short campaign authorization
+    # boundary when applicable, verifies live gates and exact active lease
+    # ownership under canonical locks, validates frozen wire bytes and staging
+    # recipients outside locks, then rechecks persisted lease/owner/terminal
+    # state at the final boundary and caps the provider deadline by remaining lease.
+    def dispatch_prepared_delivery(delivery)
+      unless delivery.persisted? && !delivery.has_changes_to_save?
+        raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+      end
+
+      delivery.dispatch_provider_io_started = false
+      expected_lease_token = delivery.send_lease_token
+      caller_previously_unknown = delivery.dispatch_previously_unknown
+      caller_expected_attempts = delivery.dispatch_expected_attempts
+
+      if delivery.template == "communication_campaign" && delivery.provider == "resend" && configured?
+        if expected_lease_token.blank?
+          raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+        end
+
+        auth = MessageDeliveryJob.authorize_campaign_dispatch!(
+          delivery,
+          lease_token: expected_lease_token,
+          previously_unknown: caller_previously_unknown,
+          expected_attempts: caller_expected_attempts
+        )
+        if auth == :authorization_cancelled
+          WaitlistDelivery.reconcile_failure!(delivery)
+          MessageProviderEventProcessor.reconcile_for!(delivery)
+          raise DispatchBlocked, CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR
+        end
+      end
+
+      prepared = WaitlistLocks.for_delivery(delivery) do
+        if delivery.provider == "simulated"
+          raise ProviderDisabled, "Production email cannot simulate a delivery" if Rails.env.production?
+
+          next :simulated
+        end
+        unless delivery.provider == "resend" && configured?
+          raise ProviderDisabled, "The prepared email provider is unavailable"
+        end
+        if delivery.content_replay_blocked?
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+        end
+        if MessageDeliveryJob.terminal?(delivery)
+          raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
+        end
+        verify_transport_context!(delivery)
+        unless delivery.attempts.positive? && delivery.provider_attempted_at.present? &&
+            delivery.provider_outcome_unknown? &&
+            expected_lease_token.present? &&
+            delivery.send_lease_token == expected_lease_token &&
+            delivery.active_send_lease? &&
+            (caller_expected_attempts.nil? || delivery.attempts == caller_expected_attempts)
+          raise MessageWirePayload::Unavailable, "A durable active send attempt is required"
+        end
+        if delivery.provider_replay_expired?
+          raise MessageDeliveryJob::ReplayExpired, "Provider result requires reconciliation before replay"
+        end
+
+        effective_previously_unknown = caller_previously_unknown.nil? ?
+          delivery.unconfirmed_provider_result? : (caller_previously_unknown == true)
+
+        if delivery.undeliverable_recipient?
+          MessageDeliveryJob.apply_blocked_dispatch!(
+            delivery,
+            { status: :cancelled, reason: "Recipient address is a reserved placeholder" },
+            previously_unknown: effective_previously_unknown,
+            clear_lease: true
+          )
+          next { blocked_reason: "Recipient address is a reserved placeholder" }
+        end
+
+        if (blocked = MessageDeliveryJob.evaluate_live_dispatch_gate(delivery))
+          MessageDeliveryJob.apply_blocked_dispatch!(
+            delivery,
+            blocked,
+            previously_unknown: effective_previously_unknown,
+            clear_lease: true
+          )
+          next { blocked_reason: blocked[:reason] }
+        end
+
+        { idempotency_key: delivery.idempotency_key }
+      end
+      return { simulated: true } if prepared == :simulated
+      if prepared[:blocked_reason].present?
+        WaitlistDelivery.reconcile_failure!(delivery)
+        MessageProviderEventProcessor.reconcile_for!(delivery)
+        raise DispatchBlocked, prepared[:blocked_reason]
+      end
+
+      sdk_payload = MessageWirePayload.for_delivery(delivery)
+      if Rails.env.staging? && !ProviderRehearsal.email_payload_allowed?(sdk_payload)
+        raise ProviderDisabled, "Staging email is restricted to approved rehearsal recipients"
+      end
+
+      provider_deadline = verify_transport_lease_fence!(
+        delivery,
+        expected_lease_token: expected_lease_token,
+        expected_attempts: caller_expected_attempts,
+        max_deadline: MessageDeliveryJob::PROVIDER_TIMEOUT
+      )
+
+      delivery.dispatch_provider_io_started = true
+      Timeout.timeout(provider_deadline) do
+        send_resend_email(sdk_payload, idempotency_key: prepared.fetch(:idempotency_key))
+      end
+    end
+
+    def send_resend_email(payload, idempotency_key:)
+      Resend::Emails.send(payload, options: { idempotency_key: idempotency_key })
+    rescue NoMethodError => error
+      raise unless error.name == :transform_keys! && !error.receiver.is_a?(Hash)
+
+      raise MessageDeliveryJob::UnknownProviderResult,
+        "Provider returned unexpected JSON response shape (#{error.receiver.class})"
+    end
+    private :send_resend_email
+
+    def verify_transport_lease_fence!(delivery, expected_lease_token:, expected_attempts:, max_deadline:,
+      check_privacy_redacted: false)
+      delivery.with_lock do
+        if delivery.content_replay_blocked?
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+        end
+        if check_privacy_redacted && (delivery.privacy_redacted? || delivery.undeliverable_recipient?)
+          raise MessageWirePayload::Unavailable,
+            "Prepared email content cannot be replayed after privacy_redacted"
+        end
+        if MessageDeliveryJob.terminal?(delivery)
+          raise MessageWirePayload::Unavailable, "Delivery is already in a terminal state"
+        end
+        unless expected_lease_token.present? &&
+            delivery.send_lease_token == expected_lease_token &&
+            (expected_attempts.nil? || delivery.attempts == expected_attempts)
+          raise MessageDeliveryJob::UnknownProviderResult,
+            "Provider request lease changed; reconcile acceptance before replay"
+        end
+
+        yield if block_given?
+
+        remaining_lease = delivery.send_lease_expires_at ? (delivery.send_lease_expires_at - Time.current) : 0.0
+        unless remaining_lease.positive?
+          raise MessageDeliveryJob::UnknownProviderResult, "Provider request lease expired before transport"
+        end
+
+        [max_deadline.to_f, remaining_lease.to_f].min
+      end
+    end
+    private :verify_transport_lease_fence!
 
     def send_prepared_direct(delivery)
       raise MessageWirePayload::Unavailable, "Real email requires a durable MessageDelivery attempt" unless delivery
@@ -1230,10 +1589,10 @@ class EmailService
       HTML
     end
 
-    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil)
+    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil, delivery: nil)
       catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id) if catalog_items.nil?
       catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty? if catalog_only.nil?
-      guest_order_url = order_access_url(order) if order.user_id.nil?
+      guest_order_url = order_access_url(order, delivery: delivery) if order.user_id.nil?
       ticket_rows = tickets.map do |ticket|
         <<~HTML
           <tr>
@@ -1364,6 +1723,7 @@ class EmailService
 
           #{catalog_section}
           #{tickets_section}
+          #{event_venue_directions_section_html(event)}
         HTML
       end
     end
@@ -1386,6 +1746,8 @@ class EmailService
               <a href="#{ticket_url(ticket)}" style="display: inline-block; background: linear-gradient(135deg, #e85a4f 0%, #d64545 100%); color: white; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 16px;">#{ht('ticket.view')}</a>
             </p>
 
+            #{event_venue_directions_html(event, include_address: true)}
+
             <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('ticket.entry_instructions')}</p>
             <p style="color: #9ca3af; font-size: 12px; margin: 16px 0 0;">#{h(SellerIdentity.for_event(event).line)}</p>
             #{pdf_attachment_note(pdfs)}
@@ -1394,10 +1756,10 @@ class EmailService
       end
     end
 
-    def build_event_cancelled_html(change, order, holder:)
+    def build_event_cancelled_html(change, order, holder:, delivery: nil)
       title = event_title(change.event)
       heading = t("event_cancelled.heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       body = email_wrapper(heading) do
         <<~HTML
           <h2 style="color:#1f2937">#{h(heading)}</h2>
@@ -1412,7 +1774,7 @@ class EmailService
     # One notice describes the newest change and any earlier ones it replaced:
     # before comes from the oldest change in the burst (or, for an order placed
     # partway through, the event as it was bought), after from the newest.
-    def build_event_change_html(change, order, holder:)
+    def build_event_change_html(change, order, holder:, delivery: nil)
       event = change.event
       title = event_title(event)
       burst = change.notice_burst_for(order)
@@ -1422,7 +1784,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1433,7 +1795,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << event_change_choice_html(order, change) unless holder
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = holder ? ht("event_change.view_tickets") : ht("event_change.review_order", reference: order.reference)
       body = email_wrapper(heading) do
         <<~HTML
@@ -1443,16 +1805,17 @@ class EmailService
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
     end
 
-    def build_pass_event_cancelled_html(change, order, holder: false)
+    def build_pass_event_cancelled_html(change, order, holder: false, delivery: nil)
       title = event_title(change.event)
       pass_title = event_title(order.event)
       heading = t("pass_event_change.cancelled_heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -1465,7 +1828,7 @@ class EmailService
       [body, safe_subject(t("pass_event_change.cancelled_subject", event: title))]
     end
 
-    def build_pass_event_change_html(change, order, holder: false)
+    def build_pass_event_change_html(change, order, holder: false, delivery: nil)
       event = change.event
       title = event_title(event)
       pass_title = event_title(order.event)
@@ -1476,7 +1839,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1487,7 +1850,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << ht("pass_event_change.informational_note", pass_event: pass_title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -1497,9 +1860,40 @@ class EmailService
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
+    end
+
+    def event_venue_directions_section_html(event)
+      inner = event_venue_directions_html(event, include_address: true)
+      return "" if inner.blank?
+
+      <<~HTML
+        <div style="margin-top: 24px; padding-top: 20px; border-top: 1px solid #e5e7eb;">
+          #{event.venue_name.present? ? %(<p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{h(event.venue_name)}</p>) : ""}
+          #{inner}
+        </div>
+      HTML
+    end
+
+    def event_venue_directions_html(event, include_address: true, include_notes: true)
+      public_loc = VenueDirections.public_location(event)
+      return "" unless public_loc
+
+      parts = []
+      if include_address && event.venue_address.present?
+        parts << %(<p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_address)}</p>)
+      end
+      if include_notes && public_loc.getting_there_notes.present?
+        notes = h(public_loc.getting_there_notes).gsub("\n", "<br>")
+        parts << %(<p style="color: #4b5563; margin: 6px 0 6px; font-size: 13px;"><strong>#{ht('getting_there')}</strong> #{notes}</p>)
+      end
+      if (directions_url = VenueDirections.google_maps_url(event, locale: I18n.locale))
+        parts << %(<p style="margin: 12px 0 0;"><a href="#{h(directions_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('get_directions')}</a></p>)
+      end
+      parts.join
     end
 
     def event_change_rows(before, after, zone)
@@ -1509,10 +1903,31 @@ class EmailService
           was: format_local_datetime(parse_change_time(before[key]), zone) || t("event_change.not_set"),
           now: format_local_datetime(parse_change_time(after[key]), zone) || t("event_change.not_set") }
       end
-      venue = ->(data) { EventChange::NOTICE_VENUE_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
       if changed.include?("venue")
-        rows << { key: "venue", label: t("event_change.labels.venue"),
-          was: venue.call(before).presence || t("event_change.not_set"), now: venue.call(after).presence || t("event_change.not_set") }
+        venue_text = ->(data) { EventChange::NOTICE_VENUE_ADDRESS_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
+        address_keys = EventChange::NOTICE_VENUE_ADDRESS_KEYS.select { |key| before.key?(key) && after.key?(key) }
+        if address_keys.any? { |key| before[key].to_s.strip != after[key].to_s.strip }
+          rows << { key: "venue", label: t("event_change.labels.venue"),
+            was: venue_text.call(before).presence || t("event_change.not_set"),
+            now: venue_text.call(after).presence || t("event_change.not_set") }
+        end
+
+        if before.key?("latitude") && after.key?("latitude") && before.key?("longitude") && after.key?("longitude")
+          before_coords = VenueDirections.formatted_coordinates(before["latitude"], before["longitude"])
+          after_coords = VenueDirections.formatted_coordinates(after["latitude"], after["longitude"])
+          if before_coords != after_coords
+            rows << { key: "map_pin", label: t("event_change.labels.map_pin"),
+              was: before_coords.presence || t("event_change.not_set"),
+              now: after_coords.presence || t("event_change.not_set") }
+          end
+        end
+
+        if before.key?("getting_there_notes") && after.key?("getting_there_notes") &&
+            before["getting_there_notes"].to_s.strip != after["getting_there_notes"].to_s.strip
+          rows << { key: "getting_there", label: t("event_change.labels.getting_there"),
+            was: before["getting_there_notes"].to_s.strip.presence || t("event_change.not_set"),
+            now: after["getting_there_notes"].to_s.strip.presence || t("event_change.not_set") }
+        end
       end
       rows
     end
@@ -1733,6 +2148,7 @@ class EmailService
             <p style="color: #6b7280; margin: 0 0 24px;">#{ht('waitlist.deadline')}</p>
 
             <a href="#{event_url}" style="display: inline-block; background: linear-gradient(135deg, #0e7c7b 0%, #14a3a1 100%); color: white; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 16px;">#{ht('waitlist.cta')}</a>
+            #{event_venue_directions_html(event, include_address: true)}
             #{footer}
           </div>
         HTML
@@ -1763,8 +2179,21 @@ class EmailService
       "#{frontend_url}/tickets/#{ticket.display_credential}"
     end
 
-    def order_access_url(order)
-      token = order.user_id.nil? ? GuestOrderAccess.issue!(order) : nil
+    def order_access_url(order, delivery: nil)
+      token = if order.user_id.nil?
+        # Never acquire an order row lock while holding the delivery lock
+        # (docs/LOCKING.md). Pre-lock preparation (checkout, release, resend,
+        # recovery, and MessageDeliveryJob's pre-lock access refresh) issues or
+        # extends guest access under the order lock beforehand; rendering under
+        # the delivery lock uses the read-only credential builder so concurrent
+        # erasure cannot deadlock. Outside a delivery lock, issue! preserves
+        # guest-link expiry extension (for example when an event is postponed).
+        if delivery&.rendering_under_delivery_lock
+          GuestOrderAccess.credential_for(order)
+        else
+          GuestOrderAccess.issue!(order)
+        end
+      end
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page
       # reads it, stores it and removes it from the address bar.

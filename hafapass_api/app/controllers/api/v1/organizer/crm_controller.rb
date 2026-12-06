@@ -26,8 +26,13 @@ class Api::V1::Organizer::CrmController < Api::V1::Organizer::EventResourcesCont
 
     query = OrganizerSalesQuery.new(event: event, params: params.to_unsafe_h.merge("view" => "tickets"),
       attendee_access: true)
-    rows = query.each_batch.lazy.select { |ticket| !ticket.cancelled? && ticket.holder_email.present? }
-    count = query.relation.where.not(status: Ticket.statuses[:cancelled]).where.not(holder_email: [nil, ""]).count
+    rows = query.each_batch.lazy.select do |ticket|
+      !ticket.cancelled? && ticket.holder_email.present? && !MessageDelivery.placeholder_email?(ticket.holder_email)
+    end
+    count = query.relation.where.not(status: Ticket.statuses[:cancelled])
+      .where.not(holder_email: [nil, ""])
+      .where("LOWER(holder_email) NOT LIKE '%@hafapass.invalid' AND LOWER(holder_email) NOT LIKE '%@privacy.invalid' AND LOWER(holder_email) NOT LIKE '%@boxoffice.local'")
+      .count
     AuditLogger.record!(action: "sales.exported", auditable: event, actor: current_user,
       organization: current_organization, metadata: { filters: query.filters, columns: %w[name email ticket_type ticket_status checked_in_at order_reference purchased_at], row_count: count }, request: request)
     stream_csv(filename: "#{event.slug}-attendees.csv",
@@ -46,6 +51,8 @@ class Api::V1::Organizer::CrmController < Api::V1::Organizer::EventResourcesCont
   end
 
   def active_tickets
-    event.tickets.where.not(status: :cancelled).where.not(holder_email: nil)
+    event.tickets.where.not(status: :cancelled)
+      .where.not(holder_email: [nil, ""])
+      .where("LOWER(holder_email) NOT LIKE '%@hafapass.invalid' AND LOWER(holder_email) NOT LIKE '%@privacy.invalid' AND LOWER(holder_email) NOT LIKE '%@boxoffice.local'")
   end
 end

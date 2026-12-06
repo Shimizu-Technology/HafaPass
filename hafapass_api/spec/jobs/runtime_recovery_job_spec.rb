@@ -203,15 +203,47 @@ RSpec.describe RuntimeRecoveryJob do
   it "retries only safe jobs interrupted by a dead runner and preserves ordinary failures for review" do
     first = MessageDeliveryJob.perform_later(123)
     second = StripeProcessingFeeJob.perform_later(456)
-    [first, second].each do |job|
+    purge_options = { event_id: 17, cursor: [17, 42, 105] }
+    purge = PurgeRosterImportsJob.perform_later(**purge_options)
+    [first, second, purge].each do |job|
       row = SolidQueue::Job.find_by!(active_job_id: job.job_id)
       row.ready_execution.destroy!
-      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: job == first ?
-        "SolidQueue::Processes::ProcessPrunedError" : "StripeProcessingFees::EvidenceError", message: "fixture" })
+      exception_class = job == second ? "StripeProcessingFees::EvidenceError" : "SolidQueue::Processes::ProcessPrunedError"
+      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: exception_class, message: "fixture" })
     end
     described_class.perform_now
     expect(SolidQueue::Job.find_by!(active_job_id: first.job_id).ready_execution).to be_present
     expect(SolidQueue::Job.find_by!(active_job_id: second.job_id).failed_execution).to be_present
+    recovered_purge = SolidQueue::Job.find_by!(active_job_id: purge.job_id)
+    expect(recovered_purge.failed_execution).to be_nil
+    expect(recovered_purge.ready_execution || recovered_purge.blocked_execution).to be_present
+    expect(ActiveJob::Arguments.deserialize(recovered_purge.arguments.fetch("arguments"))).to eq([purge_options])
+  end
+
+  it "leaves interrupted bulk roster deliveries paused while release is OFF and retries interrupted standard mail" do
+    bulk = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
+      recipient: order.buyer_email, provider: "simulated", idempotency_key: "interrupted-bulk",
+      delivery_lane: "bulk_transactional")
+    standard = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
+      recipient: order.buyer_email, provider: "simulated", idempotency_key: "interrupted-standard")
+    rows = [bulk, standard].map do |delivery|
+      row = SolidQueue::Job.find_by!(active_job_id: MessageDeliveryJob.perform_later(delivery.id).job_id)
+      row.ready_execution.destroy!
+      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "fixture" })
+      row
+    end
+    allow(RosterImports::Config).to receive(:mail_release_enabled?).and_return(false)
+
+    described_class.perform_now
+
+    expect(rows.first.reload.failed_execution).to be_present
+    expect(rows.first.ready_execution).to be_nil
+    expect(rows.last.reload.failed_execution).to be_nil
+    expect(rows.last.ready_execution).to be_present
+
+    allow(RosterImports::Config).to receive(:mail_release_enabled?).and_return(true)
+    described_class.perform_now
+    expect(rows.first.reload.failed_execution).to be_nil
   end
 
   it "recovers orphaned claimed messages with the original acceptance identity" do

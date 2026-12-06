@@ -29,8 +29,10 @@ module Api
               raise ActiveRecord::Rollback
             end
 
+            @event.organization.lock!("FOR KEY SHARE")
             Passes::Locking.lock_events!([@event, *included_events])
             if ticket_type.save && sync_included_events!(ticket_type, included_events, included_ids_param)
+              RosterImportPreview.shorten_deadlines_for!(@event) unless included_ids_param.nil?
               saved = true
             else
               raise ActiveRecord::Rollback
@@ -60,6 +62,7 @@ module Api
                 raise ActiveRecord::Rollback
               end
 
+              @event.organization.lock!("FOR KEY SHARE")
               existing_included = @ticket_type.included_events.to_a
               locked_events = Passes::Locking.lock_events!([@event, *existing_included, *included_events])
               locked_event_ids = locked_events.map(&:id)
@@ -79,6 +82,7 @@ module Api
 
               if @ticket_type.update(parsed_ticket_type_params) &&
                   sync_included_events!(@ticket_type, included_events, included_ids_param)
+                RosterImportPreview.shorten_deadlines_for!(@event) unless included_ids_param.nil?
                 updated = true
               else
                 raise ActiveRecord::Rollback
@@ -105,6 +109,7 @@ module Api
             @event.lock!("FOR NO KEY UPDATE")
             @ticket_type.lock!
             destroyed = @ticket_type.destroy
+            RosterImportPreview.shorten_deadlines_for!(@event) if destroyed
             raise ActiveRecord::Rollback unless destroyed
           end
           if destroyed
