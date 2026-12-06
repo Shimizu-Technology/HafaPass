@@ -302,7 +302,7 @@ function RosterImportSession({ eventId, identity }) {
     previewId,
     filter = 'all',
     nextPage = 1,
-    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false, suppressGenericError = false, requireRefreshOnError = false } = {}
+    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false, suppressGenericError = false } = {}
   ) => {
     const epoch = expectedEpoch ?? previewEpochRef.current
     abortPendingRowRequests()
@@ -352,7 +352,6 @@ function RosterImportSession({ eventId, identity }) {
           excludedSelectionIds,
           isInitialLoad,
           suppressGenericError,
-          requireRefreshOnError,
         })
       }
       const effectivePage = nextPagination.page || nextPage
@@ -409,9 +408,6 @@ function RosterImportSession({ eventId, identity }) {
         return 'failed'
       }
       reconcileLoadedView(previewId)
-      if (requireRefreshOnError) {
-        setPreviewRefreshRequired(true)
-      }
       if (!suppressGenericError) {
         setActionError(errorMessage(error, 'Could not load preview rows.'))
       }
@@ -496,9 +492,9 @@ function RosterImportSession({ eventId, identity }) {
       setLoadedView({ previewId: null, filter: outcomeFilterRef.current, page: pageRef.current })
       setRows([])
       setSelectedRowIds([])
+      setPreviewRefreshRequired(true)
       loadPreviewRows(scheduledPreviewId, outcomeFilterRef.current, pageRef.current, {
         expectedEpoch: previewEpochRef.current,
-        requireRefreshOnError: true,
       })
       return true
     }
@@ -670,6 +666,9 @@ function RosterImportSession({ eventId, identity }) {
     e.preventDefault()
     if (!canSubmitPreview || !current()) return
     const hadPendingMutation = Boolean(pendingMutationRef.current)
+    if (hadPendingMutation && activePreviewIdRef.current) {
+      setPreviewRefreshRequired(true)
+    }
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
     abortPendingSubmit()
@@ -775,15 +774,13 @@ function RosterImportSession({ eventId, identity }) {
       if (openPreviewId) reconcileLoadedView(openPreviewId)
       setActionError(errorMessage(error, 'Could not build participant preview.'))
       if (hadPendingMutation && openPreviewId) {
-        const reconciled = await loadPreviewRows(
+        setPreviewRefreshRequired(true)
+        await loadPreviewRows(
           openPreviewId,
           loadedViewRef.current.filter,
           loadedViewRef.current.page,
           { suppressGenericError: true }
         )
-        if (reconciled === 'failed' && mountedRef.current && activePreviewIdRef.current === openPreviewId) {
-          setPreviewRefreshRequired(true)
-        }
       }
     } finally {
       if (pendingSubmitRef.current === request) pendingSubmitRef.current = null
@@ -845,19 +842,24 @@ function RosterImportSession({ eventId, identity }) {
       )
       if (!mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
-        if (mountedRef.current && current() && activePreviewIdRef.current === targetPreviewId) {
-          const refreshed = await loadPreviewRows(
+        if (
+          mountedRef.current &&
+          current() &&
+          activePreviewIdRef.current === targetPreviewId &&
+          !pendingSubmitRef.current &&
+          !pendingDiscardRef.current
+        ) {
+          setPreviewRefreshRequired(true)
+          await loadPreviewRows(
             targetPreviewId,
             outcomeFilterRef.current,
             pageRef.current,
             { suppressGenericError: true }
           )
-          if (refreshed === 'failed' && mountedRef.current && current() && activePreviewIdRef.current === targetPreviewId) {
-            setPreviewRefreshRequired(true)
-          }
         }
         return
       }
+      setPreviewRefreshRequired(true)
       const mutatedSet = new Set(targetRowIds)
       setSelectedRowIds(prev => prev.filter(id => !mutatedSet.has(id)))
       const loadResult = await loadPreviewRows(
@@ -871,7 +873,6 @@ function RosterImportSession({ eventId, identity }) {
         return
       }
       if (loadResult !== 'loaded') {
-        setPreviewRefreshRequired(true)
         setActionError('No-email selection was saved, but refreshing the preview failed. Refresh the preview before making more changes.')
         return
       }
@@ -884,6 +885,21 @@ function RosterImportSession({ eventId, identity }) {
     } catch (error) {
       if (!mountedRef.current || !request.current() || mutationSeq !== mutationSeqRef.current ||
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
+        if (
+          mountedRef.current &&
+          current() &&
+          activePreviewIdRef.current === targetPreviewId &&
+          !pendingSubmitRef.current &&
+          !pendingDiscardRef.current
+        ) {
+          setPreviewRefreshRequired(true)
+          await loadPreviewRows(
+            targetPreviewId,
+            outcomeFilterRef.current,
+            pageRef.current,
+            { suppressGenericError: true }
+          )
+        }
         return
       }
       if (isIntakeDisabledError(error)) {
@@ -919,6 +935,9 @@ function RosterImportSession({ eventId, identity }) {
     if (!preview || discarding || !current()) return
     const targetPreviewId = preview.id
     const hadPendingMutation = Boolean(pendingMutationRef.current)
+    if (hadPendingMutation && activePreviewIdRef.current === targetPreviewId) {
+      setPreviewRefreshRequired(true)
+    }
     const epoch = ++previewEpochRef.current
     invalidatePendingNoEmailMutation()
     abortPendingRowRequests()
@@ -965,15 +984,13 @@ function RosterImportSession({ eventId, identity }) {
       reconcileLoadedView(targetPreviewId)
       setActionError(errorMessage(error, 'Could not discard preview.'))
       if (hadPendingMutation && activePreviewIdRef.current === targetPreviewId) {
-        const reconciled = await loadPreviewRows(
+        setPreviewRefreshRequired(true)
+        await loadPreviewRows(
           targetPreviewId,
           loadedViewRef.current.filter,
           loadedViewRef.current.page,
           { expectedEpoch: epoch, suppressGenericError: true }
         )
-        if (reconciled === 'failed' && mountedRef.current && activePreviewIdRef.current === targetPreviewId) {
-          setPreviewRefreshRequired(true)
-        }
       }
     } finally {
       if (pendingDiscardRef.current === request) pendingDiscardRef.current = null
@@ -1019,7 +1036,7 @@ function RosterImportSession({ eventId, identity }) {
   }
 
   const handleToggleRowSelection = (rowId, checked) => {
-    if (!preview || preview.active === false || previewRefreshRequired || discarding || !current()) return
+    if (!preview || preview.active === false || (previewRefreshRequired && !loadingRowsRef.current) || discarding || !current()) return
     if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
       clearPreviewState()
       setActionError(EXPIRY_CLEARED_MESSAGE)
@@ -1045,7 +1062,7 @@ function RosterImportSession({ eventId, identity }) {
     loadedView.page === page
   )
   const rowActionsDisabled = updatingRows || discarding || loadingRows || previewRefreshRequired || !rowsMatchView
-  const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && !previewRefreshRequired && rowsMatchView)
+  const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && !(previewRefreshRequired && !loadingRows) && rowsMatchView)
 
   if (loading || loadError) {
     return (
@@ -1103,7 +1120,7 @@ function RosterImportSession({ eventId, identity }) {
             </div>
           )}
 
-          {preview && previewRefreshRequired && (
+          {preview && previewRefreshRequired && !loadingRows && (
             <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1543,10 +1560,10 @@ function RosterImportSession({ eventId, identity }) {
                   {rows.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-3 py-6 text-center text-sm text-neutral-500">
-                        {previewRefreshRequired
-                          ? 'Preview rows are hidden until refreshed.'
-                          : loadingRows
-                            ? 'Verifying preview rows…'
+                        {loadingRows
+                          ? 'Verifying preview rows…'
+                          : previewRefreshRequired
+                            ? 'Preview rows are hidden until refreshed.'
                             : 'No rows match this filter.'}
                       </td>
                     </tr>

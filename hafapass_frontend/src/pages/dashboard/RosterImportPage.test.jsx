@@ -2090,7 +2090,7 @@ describe('RosterImportPage', () => {
     }
   })
 
-  it('refreshes the open preview when an invalidated no-email PATCH commits after a failed submit replacement reload', async () => {
+  it('reconciles the open preview to committed rev 2 when a replacement upload aborts an in-flight no-email PATCH and then fails', async () => {
     const user = userEvent.setup()
     const previewRev1 = {
       id: 104,
@@ -2105,6 +2105,7 @@ describe('RosterImportPage', () => {
       revision: 2,
       counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
     }
+    let serverCommitted = false
     let detailCalls = 0
     const baseGet = apiClient.get.getMockImplementation()
     apiClient.get.mockImplementation((url, config) => {
@@ -2113,21 +2114,18 @@ describe('RosterImportPage', () => {
       }
       if (url === '/organizer/events/11/roster_import_previews/104') {
         detailCalls += 1
-        // Call 1 (initial) and Call 2 (submit-failure replacement reload) both happen before PATCH commits -> rev 1
-        // Call 3 (post-PATCH refresh) sees committed rev 2
-        const committed = detailCalls >= 3
         return Promise.resolve({
           data: {
-            preview: committed ? previewRev2 : previewRev1,
+            preview: serverCommitted ? previewRev2 : previewRev1,
             rows: [
               {
                 id: 1041,
                 row_number: 1,
-                outcome: committed ? 'ready' : 'review',
+                outcome: serverCommitted ? 'ready' : 'review',
                 reason_code: 'missing_email',
                 display_name: 'Late Commit Athlete',
                 email: null,
-                email_choice: committed ? 'issue_without_email' : 'needs_resolution',
+                email_choice: serverCommitted ? 'issue_without_email' : 'needs_resolution',
                 has_member_id: true,
                 has_registration_number: false,
                 resolvable_for_no_email: true,
@@ -2140,8 +2138,20 @@ describe('RosterImportPage', () => {
       return baseGet(url, config)
     })
 
-    const patchDeferred = createDeferred()
-    apiClient.patch.mockImplementationOnce(() => patchDeferred.promise)
+    let patchSignal = null
+    apiClient.patch.mockImplementationOnce((_url, _body, config) => {
+      patchSignal = config?.signal
+      // Server commits rev 2 while client PATCH is in flight; Axios rejects with CanceledError on abort
+      serverCommitted = true
+      return new Promise((_resolve, reject) => {
+        const rejectCanceled = () => reject(Object.assign(new Error('canceled'), { name: 'CanceledError', code: 'ERR_CANCELED' }))
+        if (patchSignal?.aborted) {
+          rejectCanceled()
+        } else {
+          patchSignal?.addEventListener('abort', rejectCanceled, { once: true })
+        }
+      })
+    })
     apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: { error: 'Bad CSV' } } })
 
     renderRosterImport()
@@ -2152,20 +2162,15 @@ describe('RosterImportPage', () => {
     await user.selectOptions(screen.getByLabelText(/Authoritative file source/i), 'gi')
     await user.click(screen.getByLabelText(/I confirm this file contains eligible participants only/i))
 
-    // Start PATCH, then immediately submit a failing preview which invalidates the PATCH and runs a rev-1 reload
+    // Start PATCH (server commits rev 2), then submit a failing replacement upload which aborts the PATCH
     await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
     await user.click(screen.getByRole('button', { name: /Build preview/i }))
-    await waitFor(() => expect(detailCalls).toBe(2))
-    expect(screen.getByText(/rev 1/i)).toBeInTheDocument()
 
-    // Now the invalidated PATCH commits on the server and resolves -> page refreshes to rev 2
-    await act(async () => {
-      patchDeferred.resolve({ data: { preview: previewRev2 } })
-      await Promise.resolve()
-    })
-
+    expect(patchSignal?.aborted).toBe(true)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Bad CSV')
     expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
-    expect(detailCalls).toBe(3)
+    expect(screen.getByText('Issue without email')).toBeInTheDocument()
+    expect(detailCalls).toBe(2)
   })
 
   it('does not report a false refresh failure when changing filter supersedes a post-save reload', async () => {
@@ -2516,5 +2521,158 @@ describe('RosterImportPage', () => {
       perfSpy.mockRestore()
       dateSpy.mockRestore()
     }
+  })
+
+  it('keeps Refresh preview recovery available when a wake recheck is canceled by CSV selection or replaced by a failed filter GET', async () => {
+    const user = userEvent.setup()
+    const monoMs = 1_000
+    const wallMs = Date.parse('2026-12-06T10:00:00Z')
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs)
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const activePreview = {
+        id: 109,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: '2026-12-06T10:00:00Z',
+        expires_at: '2026-12-06T10:05:00Z',
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const wakeGet1 = createDeferred()
+      const wakeGet2 = createDeferred()
+      let detailCalls = 0
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [activePreview] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/109') {
+          detailCalls += 1
+          if (detailCalls === 2) return wakeGet1.promise
+          if (detailCalls === 3) return Promise.reject({ response: { status: 500, data: { error: 'Ready filter failed' } } })
+          if (detailCalls === 5) return wakeGet2.promise
+          return Promise.resolve({
+            data: {
+              preview: activePreview,
+              rows: [{ id: 1091, row_number: 1, outcome: 'ready', display_name: 'Wake Cancel Athlete', email: 'wc@example.test', email_choice: 'use_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: false }],
+              pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+            },
+          })
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      expect(await screen.findByText('Wake Cancel Athlete')).toBeInTheDocument()
+
+      // 1. Trigger wake recheck, then cancel it by selecting a local CSV -> must stay hidden with Refresh preview
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+      expect(detailCalls).toBe(2)
+      expect(screen.queryByText('Wake Cancel Athlete')).not.toBeInTheDocument()
+
+      await user.upload(screen.getByLabelText(/UTF-8 CSV file/i), makeCsvFile('Full Name,Email\nOther,o@example.test\n', 'other.csv'))
+      expect(screen.queryByText(/No rows match this filter/i)).not.toBeInTheDocument()
+      expect(screen.getByText(/Preview rows are hidden until refreshed/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Refresh preview/i })).toBeEnabled()
+
+      // 2. Switching to Ready filter fails -> Refresh preview stays available; clicking it recovers
+      await user.click(screen.getByRole('button', { name: /^ready$/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Ready filter failed')
+      expect(screen.getByRole('button', { name: /Refresh preview/i })).toBeEnabled()
+
+      await user.click(screen.getByRole('button', { name: /Refresh preview/i }))
+      expect(await screen.findByText('Wake Cancel Athlete')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+      perfSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('keeps stale Review rows non-actionable and shows Refresh preview when a post-PATCH reload is superseded by a failed filter GET', async () => {
+    const user = userEvent.setup()
+    const previewRev1 = {
+      id: 110,
+      source_scope: 'gi',
+      status: 'previewed',
+      active: true,
+      revision: 1,
+      counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+    }
+    const previewRev2 = {
+      ...previewRev1,
+      revision: 2,
+      counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+    }
+    const postSaveGet = createDeferred()
+    let detailCalls = 0
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({ data: { intake_enabled: true, previews: [previewRev1] } })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/110') {
+        detailCalls += 1
+        if (detailCalls === 1) {
+          return Promise.resolve({
+            data: {
+              preview: previewRev1,
+              rows: [{ id: 1101, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'Stale Row Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }],
+              pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+            },
+          })
+        }
+        if (detailCalls === 2) return postSaveGet.promise
+        if (detailCalls === 3) return Promise.reject({ response: { status: 500, data: { error: 'Ready tab network error' } } })
+        return Promise.resolve({
+          data: {
+            preview: previewRev2,
+            rows: [{ id: 1101, row_number: 1, outcome: 'ready', reason_code: 'missing_email', display_name: 'Stale Row Athlete', email: null, email_choice: 'issue_without_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }],
+            pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+    apiClient.patch.mockResolvedValueOnce({ data: { preview: previewRev2 } })
+
+    renderRosterImport()
+    expect(await screen.findByText('Stale Row Athlete')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+    await waitFor(() => expect(detailCalls).toBe(2))
+
+    // Organizer switches to Ready before post-save reload completes, and the Ready GET fails
+    await user.click(screen.getByRole('button', { name: /^ready$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ready tab network error')
+
+    await act(async () => {
+      postSaveGet.reject(Object.assign(new Error('canceled'), { name: 'CanceledError', code: 'ERR_CANCELED' }))
+      await Promise.resolve()
+    })
+
+    // Old Review row must stay non-actionable and Refresh preview must be shown
+    expect(screen.getByRole('checkbox', { name: /Select row 1/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i })).toBeDisabled()
+    const refreshBtn = screen.getByRole('button', { name: /Refresh preview/i })
+    expect(refreshBtn).toBeEnabled()
+
+    // Clicking Refresh preview loads rev 2 and clears refresh-required state
+    await user.click(refreshBtn)
+    expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
+    expect(screen.getByText('Issue without email')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
   })
 })

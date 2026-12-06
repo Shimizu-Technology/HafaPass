@@ -1402,11 +1402,15 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         reference_type: "member_id", reference_value: "M200",
         verification_basis: "official_registry_verified"
       )
+      m200_row_id = mapped_blank_email_preview.rows.first.id
+      m201_row_id = unmapped_email_col_preview.rows.first.id
       erased_no_col = RosterImports::IndividualEraser.call(
         event: event, privacy_request_id: no_email_case.id,
         reference_type: "member_id", reference_value: "M200", actor: admin
       )
       expect(erased_no_col.erased_row_count).to eq(1)
+      expect(mapped_blank_email_preview.rows.reload.map(&:id)).not_to include(m200_row_id)
+      expect(unmapped_email_col_preview.rows.reload.map(&:id)).to eq([m201_row_id])
       # Never audit raw contacts or keyed contact_hold_digest
       erasure_audits = AuditLog.where(action: "roster_import.staged_rows_erased").pluck(:metadata).to_json
       expect(erasure_audits).not_to include("contact_hold_digest", "excluded-contact@example.test", "bad-contact@localhost")
@@ -1771,6 +1775,8 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
           )
         }
       )
+      rep_previews = [repeated_suppressed_preview, separate_g2_preview]
+      rep_row_ids = rep_previews.map { |preview| preview.rows.ids }
       expect {
         RosterImports::IndividualEraser.call(
           event: event,
@@ -1782,7 +1788,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       }.to raise_error(RosterImports::IndividualEraser::Error) { |e|
         expect(e.code).to eq("conflicting_alias_group")
       }
-      expect(separate_g2_preview.rows.count).to eq(1)
+      expect(rep_previews.map { |preview| preview.reload.rows.ids }).to eq(rep_row_ids)
 
       # 5. Unmapped email column produces contact_hold_state: unknown and MUST NOT establish a new M+G alias link
       unmapped_pair_preview = build_preview(
@@ -1815,6 +1821,8 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
           )
         }
       )
+      unmapped_previews = [unmapped_pair_preview, unmapped_reg_only_preview]
+      unmapped_row_ids = unmapped_previews.map { |preview| preview.rows.ids }
       expect {
         RosterImports::IndividualEraser.call(
           event: event,
@@ -1826,7 +1834,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       }.to raise_error(RosterImports::IndividualEraser::Error) { |e|
         expect(e.code).to eq("conflicting_alias_group")
       }
-      expect(unmapped_reg_only_preview.rows.count).to eq(1)
+      expect(unmapped_previews.map { |preview| preview.reload.rows.ids }).to eq(unmapped_row_ids)
     end
 
     it "erases an invalid row with a malformed status when its valid official member ID digest was retained" do
