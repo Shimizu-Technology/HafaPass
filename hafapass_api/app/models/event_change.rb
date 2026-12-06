@@ -39,7 +39,9 @@ class EventChange < ApplicationRecord
   end
 
   NOTICE_TIME_KEYS = %w[starts_at doors_open_at ends_at].freeze
-  NOTICE_VENUE_KEYS = %w[venue_name venue_address venue_city].freeze
+  NOTICE_VENUE_KEYS = %w[venue_name venue_address venue_city latitude longitude getting_there_notes].freeze
+  NOTICE_VENUE_ADDRESS_KEYS = %w[venue_name venue_address venue_city].freeze
+  NOTICE_COORDINATE_KEYS = %w[latitude longitude].freeze
 
   # What a buyer-facing snapshot comparison shows: moved times, a different
   # venue (only fields both snapshots recorded; older ones have no village)
@@ -49,9 +51,37 @@ class EventChange < ApplicationRecord
     after = after.to_h.stringify_keys
     shared = ->(keys) { keys.select { |key| before.key?(key) && after.key?(key) } }
     keys = shared.call(NOTICE_TIME_KEYS).reject { |key| parse_snapshot_time(before[key]) == parse_snapshot_time(after[key]) }
-    keys << "venue" if shared.call(NOTICE_VENUE_KEYS).any? { |key| before[key].to_s.strip != after[key].to_s.strip }
+    keys << "venue" if venue_snapshot_changed?(before, after, shared)
     keys << "status" if shared.call(%w[status]).any? { |key| before[key].to_s != after[key].to_s }
     keys
+  end
+
+  # Only changes to an existing pin or existing getting-there notes count as a
+  # venue change; adding a first pin or notes when none existed does not.
+  def self.venue_snapshot_changed?(before, after, shared)
+    return true if shared.call(NOTICE_VENUE_ADDRESS_KEYS).any? do |key|
+      normalize_venue_value(key, before[key]) != normalize_venue_value(key, after[key])
+    end
+
+    if shared.call(NOTICE_COORDINATE_KEYS).size == NOTICE_COORDINATE_KEYS.size
+      before_coords = VenueDirections.formatted_coordinates(before["latitude"], before["longitude"])
+      after_coords = VenueDirections.formatted_coordinates(after["latitude"], after["longitude"])
+      return true if before_coords.present? && before_coords != after_coords
+    end
+
+    if before.key?("getting_there_notes") && after.key?("getting_there_notes")
+      before_notes = normalize_venue_value("getting_there_notes", before["getting_there_notes"])
+      after_notes = normalize_venue_value("getting_there_notes", after["getting_there_notes"])
+      return true if before_notes.present? && before_notes != after_notes
+    end
+
+    false
+  end
+
+  def self.normalize_venue_value(key, value)
+    return VenueDirections.format_coord(value).to_s if NOTICE_COORDINATE_KEYS.include?(key)
+
+    value.to_s.strip
   end
 
   def self.parse_snapshot_time(value)

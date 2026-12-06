@@ -65,6 +65,14 @@ threads threads_count, threads_count
 # Specifies the `port` that Puma will listen on to receive requests; default is 3000.
 port ENV.fetch("PORT", 3000)
 
+# Cap HTTP request bodies at the Puma parser layer (including chunked /
+# lengthless requests) before Puma buffers arbitrary data to disk.
+# 12 MiB preserves the largest direct multipart upload route in the app
+# (Api::V1::Admin::TinMatchingController#import, 12,000,000-byte result files
+# plus multipart framing; image uploads use presigned S3 POST), while
+# RosterImportBodyLimit enforces the stricter 5.5 MiB cap on roster CSV routes.
+http_content_length_limit 12_582_912
+
 # Allow puma to be restarted by `bin/rails restart` command.
 plugin :tmp_restart
 
@@ -105,6 +113,16 @@ if RuntimeConfiguration.embedded?
     # in the only process. Nothing forks after boot.
     plugin :solid_queue
     solid_queue_mode :async
+  end
+elsif ENV["RAILS_ENV"] != "test"
+  # The separate job service cannot see the web instance's local spool.
+  # Start one in-process sweep per web instance, never in the cluster master.
+  if RuntimeConfiguration.clustered?
+    before_worker_boot do |index|
+      RosterImports::OrphanTempReaper.start_web_sweeper if index.zero?
+    end
+  else
+    on_booted { RosterImports::OrphanTempReaper.start_web_sweeper }
   end
 end
 

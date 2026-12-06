@@ -238,7 +238,11 @@ RSpec.describe "Buyer operations during an audit storage outage", type: :request
     guest = create(:order, event: event)
     token = GuestOrderAccess.issue!(guest)
     code = nil
-    allow(EmailService).to receive(:send_guest_privacy_challenge_now) { |_item, value| code = value }
+    allow(EmailService).to receive(:configured?).and_return(true)
+    allow(Resend::Emails).to receive(:send) do |payload, **_options|
+      code = payload["html"][/<strong>(\d{6})<\/strong>/, 1]
+      { id: "guest-privacy-audit-outage" }
+    end
     fail_audit_writes!
     post "/api/v1/guest_privacy_requests", params: { kind: "access", order_id: guest.id, guest_token: token }
     expect(response).to have_http_status(:created)
