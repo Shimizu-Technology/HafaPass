@@ -324,20 +324,44 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   def pending_confirmation_deliveries_scope(now:)
+    failed_retry_sql, extra_binds = pending_failed_confirmation_retry_sql
     MessageDelivery.where(
       "(message_deliveries.send_lease_expires_at > :now) OR " \
-      "(message_deliveries.status IN (:in_flight_statuses) " \
-      "AND message_deliveries.template <> :guest_challenge_template " \
+      "(message_deliveries.template <> :guest_challenge_template " \
       "AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = '') " \
       "AND message_deliveries.content_replay_blocked_at IS NULL AND message_deliveries.content_replay_block_reason IS NULL " \
       "AND message_deliveries.attempts < 5 " \
       "AND NOT ((message_deliveries.provider_outcome_unknown OR (message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
-      "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= :replay_cutoff))",
-      now: now,
-      in_flight_statuses: [MessageDelivery.statuses.fetch("queued"), MessageDelivery.statuses.fetch("failed")],
-      guest_challenge_template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
-      replay_cutoff: now - MessageDelivery::PROVIDER_REPLAY_WINDOW
+      "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= :replay_cutoff) " \
+      "AND (message_deliveries.status = :queued_status OR (" \
+      "message_deliveries.status = :failed_status " \
+      "AND COALESCE(message_deliveries.failed_at, message_deliveries.updated_at, message_deliveries.created_at) > :failed_retry_cutoff " \
+      "AND message_deliveries.created_at > :failed_max_age_cutoff " \
+      "AND (#{failed_retry_sql}))))",
+      {
+        now: now,
+        queued_status: MessageDelivery.statuses.fetch("queued"),
+        failed_status: MessageDelivery.statuses.fetch("failed"),
+        guest_challenge_template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
+        replay_cutoff: now - MessageDelivery::PROVIDER_REPLAY_WINDOW,
+        failed_retry_cutoff: now - PrivacyRequestProcessor::CONFIRMATION_FAILED_RETRY_HORIZON,
+        failed_max_age_cutoff: now - PrivacyRequestProcessor::CONFIRMATION_FAILED_MAX_AGE
+      }.merge(extra_binds)
     )
+  end
+
+  def pending_failed_confirmation_retry_sql
+    adapter = MessageDeliveryJob.queue_adapter
+    if PrivacyRequestProcessor.solid_queue_message_delivery_adapter?
+      [PrivacyRequestProcessor.live_solid_queue_delivery_jobs_sql("message_deliveries.id"), {}]
+    elsif adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter)
+      ids = PrivacyRequestProcessor.pending_test_adapter_delivery_ids
+      ids.any? ? ["message_deliveries.id IN (:pending_retry_ids)", { pending_retry_ids: ids }] : ["FALSE", {}]
+    elsif defined?(ActiveJob::QueueAdapters::InlineAdapter) && adapter.is_a?(ActiveJob::QueueAdapters::InlineAdapter)
+      ["FALSE", {}]
+    else
+      ["TRUE", {}]
+    end
   end
 
   def privacy_cleanup_or_handoff_due?(privacy_request, now:)

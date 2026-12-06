@@ -89,6 +89,8 @@ Check key usability in the local rehearsal on web and each worker with `bundle e
 
 Record the local ciphertext and executable rollback proof against the pinned commits. In controlled production, verify the exact release, web and worker readiness, and legacy delivery behavior with `HAFAPASS_ENCRYPTED_DELIVERY_WRITES=false`. Any later production pilot needs a reviewed scope, approved recipients, a rollback plan, and separate activation approval.
 
+Optional runtime tuning: `HAFAPASS_GUEST_CHALLENGE_LOCK_TIMEOUT_MS` (default `2000`, range `1..15000`) bounds how long guest privacy challenge requests wait on the global retention advisory lock before returning a retryable `503` (`Retry-After: 60` on create, `Retry-After: 5` on verify) within the 19-second per-request budget. Leave unset in staging unless rehearsing retention-lock contention.
+
 Configure the TLS reverse proxy and trusted network path so Rails receives the correct HTTPS scheme. The API accepts only its configured hostname. Keep private testing access limited to the selected testers at the hosting layer; application authentication and organization permissions remain enforced.
 
 Build the frontend with `VITE_CLERK_PUBLISHABLE_KEY` set to the matching test key and `VITE_API_URL` set to the staging API URL including `/api/v1` (for example, `https://api-staging.hafapass.example/api/v1`). Serve the production build at the configured frontend HTTPS origin. No live backend secret belongs in a `VITE_` variable.

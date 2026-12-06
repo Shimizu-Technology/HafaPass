@@ -189,9 +189,10 @@ class EmailService
       end
     end
 
-    def send_guest_privacy_challenge_now(privacy_request, code, credential:)
+    def send_guest_privacy_challenge_now(privacy_request, code, credential:, request_deadline: nil)
+      request_deadline ||= PrivacyRequest.guest_challenge_request_deadline
       destination = PrivacyRequest.normalize_guest_email(privacy_request.requester_email)
-      delivery = privacy_request.with_guest_challenge_locks do |order|
+      delivery = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
         next unless privacy_request.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
 
         create_delivery(privacy_request: privacy_request, template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
@@ -225,7 +226,8 @@ class EmailService
         end
 
         provider_deadline = guest_challenge_dispatch_deadline!(privacy_request, delivery, payload,
-          credential: credential, expected_lease_token: lease_token, expected_attempts: expected_attempts)
+          credential: credential, expected_lease_token: lease_token, expected_attempts: expected_attempts,
+          request_deadline: request_deadline)
 
         provider_io_started = true
         response = Timeout.timeout(provider_deadline) do
@@ -262,7 +264,7 @@ class EmailService
       else
         raise ProviderDisabled unless delivery.provider == "simulated" && Rails.env.local? && !Rails.env.production?
 
-        settled = privacy_request.with_guest_challenge_locks do |order|
+        settled = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
           delivery.with_lock do
             ensure_guest_challenge_sendable!(delivery)
             verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
@@ -318,10 +320,18 @@ class EmailService
     end
     private :ensure_guest_challenge_sendable!
 
-    def guest_challenge_dispatch_deadline!(privacy_request, delivery, payload, credential:, expected_lease_token:, expected_attempts:)
-      deadline = privacy_request.with_guest_challenge_locks do |order|
+    def guest_challenge_dispatch_deadline!(privacy_request, delivery, payload, credential:, expected_lease_token:,
+      expected_attempts:, request_deadline:)
+      deadline = privacy_request.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
+        activation_lock_reserve = PrivacyRequest.guest_challenge_lock_timeout_ms / 1000.0
+        remaining_for_provider = (request_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) - activation_lock_reserve
+        unless remaining_for_provider.positive?
+          raise Timeout::Error, "Guest privacy challenge request budget exhausted before provider send"
+        end
+
+        max_provider_deadline = [GUEST_CHALLENGE_SEND_DEADLINE.to_f, remaining_for_provider].min
         verify_transport_lease_fence!(delivery, expected_lease_token: expected_lease_token,
-          expected_attempts: expected_attempts, max_deadline: GUEST_CHALLENGE_SEND_DEADLINE,
+          expected_attempts: expected_attempts, max_deadline: max_provider_deadline,
           check_privacy_redacted: true) do
           unless configured? && (!Rails.env.staging? || ProviderRehearsal.email_payload_allowed?(payload))
             raise ProviderDisabled

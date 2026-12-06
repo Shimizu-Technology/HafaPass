@@ -30,6 +30,10 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
       response.set_header("Retry-After", "60")
       render json: { error: "We couldn't send your code right now. Try again in a minute.", retryable: true },
         status: :service_unavailable
+    when :activation_timeout
+      response.set_header("Retry-After", "60")
+      render json: { error: "We couldn't activate that verification code in time. Please request a new code.", retryable: true },
+        status: :service_unavailable
     else
       render json: { error: "We couldn't send your code right now." }, status: :service_unavailable
     end
@@ -67,7 +71,8 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
   end
 
   def send_and_activate(item, code, credential, destination)
-    failure = send_challenge(item, code, credential)
+    request_deadline = PrivacyRequest.guest_challenge_request_deadline
+    failure = send_challenge(item, code, credential, request_deadline: request_deadline)
     if failure
       item.with_lock do
         block_challenge!(item, "challenge_delivery_failed" => true, "retryable" => failure == :timeout)
@@ -76,7 +81,7 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     end
 
     outcome = begin
-      item.with_guest_challenge_locks do |order|
+      item.with_guest_challenge_locks(request_deadline: request_deadline) do |order|
         delivery = item.lock_guest_challenge_delivery
         if EmailService.guest_challenge_recipient_suppressed?(destination, delivery) ||
             !item.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
@@ -96,13 +101,13 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
       item.with_lock do
         block_challenge!(item, "challenge_activation_blocked" => true, "retryable" => true)
       end
-      :timeout
+      :activation_timeout
     end
     outcome || :ineligible
   end
 
-  def send_challenge(item, code, credential)
-    EmailService.send_guest_privacy_challenge_now(item, code, credential: credential)
+  def send_challenge(item, code, credential, request_deadline: nil)
+    EmailService.send_guest_privacy_challenge_now(item, code, credential: credential, request_deadline: request_deadline)
     nil
   rescue EmailService::GuestChallengeIneligible
     :ineligible

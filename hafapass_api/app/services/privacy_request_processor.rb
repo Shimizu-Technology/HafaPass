@@ -43,6 +43,112 @@ class PrivacyRequestProcessor
     unreadable_recipient_delivery_ids
   ].freeze
   CONFIRMATION_HANDOFF_LEASE = 2.minutes
+  # MessageDeliveryJob uses `retry_on StandardError, wait: :polynomially_longer, attempts: 5`
+  # (~6 minutes of total backoff plus jitter and execution time). Bound deferral on
+  # failed confirmations both by live pending retry execution and a hard finite ceiling
+  # so exhausted pre-claim failures or orphaned queue rows can never defer PII redaction
+  # indefinitely.
+  CONFIRMATION_FAILED_RETRY_HORIZON = 15.minutes
+  CONFIRMATION_FAILED_MAX_AGE = 30.minutes
+  CONFIRMATION_CLEANUP_MIN_RETRY_BACKOFF = 10.seconds
+  CONFIRMATION_CLEANUP_FAILED_BASE_BACKOFF = 15.seconds
+  CONFIRMATION_CLEANUP_FAILED_MAX_BACKOFF = 60.seconds
+
+  def self.solid_queue_message_delivery_adapter?
+    RuntimeConfiguration.solid_queue? &&
+      MessageDeliveryJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+  end
+
+  def self.live_solid_queue_delivery_jobs_sql(delivery_id_sql = "message_deliveries.id")
+    <<~SQL.squish
+      EXISTS (
+        SELECT 1 FROM solid_queue_jobs
+        WHERE solid_queue_jobs.class_name = 'MessageDeliveryJob'
+          AND solid_queue_jobs.finished_at IS NULL
+          AND solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(#{delivery_id_sql})
+          AND NOT EXISTS (
+            SELECT 1 FROM solid_queue_failed_executions
+            WHERE solid_queue_failed_executions.job_id = solid_queue_jobs.id
+          )
+          AND (
+            EXISTS (SELECT 1 FROM solid_queue_scheduled_executions WHERE solid_queue_scheduled_executions.job_id = solid_queue_jobs.id)
+            OR EXISTS (SELECT 1 FROM solid_queue_ready_executions WHERE solid_queue_ready_executions.job_id = solid_queue_jobs.id)
+            OR EXISTS (SELECT 1 FROM solid_queue_claimed_executions WHERE solid_queue_claimed_executions.job_id = solid_queue_jobs.id)
+            OR EXISTS (SELECT 1 FROM solid_queue_blocked_executions WHERE solid_queue_blocked_executions.job_id = solid_queue_jobs.id)
+          )
+      )
+    SQL
+  end
+
+  def self.pending_test_adapter_delivery_ids
+    adapter = MessageDeliveryJob.queue_adapter
+    return [] unless adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter)
+
+    adapter.enqueued_jobs.filter_map do |entry|
+      next unless entry[:job] == MessageDeliveryJob || entry["job_class"] == "MessageDeliveryJob"
+
+      first_arg = Array(entry[:args] || entry["arguments"]).first
+      Integer(first_arg, exception: false)
+    end.uniq
+  end
+
+  def self.confirmation_retry_within_horizon?(delivery, now: Time.current)
+    last_failure_at = delivery.failed_at || delivery.updated_at || delivery.created_at
+    created_at = delivery.created_at || now
+    return false if last_failure_at.nil?
+
+    last_failure_at > now - CONFIRMATION_FAILED_RETRY_HORIZON &&
+      created_at > now - CONFIRMATION_FAILED_MAX_AGE
+  end
+
+  def self.confirmation_retry_horizon_deadline(delivery, now: Time.current)
+    last_failure_at = delivery.failed_at || delivery.updated_at || delivery.created_at || now
+    created_at = delivery.created_at || now
+    [last_failure_at + CONFIRMATION_FAILED_RETRY_HORIZON, created_at + CONFIRMATION_FAILED_MAX_AGE].min
+  end
+
+  def self.pending_delivery_retry_info(delivery, now: Time.current)
+    adapter = MessageDeliveryJob.queue_adapter
+    if solid_queue_message_delivery_adapter?
+      live_jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob", finished_at: nil)
+        .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = ?::jsonb", [delivery.id].to_json)
+        .where.not(id: SolidQueue::FailedExecution.select(:job_id))
+        .where(<<~SQL.squish)
+          EXISTS (SELECT 1 FROM solid_queue_scheduled_executions WHERE solid_queue_scheduled_executions.job_id = solid_queue_jobs.id)
+          OR EXISTS (SELECT 1 FROM solid_queue_ready_executions WHERE solid_queue_ready_executions.job_id = solid_queue_jobs.id)
+          OR EXISTS (SELECT 1 FROM solid_queue_claimed_executions WHERE solid_queue_claimed_executions.job_id = solid_queue_jobs.id)
+          OR EXISTS (SELECT 1 FROM solid_queue_blocked_executions WHERE solid_queue_blocked_executions.job_id = solid_queue_jobs.id)
+        SQL
+      return { pending: false, scheduled_at: nil } unless live_jobs.exists?
+
+      scheduled_at = live_jobs
+        .joins("LEFT OUTER JOIN solid_queue_scheduled_executions ON solid_queue_scheduled_executions.job_id = solid_queue_jobs.id")
+        .pick(Arel.sql("MIN(COALESCE(solid_queue_scheduled_executions.scheduled_at, solid_queue_jobs.scheduled_at))"))
+      return { pending: true, scheduled_at: scheduled_at }
+    end
+
+    if adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter)
+      matches = adapter.enqueued_jobs.select do |entry|
+        (entry[:job] == MessageDeliveryJob || entry["job_class"] == "MessageDeliveryJob") &&
+          Array(entry[:args] || entry["arguments"]).first == delivery.id
+      end
+      return { pending: false, scheduled_at: nil } if matches.empty?
+
+      earliest_at = matches.filter_map do |entry|
+        raw_at = entry[:at] || entry["at"]
+        raw_at.is_a?(Numeric) ? Time.zone.at(raw_at) : raw_at
+      end.min
+      return { pending: true, scheduled_at: earliest_at }
+    end
+
+    if defined?(ActiveJob::QueueAdapters::InlineAdapter) && adapter.is_a?(ActiveJob::QueueAdapters::InlineAdapter)
+      return { pending: false, scheduled_at: nil }
+    end
+
+    # Non-SolidQueue async adapter (e.g., Sidekiq): cannot inspect queue rows in SQL,
+    # so rely on the finite horizon check in callers.
+    { pending: true, scheduled_at: nil }
+  end
 
   def self.finish_confirmation_cleanup!(privacy_request, schedule_retry: true,
     current_active_job_id: nil, current_provider_job_id: nil)
@@ -856,13 +962,42 @@ class PrivacyRequestProcessor
       .select(&:positive?).sort
   end
 
-  def confirmation_awaiting_delivery?(delivery)
-    (delivery.queued? || delivery.failed?) &&
-      delivery.template != PrivacyRequest::GUEST_CHALLENGE_TEMPLATE &&
-      delivery.provider_id.blank? &&
-      !delivery.content_replay_blocked? &&
-      !delivery.provider_replay_expired? &&
-      delivery.attempts < 5
+  def confirmation_awaiting_delivery?(delivery, now: Time.current)
+    return false if delivery.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+    return false if delivery.provider_id.present?
+    return false if delivery.content_replay_blocked? || delivery.provider_replay_expired?
+    return false unless delivery.attempts < 5
+
+    if delivery.queued?
+      true
+    elsif delivery.failed?
+      self.class.confirmation_retry_within_horizon?(delivery, now: now) &&
+        self.class.pending_delivery_retry_info(delivery, now: now)[:pending]
+    else
+      false
+    end
+  end
+
+  def confirmation_retry_wait_until(delivery, now: Time.current)
+    return delivery.send_lease_expires_at if delivery.active_send_lease?(now)
+
+    scheduled_at = self.class.pending_delivery_retry_info(delivery, now: now)[:scheduled_at]
+    candidate = if scheduled_at && scheduled_at > now
+      [scheduled_at, now + CONFIRMATION_CLEANUP_MIN_RETRY_BACKOFF].max
+    elsif delivery.failed?
+      backoff = [
+        CONFIRMATION_CLEANUP_FAILED_BASE_BACKOFF * (2**[delivery.attempts, 0].max),
+        CONFIRMATION_CLEANUP_FAILED_MAX_BACKOFF
+      ].min
+      now + backoff
+    else
+      now + CONFIRMATION_CLEANUP_MIN_RETRY_BACKOFF
+    end
+    if delivery.failed?
+      horizon_deadline = self.class.confirmation_retry_horizon_deadline(delivery, now: now)
+      candidate = [candidate, horizon_deadline].min if horizon_deadline > now
+    end
+    candidate
   end
 
   def receipts_for_delivery(delivery)
@@ -971,6 +1106,7 @@ class PrivacyRequestProcessor
   end
 
   def inspect_live_confirmations
+    now = Time.current
     in_flight_ids = []
     earliest_lease_expires_at = nil
     protected_ids = []
@@ -982,9 +1118,9 @@ class PrivacyRequestProcessor
         protected_ids << confirmation.id
       elsif confirmation_already_anonymized?(confirmation)
         anonymized_ids << confirmation.id
-      elsif confirmation.active_send_lease? || confirmation_awaiting_delivery?(confirmation)
+      elsif confirmation.active_send_lease?(now) || confirmation_awaiting_delivery?(confirmation, now: now)
         in_flight_ids << confirmation.id
-        candidate_retry_at = confirmation.active_send_lease? ? confirmation.send_lease_expires_at : Time.current
+        candidate_retry_at = confirmation_retry_wait_until(confirmation, now: now)
         earliest_lease_expires_at = [earliest_lease_expires_at, candidate_retry_at].compact.min
       else
         unredacted_ids << confirmation.id

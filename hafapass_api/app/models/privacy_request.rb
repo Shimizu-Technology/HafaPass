@@ -6,6 +6,9 @@ class PrivacyRequest < ApplicationRecord
   GUEST_CHALLENGE_LIFETIME = 15.minutes
   GUEST_CHALLENGE_TEMPLATE = "guest_privacy_challenge"
   GUEST_CHALLENGE_LOCK_TIMEOUT_MS = 2_000
+  # Keep all guest-challenge lock waits plus provider HTTP I/O inside a single
+  # 19-second request deadline so worst-case waits stay below the 20s client timeout.
+  GUEST_CHALLENGE_REQUEST_BUDGET = 19.seconds
 
   class GuestChallengeLockTimeout < StandardError; end
 
@@ -49,14 +52,30 @@ class PrivacyRequest < ApplicationRecord
     timeout&.between?(1, 15_000) ? timeout : GUEST_CHALLENGE_LOCK_TIMEOUT_MS
   end
 
+  def self.guest_challenge_request_deadline(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    now + GUEST_CHALLENGE_REQUEST_BUDGET.to_f
+  end
+
+  def self.remaining_guest_challenge_lock_timeout_ms(request_deadline:, base_timeout_ms: guest_challenge_lock_timeout_ms,
+    now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    return base_timeout_ms if request_deadline.nil?
+
+    remaining_ms = ((request_deadline - now) * 1000.0).floor
+    raise GuestChallengeLockTimeout, "Guest privacy challenge request budget exhausted" unless remaining_ms.positive?
+
+    [base_timeout_ms, remaining_ms].min
+  end
+
   # Deletion owns the retention lock and request before acquiring ranked
   # parents. Keep that prefix for every existing guest request mutation that
   # also needs the order. The order lock conflicts with buyer-email updates.
   # Bound the retention-lock wait so unrelated background S3 cleanups cannot
   # exhaust the guest request budget; the transaction rolls back before the
   # timeout error reaches callers.
-  def with_guest_challenge_locks(lock_timeout_ms: self.class.guest_challenge_lock_timeout_ms)
-    LegalHold.with_retention_lock(lock_timeout_ms: lock_timeout_ms) do
+  def with_guest_challenge_locks(lock_timeout_ms: nil, request_deadline: nil)
+    effective_timeout_ms = lock_timeout_ms ||
+      self.class.remaining_guest_challenge_lock_timeout_ms(request_deadline: request_deadline)
+    LegalHold.with_retention_lock(lock_timeout_ms: effective_timeout_ms) do
       lock!
       yield self.class.lock_guest_order(order_id) if guest_challenge_pending?
     end
