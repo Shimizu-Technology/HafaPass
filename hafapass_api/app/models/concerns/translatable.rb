@@ -70,9 +70,10 @@ module Translatable
 
   # True when the field has a current translation in `locale` (or every target).
   def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
+    targets = Array(locales).map(&:to_s)
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
-    Array(locales).any? && entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
-      Array(locales).all? { |locale| entry[locale].present? }
+    targets.any? && entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
+      targets.all? { |locale| entry[locale].present? }
   end
 
   def machine_translation_withheld?(field, snapshot = translations)
@@ -80,12 +81,24 @@ module Translatable
     entry.is_a?(Hash) && entry[WITHHELD_KEY] == true && entry[DIGEST_KEY] == Translatable.digest(self[field])
   end
 
-  def translation_complete?(snapshot = translations)
-    targets = AppLocale.machine_translation_targets(machine_translation_event_id)
+  def translation_complete?(snapshot = translations, locales: nil)
+    targets = locales.nil? ? AppLocale.machine_translation_targets(machine_translation_event_id) : Array(locales).map(&:to_s).uniq
     return false if targets.empty?
 
     translatable_field_names.all? do |field|
       self[field].blank? || machine_translation_current?(field, self[field], snapshot, locales: targets)
+    end
+  end
+
+  # True when every field is blank, currently withheld for its saved English,
+  # or has a current translation for every locale in `locales` (or all targets).
+  def translation_resolved?(snapshot = translations, locales: nil)
+    targets = locales.nil? ? AppLocale.machine_translation_targets(machine_translation_event_id) : Array(locales).map(&:to_s).uniq
+    return false if targets.empty?
+
+    translatable_field_names.all? do |field|
+      self[field].blank? || machine_translation_withheld?(field, snapshot) ||
+        machine_translation_current?(field, self[field], snapshot, locales: targets)
     end
   end
 

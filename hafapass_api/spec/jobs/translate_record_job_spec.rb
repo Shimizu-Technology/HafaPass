@@ -393,4 +393,65 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
     expect(event.content_for("ja")).to include(locale: "en")
   end
+
+  it "restricts outbound GT requests to the bounded locales argument and preserves existing translations" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "Reviewed JA Title" } })
+    event.update_columns(
+      translations: {
+        "title" => { "_digest" => Translatable.digest(event.title), "ja" => "Curated JA Title" },
+        "short_description" => { "_digest" => Translatable.digest(event.short_description), "ja" => "Curated JA Short" }
+      },
+      translation_status: "translated"
+    )
+
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ko"])
+
+    expect(service).to have_received(:translate).once.with(
+      { "title" => "Sunset Fiesta", "short_description" => "Music by the bay" },
+      context: Event.translation_context,
+      locales: ["ko"]
+    )
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ja"])
+    expect(event.reload.translations["title"]).to include("ja" => "Curated JA Title", "ko" => "[ko] Sunset Fiesta")
+    expect(event.localized_content).to eq("ja" => { "title" => "Reviewed JA Title" })
+    expect(event.translation_status).to eq("translated")
+  end
+
+  it "settles a bounded single-locale job as untranslated (not failed or translated) when another enabled locale is still missing" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ja"])
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+    expect(event.reload.translations["title"].keys).to contain_exactly("_digest", "ja")
+    expect(event.translation_complete?(locales: ["ja"])).to be(true)
+    expect(event.translation_complete?).to be(false)
+    expect(event.translation_status).to eq("untranslated")
+  end
+
+  it "preserves bounded locales across retries and skips disallowed requested locales" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    calls = 0
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      calls += 1
+      raise GtTranslationService::TranslationError, "HTTP 503" if calls == 1
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, nil, nil, ["ja"])
+    end
+
+    expect(service).to have_received(:translate).twice.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+    expect(event.reload.translations["title"].keys).to contain_exactly("_digest", "ja")
+
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ko"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+  end
 end

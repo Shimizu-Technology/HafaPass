@@ -528,10 +528,20 @@ Retranslation and backfill:
 - The organizer page polls the status every 5 seconds while a translation is
   pending. Organizer wording remembers which English it was written for and is
   marked "English changed since you wrote this" when that English is edited.
-- `bin/rails translations:backfill` translates every event and ticket type that
-  is `untranslated`, `failed` or `unavailable` and public (run once after
-  turning machine translation on; safe to re-run; it stops at the first
-  out-of-credit answer). `bin/rails translations:status` counts records by status.
+- `bin/rails translations:backfill` inspects eligible public events and ticket
+  types across all `translation_status` values (including `translated`) for
+  missing target-locale coverage, stale English digests, `failed`/`unavailable`
+  rows, and stuck `pending` rows while leaving fresh in-flight `pending` jobs
+  alone. Supports `LOCALES=ja` (or comma-separated target locales; defaults to
+  non-English `HAFAPASS_ENABLED_LOCALES` and allows configured
+  `HAFAPASS_LOCALE_PREVIEW_LOCALES` for allowlisted events), `EVENT_IDS=1,2`
+  (applied to both events and their ticket types), `LIMIT=N` (eligible
+  incomplete event units counted after eligibility and coverage filtering,
+  including ticket-only gaps under already-complete events), and `DRY_RUN=true`
+  (offline zero-request, zero-write estimate of eligible event units, records,
+  missing `(locale, field)` pairs, withheld contact-details fields, and source
+  token volume). Live runs stop immediately on the first out-of-credit or
+  rate-limit answer. `bin/rails translations:status` counts records by status.
 
 ## PDFs
 
