@@ -320,6 +320,7 @@ module RosterImports
             .order(:id)
             .lock("FOR UPDATE")
             .to_a
+          active_ids = participant_tickets.filter_map(&:active_message_delivery_id)
           participant_tickets.each do |pt|
             pt.update_columns(
               roster_participant_id: nil,
@@ -333,7 +334,7 @@ module RosterImports
               updated_at: now
             )
           end
-          cancel_pending_participant_deliveries!(participant_tickets, now: now)
+          cancel_pending_participant_deliveries!(participant_tickets, active_ids: active_ids, now: now)
 
           manual_requests = RosterManualRequest
             .where(roster_participant_id: target_participant.id)
@@ -655,12 +656,13 @@ module RosterImports
     # Closes the erased participant's pending confirmation sends in the erasure
     # transaction (participant ticket -> MessageDelivery lock order). A send
     # already holding its lease is past the dispatch gate and is left alone.
-    def cancel_pending_participant_deliveries!(participant_tickets, now:)
-      return if participant_tickets.empty?
+    def cancel_pending_participant_deliveries!(participant_tickets, now:, active_ids: [])
+      return if participant_tickets.empty? && active_ids.empty?
 
       pt_ids = participant_tickets.map(&:id)
-      active_ids = participant_tickets.filter_map(&:active_message_delivery_id)
-      MessageDelivery.where(roster_participant_ticket_id: pt_ids).or(MessageDelivery.where(id: active_ids))
+      scope = MessageDelivery.where(roster_participant_ticket_id: pt_ids)
+      scope = scope.or(MessageDelivery.where(id: active_ids)) if active_ids.any?
+      scope
         .where(status: %i[queued failed])
         .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
         .order(:id).lock("FOR UPDATE").to_a.each do |delivery|
