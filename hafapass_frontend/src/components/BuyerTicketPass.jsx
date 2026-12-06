@@ -5,6 +5,8 @@ import Ticket from './Ticket'
 import PendingTransfer from './PendingTransfer'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from './MachineTranslationNotice'
+import GetDirections from './GetDirections'
+import { hasDirections } from '../utils/directions'
 import { eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
 
 // `orderId` opens the ticket inside its order, with the previous/next switcher.
@@ -32,7 +34,16 @@ export default function BuyerTicketPass({ event, ticket, isPast, status, canTran
       <h2 className="font-display text-xl font-bold leading-snug text-neutral-950"><Link to={`/events/${event.slug}`} className="ticket-link inline-flex min-h-11 items-center rounded-lg">{content.title}</Link></h2>
       <MachineTranslationNotice {...content.notice} />
       <p className="mt-2 flex items-start gap-2 text-sm leading-relaxed text-neutral-600"><Calendar aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span>{formatEventDate(event.starts_at, timeZone, { weekday: 'short' })} · {formatEventTime(event.starts_at, timeZone)}</span></p>
-      {event.venue_name && <p className="mt-1 flex items-start gap-2 text-sm leading-relaxed text-neutral-600"><MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span>{event.venue_name}</span></p>}
+      {(event.venue_name || event.venue_address) && (
+        <div className="mt-1 flex items-start gap-2 text-sm leading-relaxed text-neutral-600">
+          <MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0">
+            {event.venue_name && <p className="[overflow-wrap:anywhere]">{event.venue_name}</p>}
+            {event.venue_address && <p className="text-xs text-neutral-500 [overflow-wrap:anywhere]">{event.venue_address}</p>}
+          </div>
+        </div>
+      )}
+      {hasDirections(event) && <div className="mt-1.5 -ml-2"><GetDirections event={event} compact /></div>}
       <Link to={href} className="ticket-link mt-3 inline-flex min-h-11 flex-col justify-center rounded-lg text-sm text-neutral-700">
         <span className="font-semibold text-neutral-950">{ticket.ticket_type.name}</span>
         {ticket.seat && <span className="font-semibold text-brand-800">{ticket.seat.display_label}</span>}

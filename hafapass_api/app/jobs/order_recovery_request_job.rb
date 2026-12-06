@@ -14,7 +14,7 @@ class OrderRecoveryRequestJob < ApplicationJob
   def perform(email:, reference: nil, request_id: nil)
     normalized_email = email.to_s.strip.downcase
     normalized_reference = reference.to_s.strip.upcase.presence
-    return if normalized_email.blank?
+    return if normalized_email.blank? || MessageDelivery.placeholder_email?(normalized_email)
 
     idempotency_key = delivery_idempotency_key(request_id)
     delivery_id_to_reenqueue = nil
@@ -86,7 +86,15 @@ class OrderRecoveryRequestJob < ApplicationJob
   end
 
   def find_recoverable_orders(email:, reference:)
-    scope = Order.where(user_id: nil).where("LOWER(BTRIM(buyer_email)) = ?", email)
+    scope = Order.where(user_id: nil)
+      .where("LOWER(BTRIM(buyer_email)) = ?", email)
+      .left_outer_joins(:roster_participant_ticket)
+      .where(
+        "COALESCE(orders.source, '') NOT IN (?) OR (roster_participant_tickets.confirmation_state = ? AND roster_participant_tickets.status = ?)",
+        Order::ROSTER_SOURCES,
+        "released",
+        "active"
+      )
     if reference.present?
       [scope.where(reference: reference).limit(1).to_a, false]
     else
@@ -101,6 +109,7 @@ class OrderRecoveryRequestJob < ApplicationJob
 
   def recoverable_order?(order, email:, reference:)
     return false unless order.user_id.nil?
+    return false if order.roster_generic_recovery_blocked?
     return false unless order.buyer_email.to_s.strip.downcase == email
     return order.reference == reference if reference.present?
 

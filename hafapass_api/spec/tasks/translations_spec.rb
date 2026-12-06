@@ -26,6 +26,22 @@ RSpec.describe "translations:backfill" do
     expect(recent.reload.translation_status).to eq("pending")
   end
 
+  it "skips events and ticket types outside the dispatch allowlist or without targets" do
+    no_targets = create(:event, :published)
+    excluded = create(:event, :published)
+    excluded_type = create(:ticket_type, event: excluded)
+    no_targets_type = create(:ticket_type, event: no_targets)
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => no_targets.id.to_s))
+    records = [excluded, excluded_type, no_targets, no_targets_type]
+    records.each { |record| record.update_column(:translation_status, "untranslated") }
+    allow(AppLocale).to receive(:machine_translation_targets).and_call_original
+    allow(AppLocale).to receive(:machine_translation_targets).with(no_targets.id).and_return([])
+
+    expect { Rake::Task["translations:backfill"].execute }.to output(/Done/).to_stdout
+
+    expect(records.map { |record| record.reload.translation_status }).to all(eq("untranslated"))
+  end
+
   it "recovers a stalled ticket translation after an unrelated edit" do
     ticket_type = create(:ticket_type, event: create(:event, :published))
     requested_at = (Translatable::STUCK_PENDING_AFTER.ago - 1.minute).change(usec: 0)

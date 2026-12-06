@@ -4,14 +4,16 @@ require "uri"
 require "base64"
 require "openssl"
 require_relative "provider_rehearsal"
+require_relative "policy_registry"
 require_relative "launch_capabilities"
+require_relative "../../config/encryption_configuration"
 
 # Staging runs the production runtime against separate data, with real test
 # identity and simulated commerce. It never supplies production approvals.
 class StageSafety
   class ConfigurationError < StandardError; end
 
-  STAGING_LAUNCH_CAPABILITIES = %w[ticket_transfers].freeze
+  STAGING_LAUNCH_CAPABILITIES = (%w[ticket_transfers] + LaunchCapabilities::POLICY_SWITCHES).freeze
 
   class << self
     def call(runtime: false)
@@ -22,6 +24,7 @@ class StageSafety
         public_urls: public_urls?,
         application_secret: application_secret?,
         admission_signing: admission_signing?,
+        active_record_encryption: active_record_encryption?(runtime: runtime),
         admin_bootstrap_disabled: !ActiveModel::Type::Boolean.new.cast(ENV["ENABLE_FIRST_USER_ADMIN_BOOTSTRAP"]),
         no_live_stripe_credentials: no_live_stripe_credentials?,
         provider_rehearsal: ProviderRehearsal.configuration_valid?,
@@ -53,13 +56,19 @@ class StageSafety
       secret.length > 64 && secret == secret.strip
     end
 
+    def active_record_encryption?(runtime: false)
+      return false unless EncryptionConfiguration.configured_in_env?(env: ENV)
+      return true unless runtime
+
+      EncryptionConfiguration.usable?(env: ENV, environment: "staging")
+    end
+
     private
 
-    # Staging rehearses the production launch: general admission plus, at
-    # most, ticket transfers. Seating, sales tools, recurrence or door card
-    # payments enabled through HAFAPASS_LAUNCH_CAPABILITIES fail readiness.
+    # Staging keeps policy switches global-off and rehearses them by allowlist.
     def launch_scope?
-      ENV.fetch("HAFAPASS_LAUNCH_SCOPE", "general_admission") == "general_admission" && LaunchCapabilities.configured? &&
+      ENV.fetch("HAFAPASS_LAUNCH_SCOPE", "general_admission") == "general_admission" &&
+        LaunchCapabilities.configured?(allow_policy_activation: false) &&
         (LaunchCapabilities.additional_capabilities - STAGING_LAUNCH_CAPABILITIES).empty?
     end
 

@@ -23,6 +23,9 @@ class RetentionGuard
 
     payout_ids = references.fetch("payout_id", []) + references.fetch("payout_ids", [])
     Payout.where(id: payout_ids).where(status: Payout.statuses.slice(*MONEY_PAYOUT_STATUSES).values).exists?
+  rescue MessageWirePayload::Unavailable, ActiveRecord::Encryption::Errors::Base
+    # Fail closed if an encrypted delivery payload cannot be decrypted to inspect references.
+    true
   end
 
   def self.protected_batch?(records)
@@ -97,7 +100,7 @@ class RetentionGuard
     end
 
     # Provider deliveries with an unknown outcome must be reconciled first.
-    return true if MessageDelivery.where(order_id: order.id, provider_outcome_unknown: true).exists?
+    return true if MessageDelivery.unconfirmed_provider_result.where(order_id: order.id).exists?
     pending = WebhookEvent.where(status: [:received, :processing])
     return true if pending.where(id: PaymentEvent.joins(:payment)
       .where(payments: { order_id: order.id }).select(:webhook_event_id)).exists?
@@ -117,8 +120,13 @@ class RetentionGuard
 
   def self.references_in(record)
     found = Hash.new { |hash, key| hash[key] = [] }
-    %w[metadata details payload before_data after_data outbound_payload provider_payload].each do |column|
+    %w[metadata details payload before_data after_data provider_payload].each do |column|
       collect(record.public_send(column), found) if record.respond_to?(column)
+    end
+    if record.is_a?(MessageDelivery)
+      collect(record.effective_outbound_payload, found)
+    elsif record.respond_to?(:outbound_payload)
+      collect(record.outbound_payload, found)
     end
     if record.is_a?(WebhookEvent) && record.provider == "stripe"
       object = record.payload.dig("data", "object") || {}

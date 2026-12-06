@@ -17,6 +17,9 @@ RSpec.describe StageSafety do
       "PUBLIC_API_URL" => "https://api-staging.hafapass.example",
       "SECRET_KEY_BASE" => SecureRandom.hex(64),
       "ADMISSION_MANIFEST_PRIVATE_KEY_PEM" => OpenSSL::PKey::RSA.generate(2048).to_pem,
+      "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY" => SecureRandom.hex(32),
+      "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY" => SecureRandom.hex(32),
+      "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT" => SecureRandom.hex(32),
       "ALLOWED_ORIGINS" => "https://staging.hafapass.example",
       "CLERK_AUTHORIZED_PARTIES" => nil,
       "ENABLE_FIRST_USER_ADMIN_BOOTSTRAP" => "false",
@@ -28,7 +31,8 @@ RSpec.describe StageSafety do
       "STRIPE_TEST_SECRET_KEY" => nil,
       "STRIPE_PUBLISHABLE_KEY" => nil,
       "STRIPE_TEST_PUBLISHABLE_KEY" => nil
-    }
+    }.merge(LaunchCapabilities::POLICY_SWITCHES.to_h { |name| ["HAFAPASS_ALLOWLIST_#{name.upcase}", nil] })
+      .merge(LaunchCapabilities::POLICY_SWITCHES.to_h { |name| ["HAFAPASS_POLICY_REVISION_#{name.upcase}", nil] })
   end
 
   around do |example|
@@ -45,6 +49,34 @@ RSpec.describe StageSafety do
     %w[assigned_seating door_card ticket_transfers,advanced_sales_tools not_a_capability].each do |value|
       ENV["HAFAPASS_LAUNCH_CAPABILITIES"] = value
       expect(described_class.call.dig(:checks, :launch_scope)).to be(false), value
+    end
+  end
+
+  it "boots with all three test allowlists and keeps global policy switches off" do
+    allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("staging"))
+    switches = %w[age_no_refund_disclosure sponsor_public_claims captain_entered_player_lists]
+    expect(described_class::STAGING_LAUNCH_CAPABILITIES).to include(*switches)
+    ENV["HAFAPASS_LAUNCH_CAPABILITIES"] = (["ticket_transfers"] + switches).join(",")
+    switches.each { |name| ENV["HAFAPASS_ALLOWLIST_#{name.upcase}"] = "101, 202" }
+
+    expect { described_class.validate! }.not_to raise_error
+    expect(LaunchCapabilities.public_configuration.values_at(*switches)).to eq([false, false, false])
+    expect(LaunchCapabilities.configuration(organization_id: 101).values_at(*switches)).to eq([true, true, true])
+    expect(LaunchCapabilities.configuration(organization_id: 303).values_at(*switches)).to eq([false, false, false])
+  end
+
+  LaunchCapabilities::POLICY_SWITCHES.each do |name|
+    it "rejects an invalid #{name} allowlist and a global activation at staging boot" do
+      ENV["HAFAPASS_ALLOWLIST_#{name.upcase}"] = "101,0"
+      expect { described_class.validate! }.to raise_error(described_class::ConfigurationError, /launch_scope/)
+
+      ENV["HAFAPASS_ALLOWLIST_#{name.upcase}"] = "101"
+      registry = YAML.safe_load_file(PolicyRegistry::DOCUMENT_PATH)
+      allow(PolicyRegistry).to receive(:registry).and_return(
+        registry.merge("policy_switch_revisions" => { name => "fixture-policy-revision" })
+      )
+      ENV["HAFAPASS_POLICY_REVISION_#{name.upcase}"] = "fixture-policy-revision"
+      expect { described_class.validate! }.to raise_error(described_class::ConfigurationError, /launch_scope/)
     end
   end
 
@@ -74,6 +106,28 @@ RSpec.describe StageSafety do
     end
     ENV["ADMISSION_MANIFEST_PRIVATE_KEY_PEM"] = valid_key.to_pem
     expect(described_class.call.dig(:checks, :admission_signing)).to be(true)
+  end
+
+  it "requires Active Record encryption keys on staging and verifies runtime usability without disclosing keys" do
+    EncryptionConfiguration::REQUIRED_ENV_KEYS.each do |name|
+      original = ENV[name]
+      [nil, "", "   ", " #{original}", "#{original} ",
+        EncryptionConfiguration::LOCAL_FALLBACK_VALUES.first].each do |invalid_value|
+        invalid_value.nil? ? ENV.delete(name) : ENV[name] = invalid_value
+        expect(described_class.call.dig(:checks, :active_record_encryption)).to be(false), "#{name}=#{invalid_value.inspect}"
+        expect { described_class.validate! }.to raise_error(
+          described_class::ConfigurationError, "Staging configuration failed: active_record_encryption"
+        )
+        expect(described_class.call.to_json).not_to include(original)
+      end
+      ENV[name] = original
+    end
+
+    expect(described_class.call(runtime: true).dig(:checks, :active_record_encryption)).to be(true)
+    allow(ActiveRecord::Encryption).to receive(:encryptor).and_raise(ActiveRecord::Encryption::Errors::Configuration, "bad key")
+    expect(described_class.call(runtime: false).dig(:checks, :active_record_encryption)).to be(true)
+    expect(described_class.call(runtime: true).dig(:checks, :active_record_encryption)).to be(false)
+    expect(described_class.call(runtime: true).to_json).not_to include("bad key", ENV["ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY"])
   end
 
 

@@ -5,10 +5,12 @@
 # web/worker/clock startup. Rails' PostgreSQL migration advisory lock requires
 # a direct connection, not Neon's transaction-pooled application endpoint.
 require_relative "../config/release_migration_configuration"
+require_relative "../app/services/translation_catalog_parity"
 
 begin
+  TranslationCatalogParity.verify!(api_root: File.expand_path("..", __dir__), env: ENV)
   ReleaseMigrationConfiguration.apply!
-rescue ArgumentError => e
+rescue TranslationCatalogParity::ParityError, ArgumentError => e
   warn e.message
   exit 1
 end

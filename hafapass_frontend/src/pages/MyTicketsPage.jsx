@@ -18,7 +18,10 @@ import useLaunchCapabilities from '../hooks/useLaunchCapabilities'
 import InstallAppHelp from '../components/InstallAppHelp'
 import TicketSwitcher from '../components/TicketSwitcher'
 import { isPassParent, pinnableTonight } from '../utils/tonightTickets'
+import GetDirections from '../components/GetDirections'
 import { isClerkEnabled } from '../utils/demoMode'
+import { checkoutBuyerIdentity } from '../utils/orderAccess'
+import { clearAllVenueDirections, listCachedVenueDirections, saveVenueDirections } from '../utils/venueDirectionsCache'
 
 // Tonight's tickets sit above everything else, one at a time with a switcher
 // for a group, so a buyer at the door never scrolls past the right QR.
@@ -70,6 +73,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
   const [recoveryError, setRecoveryError] = useState(null)
   const [transferTarget, setTransferTarget] = useState(null)
   const [ticketNotice, setTicketNotice] = useState(null)
+  const [offlineDirections, setOfflineDirections] = useState([])
   const [ticketsCapped, setTicketsCapped] = useState(false)
   const tab = new URLSearchParams(location.search).get('tab') === 'orders' ? 'orders' : 'tickets'
   const activeTab = useRef(tab)
@@ -80,12 +84,22 @@ function MyTicketsContent({ refreshSession, signOut }) {
   const [purchaseError, setPurchaseError] = useState(false)
   const purchaseRequest = useRef(0)
   const ticketRequest = useRef(0)
+  const mounted = useRef(true)
   const firstPageLoaded = useRef(false)
   const capabilities = useLaunchCapabilities()
 
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      ticketRequest.current += 1
+    }
+  }, [])
+
   const loadAllTickets = useCallback(async (onPage = () => {}) => {
     const request = ++ticketRequest.current
-    const current = () => request === ticketRequest.current
+    const buyerAtStart = checkoutBuyerIdentity()
+    const current = () => mounted.current && request === ticketRequest.current && checkoutBuyerIdentity() === buyerAtStart
     setTicketsCapped(false)
     const all = []
     let page = 1
@@ -113,7 +127,16 @@ function MyTicketsContent({ refreshSession, signOut }) {
       const next = Number(response.data.meta?.next_page)
       page = Number.isInteger(next) && next > page && !seen.has(next) ? next : null
     }
-    if (current() && page && seen.size === MAX_TICKET_PAGES) setTicketsCapped(true)
+    if (current()) {
+      all.forEach(ticket => {
+        saveVenueDirections(ticket?.event)
+        if (Array.isArray(ticket?.child_tickets)) {
+          ticket.child_tickets.forEach(child => saveVenueDirections(child?.event))
+        }
+      })
+      setOfflineDirections([])
+      if (page && seen.size === MAX_TICKET_PAGES) setTicketsCapped(true)
+    }
     return all
   }, [refreshSession])
 
@@ -172,10 +195,18 @@ function MyTicketsContent({ refreshSession, signOut }) {
     } catch (err) {
       if (err.response?.status === 401) {
         // An expired session is not a failure; invite the visitor to sign in again.
+        clearAllVenueDirections()
+        setOfflineDirections([])
         setSignedOut(true)
-      } else {
+      } else if (err.response?.status === 404) {
+        clearAllVenueDirections()
+        setOfflineDirections([])
         if (!firstPageLoaded.current) setError(t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'))
-        else setTicketNotice(t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'))
+      } else if (!firstPageLoaded.current) {
+        setOfflineDirections(!err.response ? listCachedVenueDirections() : [])
+        setError(t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'))
+      } else {
+        setTicketNotice(t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'))
       }
     } finally {
       setLoading(false)
@@ -383,7 +414,32 @@ function MyTicketsContent({ refreshSession, signOut }) {
               <span className="text-sm text-neutral-600">{t('buyerAccount.myTicketsPage.pageOf', { page: purchaseMeta.current_page, total: purchaseMeta.total_pages })}</span>
               <button type="button" disabled={!purchaseMeta.next_page} onClick={() => loadPurchases(purchaseMeta.next_page)} className="btn-secondary disabled:opacity-50">{t('buyerAccount.myTicketsPage.next')}</button>
             </nav>}
-          </div> : error ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab" className="rounded-xl border border-red-200 bg-red-50 p-6 text-center" ><div role="alert"><p className="text-red-700">{error}</p><button type="button" onClick={fetchOrders} className="btn-secondary mt-4">{t('buyerAccount.myTicketsPage.tryAgain')}</button></div></div> : loading ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab" className="flex min-h-32 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-brand-500" /></div> : eventGroups.length === 0 ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab">
+          </div> : error ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab" className="space-y-4">
+            <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center"><div role="alert"><p className="text-red-700">{error}</p><button type="button" onClick={fetchOrders} className="btn-secondary mt-4">{t('buyerAccount.myTicketsPage.tryAgain')}</button></div></div>
+            {offlineDirections.length > 0 && (
+              <section aria-label={t('directions.savedVenueDirections')} className="card p-5">
+                <h2 className="font-display text-base font-bold text-neutral-950">{t('directions.savedVenueDirections')}</h2>
+                <p className="mt-1 text-sm text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
+                <div className="mt-4 space-y-3">
+                  {offlineDirections.map(loc => (
+                    <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+                      {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
+                      {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                      {loc.getting_there_notes && (
+                        <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                          <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                          {loc.getting_there_notes}
+                        </p>
+                      )}
+                      <div className="mt-2 -ml-2">
+                        <GetDirections location={loc} compact />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div> : loading ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab" className="flex min-h-32 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-brand-500" /></div> : eventGroups.length === 0 ? <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab">
             <TicketStock stub={<div className="px-6 py-4 sm:px-8"><Link to="/events" className="btn-primary w-full sm:w-auto">{t('buyerAccount.myTicketsPage.browseEvents')}</Link></div>}>
               <div className="px-6 py-6 sm:px-8">
                 <Ticket aria-hidden="true" className="mb-4 h-8 w-8 text-brand-700" />

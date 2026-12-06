@@ -69,6 +69,13 @@ class EventLifecycle
         attributes[:published_at] = at if action == :publish && event.published_at.blank?
         # Event stamps restored scanner access in this save while both locks are held.
         event.update!(attributes)
+        if %i[cancel archive].include?(action)
+          pass_event_ids = RosterImportPreview.including_pass_event_ids_for(event.id)
+          if pass_event_ids.any?
+            pass_events = Event.where(id: pass_event_ids, organization_id: event.organization_id).order(:id).to_a
+            RosterImportPreview.shorten_deadlines_for!(*pass_events)
+          end
+        end
         event.event_state_changes.create!(
           actor_user: actor,
           action: action,
@@ -204,6 +211,7 @@ class EventLifecycle
   end
 
   def event_snapshot
+    public_loc = VenueDirections.public_location(event)
     {
       status: event.status,
       starts_at: event.starts_at&.iso8601,
@@ -211,7 +219,10 @@ class EventLifecycle
       doors_open_at: event.doors_open_at&.iso8601,
       venue_name: event.venue_name,
       venue_address: event.venue_address,
-      venue_city: event.venue_city
+      venue_city: event.venue_city,
+      latitude: public_loc&.latitude,
+      longitude: public_loc&.longitude,
+      getting_there_notes: public_loc&.getting_there_notes
     }
   end
 end

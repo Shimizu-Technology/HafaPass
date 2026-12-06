@@ -34,8 +34,15 @@ class LegalHold < ApplicationRecord
 
   # The global key serializes broad email/user holds with S3 deletion. The
   # organization key also fences export objects whose path identifies an org.
-  def self.with_retention_lock(organization_id: nil, wait: true)
-    transaction do
+  def self.with_retention_lock(organization_id: nil, wait: true, lock_timeout_ms: nil)
+    # lock_timeout only bounds a blocking acquire; wait: false never blocks.
+    bounded = wait && lock_timeout_ms.present?
+    transaction(requires_new: bounded) do
+      if bounded
+        timeout = Integer(lock_timeout_ms)
+        previous = connection.select_value("SHOW lock_timeout")
+        connection.execute("SET LOCAL lock_timeout = #{connection.quote("#{timeout}ms")}")
+      end
       if wait
         connection.execute("SELECT pg_advisory_xact_lock(728314, 0)")
       else
@@ -45,6 +52,9 @@ class LegalHold < ApplicationRecord
         bind = ActiveRecord::Relation::QueryAttribute.new("organization_id", Integer(organization_id),
           ActiveRecord::Type::Integer.new)
         connection.exec_query("SELECT pg_advisory_xact_lock(728314, $1)", "Retention organization lock", [bind])
+      end
+      if bounded
+        connection.execute("SET LOCAL lock_timeout = #{connection.quote(previous)}")
       end
       yield
     end

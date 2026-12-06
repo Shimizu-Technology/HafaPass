@@ -56,6 +56,29 @@ RSpec.describe DataRetentionPurgeJob do
     expect(second.reload.buyer_email).to eq("buyer@example.com")
   end
 
+  it "keeps pending deletion handoff and audit state through a scheduled purge" do
+    account = create(:user)
+    attrs = { kind: "deletion", user: account, requester_email: account.email,
+      created_at: 8.years.ago, executed_at: 1.day.ago }
+    handoff = PrivacyRequest.create!(**attrs, status: "partially_completed",
+      result: { "confirmation_handoff_pending" => true, "execution_audit_pending" => true })
+    audit_only = PrivacyRequest.create!(**attrs, status: "partially_completed",
+      result: { "execution_audit_pending" => true })
+    cleanup = PrivacyRequest.create!(**attrs, status: "partially_completed",
+      result: { "confirmation_cleanup_pending" => true })
+    settled = PrivacyRequest.create!(**attrs, status: "completed")
+
+    expect(described_class.perform_now.fetch("privacy_requests")).to eq(1)
+
+    expect(handoff.reload.result).to include("confirmation_handoff_pending" => true, "execution_audit_pending" => true)
+    expect(audit_only.reload.result).to include("execution_audit_pending" => true)
+    expect(cleanup.reload.result).to include("confirmation_cleanup_pending" => true)
+    expect(handoff.requester_email).to eq(account.email)
+    expect(audit_only.requester_email).to eq(account.email)
+    expect(cleanup.requester_email).to eq(account.email)
+    expect(settled.reload.requester_email).not_to eq(account.email)
+  end
+
   it "skips holds and only anonymizes an eligible order once" do
     held = create(:order, completed_at: 8.years.ago)
     other = create(:order, completed_at: 8.years.ago)

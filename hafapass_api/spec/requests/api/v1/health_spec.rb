@@ -22,6 +22,75 @@ RSpec.describe "Health endpoints", type: :request do
       expect(response.parsed_body["revision"]).to be_nil
       expect(response.body).not_to include("invalid-private-configuration")
     end
+
+    it "reports default translation rollout posture with flags off" do
+      use_configured_switches
+      stub_const("ENV", ENV.to_h.except(
+        "HAFAPASS_ENABLED_LOCALES",
+        "HAFAPASS_LOCALE_PREVIEW_LOCALES",
+        "HAFAPASS_MACHINE_TRANSLATION",
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS",
+        "HAFAPASS_TRANSLATION_ALLOWLIST_EVENT_IDS",
+        "HAFAPASS_ROLLOUT_ID"
+      ))
+
+      get "/api/v1/health"
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "enabled_locales" => ["en"],
+        "preview_locales" => [],
+        "machine_translation" => false,
+        "machine_translation_allowlist_count" => 0,
+        "rollout_id" => nil
+      )
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_event_ids")
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_scope")
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_invalid_count")
+    end
+
+    it "reports configured rollout posture without ever exposing allowlist event IDs, credentials, or malformed env values" do
+      use_configured_switches
+      stub_const("ENV", ENV.to_h.merge(
+        "HAFAPASS_ENABLED_LOCALES" => "en,ja,invalid-raw-token",
+        "HAFAPASS_LOCALE_PREVIEW_LOCALES" => "ko,en,zh-Hant,zh,fil,pt,bad-preview",
+        "HAFAPASS_MACHINE_TRANSLATION" => "true",
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => "987654,123456,not-an-id",
+        "HAFAPASS_ROLLOUT_ID" => "rollout-2027-02-01-step1",
+        "GT_API_KEY" => "gt_secret_should_never_leak",
+        "GT_PROJECT_ID" => "prj_should_never_leak"
+      ))
+
+      get "/api/v1/health"
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "enabled_locales" => %w[en ja],
+        "preview_locales" => %w[ko zh-Hant zh tl pt],
+        "machine_translation" => true,
+        "machine_translation_allowlist_count" => 3,
+        "rollout_id" => "rollout-2027-02-01-step1"
+      )
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_event_ids")
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_scope")
+      expect(response.parsed_body).not_to have_key("machine_translation_allowlist_invalid_count")
+      expect(response.body).not_to include(
+        "987654",
+        "123456",
+        "invalid-raw-token",
+        "bad-preview",
+        "not-an-id",
+        "gt_secret_should_never_leak",
+        "prj_should_never_leak"
+      )
+    end
+
+    it "returns nil for a malformed rollout_id instead of echoing raw env content" do
+      stub_const("ENV", ENV.to_h.merge("HAFAPASS_ROLLOUT_ID" => "bad rollout id with spaces and secret=123"))
+      get "/api/v1/health"
+      expect(response.parsed_body["rollout_id"]).to be_nil
+      expect(response.body).not_to include("secret=123")
+    end
   end
 
   describe "GET /api/v1/readiness" do

@@ -5,13 +5,14 @@ RSpec.describe EmailService, "guest privacy challenge" do
   it "sends synchronously without persisting the verification code or an email body" do
     order = create(:order)
     item = PrivacyRequest.create!(kind: "access", order: order, requester_email: order.buyer_email)
-    code = item.issue_guest_challenge!
+    credential = GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(order))
+    code = PrivacyRequest.generate_guest_challenge_code
     allow(described_class).to receive(:configured?).and_return(false)
     expect(MessageDeliveryJob).not_to receive(:perform_later)
 
-    delivery = described_class.send_guest_privacy_challenge_now(item, code)
+    delivery = described_class.send_guest_privacy_challenge_now(item, code, credential: credential)
 
-    expect(item.reload.guest_challenge_digest).to eq(Digest::SHA256.hexdigest(code))
+    expect(item.reload.guest_challenge_digest).to be_nil
     expect(delivery.reload).to have_attributes(status: "sent", metadata: {}, outbound_payload: {},
       outbound_wire_body: nil)
     expect(delivery.attributes.to_json).not_to include(code)
@@ -20,12 +21,13 @@ RSpec.describe EmailService, "guest privacy challenge" do
   it "passes the code only to the synchronous provider call" do
     order = create(:order)
     item = PrivacyRequest.create!(kind: "access", order: order, requester_email: order.buyer_email)
-    code = item.issue_guest_challenge!
+    credential = GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(order))
+    code = PrivacyRequest.generate_guest_challenge_code
     allow(described_class).to receive(:configured?).and_return(true)
     allow(described_class).to receive(:transport_context_digest).and_return("transport-digest")
-    allow(Resend::Emails).to receive(:send).and_return({ id: "provider-message-id" })
+    allow(Resend::Emails).to receive(:send).and_return(Resend::Response.new({ id: "provider-message-id" }, {}))
 
-    delivery = described_class.send_guest_privacy_challenge_now(item, code)
+    delivery = described_class.send_guest_privacy_challenge_now(item, code, credential: credential)
 
     expect(Resend::Emails).to have_received(:send).with(hash_including("html" => include(code),
       "tags" => include({ "name" => "application", "value" => "hafapass" }, { "name" => "category", "value" => "privacy_request" })),

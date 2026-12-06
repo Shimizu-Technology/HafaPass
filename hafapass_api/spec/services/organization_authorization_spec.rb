@@ -71,4 +71,15 @@ RSpec.describe OrganizationAuthorization do
       expect(described_class.org_wide_event_viewer?(user: expired_user, organization: organization)).to be(false)
     end
   end
+
+  it "disables platform admin bypass when allow_platform_admin: false is passed" do
+    admin = create(:user, :admin)
+    expect(described_class.allowed?(user: admin, organization: organization, permission: :manage_events, event: event)).to be(true)
+    expect(described_class.allowed?(user: admin, organization: organization, permission: :manage_events,
+      event: event, allow_platform_admin: false)).to be(false)
+
+    create(:organization_membership, organization: organization, user: admin, role: :manager, status: :active)
+    expect(described_class.allowed?(user: admin, organization: organization, permission: :manage_events,
+      event: event, allow_platform_admin: false)).to be(true)
+  end
 end
