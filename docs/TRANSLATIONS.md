@@ -116,8 +116,11 @@ npm run build              # runs translate:safe first, then vite build
 npm run build:no-translate # vite build only
 ```
 
-Netlify runs `npm run build`, so with the variables set every deploy
-translates new or changed keys before bundling. Still commit the generated
+Netlify runs `npm run build:no-translate`, so deploys never call General
+Translation, even with the variables set on the site. Translations are
+generated deliberately (`npm run translate`), reviewed and committed; the
+build only bundles the committed files. Switching Netlify back to
+`npm run build` is a spending decision for Leon. Still commit the generated
 files (and `gt-lock.json`) so local builds, CI and the API's email copy match
 what was deployed.
 
