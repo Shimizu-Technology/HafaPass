@@ -312,11 +312,17 @@ RSpec.describe "RosterImports permissions, G6 capacity separation, channel/hold 
       )
       expect(guest_entry).not_to be_valid
 
-      # 3. Reserved ticket type refuses max_per_buyer, visibility change, price change, or destroy
+      # 3. Reserved ticket type refuses max_per_buyer, visibility, price, pass changes, or destroy
       athlete_type.max_per_buyer = 1
       expect(athlete_type).not_to be_valid
       athlete_type.reload
       athlete_type.visibility = "public"
+      expect(athlete_type).not_to be_valid
+      athlete_type.reload
+      athlete_type.price_cents = 500
+      expect(athlete_type).not_to be_valid
+      athlete_type.reload
+      athlete_type.is_pass = true
       expect(athlete_type).not_to be_valid
       athlete_type.reload
       expect(athlete_type.destroy).to be(false)

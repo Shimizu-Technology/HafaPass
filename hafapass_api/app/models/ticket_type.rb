@@ -95,7 +95,14 @@ class TicketType < ApplicationRecord
   end
 
   def roster_reserved?
-    persisted? && RosterEventConfiguration.exists?(ticket_type_id: id)
+    return false unless persisted?
+    if has_attribute?(:visibility) && has_attribute?(:price_cents) && has_attribute?(:is_pass)
+      return false unless visibility_in_database == "hidden" &&
+        price_cents_in_database.to_i.zero? &&
+        !is_pass_in_database
+    end
+
+    RosterEventConfiguration.exists?(ticket_type_id: id)
   end
 
   def admissions_for_pass
@@ -354,6 +361,10 @@ class TicketType < ApplicationRecord
   end
 
   def roster_reserved_invariants
+    return unless will_save_change_to_max_per_buyer? ||
+      (will_save_change_to_visibility? && visibility != "hidden") ||
+      (will_save_change_to_price_cents? && price_cents != 0) ||
+      (will_save_change_to_is_pass? && is_pass?)
     return unless roster_reserved?
 
     if will_save_change_to_max_per_buyer?

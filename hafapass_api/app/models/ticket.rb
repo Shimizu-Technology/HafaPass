@@ -424,7 +424,7 @@ class Ticket < ApplicationRecord
     entry_at = occurred_at || at
     previous_skip = @skip_wallet_sync
     @skip_wallet_sync = skip_wallet_sync
-    update!(
+    result = update!(
       status: :checked_in,
       checked_in_at: at,
       first_admitted_at: first_admitted_at || at,
@@ -435,8 +435,11 @@ class Ticket < ApplicationRecord
       re_entry_count: 0,
       re_entry_conflict_flagged: false
     )
-    RosterParticipant.where(active_ticket_id: id, admitted_at: nil)
-      .update_all(admitted_at: first_admitted_at || at, updated_at: at)
+    if order&.roster_order?
+      RosterParticipant.where(active_ticket_id: id, admitted_at: nil)
+        .update_all(admitted_at: first_admitted_at || at, updated_at: at)
+    end
+    result
   ensure
     @skip_wallet_sync = previous_skip
   end
