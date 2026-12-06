@@ -210,6 +210,30 @@ RSpec.describe "Api::V1::Support", type: :request do
     end
   end
 
+  it "agrees across index, resend, and bulk_resend that content-replay-blocked deliveries are not retryable" do
+    blocked = create(:message_delivery, order: order, event: order.event, status: :failed, failed_at: 1.hour.ago,
+      provider_outcome_unknown: true, content_replay_blocked_at: 10.minutes.ago,
+      content_replay_block_reason: "privacy_redacted")
+
+    get "/api/v1/support/message_deliveries", params: { order_id: order.id }, headers: auth_headers(support_user)
+    expect(response).to have_http_status(:ok)
+    row = response.parsed_body.fetch("deliveries").find { |item| item["id"] == blocked.id }
+    expect(row).to include("retryable" => false, "provider_outcome_unknown" => true,
+      "content_replay_block_reason" => "privacy_redacted")
+
+    expect do
+      post "/api/v1/support/message_deliveries/#{blocked.id}/resend", headers: auth_headers(support_user)
+    end.not_to have_enqueued_job(MessageDeliveryJob)
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    expect do
+      post "/api/v1/support/message_deliveries/bulk_resend", params: { status: "failed", event_id: order.event_id },
+        headers: auth_headers(support_user), as: :json
+    end.not_to have_enqueued_job(MessageDeliveryJob)
+    expect(response).to have_http_status(:accepted)
+    expect(response.parsed_body).to include("queued" => 0, "skipped" => { "content_replay_blocked" => 1 })
+  end
+
   it "creates append-only support notes" do
     post "/api/v1/support/notes", params: { order_id: order.id, body: "Buyer confirmed the corrected address." },
       headers: auth_headers(support_user)

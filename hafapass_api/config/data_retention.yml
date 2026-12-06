@@ -621,9 +621,11 @@
         "payload_digest",
         "recipient",
         "outbound_payload",
+        "encrypted_outbound_payload",
         "send_lease_token",
         "transport_context_digest",
         "outbound_wire_body",
+        "encrypted_outbound_wire_body",
         "wire_body_digest"
       ],
       "reviewed_non_pii_columns": [
@@ -2472,7 +2474,11 @@
       "reconciled_at": "system",
       "replay_requested_at": "system",
       "audience_mailing_id": "non-personal",
-      "platform_subscriber_id": "non-personal"
+      "platform_subscriber_id": "non-personal",
+      "encrypted_outbound_payload": "pii",
+      "encrypted_outbound_wire_body": "pii",
+      "content_replay_blocked_at": "system",
+      "content_replay_block_reason": "non-personal"
     },
     "message_provider_events": {
       "id": "system",
