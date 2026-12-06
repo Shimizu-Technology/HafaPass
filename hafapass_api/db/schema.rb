@@ -1001,6 +1001,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.datetime "suspension_lifted_at"
     t.bigint "admission_manifest_generation", default: 0, null: false
     t.integer "age_rule_version", default: 1, null: false
+    t.decimal "latitude", precision: 10, scale: 6
+    t.decimal "longitude", precision: 10, scale: 6
+    t.text "getting_there_notes"
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
@@ -1015,6 +1018,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.check_constraint "age_rule_version > 0", name: "events_age_rule_version_positive"
     t.check_constraint "buyer_fee_percent >= 0 AND buyer_fee_percent <= 100", name: "events_buyer_fee_percent_valid"
     t.check_constraint "fee_policy = ANY (ARRAY[0, 1, 2])", name: "events_fee_policy_valid"
+    t.check_constraint "getting_there_notes IS NULL OR char_length(getting_there_notes) <= 500", name: "events_getting_there_notes_length"
+    t.check_constraint "latitude IS NULL AND longitude IS NULL OR latitude >= '-90'::integer::numeric AND latitude <= 90::numeric AND longitude >= '-180'::integer::numeric AND longitude <= 180::numeric", name: "events_coordinates_valid"
     t.check_constraint "max_capacity IS NULL OR max_capacity > 0", name: "events_capacity_positive"
     t.check_constraint "policy_hold_at IS NULL AND policy_hold_scope IS NULL AND policy_hold_reason IS NULL OR policy_hold_at IS NOT NULL AND (policy_hold_scope::text = ANY (ARRAY['sales'::character varying::text, 'hidden'::character varying::text])) AND char_length(btrim(policy_hold_reason)) > 0", name: "events_policy_hold_consistent"
     t.check_constraint "re_entry_cooldown_minutes IS NULL OR re_entry_cooldown_minutes > 0", name: "events_re_entry_cooldown_positive"
@@ -3555,9 +3560,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.boolean "verified", default: false, null: false
     t.string "village", null: false
     t.string "website_url"
+    t.decimal "latitude", precision: 10, scale: 6
+    t.decimal "longitude", precision: 10, scale: 6
     t.index "lower(translate((village)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_venues_on_folded_village"
     t.index ["active", "village", "name"], name: "index_venues_on_active_and_village_and_name"
     t.index ["slug"], name: "index_venues_on_slug", unique: true
+    t.check_constraint "latitude IS NULL AND longitude IS NULL OR latitude >= '-90'::integer::numeric AND latitude <= 90::numeric AND longitude >= '-180'::integer::numeric AND longitude <= 180::numeric", name: "venues_coordinates_valid"
   end
 
   create_table "waitlist_entries", force: :cascade do |t|

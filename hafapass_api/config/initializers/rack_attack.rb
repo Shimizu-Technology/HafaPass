@@ -423,6 +423,42 @@ class Rack::Attack
     req.ip if req.path.start_with?("/api/v1/uploads/presign") && req.post?
   end
 
+  # Server-side map location parsing may resolve outbound short-link redirects.
+  # Limit per verified user and per IP to protect Puma threads and egress IP reputation.
+  map_location_parse_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
+      %r{\A/+api/+v1/+map_locations/+parse(?:\.[^/]+)?/*\z}
+    )
+  end
+  map_location_parse_user = lambda do |req|
+    next unless map_location_parse_request.call(req)
+    next req.env["hafapass.map_location_parse_user"] if req.env.key?("hafapass.map_location_parse_user")
+
+    token = req.get_header("HTTP_AUTHORIZATION").to_s.match(/\ABearer (\S+)\z/i)&.captures&.first
+    payload = ClerkAuthenticator.verify(token) if token
+    req.env["hafapass.map_location_parse_user"] = payload&.dig("sub").presence
+  end
+  throttle("map-locations-parse/user-1m",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_LOCATIONS_PARSE_PER_USER_1M", 10) },
+    period: 1.minute) do |req|
+    map_location_parse_user.call(req)
+  end
+  throttle("map-locations-parse/user-1h",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_LOCATIONS_PARSE_PER_USER_1H", 60) },
+    period: 1.hour) do |req|
+    map_location_parse_user.call(req)
+  end
+  throttle("map-locations-parse/ip-1m",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_LOCATIONS_PARSE_PER_IP_1M", 20) },
+    period: 1.minute) do |req|
+    req.ip if map_location_parse_request.call(req)
+  end
+  throttle("map-locations-parse/ip-1h",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_LOCATIONS_PARSE_PER_IP_1H", 120) },
+    period: 1.hour) do |req|
+    req.ip if map_location_parse_request.call(req)
+  end
+
   # Funnel telemetry is intentionally anonymous but still write-heavy
   # (CGNAT-safe default: 600/min; tunable via RACK_ATTACK_MARKETPLACE_FUNNEL_PER_IP_1M).
   throttle("marketplace-funnel/ip", limit: proc { |_req| env_limit("RACK_ATTACK_MARKETPLACE_FUNNEL_PER_IP_1M", 600) }, period: 1.minute) do |req|

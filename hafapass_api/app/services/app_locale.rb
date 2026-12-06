@@ -24,7 +24,36 @@ module AppLocale
   GT_CODES = { "tl" => "fil" }.freeze
   TRADITIONAL_CHINESE_REGIONS = %w[tw hk mo].freeze
 
+  # A content-only locale passed by the authenticated public event read.
+  Preview = Struct.new(:code)
+
   module_function
+
+  def preview_locales
+    configured = ENV.fetch("HAFAPASS_LOCALE_PREVIEW_LOCALES", "").split(",").filter_map { |code| normalize(code) }
+    TRANSLATION_TARGETS & configured
+  end
+
+  def preview_event?(event_id)
+    GtTranslationService.event_allowlist.include?(event_id.to_s)
+  end
+
+  def machine_translation_targets(event_id)
+    targets = preview_event?(event_id) ? enabled | preview_locales : enabled
+    targets - [DEFAULT]
+  end
+
+  def content_locale(locale, record:)
+    if locale.is_a?(Preview)
+      return locale.code if preview_locales.include?(locale.code) &&
+        preview_event?(record.machine_translation_event_id) && record.machine_translation_eligible?
+
+      return DEFAULT
+    end
+
+    code = normalize(locale)
+    enabled?(code) ? code : DEFAULT
+  end
 
   # Maps a language tag ("ko-KR", "zh_TW", "fil") to a supported code, or nil.
   def normalize(value)

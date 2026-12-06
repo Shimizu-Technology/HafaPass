@@ -8,12 +8,12 @@ class Api::V1::Me::TicketsController < ApplicationController
       .where(holder_user: current_user)
       .where("tickets.parent_ticket_id IS NULL OR tickets.parent_ticket_id NOT IN (?)", owned_parent_ids)
       .preload(
-        :event, :order, :ticket_transfers,
+        { event: :venue }, :order, :ticket_transfers,
         :inventory_retention, :pending_refund_tickets,
         ticket_type: :included_events,
         parent_ticket: [:pending_refund_tickets, :inventory_retention],
         child_tickets: [
-          :event, :order, :ticket_type, :inventory_retention, :pending_refund_tickets,
+          { event: :venue }, :order, :ticket_type, :inventory_retention, :pending_refund_tickets,
           { parent_ticket: [:pending_refund_tickets, :inventory_retention] }
         ]
       )
@@ -84,6 +84,15 @@ class Api::V1::Me::TicketsController < ApplicationController
         slug: ticket.event.slug,
         status: ticket.event.status,
         venue_name: ticket.event.venue_name,
+        venue_address: ticket.event.venue_address,
+        venue_city: ticket.event.venue_city,
+        **(VenueDirections.public_location(ticket.event).then do |loc|
+          {
+            latitude: loc&.latitude,
+            longitude: loc&.longitude,
+            getting_there_notes: loc&.getting_there_notes
+          }
+        end),
         starts_at: ticket.event.starts_at,
         ends_at: ticket.pass_parent? ? (anchored_ends_at || ticket.event.ends_at) : ticket.event.ends_at,
         timezone: ticket.event.timezone,

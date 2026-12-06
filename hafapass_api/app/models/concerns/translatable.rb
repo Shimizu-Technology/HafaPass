@@ -17,8 +17,9 @@ module Translatable
 
   # "unavailable": General Translation is out of credit or rate limited;
   # buyers see English and the organizer is not told something broke.
-  STATUSES = %w[untranslated pending translated failed unavailable].freeze
+  STATUSES = %w[untranslated pending translated failed unavailable withheld].freeze
   DIGEST_KEY = "_digest"
+  WITHHELD_KEY = "_withheld"
   RETRANSLATE_COOLDOWN = 5.minutes
   STUCK_PENDING_AFTER = 30.minutes
 
@@ -55,7 +56,7 @@ module Translatable
     source = self[field.to_s]
     return nil unless entry.is_a?(Hash) && source.present? && entry[DIGEST_KEY] == Translatable.digest(source)
 
-    entry[locale.to_s].presence
+    entry[locale.to_s].presence unless entry[WITHHELD_KEY] == true
   end
 
   # [text, machine_translated?] for a field in a supported locale.
@@ -68,15 +69,23 @@ module Translatable
   end
 
   # True when the field has a current translation in `locale` (or every target).
-  def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.enabled - [AppLocale::DEFAULT])
+  def machine_translation_current?(field, source = self[field.to_s], snapshot = translations, locales: AppLocale.machine_translation_targets(machine_translation_event_id))
     entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
-    entry.is_a?(Hash) && entry[DIGEST_KEY] == Translatable.digest(source) &&
+    Array(locales).any? && entry.is_a?(Hash) && entry[WITHHELD_KEY] != true && entry[DIGEST_KEY] == Translatable.digest(source) &&
       Array(locales).all? { |locale| entry[locale].present? }
   end
 
+  def machine_translation_withheld?(field, snapshot = translations)
+    entry = snapshot.is_a?(Hash) ? snapshot[field.to_s] : nil
+    entry.is_a?(Hash) && entry[WITHHELD_KEY] == true && entry[DIGEST_KEY] == Translatable.digest(self[field])
+  end
+
   def translation_complete?(snapshot = translations)
+    targets = AppLocale.machine_translation_targets(machine_translation_event_id)
+    return false if targets.empty?
+
     translatable_field_names.all? do |field|
-      self[field].blank? || machine_translation_current?(field, self[field], snapshot)
+      self[field].blank? || machine_translation_current?(field, self[field], snapshot, locales: targets)
     end
   end
 
@@ -85,18 +94,25 @@ module Translatable
   # not: :unavailable (off or no credentials), :not_public, :recently_requested.
   def retranslate!
     return :unavailable unless GtTranslationService.enabled?
-    return :not_public unless machine_translation_eligible?
+    return :not_public unless machine_translation_dispatch_allowed?
     return :recently_requested if retranslation_too_soon?
 
-    queue_translation!(nil, force: true)
-    :queued
+    queue_translation!(nil, force: true) ? :queued : :unavailable
+  end
+
+  def machine_translation_dispatch_allowed?
+    machine_translation_eligible? && GtTranslationService.event_allowed?(machine_translation_event_id)
   end
 
   def queue_translation!(fields, force: false)
-    columns = { translation_status: "pending" }
-    columns[:translation_requested_at] = Time.current
-    update_columns(columns)
-    TranslateRecordJob.perform_later(self.class.name, id, fields, force)
+    return unless GtTranslationService.enabled? && machine_translation_dispatch_allowed?
+    return if AppLocale.machine_translation_targets(machine_translation_event_id).empty?
+
+    requested_at = Time.current.floor(6)
+    names = fields || translatable_field_names
+    source_digests = names.index_with { |field| Translatable.digest(self[field]) }
+    update_columns(translation_status: "pending", translation_requested_at: requested_at)
+    TranslateRecordJob.perform_later(self.class.name, id, fields, force, requested_at, source_digests)
   end
 
   private
@@ -126,7 +142,7 @@ module Translatable
     became_eligible = @translation_became_eligible
     @translatable_changes = nil
     @translation_became_eligible = nil
-    return unless GtTranslationService.enabled? && machine_translation_eligible?
+    return unless GtTranslationService.enabled? && machine_translation_dispatch_allowed?
 
     queue_translation!(fields)
     translation_cascade if became_eligible

@@ -404,6 +404,7 @@
         "short_description",
         "venue_address",
         "venue_name",
+        "getting_there_notes",
         "organizer_sales_suspension_reason"
       ]
     },
@@ -2097,6 +2098,9 @@
       "venue_city": "pii",
       "venue_id": "system",
       "venue_name": "pii",
+      "latitude": "non-personal",
+      "longitude": "non-personal",
+      "getting_there_notes": "pii",
       "custom_slug": "non-personal",
       "policy_hold_at": "system",
       "policy_hold_scope": "pii",
@@ -3698,6 +3702,8 @@
       "address": "pii",
       "created_at": "system",
       "description": "pii",
+      "latitude": "non-personal",
+      "longitude": "non-personal",
       "name": "pii",
       "slug": "pii",
       "updated_at": "system",
