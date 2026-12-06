@@ -2304,4 +2304,217 @@ describe('RosterImportPage', () => {
     expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
   })
+
+  it('keeps private rows hidden and exposes Refresh preview recovery when wake re-verification fails transiently', async () => {
+    const user = userEvent.setup()
+    const monoMs = 1_000
+    let wallMs = Date.parse('2026-12-06T10:00:00Z')
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs)
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const activePreview = {
+        id: 107,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: '2026-12-06T10:00:00Z',
+        expires_at: '2026-12-06T10:05:00Z',
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+      }
+      const recoveredPreview = {
+        ...activePreview,
+        revision: 2,
+      }
+      let detailCalls = 0
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [activePreview] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/107') {
+          detailCalls += 1
+          if (detailCalls === 2) {
+            return Promise.reject({ response: { status: 500, data: { error: 'Transient wake network error' } } })
+          }
+          return Promise.resolve({
+            data: {
+              preview: detailCalls === 1 ? activePreview : recoveredPreview,
+              rows: [
+                {
+                  id: 1071,
+                  row_number: 1,
+                  outcome: 'ready',
+                  display_name: 'Wake Recovery Athlete',
+                  email: 'wake@example.test',
+                  email_choice: 'use_email',
+                  has_member_id: true,
+                  has_registration_number: false,
+                  resolvable_for_no_email: false,
+                },
+              ],
+              pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+            },
+          })
+        }
+        return baseGet(url, config)
+      })
+
+      renderRosterImport()
+      expect(await screen.findByText('Wake Recovery Athlete')).toBeInTheDocument()
+
+      // Simulate wake with backward clock step -> wake GET fails transiently with 500
+      wallMs -= 2 * 60_000
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+
+      // Private rows MUST remain hidden, error shown, and Refresh preview button available
+      expect(await screen.findByRole('alert')).toHaveTextContent('Transient wake network error')
+      expect(screen.queryByText('Wake Recovery Athlete')).not.toBeInTheDocument()
+      const refreshBtn = screen.getByRole('button', { name: /Refresh preview/i })
+      expect(refreshBtn).toBeEnabled()
+
+      // Clicking Refresh preview recovers the preview and restores rows cleanly
+      await user.click(refreshBtn)
+      expect(await screen.findByText('Wake Recovery Athlete')).toBeInTheDocument()
+      expect(screen.getByText(/rev 2/i)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
+      expect(detailCalls).toBe(3)
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+      perfSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('does not abort an in-flight no-email PATCH or discard DELETE when returning to the tab', async () => {
+    const user = userEvent.setup()
+    const monoMs = 1_000
+    const wallMs = Date.parse('2026-12-06T10:00:00Z')
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => monoMs)
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs)
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const previewRev1 = {
+        id: 108,
+        source_scope: 'gi',
+        status: 'previewed',
+        active: true,
+        revision: 1,
+        server_time: '2026-12-06T10:00:00Z',
+        expires_at: '2026-12-06T10:05:00Z',
+        counts: { total: 1, ready: 0, repeated: 0, excluded: 0, review: 1, invalid: 0, no_email: 0 },
+      }
+      const previewRev2 = {
+        ...previewRev1,
+        revision: 2,
+        counts: { total: 1, ready: 1, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+      }
+      let detailCalls = 0
+      const wakeGetAfterPatch = createDeferred()
+      const wakeGetAfterDiscard = createDeferred()
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({ data: { intake_enabled: true, previews: [previewRev1] } })
+        }
+        if (url === '/organizer/events/11/roster_import_previews/108') {
+          detailCalls += 1
+          if (detailCalls === 1) {
+            return Promise.resolve({
+              data: {
+                preview: previewRev1,
+                rows: [{ id: 1081, row_number: 1, outcome: 'review', reason_code: 'missing_email', display_name: 'Tab Return Athlete', email: null, email_choice: 'needs_resolution', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }],
+                pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+              },
+            })
+          }
+          if (detailCalls === 2) return wakeGetAfterPatch.promise
+          if (detailCalls === 3) {
+            return Promise.resolve({
+              data: {
+                preview: previewRev2,
+                rows: [{ id: 1081, row_number: 1, outcome: 'ready', reason_code: 'missing_email', display_name: 'Tab Return Athlete', email: null, email_choice: 'issue_without_email', has_member_id: true, has_registration_number: false, resolvable_for_no_email: true }],
+                pagination: { page: 1, per_page: 50, total_count: 1, total_pages: 1 },
+              },
+            })
+          }
+          return wakeGetAfterDiscard.promise
+        }
+        return baseGet(url, config)
+      })
+
+      const patchDeferred = createDeferred()
+      let patchSignal = null
+      apiClient.patch.mockImplementationOnce((_url, _body, config) => {
+        patchSignal = config?.signal
+        return patchDeferred.promise
+      })
+
+      renderRosterImport()
+      expect(await screen.findByText('Tab Return Athlete')).toBeInTheDocument()
+
+      // 1. Start PATCH, then return to tab -> rows hide for re-verification, but PATCH is NOT aborted
+      await user.click(screen.getByRole('button', { name: /Issue all missing\/invalid in view without email/i }))
+      expect(patchSignal?.aborted).toBe(false)
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+      expect(patchSignal?.aborted).toBe(false)
+      expect(screen.queryByText('Tab Return Athlete')).not.toBeInTheDocument()
+      expect(detailCalls).toBe(2)
+
+      // PATCH resolves -> post-PATCH refresh runs and restores committed rev 2 cleanly
+      await act(async () => {
+        patchDeferred.resolve({ data: { preview: previewRev2 } })
+        await Promise.resolve()
+      })
+      expect(await screen.findByText(/rev 2/i)).toBeInTheDocument()
+      expect(screen.getByText('Issue without email')).toBeInTheDocument()
+
+      // 2. Start Discard DELETE, then return to tab -> DELETE is NOT aborted and completes cleanly
+      const deleteDeferred = createDeferred()
+      let deleteSignal = null
+      apiClient.delete.mockImplementationOnce((_url, config) => {
+        deleteSignal = config?.signal
+        return deleteDeferred.promise
+      })
+
+      await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+      expect(deleteSignal?.aborted).toBe(false)
+
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+      expect(deleteSignal?.aborted).toBe(false)
+      expect(screen.queryByText('Tab Return Athlete')).not.toBeInTheDocument()
+
+      await act(async () => {
+        deleteDeferred.resolve({ data: { preview: { ...previewRev2, active: false, status: 'invalidated' } } })
+        await Promise.resolve()
+      })
+      expect(await screen.findByText('Preview discarded and staged rows cleared.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Discard preview/i })).not.toBeInTheDocument()
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+      perfSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
 })

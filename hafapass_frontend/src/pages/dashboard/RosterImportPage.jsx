@@ -52,7 +52,7 @@ const isIntakeDisabledError = error =>
   error.response?.status === 422 && error.response?.data?.code === 'roster_import_disabled'
 
 const isTerminalPreviewError = error =>
-  [401, 403, 404].includes(error.response?.status) ||
+  [401, 403, 404, 410].includes(error.response?.status) ||
   error.response?.data?.code === 'preview_not_active' ||
   isIntakeDisabledError(error)
 
@@ -302,7 +302,7 @@ function RosterImportSession({ eventId, identity }) {
     previewId,
     filter = 'all',
     nextPage = 1,
-    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false, suppressGenericError = false } = {}
+    { expectedEpoch, preserveSelection = false, excludedSelectionIds = null, isInitialLoad = false, suppressGenericError = false, requireRefreshOnError = false } = {}
   ) => {
     const epoch = expectedEpoch ?? previewEpochRef.current
     abortPendingRowRequests()
@@ -352,6 +352,7 @@ function RosterImportSession({ eventId, identity }) {
           excludedSelectionIds,
           isInitialLoad,
           suppressGenericError,
+          requireRefreshOnError,
         })
       }
       const effectivePage = nextPagination.page || nextPage
@@ -394,7 +395,7 @@ function RosterImportSession({ eventId, identity }) {
       if (isTerminalPreviewError(error)) {
         loadingRowsRef.current = false
         setLoadingRows(false)
-        if (error.response?.data?.code === 'preview_not_active') {
+        if (error.response?.data?.code === 'preview_not_active' || error.response?.status === 410) {
           clearPreviewState()
           setActionError(errorMessage(error, 'Could not load preview rows.'))
         } else {
@@ -408,6 +409,9 @@ function RosterImportSession({ eventId, identity }) {
         return 'failed'
       }
       reconcileLoadedView(previewId)
+      if (requireRefreshOnError) {
+        setPreviewRefreshRequired(true)
+      }
       if (!suppressGenericError) {
         setActionError(errorMessage(error, 'Could not load preview rows.'))
       }
@@ -487,18 +491,15 @@ function RosterImportSession({ eventId, identity }) {
     const reverifyPreviewOnClockUncertainty = () => {
       if (!mountedRef.current || !current()) return false
       if (activePreviewIdRef.current !== scheduledPreviewId) return false
-      const nextEpoch = ++previewEpochRef.current
-      invalidatePendingNoEmailMutation()
       abortPendingRowRequests()
-      abortPendingDiscard()
       loadedViewRef.current = { previewId: null, filter: outcomeFilterRef.current, page: pageRef.current }
       setLoadedView({ previewId: null, filter: outcomeFilterRef.current, page: pageRef.current })
-      setPreview(null)
-      setPreviewExpiryDeadline(null)
       setRows([])
       setSelectedRowIds([])
-      setPreviewRefreshRequired(false)
-      loadPreviewRows(scheduledPreviewId, outcomeFilterRef.current, pageRef.current, { expectedEpoch: nextEpoch })
+      loadPreviewRows(scheduledPreviewId, outcomeFilterRef.current, pageRef.current, {
+        expectedEpoch: previewEpochRef.current,
+        requireRefreshOnError: true,
+      })
       return true
     }
 
@@ -542,7 +543,7 @@ function RosterImportSession({ eventId, identity }) {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [abortPendingDiscard, abortPendingRowRequests, clearPreviewState, current, invalidatePendingNoEmailMutation, loadPreviewRows, preview, previewExpiryDeadline])
+  }, [abortPendingRowRequests, clearPreviewState, current, loadPreviewRows, preview, previewExpiryDeadline])
 
   const handleFileChange = async e => {
     abortPendingRowRequests()
@@ -1542,7 +1543,11 @@ function RosterImportSession({ eventId, identity }) {
                   {rows.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-3 py-6 text-center text-sm text-neutral-500">
-                        No rows match this filter.
+                        {previewRefreshRequired
+                          ? 'Preview rows are hidden until refreshed.'
+                          : loadingRows
+                            ? 'Verifying preview rows…'
+                            : 'No rows match this filter.'}
                       </td>
                     </tr>
                   )}
