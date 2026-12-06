@@ -1,3 +1,6 @@
+import i18next from 'i18next'
+import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
+
 const accessKey = (orderId) => `hafapass:order-access:${orderId}`
 const activeCheckoutKey = (slug) => `hafapass:active-checkout:${slug}`
 const activeCheckoutBuyerKey = slug => `hafapass:active-checkout-buyer:${slug}`
@@ -114,10 +117,29 @@ export function recordBuyerRefundOutcome(orderId, operation, data = {}) {
 }
 
 const checkoutAttemptKey = slug => `hafapass:checkout-attempt:${slug}`
+
+export const ORDER_ACCESS_ERROR_CODES = {
+  CHECKOUT_ATTEMPT_CONFLICT: 'checkout_attempt_conflict',
+}
+
+const ORDER_ACCESS_ERROR_KEYS = {
+  [ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT]: 'orderAccess.errors.checkoutAttemptConflict',
+}
+
+export function orderAccessErrorMessage(code = ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT, { locale = activeIntlLocale() } = {}) {
+  const key = Object.hasOwn(ORDER_ACCESS_ERROR_KEYS, code)
+    ? ORDER_ACCESS_ERROR_KEYS[code]
+    : ORDER_ACCESS_ERROR_KEYS[ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT]
+  return i18next.t(key, { lng: normalizeLanguage(locale) || DEFAULT_LANGUAGE })
+}
+
 export class CheckoutAttemptConflict extends Error {
-  constructor() {
-    super('An earlier checkout is still unconfirmed. Recover it before changing your order.')
+  constructor(code = ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT) {
+    const resolvedCode = Object.hasOwn(ORDER_ACCESS_ERROR_KEYS, code) ? code : ORDER_ACCESS_ERROR_CODES.CHECKOUT_ATTEMPT_CONFLICT
+    super(orderAccessErrorMessage(resolvedCode))
     this.name = 'CheckoutAttemptConflict'
+    this.code = resolvedCode
+    this.messageKey = ORDER_ACCESS_ERROR_KEYS[resolvedCode]
   }
 }
 
