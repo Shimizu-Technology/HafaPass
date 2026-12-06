@@ -38,7 +38,10 @@ class Order < ApplicationRecord
     return false unless roster_order?
     return true if roster_no_email?
 
-    roster_participant_ticket&.confirmation_released? != true
+    pt = roster_participant_ticket
+    return true unless pt&.confirmation_released? && pt.active_status?
+
+    false
   end
 
   after_create :audit_buyer_agreement

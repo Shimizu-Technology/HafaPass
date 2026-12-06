@@ -37,6 +37,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     render json: {
       intake_enabled: intake_enabled,
       issuance_enabled: RosterImports::Config.issuance_enabled?,
+      mail_release_enabled: RosterImports::Config.mail_release_enabled?,
       can_issue: RosterImports::Authorization.can_issue?(user: current_user, organization: current_organization, event: @event),
       event: {
         id: @event.id,

@@ -165,9 +165,17 @@ class EmailService
     # ── Async Methods (use these from controllers) ──────────────────
     # These enqueue background jobs for better performance
 
+    def default_delivery_provider
+      delivery_provider
+    end
+
     def send_order_confirmation_async(order, requested_by: nil, template: "order_confirmation")
       return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held?
       return nil if MessageDelivery.roster_placeholder_email?(order.buyer_email)
+
+      if order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+        GuestOrderAccess.issue!(order)
+      end
 
       delivery = create_delivery(order: order, event: order.event, requested_by: requested_by, template: template,
         recipient: order.buyer_email, idempotency_key: template == "order_confirmation" ? "order-confirmation/#{order.id}" : nil)
@@ -882,7 +890,7 @@ class EmailService
           "order_confirmation.subject"
         end
         [build_order_confirmation_html(order, event, tickets, pdfs: pdfs, current_details: current_details,
-          catalog_items: catalog_items, catalog_only: catalog_only),
+          catalog_items: catalog_items, catalog_only: catalog_only, delivery: delivery),
           safe_subject(t(key, event: event_title(event)))]
       end
 
@@ -949,9 +957,9 @@ class EmailService
       recipient = delivery&.recipient.presence || order.buyer_email
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_event_cancelled_html(change, order, holder: holder)
+          build_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_event_change_html(change, order, holder: holder)
+          build_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "event_change", delivery: delivery, order_id: order.id)
@@ -966,9 +974,9 @@ class EmailService
       recipient = holder ? delivery.recipient : (delivery&.recipient.presence || order.buyer_email)
       html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
         if change.change_type == "cancelled"
-          build_pass_event_cancelled_html(change, order, holder: holder)
+          build_pass_event_cancelled_html(change, order, holder: holder, delivery: delivery)
         else
-          build_pass_event_change_html(change, order, holder: holder)
+          build_pass_event_change_html(change, order, holder: holder, delivery: delivery)
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "pass_event_change", delivery: delivery, order_id: order.id)
@@ -1214,7 +1222,7 @@ class EmailService
       url = if event.publicly_visible?
         "#{frontend_url}/events/#{ERB::Util.url_encode(event.slug)}"
       elsif order
-        order_access_url(order)
+        order_access_url(order, delivery: delivery)
       end
       html = email_wrapper("Event reminder") do
         <<~HTML
@@ -1579,10 +1587,10 @@ class EmailService
       HTML
     end
 
-    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil)
+    def build_order_confirmation_html(order, event, tickets, pdfs: nil, current_details: false, catalog_items: nil, catalog_only: nil, delivery: nil)
       catalog_items = order.order_items.includes(:catalog_item).reject(&:item_ticket?).sort_by(&:id) if catalog_items.nil?
       catalog_only = catalog_items.any? && order.order_items.none?(&:item_ticket?) && tickets.empty? if catalog_only.nil?
-      guest_order_url = order_access_url(order) if order.user_id.nil?
+      guest_order_url = order_access_url(order, delivery: delivery) if order.user_id.nil?
       ticket_rows = tickets.map do |ticket|
         <<~HTML
           <tr>
@@ -1743,10 +1751,10 @@ class EmailService
       end
     end
 
-    def build_event_cancelled_html(change, order, holder:)
+    def build_event_cancelled_html(change, order, holder:, delivery: nil)
       title = event_title(change.event)
       heading = t("event_cancelled.heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       body = email_wrapper(heading) do
         <<~HTML
           <h2 style="color:#1f2937">#{h(heading)}</h2>
@@ -1761,7 +1769,7 @@ class EmailService
     # One notice describes the newest change and any earlier ones it replaced:
     # before comes from the oldest change in the burst (or, for an order placed
     # partway through, the event as it was bought), after from the newest.
-    def build_event_change_html(change, order, holder:)
+    def build_event_change_html(change, order, holder:, delivery: nil)
       event = change.event
       title = event_title(event)
       burst = change.notice_burst_for(order)
@@ -1782,7 +1790,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << event_change_choice_html(order, change) unless holder
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = holder ? ht("event_change.view_tickets") : ht("event_change.review_order", reference: order.reference)
       body = email_wrapper(heading) do
         <<~HTML
@@ -1797,11 +1805,11 @@ class EmailService
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
     end
 
-    def build_pass_event_cancelled_html(change, order, holder: false)
+    def build_pass_event_cancelled_html(change, order, holder: false, delivery: nil)
       title = event_title(change.event)
       pass_title = event_title(order.event)
       heading = t("pass_event_change.cancelled_heading", event: title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -1814,7 +1822,7 @@ class EmailService
       [body, safe_subject(t("pass_event_change.cancelled_subject", event: title))]
     end
 
-    def build_pass_event_change_html(change, order, holder: false)
+    def build_pass_event_change_html(change, order, holder: false, delivery: nil)
       event = change.event
       title = event_title(event)
       pass_title = event_title(order.event)
@@ -1836,7 +1844,7 @@ class EmailService
         notes << ht("event_change.original_date", date: format_local_datetime(original_start, event.timezone)) if original_start && !start_moved
       end
       notes << ht("pass_event_change.informational_note", pass_event: pass_title)
-      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order)
+      link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
       cta = ht(holder ? "event_change.view_tickets" : "pass_event_change.view_pass")
       body = email_wrapper(heading) do
         <<~HTML
@@ -2112,8 +2120,21 @@ class EmailService
       "#{frontend_url}/tickets/#{ticket.display_credential}"
     end
 
-    def order_access_url(order)
-      token = order.user_id.nil? ? GuestOrderAccess.issue!(order) : nil
+    def order_access_url(order, delivery: nil)
+      token = if order.user_id.nil?
+        # Never acquire an order row lock while holding the delivery lock
+        # (docs/LOCKING.md). Pre-lock preparation (checkout, release, resend,
+        # recovery, and MessageDeliveryJob's pre-lock access refresh) issues or
+        # extends guest access under the order lock beforehand; rendering under
+        # the delivery lock uses the read-only credential builder so concurrent
+        # erasure cannot deadlock. Outside a delivery lock, issue! preserves
+        # guest-link expiry extension (for example when an event is postponed).
+        if delivery&.rendering_under_delivery_lock
+          GuestOrderAccess.credential_for(order)
+        else
+          GuestOrderAccess.issue!(order)
+        end
+      end
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page
       # reads it, stores it and removes it from the address bar.

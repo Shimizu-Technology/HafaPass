@@ -262,8 +262,22 @@ module Commerce
           mark_payment_succeeded!(payment)
           # The verified payment that fulfilled the order, recorded once so a
           # later distinct capture can be told apart without guessing.
-          order.update!(status: :completed, completed_at: offline_cash_at || Time.current, expires_at: nil, expired_at: nil, wallet_type: wallet_type,
-            fulfilled_by_payment_id: payment&.id)
+          # Issue guest access in the same completion UPDATE (already under the
+          # order lock) so MessageDeliveryJob never locks orders while rendering
+          # and the checkout critical section stays within its SQL budget.
+          completion_attrs = {
+            status: :completed,
+            completed_at: offline_cash_at || Time.current,
+            expires_at: nil,
+            expired_at: nil,
+            wallet_type: wallet_type,
+            fulfilled_by_payment_id: payment&.id
+          }
+          if !(offline_cash_at || suppress_confirmation_email || order.roster_order?) &&
+              order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+            completion_attrs[:guest_access_expires_at] = GuestOrderAccess.default_expires_at(order)
+          end
+          order.update!(completion_attrs)
           # A night cancelled while this pass checkout was in flight was issued
           # no ticket; add the order's share to that night's refund run.
           Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_nights_missed)

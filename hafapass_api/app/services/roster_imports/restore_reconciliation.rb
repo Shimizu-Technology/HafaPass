@@ -167,7 +167,9 @@ module RosterImports
           now = Time.current
           pids = participants.map(&:id)
           RosterParticipantTicket.where(roster_participant_id: pids)
-            .update_all(roster_participant_id: nil, confirmation_state: "erased", status: "erased", erased_at: now, updated_at: now)
+            .update_all(roster_participant_id: nil, confirmation_state: "erased", status: "erased", erased_at: now,
+              # Organizer-supplied references may name the participant.
+              confirmation_release_reference: nil, last_correction_reference: nil, updated_at: now)
           RosterManualRequest.where(roster_participant_id: pids)
             .update_all(roster_participant_id: nil, status: "erased", erased_at: now, updated_at: now)
           RosterCommitRunItem.where(roster_participant_id: pids)

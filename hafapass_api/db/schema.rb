@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1514,10 +1514,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
     t.text "encrypted_outbound_wire_body"
     t.datetime "content_replay_blocked_at"
     t.string "content_replay_block_reason", limit: 32
+    t.string "delivery_lane", limit: 32, default: "standard", null: false
+    t.bigint "roster_participant_ticket_id"
+    t.bigint "supersedes_message_delivery_id"
+    t.string "release_reference", limit: 128
+    t.string "correction_reference", limit: 128
+    t.datetime "superseded_at"
+    t.string "superseded_reason", limit: 64
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
     t.index ["created_at", "id"], name: "idx_waitlist_deliveries_pending_reconciliation", where: "((reconciled_at IS NULL) AND ((template)::text = ANY (ARRAY[('waitlist_notification'::character varying)::text, ('waitlist_offer'::character varying)::text])) AND (status = ANY (ARRAY[2, 3, 6, 7])))"
+    t.index ["event_id", "delivery_lane"], name: "index_message_deliveries_on_event_id_and_delivery_lane"
     t.index ["event_id"], name: "index_message_deliveries_on_event_id"
     t.index ["idempotency_key"], name: "index_message_deliveries_on_idempotency_key", unique: true
     t.index ["order_id", "created_at"], name: "index_message_deliveries_on_order_id_and_created_at"
@@ -1529,14 +1537,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
     t.index ["provider_id"], name: "index_message_deliveries_on_provider_id"
     t.index ["requested_by_id"], name: "index_message_deliveries_on_requested_by_id"
     t.index ["retention_anonymized_at"], name: "index_message_deliveries_on_retention_anonymized_at"
+    t.index ["roster_participant_ticket_id"], name: "index_message_deliveries_on_roster_participant_ticket_id", where: "(roster_participant_ticket_id IS NOT NULL)"
     t.index ["status", "updated_at"], name: "index_message_deliveries_on_status_and_updated_at"
+    t.index ["supersedes_message_delivery_id"], name: "index_message_deliveries_on_supersedes_unique", unique: true, where: "(supersedes_message_delivery_id IS NOT NULL)"
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
     t.check_constraint "NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_payload IS NOT NULL) AND NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_wire_body IS NOT NULL) AND NOT (encrypted_outbound_payload IS NOT NULL AND outbound_wire_body IS NOT NULL)", name: "message_deliveries_single_content_format"
     t.check_constraint "attempts >= 0", name: "message_deliveries_attempts_nonnegative"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
+    t.check_constraint "delivery_lane::text = ANY (ARRAY['standard'::character varying::text, 'bulk_transactional'::character varying::text])", name: "message_deliveries_delivery_lane_valid"
     t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
     t.check_constraint "outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text) OR outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body <> ''::text AND wire_body_digest IS NOT NULL AND wire_body_digest::text ~ '^[0-9a-f]{64}$'::text", name: "message_deliveries_dual_wire_digest_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4, 5, 6, 7, 8])", name: "message_deliveries_status_valid"
+    t.check_constraint "superseded_at IS NULL AND superseded_reason IS NULL OR superseded_at IS NOT NULL AND superseded_reason IS NOT NULL", name: "message_deliveries_superseded_consistency"
+    t.check_constraint "supersedes_message_delivery_id IS NULL OR supersedes_message_delivery_id <> id", name: "message_deliveries_no_self_supersede"
   end
 
   create_table "message_provider_events", force: :cascade do |t|
@@ -2814,6 +2827,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
     t.datetime "erased_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "confirmation_released_at"
+    t.bigint "confirmation_released_by_id"
+    t.string "confirmation_release_reference", limit: 128
+    t.bigint "active_message_delivery_id"
+    t.datetime "last_corrected_at"
+    t.bigint "last_corrected_by_id"
+    t.string "last_correction_reference", limit: 128
+    t.index ["active_message_delivery_id"], name: "index_roster_participant_tickets_on_active_message_delivery_id", where: "(active_message_delivery_id IS NOT NULL)"
+    t.index ["event_id", "confirmation_state"], name: "index_roster_participant_tickets_on_event_and_conf_state"
     t.index ["event_id"], name: "index_roster_participant_tickets_on_event_id"
     t.index ["inventory_allocation_id"], name: "index_roster_participant_tickets_on_inventory_allocation_id"
     t.index ["order_id"], name: "index_roster_participant_tickets_on_order_id", unique: true
@@ -3910,11 +3932,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
   add_foreign_key "message_deliveries", "audience_mailings"
   add_foreign_key "message_deliveries", "communication_campaigns", on_delete: :restrict
   add_foreign_key "message_deliveries", "events", on_delete: :restrict
+  add_foreign_key "message_deliveries", "message_deliveries", column: "supersedes_message_delivery_id", on_delete: :restrict
   add_foreign_key "message_deliveries", "orders", on_delete: :restrict
   add_foreign_key "message_deliveries", "organization_memberships"
   add_foreign_key "message_deliveries", "platform_invitations"
   add_foreign_key "message_deliveries", "platform_subscribers"
   add_foreign_key "message_deliveries", "privacy_requests", on_delete: :restrict
+  add_foreign_key "message_deliveries", "roster_participant_tickets", on_delete: :restrict
   add_foreign_key "message_deliveries", "tickets", on_delete: :restrict
   add_foreign_key "message_deliveries", "users", column: "requested_by_id", on_delete: :nullify
   add_foreign_key "message_provider_events", "message_deliveries", on_delete: :nullify
@@ -4044,12 +4068,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
   add_foreign_key "roster_participant_aliases", "roster_participants", on_delete: :restrict
   add_foreign_key "roster_participant_tickets", "events", on_delete: :restrict
   add_foreign_key "roster_participant_tickets", "inventory_allocations", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "message_deliveries", column: "active_message_delivery_id", on_delete: :restrict
   add_foreign_key "roster_participant_tickets", "orders", on_delete: :restrict
   add_foreign_key "roster_participant_tickets", "organizations", on_delete: :restrict
   add_foreign_key "roster_participant_tickets", "roster_commit_runs", on_delete: :nullify
   add_foreign_key "roster_participant_tickets", "roster_manual_requests", on_delete: :nullify
   add_foreign_key "roster_participant_tickets", "roster_participants", on_delete: :nullify
   add_foreign_key "roster_participant_tickets", "tickets", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "users", column: "confirmation_released_by_id", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "users", column: "last_corrected_by_id", on_delete: :restrict
   add_foreign_key "roster_participants", "events", on_delete: :restrict
   add_foreign_key "roster_participants", "orders", column: "active_order_id", on_delete: :restrict
   add_foreign_key "roster_participants", "organizations", on_delete: :restrict

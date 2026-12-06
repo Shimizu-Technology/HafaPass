@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams } from 'react-router-dom'
-import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Trash2, Loader2, ShieldAlert, MailX, UserPlus, Search, Play, Pause } from 'lucide-react'
+import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Trash2, Loader2, ShieldAlert, MailX, UserPlus, Search, Play, Pause, Mail, Send, RefreshCw, Pencil } from 'lucide-react'
 import EventWorkspace from '../../components/EventWorkspace'
 import apiClient from '../../api/client'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
@@ -183,16 +183,19 @@ function RosterImportSession({ eventId, identity }) {
   const pendingDiscardRef = useRef(null)
   const pendingSubmitRef = useRef(null)
   const pendingCommitRunsRef = useRef(null)
+  const pendingMailStatusRef = useRef(null)
   const rowsRequestSeqRef = useRef(0)
   const mutationSeqRef = useRef(0)
   const discardSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
   const commitRunsSeqRef = useRef(0)
+  const mailStatusSeqRef = useRef(0)
   const fileParseSeqRef = useRef(0)
   const previewEpochRef = useRef(0)
   const activePreviewIdRef = useRef(null)
   const outcomeFilterRef = useRef('all')
   const pageRef = useRef(1)
+  const mailPageRef = useRef(1)
   const loadedViewRef = useRef({ previewId: null, filter: 'all', page: 1 })
   const loadingRowsRef = useRef(false)
   const updatingRowsRef = useRef(false)
@@ -201,11 +204,28 @@ function RosterImportSession({ eventId, identity }) {
   const [event, setEvent] = useState(null)
   const [intakeEnabled, setIntakeEnabled] = useState(true)
   const [issuanceEnabled, setIssuanceEnabled] = useState(false)
+  const [mailReleaseEnabled, setMailReleaseEnabled] = useState(false)
   const [canIssue, setCanIssue] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+
+  // Roster mail release, delivery status, and recipient correction state (flag-gated)
+  const [mailStatus, setMailStatus] = useState(null)
+  const [mailPage, setMailPage] = useState(1)
+  const [loadingMailStatus, setLoadingMailStatus] = useState(false)
+  const [releasingMail, setReleasingMail] = useState(false)
+  const [confirmingBatchRelease, setConfirmingBatchRelease] = useState(false)
+  const [mailError, setMailError] = useState('')
+  const [mailNotice, setMailNotice] = useState('')
+  const [correctingTicketId, setCorrectingTicketId] = useState(null)
+  const [correctionEmail, setCorrectionEmail] = useState('')
+  const [correctionReason, setCorrectionReason] = useState('')
+  const [submittingCorrection, setSubmittingCorrection] = useState(false)
+  // A release-all request whose response was lost may have queued a batch;
+  // batch release stays disabled until mail status has been reloaded.
+  const [releaseOutcomeUnknown, setReleaseOutcomeUnknown] = useState(false)
 
   // Bulk commit & door manual-add state (active only when issuanceEnabled && canIssue)
   const commitKeyRef = useRef({ signature: null, key: null })
@@ -288,7 +308,14 @@ function RosterImportSession({ eventId, identity }) {
     pendingCommitRunsRef.current = null
   }, [])
 
-  const abortAllPendingRequests = useCallback(() => {
+  const abortPendingMailStatus = useCallback(() => {
+    mailStatusSeqRef.current += 1
+    pendingMailStatusRef.current?.controller.abort()
+    pendingMailStatusRef.current = null
+    if (mountedRef.current) setLoadingMailStatus(false)
+  }, [])
+
+  const abortImportRequests = useCallback(() => {
     previewEpochRef.current += 1
     pendingLoad.current?.controller.abort()
     pendingLoad.current = null
@@ -298,6 +325,11 @@ function RosterImportSession({ eventId, identity }) {
     abortPendingDiscard()
     abortPendingCommitRuns()
   }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
+
+  const abortAllPendingRequests = useCallback(() => {
+    abortImportRequests()
+    abortPendingMailStatus()
+  }, [abortImportRequests, abortPendingMailStatus])
 
   const clearLocalFileState = useCallback(() => {
     fileParseSeqRef.current += 1
@@ -332,8 +364,10 @@ function RosterImportSession({ eventId, identity }) {
     setPreviewRefreshRequired(false)
   }, [abortPendingDiscard, abortPendingRowRequests, invalidatePendingNoEmailMutation])
 
-  const clearPrivateState = useCallback(() => {
-    abortAllPendingRequests()
+  // Import-only cleanup: a successful preview discard keeps roster mail (and
+  // its pending status request) available without a page reload.
+  const clearImportState = useCallback(() => {
+    abortImportRequests()
     clearLocalFileState()
     clearPreviewState()
     commitKeyRef.current = { signature: null, key: null }
@@ -345,7 +379,28 @@ function RosterImportSession({ eventId, identity }) {
     setParticipantQuery('')
     setParticipantResults([])
     setParticipantSearchDone(false)
-  }, [abortAllPendingRequests, clearLocalFileState, clearPreviewState])
+  }, [abortImportRequests, clearLocalFileState, clearPreviewState])
+
+  const clearMailState = useCallback(() => {
+    abortPendingMailStatus()
+    setMailReleaseEnabled(false)
+    setMailStatus(null)
+    mailPageRef.current = 1
+    setMailPage(1)
+    setConfirmingBatchRelease(false)
+    setMailError('')
+    setMailNotice('')
+    setCorrectingTicketId(null)
+    setCorrectionEmail('')
+    setCorrectionReason('')
+    setReleaseOutcomeUnknown(false)
+  }, [abortPendingMailStatus])
+
+  // Full cleanup for access loss or disabled intake.
+  const clearPrivateState = useCallback(() => {
+    clearImportState()
+    clearMailState()
+  }, [clearImportState, clearMailState])
 
   const reconcileLoadedView = useCallback(previewId => {
     if (activePreviewIdRef.current === previewId && loadedViewRef.current.previewId === previewId) {
@@ -560,10 +615,14 @@ function RosterImportSession({ eventId, identity }) {
       if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
       const nextIssuanceEnabled = Boolean(previewsRes.data.issuance_enabled)
       const nextCanIssue = Boolean(previewsRes.data.can_issue)
+      const nextMailEnabled = Boolean(previewsRes.data.mail_release_enabled)
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
       setIssuanceEnabled(nextIssuanceEnabled)
+      setMailReleaseEnabled(nextMailEnabled)
       setCanIssue(nextCanIssue)
+      mailPageRef.current = 1
+      setMailPage(1)
       const latestPreview = (previewsRes.data.previews || [])[0]
       const activePreview = latestPreview?.active ? latestPreview : null
       const activeDeadline = computeExpiryDeadline(activePreview, requestSentAt)
@@ -1155,7 +1214,7 @@ function RosterImportSession({ eventId, identity }) {
           epoch !== previewEpochRef.current || activePreviewIdRef.current !== targetPreviewId) {
         return
       }
-      clearPrivateState()
+      clearImportState()
       setNotice('Preview discarded and staged rows cleared.')
     } catch (error) {
       if (!mountedRef.current || !request.current() || discardSeq !== discardSeqRef.current ||
@@ -1388,6 +1447,191 @@ function RosterImportSession({ eventId, identity }) {
     }
   }
 
+  const loadMailStatus = useCallback(async (targetPage = mailPageRef.current) => {
+    if (!mailReleaseEnabled || !canIssue || !current()) return
+    const requestedPage = Number.isInteger(targetPage) && targetPage > 0 ? targetPage : 1
+    mailStatusSeqRef.current += 1
+    const seq = mailStatusSeqRef.current
+    pendingMailStatusRef.current?.controller.abort()
+    const request = beginRequest()
+    if (!request) return
+    pendingMailStatusRef.current = request
+    setLoadingMailStatus(true)
+    setMailError('')
+    try {
+      const response = await apiClient.get(`/organizer/events/${eventId}/roster_mail`, {
+        ...request.config,
+        params: { page: requestedPage, per_page: 50 },
+      })
+      if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
+      const effectivePage = response.data?.pagination?.page || requestedPage
+      mailPageRef.current = effectivePage
+      setMailPage(effectivePage)
+      setMailStatus(response.data)
+      setConfirmingBatchRelease(false)
+      setReleaseOutcomeUnknown(false)
+      return true
+    } catch (error) {
+      if (!mountedRef.current || !request.current() || seq !== mailStatusSeqRef.current) return
+      if ([401, 403, 404].includes(error.response?.status)) {
+        // Access was lost: drop loaded names, addresses, and any correction
+        // draft, and report outside the (now hidden) mail panel.
+        clearPrivateState()
+        setActionError(errorMessage(error, 'You no longer have access to roster confirmation mail for this event.'))
+        return
+      }
+      setMailError(errorMessage(error, 'Could not load roster confirmation mail status.'))
+    } finally {
+      if (pendingMailStatusRef.current === request) pendingMailStatusRef.current = null
+      if (mountedRef.current && seq === mailStatusSeqRef.current) setLoadingMailStatus(false)
+      request.release()
+    }
+  }, [beginRequest, canIssue, clearPrivateState, current, eventId, mailReleaseEnabled])
+
+  useEffect(() => {
+    if (mailReleaseEnabled && canIssue && !loading && !loadError) {
+      loadMailStatus(1)
+    }
+  }, [canIssue, loadError, loadMailStatus, loading, mailReleaseEnabled])
+
+  const handleMailPageChange = nextPage => {
+    if (loadingMailStatus || releasingMail) return
+    const clamped = Math.max(1, nextPage)
+    mailPageRef.current = clamped
+    setMailPage(clamped)
+    loadMailStatus(clamped)
+  }
+
+  const handleReleaseMail = async (participantTicketIds = null, { limit = null } = {}) => {
+    if (!mailReleaseEnabled || !canIssue || releasingMail || !current()) return
+    const request = beginRequest()
+    if (!request) return
+    setReleasingMail(true)
+    setConfirmingBatchRelease(false)
+    setMailError('')
+    setMailNotice('')
+    const releaseAllHeld = !(participantTicketIds && participantTicketIds.length > 0)
+    try {
+      const body = releaseAllHeld
+        ? { release_all_held: true, ...(limit ? { limit } : {}) }
+        : { participant_ticket_ids: participantTicketIds }
+      const response = await apiClient.post(
+        `/organizer/events/${eventId}/roster_mail/release`,
+        body,
+        request.config
+      )
+      if (!mountedRef.current || !request.current()) return
+      const released = response.data?.released_count ?? 0
+      const alreadyReleased = response.data?.already_released_count ?? 0
+      const rejected = response.data?.rejected_count ?? 0
+      const releaseNotice = released > 0
+        ? `Released ${released} confirmation email${released === 1 ? '' : 's'} into the paced delivery queue.`
+        : alreadyReleased > 0
+          ? 'Selected participant confirmation was already released; no duplicate email was created.'
+          : 'No eligible held confirmations were released.'
+      setMailNotice(
+        rejected > 0
+          ? `${releaseNotice} ${rejected} participant${rejected === 1 ? ' was' : 's were'} no longer eligible and stayed held.`
+          : releaseNotice
+      )
+      await loadMailStatus(mailPageRef.current)
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      // A lost response, timeout, or server error leaves the outcome unknown:
+      // the server may have committed a batch, and resending release_all_held
+      // would release the NEXT held batch. Reload status before allowing more.
+      if (releaseAllHeld && (!error.response || error.response.status >= 500)) {
+        setReleaseOutcomeUnknown(true)
+        const refreshed = await loadMailStatus(mailPageRef.current)
+        if (!mountedRef.current || !request.current()) return
+        setMailError(refreshed
+          ? "We couldn't confirm whether the last release ran, so some confirmations may already be queued. Mail status was refreshed; check the held count before releasing again."
+          : "We couldn't confirm whether the last release ran, so some confirmations may already be queued. Refresh mail status before releasing again.")
+        return
+      }
+      setMailError(errorMessage(error, 'Could not release roster confirmation mail.'))
+    } finally {
+      if (mountedRef.current) setReleasingMail(false)
+      request.release()
+    }
+  }
+
+  const handleStartCorrection = item => {
+    // Switching drafts mid-save would let the save's completion discard the new draft.
+    if (submittingCorrection) return
+    setCorrectingTicketId(item.id)
+    setCorrectionEmail(item.recipient_email || '')
+    setCorrectionReason('')
+    setMailError('')
+    setMailNotice('')
+  }
+
+  const handleCancelCorrection = () => {
+    if (submittingCorrection) return
+    setCorrectingTicketId(null)
+    setCorrectionEmail('')
+    setCorrectionReason('')
+  }
+
+  const handleSubmitCorrection = async (e, item) => {
+    e.preventDefault()
+    if (!mailReleaseEnabled || !canIssue || submittingCorrection || !current()) return
+    const trimmedEmail = correctionEmail.trim()
+    if (!trimmedEmail) return
+    const request = beginRequest()
+    if (!request) return
+    setSubmittingCorrection(true)
+    setMailError('')
+    setMailNotice('')
+    try {
+      const response = await apiClient.post(
+        `/organizer/events/${eventId}/roster_mail/correct_recipient`,
+        {
+          participant_ticket_id: item.id,
+          new_email: trimmedEmail,
+          // Only request rotation explicitly; when omitted the server still
+          // rotates if any earlier delivery exposed the current credentials.
+          rotate_credentials: item.requires_credential_rotation_on_correct ? true : undefined,
+          reason: correctionReason.trim() || undefined,
+        },
+        request.config
+      )
+      if (!mountedRef.current || !request.current()) return
+      setCorrectingTicketId(null)
+      setCorrectionEmail('')
+      setCorrectionReason('')
+      const data = response.data || {}
+      // A privacy-suppressed replacement has an ID but no scheduled send.
+      const replacementQueued = Boolean(data.replacement_delivery_id && data.scheduled_at)
+      const replacementSuppressed = Boolean(data.replacement_delivery_id && !data.scheduled_at)
+      const suppressedNote = 'The replacement confirmation was not sent because the new address is suppressed.'
+      setMailNotice(
+        data.credentials_rotated
+          ? replacementQueued
+            ? 'Recipient updated, previous ticket links and QR codes rotated, and replacement confirmation queued.'
+            : replacementSuppressed
+              ? `Recipient updated and previous ticket links and QR codes rotated. ${suppressedNote}`
+              : 'Recipient updated and previous ticket links and QR codes rotated.'
+          : replacementSuppressed
+            ? `Recipient updated${data.previous_delivery_id ? ' and previous unsent email cancelled' : ''}. ${suppressedNote}`
+            : data.previous_delivery_id && replacementQueued
+              ? 'Recipient updated, previous unsent email cancelled, and replacement confirmation queued.'
+              : data.previous_delivery_id
+                ? 'Recipient updated and previous unsent email cancelled.'
+                : replacementQueued
+                  ? 'Recipient updated and replacement confirmation queued.'
+                  : 'Recipient email updated. Confirmation remains held until released.'
+      )
+      await loadMailStatus(mailPageRef.current)
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      setMailError(errorMessage(error, 'Could not correct recipient email.'))
+    } finally {
+      if (mountedRef.current) setSubmittingCorrection(false)
+      request.release()
+    }
+  }
+
   const handleToggleRowSelection = (rowId, checked) => {
     if (!preview || preview.active === false || (previewRefreshRequired && !loadingRowsRef.current) || discarding || !current()) return
     if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
@@ -1416,6 +1660,40 @@ function RosterImportSession({ eventId, identity }) {
   )
   const rowActionsDisabled = updatingRows || discarding || loadingRows || previewRefreshRequired || !rowsMatchView
   const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && !(previewRefreshRequired && !loadingRows) && rowsMatchView)
+  const heldMailCount = mailStatus?.counts?.held ?? 0
+  const mailReleaseBatchLimit = mailStatus?.quota?.max_batch_size ?? 100
+  const nextReleaseBatchCount = Math.min(heldMailCount, mailReleaseBatchLimit)
+  const hasHeadroomForNextBatch = mailStatus?.quota
+    ? (mailStatus.quota.sufficient_headroom_for_next_batch !== false &&
+      mailStatus.quota.headroom_status !== 'exhausted' &&
+      mailStatus.quota.headroom_status !== 'insufficient')
+    : true
+  const hasHeadroomForSingle = mailStatus?.quota
+    ? (mailStatus.quota.sufficient_headroom_for_single !== false &&
+      mailStatus.quota.headroom_status !== 'exhausted')
+    : true
+  const mailPagination = mailStatus?.pagination || {
+    page: mailPage,
+    per_page: 50,
+    total_count: (mailStatus?.participant_tickets || []).length,
+    total_pages: 1,
+  }
+  const batchReleaseDisabled =
+    releasingMail ||
+    loadingMailStatus ||
+    releaseOutcomeUnknown ||
+    mailStatus?.event_mail_expired ||
+    nextReleaseBatchCount === 0 ||
+    !hasHeadroomForNextBatch
+  const headroomLabel = !mailStatus?.quota
+    ? 'Available'
+    : mailStatus.quota.headroom_status === 'exhausted'
+      ? 'Exhausted'
+      : !hasHeadroomForNextBatch
+        ? 'Insufficient for next batch'
+        : mailStatus.quota.headroom_status === 'low'
+          ? 'Available for next batch (limited for full backlog)'
+          : 'Available'
 
   if (loading || loadError) {
     return (
@@ -2264,6 +2542,287 @@ function RosterImportSession({ eventId, identity }) {
                 </button>
               </div>
             </form>
+          </div>
+        )}
+
+        {/* Paced Roster Confirmation Mail Release & Delivery Status (a1.03, flag-gated) */}
+        {mailReleaseEnabled && canIssue && (
+          <div className="rounded-xl border border-neutral-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-neutral-950 flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-neutral-700" />
+                  4. Paced roster confirmation mail
+                </h2>
+                <p className="mt-1 text-sm text-neutral-600">
+                  Send held participant confirmation emails in paced batches, or keep tickets held for door check-in. Participants without an email keep their named door ticket and never receive email.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadMailStatus(mailPageRef.current)}
+                  disabled={loadingMailStatus || releasingMail}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
+                >
+                  {loadingMailStatus ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  Refresh mail status
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingBatchRelease(true)}
+                  disabled={batchReleaseDisabled}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  {releasingMail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  Release next {nextReleaseBatchCount} confirmation{nextReleaseBatchCount === 1 ? '' : 's'}
+                </button>
+              </div>
+            </div>
+
+            {confirmingBatchRelease && !batchReleaseDisabled && (
+              <div role="region" aria-label="Confirm confirmation email release" className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950 space-y-2.5">
+                <p className="font-medium">
+                  Send {nextReleaseBatchCount} participant confirmation email{nextReleaseBatchCount === 1 ? '' : 's'} now?
+                </p>
+                <p className="text-xs text-amber-900">
+                  Emails will be sent one by one with at least {mailStatus?.quota?.min_spacing_seconds ?? 1}s between sends.
+                  {heldMailCount > nextReleaseBatchCount
+                    ? ` ${heldMailCount - nextReleaseBatchCount} additional held confirmation${heldMailCount - nextReleaseBatchCount === 1 ? '' : 's'} will stay held for a later batch.`
+                    : ''}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={releasingMail}
+                    onClick={() => handleReleaseMail(null, { limit: nextReleaseBatchCount })}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {releasingMail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                    Confirm release ({nextReleaseBatchCount})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={releasingMail}
+                    onClick={() => setConfirmingBatchRelease(false)}
+                    className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mailStatus && !mailStatus.event_mail_expired && nextReleaseBatchCount > 0 && !hasHeadroomForNextBatch && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Daily email headroom is currently insufficient for the next batch of {nextReleaseBatchCount} confirmation email{nextReleaseBatchCount === 1 ? '' : 's'}. Batch release is disabled until sending headroom recovers.
+                </span>
+              </div>
+            )}
+
+            {mailStatus?.event_mail_expired && (
+              <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>Event has ended; confirmation mail release eligibility is closed.</span>
+              </div>
+            )}
+
+            {mailError && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{mailError}</span>
+              </div>
+            )}
+
+            {mailNotice && (
+              <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{mailNotice}</span>
+              </div>
+            )}
+
+            {mailStatus && (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+                  {[
+                    { key: 'held', label: 'Held', value: mailStatus.counts?.held ?? 0 },
+                    { key: 'released', label: 'Released', value: mailStatus.counts?.released ?? 0 },
+                    { key: 'no_email', label: 'No email (door)', value: mailStatus.counts?.no_email ?? 0 },
+                    { key: 'queued', label: 'Queued', value: mailStatus.counts?.deliveries?.queued ?? 0 },
+                    {
+                      key: 'delivered',
+                      label: 'Sent / delivered',
+                      value: (mailStatus.counts?.deliveries?.sent ?? 0) + (mailStatus.counts?.deliveries?.delivered ?? 0),
+                    },
+                    {
+                      key: 'attention',
+                      label: 'Failed / unknown',
+                      value:
+                        (mailStatus.counts?.deliveries?.failed ?? 0) +
+                        (mailStatus.counts?.deliveries?.bounced ?? 0) +
+                        (mailStatus.counts?.deliveries?.suppressed ?? 0) +
+                        (mailStatus.counts?.deliveries?.unknown ?? 0),
+                    },
+                  ].map(card => (
+                    <div key={card.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+                      <div className="text-xs text-neutral-600">{card.label}</div>
+                      <div className="mt-0.5 text-lg font-semibold text-neutral-950">{card.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {mailStatus.quota && (
+                  <p className="text-xs text-neutral-600">
+                    Pacing: at least {mailStatus.quota.min_spacing_seconds}s between confirmation emails ·{' '}
+                    Your organization (last 24h): {mailStatus.quota.organization_sent_or_queued_last_24h ?? 0} sent or queued ·{' '}
+                    Daily sending headroom: {headroomLabel}.
+                  </p>
+                )}
+
+                <div className="overflow-x-auto rounded-lg border border-neutral-200">
+                  <table className="min-w-full divide-y divide-neutral-200 text-sm">
+                    <thead className="bg-neutral-50 text-left text-xs font-medium text-neutral-600">
+                      <tr>
+                        <th className="px-3 py-2">Participant</th>
+                        <th className="px-3 py-2">Order</th>
+                        <th className="px-3 py-2">Recipient</th>
+                        <th className="px-3 py-2">Confirmation</th>
+                        <th className="px-3 py-2">Delivery</th>
+                        <th className="px-3 py-2">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 bg-white">
+                      {(mailStatus.participant_tickets || []).map(item => (
+                        <tr key={item.id}>
+                          <td className="px-3 py-2 font-medium text-neutral-900">{item.display_name || 'Erased participant'}</td>
+                          <td className="px-3 py-2 font-mono text-xs text-neutral-600">{item.order_reference || `#${item.order_id}`}</td>
+                          <td className="px-3 py-2 text-neutral-700">
+                            {item.recipient_email || (item.confirmation_state === 'no_email' ? 'No email (door only)' : '—')}
+                          </td>
+                          <td className="px-3 py-2 text-xs text-neutral-700 capitalize">{item.confirmation_state.replace('_', ' ')}</td>
+                          <td className="px-3 py-2 text-xs text-neutral-700">
+                            {item.active_delivery ? (
+                              <span>
+                                {item.active_delivery.status}
+                                {item.active_delivery.provider_outcome_unknown ? ' (unknown)' : ''}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {item.can_release && (
+                                <button
+                                  type="button"
+                                  disabled={releasingMail || !hasHeadroomForSingle}
+                                  onClick={() => handleReleaseMail([item.id])}
+                                  className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
+                                >
+                                  <Send className="h-3 w-3" />
+                                  Release
+                                </button>
+                              )}
+                              {item.can_correct && correctingTicketId !== item.id && (
+                                <button
+                                  type="button"
+                                  disabled={submittingCorrection}
+                                  onClick={() => handleStartCorrection(item)}
+                                  className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  Correct email
+                                </button>
+                              )}
+                            </div>
+                            {correctingTicketId === item.id && (
+                              <form onSubmit={e => handleSubmitCorrection(e, item)} className="mt-2 space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5">
+                                <label htmlFor={`correct-email-${item.id}`} className="block text-xs font-medium text-neutral-700">
+                                  Corrected recipient email
+                                </label>
+                                <input
+                                  id={`correct-email-${item.id}`}
+                                  type="email"
+                                  required
+                                  value={correctionEmail}
+                                  onChange={e => setCorrectionEmail(e.target.value)}
+                                  className="block w-full rounded border border-neutral-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  value={correctionReason}
+                                  onChange={e => setCorrectionReason(e.target.value)}
+                                  placeholder="Reason (optional)"
+                                  aria-label="Correction reason"
+                                  className="block w-full rounded border border-neutral-300 bg-white px-2 py-1 text-xs"
+                                />
+                                {item.requires_credential_rotation_on_correct && (
+                                  <p className="text-xs text-amber-800">
+                                    The previous email was already sent; saving will rotate the old ticket QR code and guest order link.
+                                  </p>
+                                )}
+                                <div className="flex gap-2">
+                                  <button
+                                    type="submit"
+                                    disabled={submittingCorrection || !correctionEmail.trim()}
+                                    className="rounded bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                                  >
+                                    {submittingCorrection ? 'Saving…' : 'Save recipient'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={submittingCorrection}
+                                    onClick={handleCancelCorrection}
+                                    className="rounded border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      {(mailStatus.participant_tickets || []).length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-3 py-5 text-center text-xs text-neutral-500">
+                            No issued participant tickets found for this event yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {mailPagination.total_pages > 1 && (
+                  <nav aria-label="Roster confirmation mail pagination" className="flex items-center justify-between text-xs text-neutral-600">
+                    <span>
+                      Page {mailPagination.page} of {mailPagination.total_pages} · {mailPagination.total_count} total
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={mailPage <= 1 || loadingMailStatus || releasingMail}
+                        onClick={() => handleMailPageChange(mailPage - 1)}
+                        className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mailPage >= mailPagination.total_pages || loadingMailStatus || releasingMail}
+                        onClick={() => handleMailPageChange(mailPage + 1)}
+                        className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </nav>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

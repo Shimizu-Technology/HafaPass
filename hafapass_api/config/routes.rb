@@ -315,6 +315,13 @@ Rails.application.routes.draw do
           end
           resources :roster_manual_issues, only: [:create], format: false
           resources :roster_participants, only: [:index], format: false
+          resource :roster_mail, only: [:show], controller: "roster_mail", format: false do
+            post :release
+            post :correct_recipient
+            post :reconcile
+            post :replay_unknown
+            post :authorize_replacement
+          end
           # Waitlist management
           resources :waitlist, only: [:index, :destroy], controller: "waitlist" do
             get :export, on: :collection

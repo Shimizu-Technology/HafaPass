@@ -2889,6 +2889,628 @@ describe('RosterImportPage', () => {
     expect(manualCall[2].headers['Idempotency-Key']).toMatch(/^roster-manual-/)
   })
 
+  it('keeps paced roster confirmation mail controls hidden when mail_release_enabled is false', async () => {
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: false, can_issue: true, previews: [] },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText(/3\. Door lookup & unlisted participant add/i)).toBeInTheDocument()
+    expect(screen.queryByText(/4\. Paced roster confirmation mail/i)).not.toBeInTheDocument()
+  })
+
+  it('shows flag-gated paced roster mail status, releases held confirmations, and corrects recipient emails', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let mailCallCount = 0
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCallCount += 1
+        return Promise.resolve({
+          data: {
+            mail_release_enabled: true,
+            event_mail_expired: false,
+            counts: {
+              total: 3,
+              held: mailCallCount === 1 ? 1 : 0,
+              released: mailCallCount === 1 ? 1 : 2,
+              no_email: 1,
+              deliveries: { queued: 1, sent: 1, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+            },
+            quota: {
+              min_spacing_seconds: 1.0,
+              max_requests_per_second: 1.0,
+              max_batch_size: 100,
+              next_batch_size: mailCallCount === 1 ? 1 : 0,
+              organization_sent_or_queued_last_24h: 2,
+              headroom_status: 'available',
+              sufficient_headroom_for_single: true,
+              sufficient_headroom_for_next_batch: true,
+              sufficient_headroom_for_held: true,
+            },
+            participant_tickets: [
+              {
+                id: 701,
+                order_id: 801,
+                order_reference: 'HP-ROSTER-1',
+                display_name: 'Maria Cruz',
+                recipient_email: 'maria@example.test',
+                confirmation_state: mailCallCount === 1 ? 'held' : 'released',
+                status: 'active',
+                can_release: mailCallCount === 1,
+                can_correct: true,
+                requires_credential_rotation_on_correct: false,
+                active_delivery: mailCallCount === 1 ? null : { id: 901, status: 'queued', provider_outcome_unknown: false },
+              },
+              {
+                id: 702,
+                order_id: 802,
+                order_reference: 'HP-ROSTER-2',
+                display_name: 'Kenji Sato',
+                recipient_email: 'wrong@example.test',
+                confirmation_state: 'released',
+                status: 'active',
+                can_release: false,
+                can_correct: true,
+                requires_credential_rotation_on_correct: true,
+                active_delivery: { id: 902, status: 'sent', provider_outcome_unknown: false },
+              },
+              {
+                id: 703,
+                order_id: 803,
+                order_reference: 'HP-ROSTER-3',
+                display_name: 'Door Athlete',
+                recipient_email: null,
+                confirmation_state: 'no_email',
+                status: 'active',
+                can_release: false,
+                can_correct: false,
+                requires_credential_rotation_on_correct: false,
+                active_delivery: null,
+              },
+            ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation((url, body) => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        return Promise.resolve({
+          data: { release_reference: 'roster-release/test', released_count: 1, already_released_count: 0, skipped_count: 0, items: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail/correct_recipient') {
+        return Promise.resolve({
+          data: {
+            participant_ticket_id: body.participant_ticket_id,
+            previous_delivery_id: 902,
+            replacement_delivery_id: 903,
+            credentials_rotated: body.rotate_credentials,
+            manifest_generation: 4,
+            scheduled_at: '2027-01-01T00:00:02Z',
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    expect(await screen.findByText(/4\. Paced roster confirmation mail/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Pacing: at least 1s between confirmation emails/i)).toBeInTheDocument()
+    expect(screen.getByText('HP-ROSTER-1')).toBeInTheDocument()
+    expect(screen.getByText('No email (door only)')).toBeInTheDocument()
+
+    // Release held confirmations requires explicit confirmation before POSTing
+    await user.click(screen.getByRole('button', { name: /Release next 1 confirmation$/i }))
+    expect(apiClient.post).not.toHaveBeenCalledWith('/organizer/events/11/roster_mail/release', expect.anything(), expect.anything())
+    expect(screen.getByText(/Send 1 participant confirmation email now\?/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Confirm release \(1\)/i }))
+    expect(await screen.findByText(/Released 1 confirmation email into the paced delivery queue\./i)).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/roster_mail/release',
+      { release_all_held: true, limit: 1 },
+      expect.anything()
+    )
+
+    // Correct recipient on accepted delivery (shows credential rotation notice)
+    const correctButtons = screen.getAllByRole('button', { name: /Correct email/i })
+    await user.click(correctButtons[1])
+    expect(screen.getByText(/saving will rotate the old ticket QR code and guest order link/i)).toBeInTheDocument()
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'kenji.fixed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByText(/Recipient updated, previous ticket links and QR codes rotated, and replacement confirmation queued\./i)).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/roster_mail/correct_recipient',
+      expect.objectContaining({
+        participant_ticket_id: 702,
+        new_email: 'kenji.fixed@example.test',
+        rotate_credentials: true,
+      }),
+      expect.anything()
+    )
+  })
+
+  const mailStatusResponse = (participantTickets) => ({
+    data: {
+      mail_release_enabled: true,
+      event_mail_expired: false,
+      counts: {
+        total: participantTickets.length, held: 0, released: participantTickets.length, no_email: 0,
+        deliveries: { queued: 0, sent: participantTickets.length, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+      },
+      quota: {
+        min_spacing_seconds: 1.0, max_requests_per_second: 1.0, max_batch_size: 100, next_batch_size: 0,
+        organization_sent_or_queued_last_24h: 1, headroom_status: 'available', sufficient_headroom_for_single: true,
+        sufficient_headroom_for_next_batch: true, sufficient_headroom_for_held: true,
+      },
+      participant_tickets: participantTickets,
+      pagination: { page: 1, per_page: 50, total_count: participantTickets.length, total_pages: 1 },
+    },
+  })
+
+  const sentMailTicket = {
+    id: 751,
+    order_id: 851,
+    order_reference: 'HP-MAIL-1',
+    display_name: 'Private Mail Athlete',
+    recipient_email: 'private-mail@example.test',
+    confirmation_state: 'released',
+    status: 'active',
+    can_release: false,
+    can_correct: true,
+    requires_credential_rotation_on_correct: false,
+    active_delivery: { id: 951, status: 'sent', provider_outcome_unknown: false },
+  }
+
+  it('keeps roster mail available after a successful preview discard', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true,
+            previews: [{
+              id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+              counts: { total: 2, ready: 2, repeated: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+            }],
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') return Promise.resolve(mailStatusResponse([sentMailTicket]))
+      return baseGet(url, config)
+    })
+    apiClient.delete.mockResolvedValueOnce({ data: { preview: { id: 77, status: 'invalidated', active: false } } })
+
+    renderRosterImport()
+    expect(await screen.findByText('HP-MAIL-1')).toBeInTheDocument()
+    expect(await screen.findByText('田中 太郎')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Discard preview/i }))
+    expect(await screen.findByText('Preview discarded and staged rows cleared.')).toBeInTheDocument()
+    expect(screen.queryByText('田中 太郎')).not.toBeInTheDocument()
+    expect(screen.getByText(/4\. Paced roster confirmation mail/i)).toBeInTheDocument()
+    expect(screen.getByText('HP-MAIL-1')).toBeInTheDocument()
+  })
+
+  it('clears loaded roster mail data and the correction draft when a refresh is denied with 403', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let mailCalls = 0
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCalls += 1
+        if (mailCalls === 1) return Promise.resolve(mailStatusResponse([sentMailTicket]))
+        return Promise.reject({ response: { status: 403, data: { error: 'Only the organization owner can manage roster confirmation mail.' } } })
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Correct email/i }))
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'draft-secret@example.test')
+
+    await user.click(screen.getByRole('button', { name: /Refresh/i }))
+
+    expect(await screen.findByText('Only the organization owner can manage roster confirmation mail.')).toBeInTheDocument()
+    expect(screen.queryByText('Private Mail Athlete')).not.toBeInTheDocument()
+    expect(screen.queryByText('private-mail@example.test')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('draft-secret@example.test')).not.toBeInTheDocument()
+    expect(screen.queryByText(/4\. Paced roster confirmation mail/i)).not.toBeInTheDocument()
+  })
+
+  it('refreshes mail status and blocks another batch release after an uncertain release-all response', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let held = 150
+    let mailCalls = 0
+    let refreshGate = null
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCalls += 1
+        const response = mailStatusResponse([])
+        response.data.counts = { ...response.data.counts, total: 150, held, released: 150 - held }
+        response.data.quota = { ...response.data.quota, next_batch_size: Math.min(held, 100) }
+        if (refreshGate) return refreshGate.then(() => response)
+        return Promise.resolve(response)
+      }
+      return baseGet(url, config)
+    })
+    // The server committed the first batch, but the response was lost.
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        held = 50
+        return Promise.reject(new Error('Network Error'))
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+    await user.click(await screen.findByRole('button', { name: /Release next 100 confirmations$/i }))
+    let releaseRefresh
+    refreshGate = new Promise(resolve => { releaseRefresh = resolve })
+    const callsBefore = mailCalls
+    await user.click(screen.getByRole('button', { name: /Confirm release \(100\)/i }))
+
+    // Until the refreshed status arrives, the stale "next 100" batch cannot be released again.
+    await waitFor(() => expect(mailCalls).toBe(callsBefore + 1))
+    expect(screen.getByRole('button', { name: /Release next 100 confirmations$/i })).toBeDisabled()
+    refreshGate = null
+    releaseRefresh()
+
+    expect(await screen.findByText(/couldn't confirm whether the last release ran/i)).toBeInTheDocument()
+    expect(screen.getByText(/Mail status was refreshed; check the held count before releasing again\./i)).toBeInTheDocument()
+    const nextBatch = await screen.findByRole('button', { name: /Release next 50 confirmations$/i })
+    await waitFor(() => expect(nextBatch).toBeEnabled())
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps correction controls locked while a recipient save is pending', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    const otherTicket = {
+      ...sentMailTicket, id: 752, order_id: 852, order_reference: 'HP-MAIL-2',
+      display_name: 'Second Mail Athlete', recipient_email: 'second-mail@example.test',
+    }
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') return Promise.resolve(mailStatusResponse([sentMailTicket, otherTicket]))
+      return baseGet(url, config)
+    })
+    let finishSave
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/correct_recipient') {
+        return new Promise(resolve => {
+          finishSave = () => resolve({ data: { credentials_rotated: false, previous_delivery_id: null, replacement_delivery_id: null } })
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Second Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getAllByRole('button', { name: /Correct email/i })[0])
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'first-fixed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByRole('button', { name: /Saving…/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Cancel$/i })).toBeDisabled()
+    const otherCorrect = screen.getByRole('button', { name: /Correct email/i })
+    expect(otherCorrect).toBeDisabled()
+    await user.click(otherCorrect)
+    expect(screen.getByDisplayValue('first-fixed@example.test')).toBeInTheDocument()
+
+    finishSave()
+    expect(await screen.findByText(/Recipient email updated/i)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Correct email/i })).toHaveLength(2))
+    screen.getAllByRole('button', { name: /Correct email/i }).forEach(button => expect(button).toBeEnabled())
+  })
+
+  it('reports a privacy-suppressed replacement as not sent instead of queued', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        return Promise.resolve(mailStatusResponse([{ ...sentMailTicket, requires_credential_rotation_on_correct: true }]))
+      }
+      return baseGet(url, config)
+    })
+    apiClient.post.mockResolvedValue({
+      data: {
+        participant_ticket_id: 751, previous_delivery_id: 951, replacement_delivery_id: 952,
+        credentials_rotated: true, manifest_generation: 5, scheduled_at: null,
+      },
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('Private Mail Athlete')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Correct email/i }))
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'suppressed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByText(
+      'Recipient updated and previous ticket links and QR codes rotated. The replacement confirmation was not sent because the new address is suppressed.'
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/replacement confirmation queued/i)).not.toBeInTheDocument()
+  })
+
+  it('caps batch release button at 100, requires explicit confirmation, blocks on insufficient headroom, and reports held-ticket corrections accurately (SF3 + copy nits)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let headroomSufficient = false
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        return Promise.resolve({
+          data: {
+            mail_release_enabled: true,
+            event_mail_expired: false,
+            counts: {
+              total: 150,
+              held: 150,
+              released: 0,
+              no_email: 0,
+              deliveries: { queued: 0, sent: 0, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+            },
+            quota: {
+              min_spacing_seconds: 2.0,
+              max_requests_per_second: 0.5,
+              max_batch_size: 100,
+              next_batch_size: 100,
+              organization_sent_or_queued_last_24h: 40,
+              headroom_status: headroomSufficient ? 'low' : 'insufficient',
+              sufficient_headroom_for_single: true,
+              sufficient_headroom_for_next_batch: headroomSufficient,
+              sufficient_headroom_for_held: false,
+            },
+            participant_tickets: [
+              {
+                id: 711,
+                order_id: 811,
+                order_reference: 'HP-HELD-1',
+                display_name: 'Held Athlete',
+                recipient_email: 'held.typo@example.test',
+                confirmation_state: 'held',
+                status: 'active',
+                can_release: true,
+                can_correct: true,
+                requires_credential_rotation_on_correct: false,
+                active_delivery: null,
+              },
+            ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation((url, body) => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        return Promise.resolve({
+          data: { release_reference: 'roster-release/batch-100', released_count: 100, already_released_count: 0, skipped_count: 0, items: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail/correct_recipient') {
+        return Promise.resolve({
+          data: {
+            participant_ticket_id: body.participant_ticket_id,
+            previous_delivery_id: null,
+            replacement_delivery_id: null,
+            credentials_rotated: false,
+            manifest_generation: 2,
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    // 1. Batch button shows exact capped batch size (min(150, 100) = 100) and is disabled when headroom is insufficient
+    const releaseBtn = await screen.findByRole('button', { name: /Release next 100 confirmations$/i })
+    expect(releaseBtn).toBeDisabled()
+    expect(screen.getByText(/Daily email headroom is currently insufficient for the next batch of 100 confirmation emails/i)).toBeInTheDocument()
+
+    // 2. Correcting a HELD ticket with no prior delivery does NOT claim a prior email was cancelled
+    await user.click(screen.getByRole('button', { name: /Correct email/i }))
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'held.fixed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+    expect(await screen.findByText(/Recipient email updated\. Confirmation remains held until released\./i)).toBeInTheDocument()
+    expect(screen.queryByText(/cancelled/i)).not.toBeInTheDocument()
+
+    // 3. Once headroom is sufficient, clicking Release opens confirmation; Cancel aborts without POST; Confirm fires POST with limit: 100
+    headroomSufficient = true
+    await user.click(screen.getByRole('button', { name: /Refresh mail status/i }))
+    const enabledBtn = await screen.findByRole('button', { name: /Release next 100 confirmations$/i })
+    await waitFor(() => expect(enabledBtn).toBeEnabled())
+
+    await user.click(enabledBtn)
+    expect(screen.getByText(/Send 100 participant confirmation emails now\?/i)).toBeInTheDocument()
+    expect(screen.getByText(/50 additional held confirmations will stay held for a later batch\./i)).toBeInTheDocument()
+    expect(apiClient.post).not.toHaveBeenCalledWith('/organizer/events/11/roster_mail/release', expect.anything(), expect.anything())
+
+    await user.click(screen.getByRole('button', { name: /^Cancel$/i }))
+    expect(screen.queryByText(/Send 100 participant confirmation emails now\?/i)).not.toBeInTheDocument()
+    expect(apiClient.post).not.toHaveBeenCalledWith('/organizer/events/11/roster_mail/release', expect.anything(), expect.anything())
+
+    await user.click(enabledBtn)
+    await user.click(screen.getByRole('button', { name: /Confirm release \(100\)/i }))
+    expect(await screen.findByText(/Released 100 confirmation emails into the paced delivery queue\./i)).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/roster_mail/release',
+      { release_all_held: true, limit: 100 },
+      expect.anything()
+    )
+  })
+
+  it('paginates roster confirmation mail table via Previous/Next and preserves current page after release refresh (SF-4)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    const requestedPages = []
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        const reqPage = config?.params?.page ?? 1
+        requestedPages.push({ page: reqPage, per_page: config?.params?.per_page })
+        const isPage2 = reqPage === 2
+        return Promise.resolve({
+          data: {
+            mail_release_enabled: true,
+            event_mail_expired: false,
+            counts: {
+              total: 55,
+              held: 55,
+              released: 0,
+              no_email: 0,
+              deliveries: { queued: 0, sent: 0, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+            },
+            quota: {
+              min_spacing_seconds: 1.0,
+              max_requests_per_second: 1.0,
+              max_batch_size: 100,
+              next_batch_size: 55,
+              organization_sent_or_queued_last_24h: 0,
+              headroom_status: 'available',
+              sufficient_headroom_for_single: true,
+              sufficient_headroom_for_next_batch: true,
+              sufficient_headroom_for_held: true,
+            },
+            pagination: {
+              page: isPage2 ? 2 : 1,
+              per_page: 50,
+              total_count: 55,
+              total_pages: 2,
+            },
+            participant_tickets: isPage2
+              ? [
+                  {
+                    id: 751,
+                    order_id: 851,
+                    order_reference: 'HP-PAGE2-1',
+                    display_name: 'Page Two Athlete',
+                    recipient_email: 'page2@example.test',
+                    confirmation_state: 'held',
+                    status: 'active',
+                    can_release: true,
+                    can_correct: true,
+                    requires_credential_rotation_on_correct: false,
+                    active_delivery: null,
+                  },
+                ]
+              : [
+                  {
+                    id: 701,
+                    order_id: 801,
+                    order_reference: 'HP-PAGE1-1',
+                    display_name: 'Page One Athlete',
+                    recipient_email: 'page1@example.test',
+                    confirmation_state: 'held',
+                    status: 'active',
+                    can_release: true,
+                    can_correct: true,
+                    requires_credential_rotation_on_correct: false,
+                    active_delivery: null,
+                  },
+                ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        return Promise.resolve({
+          data: { release_reference: 'roster-release/page2', released_count: 1, already_released_count: 0, skipped_count: 0, items: [] },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    expect(await screen.findByText('Page One Athlete')).toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: 'Roster confirmation mail pagination' })
+    expect(nav).toHaveTextContent('Page 1 of 2 · 55 total')
+    expect(requestedPages[0]).toEqual({ page: 1, per_page: 50 })
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous' })
+    const nextBtn = screen.getByRole('button', { name: 'Next' })
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).toBeEnabled()
+
+    // Click Next -> fetches page=2, per_page=50 and renders page 2 rows
+    await user.click(nextBtn)
+    expect(await screen.findByText('Page Two Athlete')).toBeInTheDocument()
+    expect(screen.queryByText('Page One Athlete')).not.toBeInTheDocument()
+    expect(nav).toHaveTextContent('Page 2 of 2 · 55 total')
+    expect(requestedPages[1]).toEqual({ page: 2, per_page: 50 })
+    expect(prevBtn).toBeEnabled()
+    expect(nextBtn).toBeDisabled()
+
+    // Releasing a row on page 2 refreshes page=2 rather than snapping back to page 1
+    await user.click(screen.getByRole('button', { name: /^Release$/i }))
+    await waitFor(() => expect(requestedPages).toHaveLength(3))
+    expect(requestedPages[2]).toEqual({ page: 2, per_page: 50 })
+    expect(screen.getByText('Page Two Athlete')).toBeInTheDocument()
+  })
+
   it('loads an existing paused_stock commit run on initial reload with Resume/Cancel controls and disables duplicate commit (SF-1)', async () => {
     const user = userEvent.setup()
     const baseGet = apiClient.get.getMockImplementation()

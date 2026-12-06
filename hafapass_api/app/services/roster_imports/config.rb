@@ -9,8 +9,15 @@ module RosterImports
 
     INTAKE_ENV_FLAG = "ROSTER_IMPORT_INTAKE_ENABLED"
     ISSUANCE_ENV_FLAG = "ROSTER_IMPORT_ISSUANCE_ENABLED"
+    MAIL_RELEASE_ENV_FLAG = "ROSTER_IMPORT_MAIL_RELEASE_ENABLED"
     PURGE_ENV_FLAG = "ROSTER_IMPORT_PURGE_ENABLED"
     ALIAS_SECRET_ENV = "ROSTER_ALIAS_HMAC_SECRET"
+    MAIL_MIN_SPACING_ENV = "ROSTER_MAIL_MIN_SPACING_SECONDS"
+    MAIL_DAILY_QUOTA_ENV = "ROSTER_MAIL_DAILY_QUOTA"
+    DEFAULT_MAIL_MIN_SPACING_SECONDS = 1.0
+    MIN_MAIL_SPACING_SECONDS = 0.5
+    MAX_MAIL_SPACING_SECONDS = 30.0
+    DEFAULT_MAIL_DAILY_QUOTA = 1_500
     MIN_SECRET_BYTES = 32
 
     # Raw upload and staging deadlines:
@@ -67,6 +74,31 @@ module RosterImports
 
       def issuance_cutoff_at(event:, config: nil)
         [config&.issuance_cutoff_at, event_end_anchor(event)].compact.min
+      end
+
+      # Strictly OFF by default in every environment; live roster mail release
+      # requires explicit ROSTER_IMPORT_MAIL_RELEASE_ENABLED=true.
+      def mail_release_enabled?(env: ENV)
+        env[MAIL_RELEASE_ENV_FLAG] == "true"
+      end
+
+      def mail_min_spacing_seconds(env: ENV)
+        raw = Float(env[MAIL_MIN_SPACING_ENV].to_s.strip, exception: false)
+        return DEFAULT_MAIL_MIN_SPACING_SECONDS if raw.nil? || !raw.finite?
+
+        raw.clamp(MIN_MAIL_SPACING_SECONDS, MAX_MAIL_SPACING_SECONDS)
+      end
+
+      def mail_daily_quota_limit(env: ENV)
+        raw = Integer(env[MAIL_DAILY_QUOTA_ENV].to_s.strip, 10, exception: false)
+        return DEFAULT_MAIL_DAILY_QUOTA if raw.nil? || raw <= 0
+
+        raw
+      end
+
+      def mail_expired?(event:, at: Time.current)
+        anchor = event_end_anchor(event)
+        anchor.present? && at >= anchor
       end
 
       # Default OFF everywhere (dry-run by default). Independent of DataRetention.destructive_enabled?.

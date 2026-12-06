@@ -50,6 +50,25 @@ RSpec.describe "Api::V1::Support", type: :request do
     expect(AuditLog.where(actor_user: support_user, action: "message_delivery.replayed", auditable: delivery)).to exist
   end
 
+  it "rejects a reconciled roster original before stamping or auditing a replay" do
+    delivery = create(:message_delivery, order: order, event: order.event, status: :failed, failed_at: 1.hour.ago,
+      delivery_lane: "bulk_transactional", reconciled_at: 10.minutes.ago)
+
+    expect do
+      post "/api/v1/support/message_deliveries/#{delivery.id}/resend", headers: auth_headers(support_user)
+    end.not_to have_enqueued_job(MessageDeliveryJob)
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("reconciled")
+    expect(delivery.reload.replay_requested_at).to be_nil
+    expect(AuditLog.where(action: "message_delivery.replayed", auditable: delivery)).to be_empty
+
+    post "/api/v1/support/message_deliveries/bulk_resend", params: { status: "failed" },
+      headers: auth_headers(support_user), as: :json
+    expect(response.parsed_body).to include("queued" => 0)
+    expect(response.parsed_body["skipped"]).to eq("roster_reconciled" => 1)
+  end
+
   describe "bulk re-send" do
     def bulk_resend(user: support_user, **params)
       post "/api/v1/support/message_deliveries/bulk_resend", params: params, headers: auth_headers(user), as: :json
