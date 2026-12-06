@@ -125,6 +125,72 @@ RSpec.describe "API runtime locale fallback" do
         expect(backend.translate(:"zh-Hant", "emails.heading")).to eq("Your tickets are confirmed!")
       end
     end
+
+    it "rejects escaped, duplicate, mismatched, and reserved interpolation placeholders" do
+      Dir.mktmpdir do |root|
+        FileUtils.mkdir_p(File.join(root, "email_locales"))
+        FileUtils.mkdir_p(File.join(root, "locales"))
+        en_data = {
+          "emails" => {
+            "greeting" => "Hello %{name}",
+            "heading" => "Your tickets are confirmed!",
+            "receipt" => {
+              "seller_line" => "Sold by %{seller} · Tickets by %{service}"
+            },
+            "order_confirmation" => {
+              "seller_disclosure" => "Event seller: %{seller}. Ticketing service: %{service}, operated by %{operator}."
+            }
+          }
+        }
+        File.write(File.join(root, "email_locales/en.yml"), en_data.to_yaml)
+        File.write(File.join(root, "email_locales/ja.yml"), {
+          "emails" => {
+            "greeting" => "SYN %%%{scope} %{name}",
+            "heading" => "SYN %{scope}",
+            "receipt" => {
+              "seller_line" => "SYN %%{seller} / %{service}"
+            },
+            "order_confirmation" => {
+              "seller_disclosure" => "SYN %%{seller} / %{service} / %{operator}"
+            }
+          }
+        }.to_yaml)
+        File.write(File.join(root, "email_locales/ko.yml"), {
+          "emails" => {
+            "greeting" => "SYN %{default}",
+            "heading" => "SYN %{object}",
+            "receipt" => {
+              "seller_line" => "SYN %{seller} %{seller} / %{service}"
+            },
+            "order_confirmation" => {
+              "seller_disclosure" => "SYN %{operator} / %{service} / %{seller}"
+            }
+          }
+        }.to_yaml)
+
+        data = evaluate_email_loader(root)
+        backend = build_isolated_backend
+        data.each { |locale, translations| backend.store_translations(locale, translations) }
+
+        expect(backend.translate(:ja, "emails.greeting", name: "Ana")).to eq("Hello Ana")
+        expect(backend.translate(:ja, "emails.heading")).to eq("Your tickets are confirmed!")
+        expect(backend.translate(:ja, "emails.receipt.seller_line", seller: "Island Promoters", service: "HåfaPass"))
+          .to eq("Sold by Island Promoters · Tickets by HåfaPass")
+        expect(
+          backend.translate(:ja, "emails.order_confirmation.seller_disclosure",
+            seller: "Island Promoters", service: "HåfaPass", operator: "Shimizu Technology")
+        ).to eq("Event seller: Island Promoters. Ticketing service: HåfaPass, operated by Shimizu Technology.")
+
+        expect(backend.translate(:ko, "emails.greeting", name: "Ana")).to eq("Hello Ana")
+        expect(backend.translate(:ko, "emails.heading")).to eq("Your tickets are confirmed!")
+        expect(backend.translate(:ko, "emails.receipt.seller_line", seller: "Island Promoters", service: "HåfaPass"))
+          .to eq("Sold by Island Promoters · Tickets by HåfaPass")
+        expect(
+          backend.translate(:ko, "emails.order_confirmation.seller_disclosure",
+            seller: "Island Promoters", service: "HåfaPass", operator: "Shimizu Technology")
+        ).to eq("SYN Shimizu Technology / HåfaPass / Island Promoters")
+      end
+    end
   end
 
   describe "document and receipt date YAML loading" do
@@ -223,6 +289,78 @@ RSpec.describe "API runtime locale fallback" do
         expect(backend.translate(:zh, "ticket_documents.pdf.production_title")).to eq("ZH_SYNTHETIC_PDF_TITLE")
         expect(backend.translate(:"zh-Hant", "ticket_documents.pdf.production_title")).to eq("EVENT TICKET")
         expect(backend.translate(:"zh-Hant", "ticket_documents.wallet.valid")).to eq("Valid")
+      end
+    end
+
+    it "falls back to English when ticket_documents target entries have bad, reserved, or missing placeholders" do
+      Dir.mktmpdir do |dir|
+        english_path = File.join(dir, "ticket_documents.en.yml")
+        FileUtils.cp(english_ticket_docs_source, english_path)
+        ja_path = File.join(dir, "ticket_documents.ja.yml")
+        File.write(ja_path, {
+          "ja" => {
+            "ticket_documents" => {
+              "pdf" => {
+                "seller_line" => "SYN %%{seller} / %{service}",
+                "production_title" => "SYN_VALID_TITLE"
+              },
+              "wallet" => {
+                "description" => "SYN %{evnt}",
+                "valid" => "SYN %{scope}",
+                "invalid" => "SYN %{default}",
+                "status_change" => "SYN Ticket status without marker",
+                "date_change" => "SYN Event time changed to %%@",
+                "status" => "SYN_STATUS"
+              }
+            }
+          }
+        }.to_yaml)
+
+        backend = build_isolated_backend(english_path, ja_path)
+
+        expect(backend.translate(:ja, "ticket_documents.pdf.production_title")).to eq("SYN_VALID_TITLE")
+        expect(backend.translate(:ja, "ticket_documents.pdf.seller_line", seller: "Island Promoters", service: "HåfaPass"))
+          .to eq("Sold by Island Promoters · Tickets by HåfaPass")
+        expect(backend.translate(:ja, "ticket_documents.wallet.description", event: "Island Music Night"))
+          .to eq("Ticket for Island Music Night")
+        expect(backend.translate(:ja, "ticket_documents.wallet.valid")).to eq("Valid")
+        expect(backend.translate(:ja, "ticket_documents.wallet.invalid")).to eq("Not valid for entry")
+        expect(backend.translate(:ja, "ticket_documents.wallet.status_change")).to eq("Ticket status: %@")
+        expect(backend.translate(:ja, "ticket_documents.wallet.date_change")).to eq("Event time changed to %@")
+        expect(backend.translate(:ja, "ticket_documents.wallet.status")).to eq("SYN_STATUS")
+      end
+    end
+
+    it "ignores misfiled en or foreign locale roots inside ticket_documents target files" do
+      Dir.mktmpdir do |dir|
+        english_path = File.join(dir, "ticket_documents.en.yml")
+        FileUtils.cp(english_ticket_docs_source, english_path)
+        ja_path = File.join(dir, "ticket_documents.ja.yml")
+        File.write(ja_path, {
+          "en" => {
+            "ticket_documents" => {
+              "pdf" => { "production_title" => "HIJACKED_EN_TITLE" },
+              "wallet" => { "valid" => "HIJACKED_EN_VALID" }
+            }
+          },
+          "ko" => {
+            "ticket_documents" => {
+              "wallet" => { "valid" => "FOREIGN_KO_VALID" }
+            }
+          },
+          "ja" => {
+            "ticket_documents" => {
+              "wallet" => { "valid" => "SYN_JA_VALID" }
+            }
+          }
+        }.to_yaml)
+
+        backend = build_isolated_backend(english_path, ja_path)
+
+        expect(backend.translate(:en, "ticket_documents.pdf.production_title")).to eq("EVENT TICKET")
+        expect(backend.translate(:en, "ticket_documents.wallet.valid")).to eq("Valid")
+        expect(backend.translate(:ko, "ticket_documents.wallet.valid")).to eq("Valid")
+        expect(backend.translate(:ja, "ticket_documents.wallet.valid")).to eq("SYN_JA_VALID")
       end
     end
   end
@@ -343,6 +481,89 @@ RSpec.describe "API runtime locale fallback" do
       expect(order_date_line).to be_present
     ensure
       I18n.reload!
+    end
+
+    it "falls back to English end-to-end for escaped seller placeholders, bad wallet placeholders, and misfiled en roots" do
+      Dir.mktmpdir do |root|
+        FileUtils.mkdir_p(File.join(root, "email_locales"))
+        FileUtils.mkdir_p(File.join(root, "locales"))
+        FileUtils.cp(english_email_source, File.join(root, "email_locales/en.yml"))
+        FileUtils.cp(email_loader, File.join(root, "locales/emails.rb"))
+        FileUtils.cp(english_ticket_docs_source, File.join(root, "locales/ticket_documents.en.yml"))
+        File.write(File.join(root, "locales/receipt_dates.yml"), {
+          "en" => { "time" => { "formats" => { "receipt" => "%B %-d, %Y %-I:%M %p %Z" } } }
+        }.to_yaml)
+
+        File.write(File.join(root, "email_locales/ja.yml"), {
+          "emails" => {
+            "order_confirmation" => {
+              "heading" => "SYN %{scope}",
+              "seller_disclosure" => "SYN %%{seller} / %{service} / %{operator}"
+            },
+            "receipt" => {
+              "seller_line" => "SYN %%{seller} / %{service}"
+            }
+          }
+        }.to_yaml)
+
+        File.write(File.join(root, "locales/ticket_documents.ja.yml"), {
+          "en" => {
+            "ticket_documents" => {
+              "wallet" => { "valid" => "HIJACKED_EN_VALID" }
+            }
+          },
+          "ja" => {
+            "ticket_documents" => {
+              "pdf" => {
+                "seller_line" => "SYN %%{seller} / %{service}"
+              },
+              "wallet" => {
+                "description" => "SYN %{evnt}",
+                "valid" => "SYN %{scope}",
+                "status_change" => "SYN Ticket status without marker",
+                "date_change" => "SYN Event time changed to %%@"
+              }
+            }
+          }
+        }.to_yaml)
+
+        base_en_paths = I18n.load_path.reject { |path| path.to_s.start_with?(Rails.root.join("config/locales").to_s) }
+        isolated_paths = base_en_paths + [
+          Rails.root.join("config/locales/en.yml").to_s,
+          File.join(root, "locales/emails.rb"),
+          File.join(root, "locales/ticket_documents.en.yml"),
+          File.join(root, "locales/ticket_documents.ja.yml"),
+          File.join(root, "locales/receipt_dates.yml")
+        ]
+
+        with_isolated_i18n_load_path(isolated_paths) do
+          order = create(:order, event: event, locale: "ja")
+          ticket = create(:ticket, order: order, event: event, ticket_type: ticket_type)
+          seller_name = event.organizer_profile.business_name
+
+          payload = EmailService.prepare_delivery_payload(create(:message_delivery, order: order))
+          expect(payload.fetch("html")).to include("Your tickets are confirmed!")
+          expect(payload.fetch("html")).to include("Event seller: #{seller_name}.")
+          expect(payload.fetch("html")).not_to include("%{seller}")
+
+          receipt_text = ReceiptPdfGenerator.new(order).send(:receipt_lines).join("\n")
+          expect(receipt_text).to include("Sold by #{seller_name} · Tickets by HåfaPass")
+          expect(receipt_text).to include("Event seller: #{seller_name}.")
+          expect(receipt_text).not_to include("%{seller}")
+
+          pdf_text = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(ticket).generate)).pages.map(&:text).join("\n")
+          expect(pdf_text).to include("Sold by #{seller_name} · Tickets by HåfaPass")
+          expect(pdf_text).not_to include("%{seller}")
+
+          state = Wallet::PassState.new(ticket)
+          expect(state.label(:description, event: event.title)).to eq("Ticket for Island Music Night")
+          expect(state.label(:valid)).to eq("Valid")
+          expect(state.status_label).to eq("Valid")
+          expect(state.label(:status_change)).to eq("Ticket status: %@")
+          expect(state.label(:date_change)).to eq("Event time changed to %@")
+          expect(I18n.t("ticket_documents.wallet.valid", locale: :en)).to eq("Valid")
+        end
+      end
     end
   end
 end

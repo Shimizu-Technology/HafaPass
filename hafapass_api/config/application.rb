@@ -15,7 +15,7 @@ require_relative "../lib/order_recovery_body_limit"
 module HafapassApi
   class Application < Rails::Application
     config.load_defaults 8.0
-    config.autoload_lib(ignore: %w[assets tasks])
+    config.autoload_lib(ignore: %w[assets tasks i18n_target_fallback.rb])
     config.api_only = true
 
     # Production jobs must be durable and processed by the separately deployed
