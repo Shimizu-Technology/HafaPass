@@ -51,6 +51,7 @@ class PayoutStatement
         contradictions: contradictions,
         notes: notes,
         transfers: transfers,
+        organizer_fees: organizer_fees,
         payout: payout && payout_json(payout).merge(version: version_json(payout.settlement))
       }
     end
@@ -85,6 +86,7 @@ class PayoutStatement
     data[:transfers].each do |transfer|
       rows << ["Transfers", transfer_label(transfer), transfer[:counted_cents], transfer[:status_label]]
     end
+    organizer_fee_rows(data[:organizer_fees]).each { |row| rows << row }
     data[:closing][:lines].each { |line| rows << ["Balance", line[:label], line[:amount_cents], line[:note]] }
     rows << ["Balance", data[:closing][:total_label], data[:closing][:total_cents], nil]
     data[:notes].each { |note| rows << ["Notes", note, nil, nil] }
@@ -303,6 +305,8 @@ class PayoutStatement
     when "manual_credit", "dispute_recovery" then "Credit"
     when "manual_debit", "dispute_loss" then "Debit"
     when "payout_reversal" then "Returned transfer"
+    when "organizer_fee_deduction" then "HåfaPass organizer fees"
+    when "organizer_fee_credit" then "HåfaPass organizer fees returned"
     else item[:amount_cents].negative? ? "Debit" : "Credit"
     end
   end
@@ -513,6 +517,10 @@ class PayoutStatement
       elsif non_box_office_cash_orders_absent? && door_cash_cents.nonzero?
         found << "box_office_cash_proceeds_mismatch"
       end
+      # The fee deductions on the statement are the fee account's own.
+      if fee_account.present? && -schedule.organizer_fee_adjustment_cents != fee_account.deducted_cents
+        found << "organizer_fee_deduction_mismatch"
+      end
       found
     end
   end
@@ -549,6 +557,11 @@ class PayoutStatement
     if status == "waiting_for_payout" && schedule.transfer_due_on && !schedule.first_transfer_sent?
       notes << "HåfaPass sends the bank transfer within 2–3 business days after the event (by #{schedule.transfer_due_on.strftime("%b %-d, %Y")})."
     end
+    if (fees = organizer_fees) && fees[:invoice]
+      invoice = fees[:invoice]
+      notes << "Organizer fees your card proceeds did not cover (#{money(fees[:totals][:invoice_open_cents])}) are on " \
+        "HåfaPass invoice #{invoice[:reference]}, due #{invoice[:due_on].strftime("%b %-d, %Y")}. They are not taken from a later payout."
+    end
     still = totals[:still_to_come_cents]
     held = totals[:reserve_held_cents]
     if still.negative?
@@ -560,6 +573,50 @@ class PayoutStatement
         "#{money(held)} reserve. You will get the remaining #{money(still)} when it is released."
     end
     @notes = notes
+  end
+
+  # --- Organizer fees ---------------------------------------------------
+
+  def fee_account
+    @fee_account ||= OrganizerFees::Account.for(event)
+  end
+
+  # The organizer-paid fees on this event, from the fee account's entries:
+  # what each line charged, what came out of card proceeds, what is on an
+  # invoice, what was paid outside HåfaPass and what is still due. Shown only
+  # once the agreement is active; a draft charges nothing.
+  def organizer_fees
+    return @organizer_fees if defined?(@organizer_fees)
+
+    agreement = fee_account.agreement
+    @organizer_fees = if agreement&.status_active?
+      invoice = fee_account.latest_invoice if fee_account.invoice_open_cents.positive?
+      {
+        terms_revision: agreement.terms_revision,
+        timezone: PayoutCalendar.timezone_for(event).tzinfo.name,
+        lines: fee_account.lines,
+        totals: fee_account.totals,
+        assessment_current: fee_account.assessment_current?,
+        invoice: invoice && { reference: invoice.invoice_reference, due_on: invoice.invoice_due_on,
+          amount_cents: invoice.amount_cents }
+      }
+    end
+  end
+
+  def organizer_fee_rows(fees)
+    return [] unless fees
+
+    section = "HåfaPass organizer fees"
+    rows = fees[:lines].map do |line|
+      [section, "#{line[:label]} (#{line[:units]} × #{money(line[:rate_cents])})", line[:charged_cents],
+        line[:dates]&.join(", ")]
+    end
+    totals = fees[:totals]
+    rows << [section, "Deducted from card proceeds", totals[:deducted_cents], nil]
+    rows << [section, "Invoiced", totals[:invoiced_cents], fees[:invoice] && "Invoice #{fees[:invoice][:reference]}, due #{fees[:invoice][:due_on].iso8601}"]
+    rows << [section, "Paid outside HåfaPass", totals[:collected_cents], nil] if totals[:collected_cents].nonzero?
+    rows << [section, "Still due", totals[:due_cents], nil]
+    rows
   end
 
   def money(cents)

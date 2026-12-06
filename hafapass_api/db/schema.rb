@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1792,6 +1792,92 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
     t.check_constraint "char_length(currency::text) = 3", name: "organizations_currency_length"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "organizations_status_valid"
+  end
+
+  create_table "organizer_fee_agreements", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.integer "status", default: 0, null: false
+    t.integer "cash_ticket_fee_cents", default: 50, null: false
+    t.integer "assisted_day_rate_cents", default: 45000, null: false
+    t.date "assisted_days", default: [], null: false, array: true
+    t.integer "invoice_due_days", default: 15, null: false
+    t.string "terms_revision"
+    t.datetime "covered_sales_starts_at"
+    t.datetime "covered_sales_ends_at"
+    t.datetime "organizer_assent_at"
+    t.text "organizer_assent_reference"
+    t.bigint "assent_recorded_by_user_id"
+    t.datetime "activation_approved_at"
+    t.text "activation_approval_reference"
+    t.bigint "activation_approved_by_user_id"
+    t.bigint "created_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["activation_approved_by_user_id"], name: "idx_on_activation_approved_by_user_id_9441edbfac"
+    t.index ["assent_recorded_by_user_id"], name: "index_organizer_fee_agreements_on_assent_recorded_by_user_id"
+    t.index ["created_by_user_id"], name: "index_organizer_fee_agreements_on_created_by_user_id"
+    t.index ["event_id"], name: "index_organizer_fee_agreements_on_event_id", unique: true
+    t.index ["organization_id"], name: "index_organizer_fee_agreements_on_organization_id"
+    t.check_constraint "assisted_day_rate_cents >= 0 AND assisted_day_rate_cents <= 1000000", name: "organizer_fee_agreements_day_rate_range"
+    t.check_constraint "cash_ticket_fee_cents >= 0 AND cash_ticket_fee_cents <= 10000", name: "organizer_fee_agreements_cash_fee_range"
+    t.check_constraint "covered_sales_starts_at IS NULL OR covered_sales_ends_at IS NULL OR covered_sales_starts_at < covered_sales_ends_at", name: "organizer_fee_agreements_period_order"
+    t.check_constraint "invoice_due_days >= 1 AND invoice_due_days <= 90", name: "organizer_fee_agreements_due_days_range"
+    t.check_constraint "status = 0 OR terms_revision IS NOT NULL AND covered_sales_starts_at IS NOT NULL AND covered_sales_ends_at IS NOT NULL AND organizer_assent_at IS NOT NULL AND organizer_assent_reference IS NOT NULL AND assent_recorded_by_user_id IS NOT NULL AND activation_approved_at IS NOT NULL AND activation_approval_reference IS NOT NULL AND activation_approved_by_user_id IS NOT NULL", name: "organizer_fee_agreements_active_complete"
+    t.check_constraint "status = ANY (ARRAY[0, 1])", name: "organizer_fee_agreements_status_valid"
+  end
+
+  create_table "organizer_fee_entries", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "organizer_fee_agreement_id", null: false
+    t.integer "sequence", null: false
+    t.string "kind", null: false
+    t.string "line"
+    t.string "source", null: false
+    t.integer "amount_cents", null: false
+    t.integer "due_delta_cents", null: false
+    t.integer "invoice_delta_cents", default: 0, null: false
+    t.integer "units"
+    t.integer "rate_cents"
+    t.date "assisted_days", array: true
+    t.bigint "balance_adjustment_id"
+    t.string "invoice_reference"
+    t.date "invoice_due_on"
+    t.text "reference"
+    t.text "reason"
+    t.jsonb "metadata", default: {}, null: false
+    t.string "idempotency_key", null: false
+    t.bigint "created_by_user_id"
+    t.datetime "created_at", null: false
+    t.index ["balance_adjustment_id"], name: "index_organizer_fee_entries_on_balance_adjustment_id", unique: true, where: "(balance_adjustment_id IS NOT NULL)"
+    t.index ["created_by_user_id"], name: "index_organizer_fee_entries_on_created_by_user_id"
+    t.index ["event_id"], name: "index_organizer_fee_entries_on_event_id"
+    t.index ["idempotency_key"], name: "index_organizer_fee_entries_on_idempotency_key", unique: true
+    t.index ["organization_id"], name: "index_organizer_fee_entries_on_organization_id"
+    t.index ["organizer_fee_agreement_id", "sequence"], name: "index_organizer_fee_entries_on_agreement_sequence", unique: true
+    t.check_constraint "(kind::text = ANY (ARRAY['charge'::character varying, 'credit'::character varying]::text[])) = (line IS NOT NULL)", name: "organizer_fee_entries_line_for_charges"
+    t.check_constraint "(kind::text = ANY (ARRAY['deduction'::character varying, 'deduction_reversal'::character varying]::text[])) = (balance_adjustment_id IS NOT NULL) OR kind::text = 'collection'::text AND balance_adjustment_id IS NOT NULL", name: "organizer_fee_entries_adjustment_link"
+    t.check_constraint "\nCASE kind\n    WHEN 'charge'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'credit'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents = 0\n    WHEN 'deduction'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents = 0\n    WHEN 'deduction_reversal'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'collection'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents >= (- amount_cents) AND invoice_delta_cents <= 0\n    WHEN 'collection_refund'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'invoice'::text THEN due_delta_cents = 0 AND invoice_delta_cents = amount_cents\n    WHEN 'invoice_void'::text THEN due_delta_cents = 0 AND invoice_delta_cents = (- amount_cents)\n    ELSE false\nEND", name: "organizer_fee_entries_deltas_match_kind"
+    t.check_constraint "amount_cents > 0", name: "organizer_fee_entries_amount_positive"
+    t.check_constraint "kind::text <> 'invoice'::text OR invoice_reference IS NOT NULL AND invoice_due_on IS NOT NULL", name: "organizer_fee_entries_invoice_details"
+    t.check_constraint "kind::text = ANY (ARRAY['charge'::character varying, 'credit'::character varying, 'deduction'::character varying, 'deduction_reversal'::character varying, 'collection'::character varying, 'collection_refund'::character varying, 'invoice'::character varying, 'invoice_void'::character varying]::text[])", name: "organizer_fee_entries_kind_valid"
+    t.check_constraint "line IS NULL OR (line::text = ANY (ARRAY['cash_ticket_fee'::character varying, 'assisted_day'::character varying]::text[]))", name: "organizer_fee_entries_line_valid"
+    t.check_constraint "sequence > 0", name: "organizer_fee_entries_sequence_positive"
+    t.check_constraint "source::text = ANY (ARRAY['assessment'::character varying, 'manual'::character varying, 'settlement'::character varying]::text[])", name: "organizer_fee_entries_source_valid"
+  end
+
+  create_table "organizer_fee_unit_reconciliations", force: :cascade do |t|
+    t.bigint "organizer_fee_agreement_id", null: false
+    t.bigint "refund_id", null: false
+    t.integer "excluded_units", null: false
+    t.text "reason", null: false
+    t.bigint "created_by_user_id"
+    t.datetime "created_at", null: false
+    t.index ["created_by_user_id"], name: "index_organizer_fee_unit_reconciliations_on_created_by_user_id"
+    t.index ["organizer_fee_agreement_id"], name: "index_organizer_fee_unit_reconciliations_on_agreement"
+    t.index ["refund_id"], name: "index_organizer_fee_unit_reconciliations_on_refund_id", unique: true
+    t.check_constraint "excluded_units >= 0", name: "organizer_fee_unit_reconciliations_units_nonnegative"
   end
 
   create_table "organizer_follows", force: :cascade do |t|
@@ -3626,6 +3712,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
   add_foreign_key "organization_memberships", "users", column: "invited_by_user_id", on_delete: :nullify
   add_foreign_key "organization_memberships", "users", on_delete: :restrict
   add_foreign_key "organizations", "connected_accounts", column: "payout_connected_account_id"
+  add_foreign_key "organizer_fee_agreements", "events", on_delete: :restrict
+  add_foreign_key "organizer_fee_agreements", "organizations", on_delete: :restrict
+  add_foreign_key "organizer_fee_agreements", "users", column: "activation_approved_by_user_id", on_delete: :restrict
+  add_foreign_key "organizer_fee_agreements", "users", column: "assent_recorded_by_user_id", on_delete: :restrict
+  add_foreign_key "organizer_fee_agreements", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "organizer_fee_entries", "balance_adjustments", on_delete: :restrict
+  add_foreign_key "organizer_fee_entries", "events", on_delete: :restrict
+  add_foreign_key "organizer_fee_entries", "organizations", on_delete: :restrict
+  add_foreign_key "organizer_fee_entries", "organizer_fee_agreements", on_delete: :restrict
+  add_foreign_key "organizer_fee_entries", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "organizer_fee_unit_reconciliations", "organizer_fee_agreements", on_delete: :restrict
+  add_foreign_key "organizer_fee_unit_reconciliations", "refunds", on_delete: :restrict
+  add_foreign_key "organizer_fee_unit_reconciliations", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "organizer_follows", "organizations", on_delete: :cascade
   add_foreign_key "organizer_follows", "users", on_delete: :cascade
   add_foreign_key "organizer_profiles", "organizations", on_delete: :restrict
@@ -4931,6 +5030,101 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
       RETURN NEW;
     END;
     $$;
+  SQL
+
+  execute <<~SQL
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_agreement_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.status = 1 THEN
+        RAISE EXCEPTION 'An active organizer fee agreement cannot be changed; record an audited correction'
+          USING ERRCODE = '23514';
+      END IF;
+      IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM events WHERE id = NEW.event_id AND organization_id = NEW.organization_id) THEN
+        RAISE EXCEPTION 'An organizer fee agreement must belong to its event''s organization' USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS organizer_fee_agreements_guard ON organizer_fee_agreements;
+    CREATE TRIGGER organizer_fee_agreements_guard BEFORE INSERT OR UPDATE OR DELETE ON organizer_fee_agreements
+      FOR EACH ROW EXECUTE FUNCTION hafapass_organizer_fee_agreement_guard();
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_entry_owner() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM organizer_fee_agreements agreements
+        JOIN events ON events.id = agreements.event_id
+        WHERE agreements.id = NEW.organizer_fee_agreement_id AND agreements.event_id = NEW.event_id
+          AND agreements.organization_id = NEW.organization_id AND events.organization_id = NEW.organization_id
+      ) THEN
+        RAISE EXCEPTION 'An organizer fee entry must belong to its agreement''s event and organization'
+          USING ERRCODE = '23514';
+      END IF;
+      IF NEW.balance_adjustment_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM balance_adjustments
+        WHERE id = NEW.balance_adjustment_id AND event_id = NEW.event_id AND organization_id = NEW.organization_id
+      ) THEN
+        RAISE EXCEPTION 'An organizer fee entry may only cite a balance adjustment on its own event'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS organizer_fee_entries_owner ON organizer_fee_entries;
+    CREATE TRIGGER organizer_fee_entries_owner BEFORE INSERT ON organizer_fee_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_organizer_fee_entry_owner();
+    DROP TRIGGER IF EXISTS organizer_fee_entries_append_only ON organizer_fee_entries;
+    CREATE TRIGGER organizer_fee_entries_append_only BEFORE UPDATE OR DELETE ON organizer_fee_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    CREATE OR REPLACE TRIGGER organizer_fee_entries_no_truncate BEFORE TRUNCATE ON organizer_fee_entries
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    DROP TRIGGER IF EXISTS organizer_fee_unit_reconciliations_append_only ON organizer_fee_unit_reconciliations;
+    CREATE TRIGGER organizer_fee_unit_reconciliations_append_only BEFORE UPDATE OR DELETE ON organizer_fee_unit_reconciliations
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    CREATE OR REPLACE TRIGGER organizer_fee_unit_reconciliations_no_truncate BEFORE TRUNCATE ON organizer_fee_unit_reconciliations
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_adjustment_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'UPDATE' THEN
+        IF OLD.kind IN ('organizer_fee_deduction', 'organizer_fee_credit') AND NEW.status IS DISTINCT FROM OLD.status THEN
+          RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+      IF NEW.reversal_of_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM balance_adjustments
+        WHERE id = NEW.reversal_of_id AND kind IN ('organizer_fee_deduction', 'organizer_fee_credit')
+      ) THEN
+        RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS balance_adjustments_organizer_fee_guard ON balance_adjustments;
+    CREATE TRIGGER balance_adjustments_organizer_fee_guard BEFORE INSERT OR UPDATE OF status ON balance_adjustments
+      FOR EACH ROW EXECUTE FUNCTION hafapass_organizer_fee_adjustment_guard();
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_adjustment_entry() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM organizer_fee_entries WHERE balance_adjustment_id = NEW.id) THEN
+        RAISE EXCEPTION 'An organizer fee adjustment needs the organizer fee entry that accounts for it'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NULL;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS balance_adjustments_organizer_fee_entry ON balance_adjustments;
+    CREATE CONSTRAINT TRIGGER balance_adjustments_organizer_fee_entry AFTER INSERT ON balance_adjustments
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      WHEN (NEW.kind IN ('organizer_fee_deduction', 'organizer_fee_credit'))
+      EXECUTE FUNCTION hafapass_organizer_fee_adjustment_entry();
   SQL
 
 end

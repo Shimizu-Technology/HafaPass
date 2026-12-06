@@ -111,6 +111,32 @@ describe('PayoutStatementPage', () => {
     expect(screen.queryByRole('button', { name: 'Download CSV' })).not.toBeInTheDocument()
   })
 
+  it('explains organizer-paid fees: count, rate, agreed day, deduction and invoice', async () => {
+    respondWith({ ...reserveHeld, organizer_fees: {
+      terms_revision: 'copa-2027-terms-2026-12-04', timezone: 'Pacific/Guam', assessment_current: true,
+      lines: [
+        { key: 'cash_ticket_fee', label: 'Cash ticket fee', charged_cents: 40000, units: 800, rate_cents: 50 },
+        { key: 'assisted_day', label: 'Event support package', charged_cents: 45000, units: 1, rate_cents: 45000, dates: ['2027-01-30'] },
+      ],
+      totals: { charged_cents: 85000, credited_cents: 0, deducted_cents: 60000, collected_cents: 0, invoiced_cents: 25000, invoice_voided_cents: 0, invoice_open_cents: 25000, due_cents: 25000, uninvoiced_due_cents: 0 },
+      invoice: { reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 25000 },
+    } })
+    mount()
+    const fees = within(await screen.findByTestId('statement-organizer-fees'))
+    expect(fees.getByText('Cash ticket fee: 800 × $0.50').closest('div')).toHaveTextContent('$400.00')
+    expect(fees.getByText('Agreed event days: Jan 30, 2027')).toBeInTheDocument()
+    expect(fees.getByText('Taken from your card-sale proceeds').closest('div')).toHaveTextContent('−$600.00')
+    expect(fees.getByText('On invoice INV-2027-001').closest('div')).toHaveTextContent('Due Feb 16, 2027$250.00')
+    expect(fees.getByTestId('organizer-fees-due')).toHaveTextContent('Still due$250.00')
+  })
+
+  it('shows no organizer fee section without an active agreement', async () => {
+    respondWith(reserveHeld)
+    mount()
+    await screen.findByTestId('statement-status')
+    expect(screen.queryByTestId('statement-organizer-fees')).not.toBeInTheDocument()
+  })
+
   it('warns instead of hiding a statement that does not add up', async () => {
     respondWith({ ...reserveHeld, reconciles: false, difference_cents: 1 })
     mount()

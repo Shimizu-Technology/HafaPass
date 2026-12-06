@@ -144,7 +144,18 @@ class AdminPayoutDueList
                                     organization_available(event.organization)].min },
       in_flight_payout: payout && { id: payout.id, status: payout.status, amount_cents: payout.amount_cents,
                                     disbursement_cents: payout.disbursement_cents },
+      organizer_fees: organizer_fees(schedule),
       currency: event.organization.currency
     }
+  end
+
+  # Only events with an active organizer fee agreement carry this; it says
+  # whether fees must be settled before the payout (PayoutCreator's guard).
+  def organizer_fees(schedule)
+    account = OrganizerFees::Account.for(schedule.event)
+    return unless account.chargeable?
+
+    account.totals.slice(:due_cents, :invoice_open_cents, :uninvoiced_due_cents, :deducted_cents)
+      .merge(settle_needed: account.payout_blocker(schedule).present?, blockers: account.blockers)
   end
 end

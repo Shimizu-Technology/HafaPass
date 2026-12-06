@@ -58,6 +58,16 @@ describe('Admin payouts Due view', () => {
     expect(await screen.findByText(/Send \$8,050\.57 to .* Then choose Record transfer/)).toBeInTheDocument()
   })
 
+  it('sends finance to settle organizer fees before a payout when the event has active fees', async () => {
+    const withFees = { ...firstRow, organizer_fees: { due_cents: 45600, invoice_open_cents: 0, uninvoiced_due_cents: 45600, deducted_cents: 0, settle_needed: true, blockers: [] } }
+    respond({ ...dueFirst, transfers: [withFees] })
+    renderAt('/admin/payouts?view=due')
+    const row = await screen.findByTestId(`due-row-${firstRow.event.id}`)
+    expect(within(row).getByRole('link', { name: 'Settle organizer fees' })).toHaveAttribute('href', `/admin/payouts/organizer-fees/${firstRow.event.id}`)
+    expect(row).toHaveTextContent('Organizer fees must be settled before this payout.')
+    expect(row).toHaveTextContent('Organizer fees deducted $0.00')
+  })
+
   it('shows a reserve due for release with the chargeback that reduces it', async () => {
     const user = userEvent.setup()
     respond(dueRelease)

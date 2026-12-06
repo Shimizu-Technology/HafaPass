@@ -70,6 +70,10 @@ class Api::V1::Admin::BalanceAdjustmentsController < Api::V1::Admin::BaseControl
   def destroy
     return render json: { error: BackupWithholding::TIN_WARNING }, status: :unprocessable_entity unless BackupWithholding.safe_text?(params[:reason])
     adjustment = BalanceAdjustment.status_posted.find(params[:id])
+    if adjustment.organizer_fee?
+      return render json: { error: "Organizer fee adjustments are corrected from the event's organizer fees, not reversed here" },
+        status: :unprocessable_entity
+    end
     reversal = nil
     adjustment.organization.with_lock do
       adjustment.lock!

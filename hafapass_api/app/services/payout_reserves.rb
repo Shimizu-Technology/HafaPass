@@ -52,6 +52,11 @@ class PayoutReserves
       if (blocker = schedule.money_blocker)
         raise ReserveError, "#{blocker} before holding the reserve"
       end
+      # Fees deducted before the reserve would let the reserve take the
+      # balance below zero; the reserve always comes first.
+      if schedule.organizer_fee_adjustment_cents.nonzero?
+        raise ReserveError, "Organizer fees were already deducted from this event; hold the reserve before settling fees"
+      end
 
       net = schedule.custodial_net_cents
       suggested = schedule.suggested_reserve_cents

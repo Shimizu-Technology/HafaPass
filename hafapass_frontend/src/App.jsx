@@ -76,6 +76,7 @@ const AdminPrivacyPage = lazy(() => import('./pages/admin/AdminPrivacyPage'))
 const PrivacyRequestsPage = lazy(() => import('./pages/PrivacyRequestsPage'))
 const GuestPrivacyRequestsPage = lazy(() => import('./pages/PrivacyRequestsPage').then(module => ({ default: module.GuestPrivacyRequestsPage })))
 const AdminPayoutsPage = lazy(() => import('./pages/admin/AdminPayoutsPage'))
+const AdminOrganizerFeesPage = lazy(() => import('./pages/admin/AdminOrganizerFeesPage'))
 const AdminDisputesPage = lazy(() => import('./pages/admin/AdminDisputesPage'))
 const AdminRefundReconciliationPage = lazy(() => import('./pages/admin/AdminRefundReconciliationPage'))
 const AdminReconciliationExceptionsPage = lazy(() => import('./pages/admin/AdminReconciliationExceptionsPage'))
@@ -161,6 +162,7 @@ function App() {
           <Route path="/admin/tax-reports" element={<AdminRoute><AdminTaxReportsPage /></AdminRoute>} />
           <Route path="/admin/tax-controls" element={<AdminRoute><AdminTaxControlsPage /></AdminRoute>} />
           <Route path="/admin/payouts" element={<AdminRoute><AdminPayoutsPage /></AdminRoute>} />
+          <Route path="/admin/payouts/organizer-fees/:eventId" element={<AdminRoute><AdminOrganizerFeesPage /></AdminRoute>} />
           <Route path="/admin/disputes" element={<AdminRoute><AdminDisputesPage /></AdminRoute>} />
           <Route path="/admin/refund_reconciliation" element={<AdminRoute><AdminRefundReconciliationPage /></AdminRoute>} />
           <Route path="/admin/reconciliation_exceptions" element={<AdminRoute><AdminReconciliationExceptionsPage /></AdminRoute>} />

@@ -195,6 +195,9 @@ class PayoutCreator
         raise PayoutError, "Resolve outstanding refund liabilities before paying out this event"
       end
       raise PayoutError, Commerce::NeverFulfilledPayoutHold::MESSAGE if Commerce::NeverFulfilledPayoutHold.blocked?(settlement.event)
+      if (fee_blocker = OrganizerFees::Account.for(settlement.event).payout_blocker)
+        raise PayoutError, fee_blocker
+      end
       current_digest = Settlements::Calculator.call(settlement.event).attributes[:source_digest]
       if current_digest != settlement.source_digest
         raise PayoutError, "Financial activity changed; finalize a new settlement before paying out"

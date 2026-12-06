@@ -56,6 +56,8 @@ class Event < ApplicationRecord
   has_many :settlements, dependent: :restrict_with_error
   has_many :payouts, dependent: :restrict_with_error
   has_many :balance_adjustments, dependent: :restrict_with_error
+  has_one :organizer_fee_agreement, dependent: :restrict_with_error
+  has_many :organizer_fee_entries, dependent: :restrict_with_error
   has_many :scanner_devices, dependent: :restrict_with_error
   has_many :admission_manifests, dependent: :restrict_with_error
   has_many :admission_actions, dependent: :restrict_with_error

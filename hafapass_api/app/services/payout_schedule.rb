@@ -162,8 +162,21 @@ class PayoutSchedule
   # disputes and adjustments). The calculator already takes door cash and
   # organizer-direct card sales out of net proceeds as organizer custody, so
   # a reserve is never carved out of money the organizer already has.
+  #
+  # Organizer fee deductions and credits are added back: the reserve is
+  # worked out on card proceeds before those fees (OrganizerFees::Settler
+  # deducts only after the reserve is decided).
   def custodial_net_cents
-    net_before_reserve_cents
+    net_before_reserve_cents - organizer_fee_adjustment_cents
+  end
+
+  # Organizer fee deductions (negative) and credits (positive) on this event,
+  # read from the calculator's own adjustment items.
+  def organizer_fee_adjustment_cents
+    @organizer_fee_adjustment_cents ||= result.items.select do |item|
+      item[:kind] == "adjustment" &&
+        BalanceAdjustment::ORGANIZER_FEE_KINDS.include?(item[:metadata].to_h.with_indifferent_access[:adjustment_kind])
+    end.sum { |item| item[:amount_cents] }
   end
 
   def suggested_reserve_cents
