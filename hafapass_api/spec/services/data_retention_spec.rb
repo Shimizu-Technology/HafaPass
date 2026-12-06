@@ -108,8 +108,16 @@ RSpec.describe DataRetention do
             end
           end
           attrs["order_id"] = baseline_order.id if %w[message_deliveries support_notes waiver_acceptances waiver_signing_links].include?(table)
-          attrs["wire_body_digest"] = Digest::SHA256.hexdigest(attrs.fetch("outbound_wire_body")) if
-            table == "message_deliveries"
+          if table == "message_deliveries"
+            legacy_payload = { "value" => sentinel }
+            legacy_wire = JSON.generate(legacy_payload)
+            attrs["outbound_payload"] = legacy_payload
+            attrs["outbound_wire_body"] = legacy_wire
+            attrs["wire_body_digest"] = Digest::SHA256.hexdigest(legacy_wire)
+            attrs["encrypted_outbound_payload"] = nil
+            attrs["encrypted_outbound_wire_body"] = nil
+            attrs["send_lease_expires_at"] = 1.minute.ago
+          end
           attrs["token_digest"] = Digest::SHA256.hexdigest(sentinel) if %w[event_scanner_invite_links waiver_signing_links].include?(table)
           if table == "roster_participants"
             attrs["source_channel"] = "bulk_import"
@@ -119,15 +127,36 @@ RSpec.describe DataRetention do
           model.find(id)
         end
         expect(pii).not_to be_empty, table
-        originals = pii.to_h { |column| [column, row.public_send(column)] }
-        pii.each do |column|
+        checked_pii = table == "message_deliveries" ? pii - %w[encrypted_outbound_payload encrypted_outbound_wire_body] : pii
+        originals = checked_pii.to_h { |column| [column, row.public_send(column)] }
+        checked_pii.each do |column|
           value = row.public_send(column)
           expect(value).to be_present, "#{table}.#{column} fixture was empty"
         end
 
         described_class.anonymize!(row)
-        pii.each do |column|
+        checked_pii.each do |column|
           expect(row.reload.public_send(column)).not_to eq(originals.fetch(column)), "#{table}.#{column} survived"
+        end
+        if table == "message_deliveries"
+          enc_payload = { "to" => "#{sentinel}@example.test", "html" => "<p>#{sentinel}</p>" }
+          enc_wire = JSON.generate(enc_payload)
+          enc_row = create(:message_delivery, order: baseline_order, status: :sent,
+            recipient: "#{sentinel}@example.test", metadata: { "value" => sentinel },
+            last_error: sentinel, payload_digest: Digest::SHA256.hexdigest(JSON.generate(enc_payload.sort.to_h)),
+            transport_context_digest: sentinel, send_lease_token: sentinel, send_lease_expires_at: 1.minute.ago,
+            outbound_payload: {}, outbound_wire_body: nil,
+            encrypted_outbound_payload: enc_wire, encrypted_outbound_wire_body: enc_wire,
+            wire_body_digest: Digest::SHA256.hexdigest(enc_wire))
+          expect(enc_row.reload.encrypted_outbound_payload).to be_present
+          expect(enc_row.encrypted_outbound_wire_body).to be_present
+          described_class.anonymize!(enc_row)
+          enc_row.reload
+          expect(enc_row.encrypted_outbound_payload).to be_nil
+          expect(enc_row.encrypted_outbound_wire_body).to be_nil
+          expect(enc_row.wire_body_digest).to be_nil
+          expect(enc_row.content_replay_block_reason).to eq("privacy_redacted")
+          expect(enc_row.content_replay_blocked_at).to be_present
         end
         expect(row.reload.marketing_opt_in).to be(false) if table == "orders"
         expect(row.reload.holder_user_id).to be_nil if table == "tickets"

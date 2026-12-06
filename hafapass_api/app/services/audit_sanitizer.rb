@@ -4,7 +4,7 @@ require "uri"
 
 class AuditSanitizer
   REDACTED = "[redacted]"
-  SENSITIVE_KEY = /(?:password|secret|token|credential|authorization|card_number|card_data|\Apan\z|\Acvc\z|\Acvv\z|raw_payload|outbound_payload|outbound_wire_body|scan_code|contact_hold_digest)/i
+  SENSITIVE_KEY = /(?:password|secret|token|credential|authorization|card_number|card_data|\Apan\z|\Acvc\z|\Acvv\z|raw_payload|outbound_payload|outbound_wire_body|encrypted_outbound_payload|encrypted_outbound_wire_body|scan_code|contact_hold_digest)/i
   FREE_TEXT_KEY = /(?:note|reason|message|body|description|text|error)/i
   SEARCH_KEY = /\A(?:search|search_term|query|q)\z/i
   TIN_KEY = /\A(?:tin|ssn|taxpayer_id|tax_id|tax_information_tin)\z/i

@@ -18,6 +18,23 @@ RSpec.describe GuestOrderAccess do
     expect(described_class.find(new_token)).to eq(order)
   end
 
+  it "reads the exact authenticated expiry of a legacy Rails guest credential" do
+    expires_at = 2.minutes.from_now.change(usec: 123_000)
+    described_class.issue!(order, expires_at: 1.day.from_now)
+    namespace = GuestOrderAccess::PURPOSE
+    secret = Rails.application.key_generator.generate_key("hafapass/#{namespace}", 32)
+    verifier = ActiveSupport::MessageVerifier.new(secret, digest: "SHA256", serializer: JSON, url_safe: true,
+      force_legacy_metadata_serializer: true)
+    token = verifier.generate({ order_id: order.id, version: order.guest_access_version },
+      expires_at: expires_at, purpose: namespace)
+
+    expect(described_class.find(token)).to eq(order)
+    expect(described_class.challenge_credential(token)).to have_attributes(order_id: order.id, expires_at: expires_at)
+    expect(described_class.challenge_credential("#{token}tampered")).to be_nil
+    expect(described_class.challenge_credential(verifier.generate({ order_id: order.id, version: order.guest_access_version },
+      expires_at: expires_at, purpose: "unrelated"))).to be_nil
+  end
+
   it "rejects expired and authenticated-user order credentials" do
     expired = described_class.issue!(order, expires_at: 1.second.ago)
     authenticated_order = create(:order, user: create(:user))
