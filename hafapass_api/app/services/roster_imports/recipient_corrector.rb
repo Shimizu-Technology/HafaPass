@@ -364,9 +364,11 @@ module RosterImports
         "credentials_rotated" => rotated
       }
       metadata["supersedes_message_delivery_id"] = old_delivery.id if old_delivery
-      idempotency_key = old_delivery ?
-        "order-confirmation/#{order.id}/replacement/#{old_delivery.id}" :
-        "order-confirmation/#{order.id}"
+      idempotency_key = if old_delivery
+        "order-confirmation/#{order.id}/replacement/#{old_delivery.id}"
+      else
+        "order-confirmation/#{order.id}/correction/#{Digest::SHA256.hexdigest(correction_reference).first(24)}"
+      end
       digest_source = ["order_confirmation", recipient, order.cache_key_with_version,
         ticket.id, event.cache_key_with_version, metadata.to_json].join("|")
 

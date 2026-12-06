@@ -169,4 +169,36 @@ RSpec.describe "Api::V1::Organizer::RosterMailController", type: :request do
       expect(response.parsed_body["code"]).to eq("already_replaced")
     end
   end
+
+  it "redacts erased participant name and email from GET /roster_mail including active_delivery.recipient (SF2)" do
+    pt = issue_participant!(name: "Erased Secret Athlete", email: "erased-secret@example.test", member_id: "API-ERASE-1")
+    org_headers = auth_headers_for(owner)
+
+    with_mail_release_enabled(true) do
+      post "/api/v1/organizer/events/#{event.id}/roster_mail/release",
+        params: { participant_ticket_ids: [pt.id], release_reference: "erase-redaction-check" },
+        headers: org_headers
+      expect(response).to have_http_status(:accepted)
+      delivery_id = response.parsed_body["items"].first["delivery_id"]
+      # Verify the delivery row still holds the raw recipient email prior to async redaction
+      expect(MessageDelivery.find(delivery_id).recipient).to eq("erased-secret@example.test")
+
+      # Mark participant ticket erased
+      pt.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
+
+      get "/api/v1/organizer/events/#{event.id}/roster_mail", headers: org_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("erased-secret@example.test")
+      expect(response.body).not_to include("Erased Secret Athlete")
+
+      row = response.parsed_body["participant_tickets"].find { |item| item["id"] == pt.id }
+      expect(row).to be_present
+      expect(row["display_name"]).to be_nil
+      expect(row["recipient_email"]).to be_nil
+      expect(row["can_release"]).to be(false)
+      expect(row["can_correct"]).to be(false)
+      expect(row.dig("active_delivery", "id")).to eq(delivery_id)
+      expect(row.dig("active_delivery", "recipient")).to be_nil
+    end
+  end
 end

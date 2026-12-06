@@ -4,6 +4,7 @@ require "time"
 
 class EmailRateSlot < ApplicationRecord
   DEFAULT_SLOT = "resend"
+  BACKOFF_SLOT = "resend_backoff"
   DEFAULT_BACKOFF_SECONDS = 30.0
   MAX_BACKOFF_SECONDS = 300.0
   MIN_BACKOFF_SECONDS = 1.0
@@ -14,6 +15,14 @@ class EmailRateSlot < ApplicationRecord
     wait_seconds = reserve!(name: name, spacing: spacing)
     sleep(wait_seconds) if wait_seconds.positive?
     yield
+  end
+
+  def self.sleep_until!(target_time)
+    return 0.0 unless target_time
+
+    wait_seconds = [target_time - Time.current, 0.0].max
+    sleep(wait_seconds) if wait_seconds.positive?
+    wait_seconds
   end
 
   def self.reserve!(name: DEFAULT_SLOT, spacing: nil)
@@ -39,6 +48,14 @@ class EmailRateSlot < ApplicationRecord
     where(name: name).pick(:available_at)
   end
 
+  def self.peek_backoff_until(name: DEFAULT_SLOT)
+    where(name: backoff_slot_name(name)).pick(:available_at)
+  end
+
+  def self.backoff_slot_name(name = DEFAULT_SLOT)
+    name == DEFAULT_SLOT ? BACKOFF_SLOT : "#{name}_backoff"
+  end
+
   def self.default_spacing_seconds
     rate = Float(ENV.fetch("EMAIL_REQUESTS_PER_SECOND", "1"), exception: false).to_f.clamp(0.1, 2.0)
     1.0 / rate
@@ -48,9 +65,9 @@ class EmailRateSlot < ApplicationRecord
     [RosterImports::Config.mail_min_spacing_seconds, default_spacing_seconds].max
   end
 
-  # Pushes the bulk rate slot forward on 429 rate-limit responses, honoring
-  # provider Retry-After / ratelimit-reset timing when present or applying
-  # bounded exponential fallback backoff when omitted.
+  # Pushes both the bulk rate slot and the explicit 429 cooldown marker forward
+  # on 429 rate-limit responses, honoring provider Retry-After / ratelimit-reset
+  # timing when present or applying bounded exponential fallback backoff when omitted.
   def self.backoff!(seconds: nil, name: DEFAULT_SLOT)
     delay = if seconds.present? && seconds.to_f.positive?
       seconds.to_f.clamp(MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS)
@@ -58,6 +75,11 @@ class EmailRateSlot < ApplicationRecord
       DEFAULT_BACKOFF_SECONDS
     end
     target = Time.current + delay
+    backoff_slot = create_or_find_by!(name: backoff_slot_name(name)) { |row| row.available_at = target }
+    backoff_slot.with_lock do
+      next_backoff = [backoff_slot.available_at, target].max
+      backoff_slot.update!(available_at: next_backoff)
+    end
     slot = create_or_find_by!(name: name) { |row| row.available_at = target }
     slot.with_lock do
       next_available = [slot.available_at, target].max

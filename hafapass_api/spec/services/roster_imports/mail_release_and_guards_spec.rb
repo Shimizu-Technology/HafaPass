@@ -397,5 +397,252 @@ RSpec.describe "RosterImports a1.03 mail release, idempotency, guards, and exist
       legacy_token = resend_delivery.reload.effective_outbound_payload["html"][/#guest_token=([^"&'\s<>]+)/, 1]
       expect(GuestOrderAccess.find(CGI.unescape(legacy_token))&.id).to eq(legacy_order.id)
     end
+
+    it "extends guest-link expiry for postponed events on event_change and direct order_access_url while taking zero order locks inside delivery lock (SF1)" do
+      guest_order = create(
+        :order,
+        event: event,
+        user: nil,
+        status: :completed,
+        buyer_email: "postponed-guest@example.test",
+        guest_access_expires_at: 30.days.from_now
+      )
+      create(:ticket, order: guest_order, event: event, ticket_type: spectator_type)
+      original_expiry = guest_order.guest_access_expires_at
+
+      # Postpone event well past the original guest access window
+      new_start = 90.days.from_now.change(usec: 0)
+      new_end = new_start + 8.hours
+      event.update!(starts_at: new_start, ends_at: new_end)
+      expected_min_expiry = new_end + GuestOrderAccess::AFTER_EVENT
+
+      # 1. Direct order_access_url (outside delivery lock) extends guest expiry
+      direct_order = create(
+        :order,
+        event: event,
+        user: nil,
+        status: :completed,
+        buyer_email: "direct-postponed@example.test",
+        guest_access_expires_at: original_expiry
+      )
+      direct_url = EmailService.send(:order_access_url, direct_order)
+      expect(direct_order.reload.guest_access_expires_at).to be >= expected_min_expiry - 1.second
+      direct_token = CGI.unescape(direct_url[/#guest_token=([^"&'\s<>]+)/, 1])
+      expect(GuestOrderAccess.find(direct_token)&.id).to eq(direct_order.id)
+
+      # 2. MessageDeliveryJob for postponed event_change extends guest expiry
+      # BEFORE acquiring the delivery lock, and rendering under the delivery lock
+      # takes ZERO order locks.
+      change = EventChange.create!(
+        event: event,
+        change_type: "postponed",
+        occurred_at: Time.current,
+        before_data: { "starts_at" => 7.days.from_now.iso8601 },
+        after_data: { "starts_at" => new_start.iso8601 }
+      )
+      change_delivery = MessageDelivery.create!(
+        order: guest_order,
+        event: event,
+        channel: "email",
+        template: "event_change",
+        recipient: guest_order.buyer_email,
+        provider: "simulated",
+        idempotency_key: "sf1-postponed-change/#{change.id}/#{guest_order.id}",
+        metadata: { "event_change_id" => change.id, "audience" => "buyer" },
+        status: :queued
+      )
+
+      order_locks_during_render = 0
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        if change_delivery.rendering_under_delivery_lock &&
+            payload[:sql].to_s.match?(/FROM "orders".*FOR UPDATE/i)
+          order_locks_during_render += 1
+        end
+      end
+
+      begin
+        MessageDeliveryJob.perform_now(change_delivery.id)
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+
+      expect(order_locks_during_render).to eq(0)
+      expect(change_delivery.reload.status).to eq("sent")
+      expect(guest_order.reload.guest_access_expires_at).to be >= expected_min_expiry - 1.second
+
+      raw_token = change_delivery.effective_outbound_payload["html"][/#guest_token=([^"&'\s<>]+)/, 1]
+      expect(raw_token).to be_present
+      cred = GuestOrderAccess.challenge_credential(CGI.unescape(raw_token))
+      expect(cred.expires_at).to be >= expected_min_expiry - 1.second
+    end
+  end
+
+  describe "non-confirmation mail eligibility for released roster participants (B2)" do
+    it "delivers single and multi-order recovery, event change, reminder, cancellation, and refund notices to released participants while blocking held/no-email/erased confirmations" do
+      with_mail_release_enabled(true) do
+        issued = issue_manual_participant!(name: "Released Athlete", email: "released-b2@example.test", member_id: "B2-REL-1")
+        pt = RosterParticipantTicket.find_by!(order_id: issued.order.id)
+
+        rel = RosterImports::MailReleaser.call(
+          organization: organization, event: event, actor: owner, participant_ticket_ids: [pt.id]
+        )
+        confirmation_delivery = MessageDelivery.find(rel.items.sole.delivery_id)
+        MessageDeliveryJob.perform_now(confirmation_delivery.id)
+        expect(confirmation_delivery.reload.status).to eq("sent")
+        expect(pt.reload.active_message_delivery_id).to eq(confirmation_delivery.id)
+
+        # (a1) Single-order self-service order recovery for released roster participant
+        clear_enqueued_jobs
+        OrderRecoveryRequestJob.perform_now(email: "released-b2@example.test", request_id: "b2-single-rec")
+        single_rec = MessageDelivery.where(template: "order_recovery", recipient: "released-b2@example.test").order(:id).last
+        expect(single_rec).to be_present
+        MessageDeliveryJob.perform_now(single_rec.id)
+        expect(single_rec.reload.status).to eq("sent")
+
+        # (a2) Multi-order self-service order recovery (released roster order + normal paid order)
+        # Ensure paid_order is older so the released roster order is the primary delivery.order
+        released_order = issued.order.reload
+        paid_order = create(:order, event: event, user: nil, status: :completed, buyer_email: "released-b2@example.test", created_at: 1.hour.ago)
+        create(:ticket, order: paid_order, event: event, ticket_type: spectator_type)
+        GuestOrderAccess.issue!(paid_order)
+        multi_rec = EmailService.send_order_recovery_async([released_order, paid_order])
+        expect(multi_rec).to be_present
+        expect(multi_rec.order_id).to eq(released_order.id)
+        expect(multi_rec.metadata["order_ids"]).to contain_exactly(released_order.id, paid_order.id)
+        MessageDeliveryJob.perform_now(multi_rec.id)
+        expect(multi_rec.reload.status).to eq("sent")
+
+        # (b1) Event change notice (reschedule/postponement)
+        new_start = 20.days.from_now.change(usec: 0)
+        event.update!(starts_at: new_start, ends_at: new_start + 8.hours)
+        reschedule = EventChange.create!(
+          event: event,
+          change_type: "postponed",
+          occurred_at: Time.current,
+          before_data: { "starts_at" => 7.days.from_now.iso8601 },
+          after_data: { "starts_at" => new_start.iso8601 }
+        )
+        change_delivery = MessageDelivery.create!(
+          order: issued.order,
+          event: event,
+          channel: "email",
+          template: "event_change",
+          recipient: "released-b2@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-event-change/#{reschedule.id}/#{issued.order.id}",
+          metadata: { "event_change_id" => reschedule.id, "audience" => "buyer" },
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(change_delivery.id)
+        expect(change_delivery.reload.status).to eq("sent")
+
+        # (b2) Event reminder notice
+        reminder_user = create(:user, email: "released-b2@example.test")
+        reminder = EventReminder.create!(event: event, user: reminder_user, remind_at: 1.hour.ago, status: :pending)
+        reminder_delivery = MessageDelivery.create!(
+          order: issued.order,
+          event: event,
+          requested_by: reminder_user,
+          channel: "email",
+          template: "event_reminder",
+          recipient: "released-b2@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-event-reminder/#{reminder.id}",
+          metadata: { "event_reminder_id" => reminder.id, "scheduled_for" => reminder.remind_at.iso8601(6) },
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(reminder_delivery.id)
+        expect(reminder_delivery.reload.status).to eq("sent")
+
+        # (c1) Event cancellation notice (even after event is cancelled!)
+        event.update!(status: :cancelled)
+        cancellation = EventChange.create!(
+          event: event,
+          change_type: "cancelled",
+          occurred_at: Time.current,
+          before_data: { "status" => "published" },
+          after_data: { "status" => "cancelled" }
+        )
+        cancel_delivery = MessageDelivery.create!(
+          order: issued.order,
+          event: event,
+          channel: "email",
+          template: "event_change",
+          recipient: "released-b2@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-event-cancel/#{cancellation.id}/#{issued.order.id}",
+          metadata: { "event_change_id" => cancellation.id, "audience" => "buyer" },
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(cancel_delivery.id)
+        expect(cancel_delivery.reload.status).to eq("sent")
+
+        # (c2) Refund notification (even after order/event cancelled & refunded)
+        payment = create(:payment, order: issued.order, amount_cents: 1000, status: :succeeded, provider: "stripe")
+        refund = Refund.create!(
+          order: issued.order,
+          payment: payment,
+          amount_cents: 1000,
+          status: :succeeded,
+          reason: "Event cancelled",
+          idempotency_key: "b2-refund/#{SecureRandom.uuid}"
+        )
+        issued.order.update!(status: :refunded)
+        refund_delivery = EmailService.send_refund_notification_async(issued.order, refund: refund)
+        MessageDeliveryJob.perform_now(refund_delivery.id)
+        expect(refund_delivery.reload.status).to eq("sent")
+
+        # (d) Held, no-email, and erased roster confirmations remain strictly blocked!
+        event.update!(status: :published)
+        held_issued = issue_manual_participant!(name: "Held Guard", email: "held-b2@example.test", member_id: "B2-HELD-1")
+        held_direct = MessageDelivery.create!(
+          order: held_issued.order,
+          event: event,
+          channel: "email",
+          template: "order_confirmation",
+          recipient: "held-b2@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-held-direct/#{held_issued.order.id}",
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(held_direct.id)
+        expect(held_direct.reload.status).to eq("cancelled")
+        expect(held_direct.last_error).to include("held")
+
+        no_email_issued = issue_manual_participant!(
+          name: "NoEmail Guard", email: nil, member_id: "B2-NOEMAIL-1", issue_without_email: true
+        )
+        no_email_direct = MessageDelivery.create!(
+          order: no_email_issued.order,
+          event: event,
+          channel: "email",
+          template: "fulfillment_resend",
+          recipient: "override-attempt@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-noemail-direct/#{no_email_issued.order.id}",
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(no_email_direct.id)
+        expect(no_email_direct.reload.status).to eq("cancelled")
+        expect(no_email_direct.last_error).to include("no-email")
+
+        erased_issued = issue_manual_participant!(name: "Erased Guard", email: "erased-b2@example.test", member_id: "B2-ERASED-1")
+        erased_pt = RosterParticipantTicket.find_by!(order_id: erased_issued.order.id)
+        erased_pt.update!(status: "erased", confirmation_state: "erased", erased_at: Time.current)
+        erased_direct = MessageDelivery.create!(
+          order: erased_issued.order,
+          event: event,
+          channel: "email",
+          template: "order_confirmation",
+          recipient: "erased-b2@example.test",
+          provider: "simulated",
+          idempotency_key: "b2-erased-direct/#{erased_issued.order.id}",
+          status: :queued
+        )
+        MessageDeliveryJob.perform_now(erased_direct.id)
+        expect(erased_direct.reload.status).to eq("cancelled")
+        expect(erased_direct.last_error).to include("erased")
+      end
+    end
   end
 end

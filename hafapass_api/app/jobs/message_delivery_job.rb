@@ -11,6 +11,7 @@ class MessageDeliveryJob < ApplicationJob
 
   MAX_RETRY_ATTEMPTS = 5
   MAX_INLINE_PACE_WAIT = 5.seconds
+  GUEST_ACCESS_REFRESH_BUFFER = 1.day
 
   rescue_from StandardError do |error|
     attempts_used = executions_for([StandardError])
@@ -185,7 +186,7 @@ class MessageDeliveryJob < ApplicationJob
     elsif delivery.bulk_transactional? && EmailService.configured? && !terminal?(delivery)
       return if pace_bulk_transactional_before_lock(delivery) == :deferred
     end
-    ensure_guest_order_access_for_legacy_delivery!(delivery)
+    ensure_guest_order_access_before_lock!(delivery)
     lease_token = SecureRandom.uuid
     previously_unknown = nil
     lease_claimed = false
@@ -544,34 +545,92 @@ class MessageDeliveryJob < ApplicationJob
   def pace_bulk_transactional_before_lock(delivery)
     return :proceed if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
 
-    available_at = EmailRateSlot.peek_available_at
-    if available_at.present? && (available_at - Time.current) > MAX_INLINE_PACE_WAIT &&
-        queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+    now = Time.current
+    reserved_at = delivery.paced_slot_at
+    backoff_until = EmailRateSlot.peek_backoff_until
+    solid_queue = queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+
+    if backoff_until.present? && backoff_until > now && (reserved_at.nil? || reserved_at < backoff_until)
       slot_time = EmailRateSlot.reserve_slot_time!(
         spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
-        min_time: available_at
+        min_time: backoff_until
       )
+      RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
+      if (slot_time - Time.current) > MAX_INLINE_PACE_WAIT && solid_queue
+        self.class.set(wait_until: slot_time).perform_later(delivery.id)
+        return :deferred
+      end
+      EmailRateSlot.sleep_until!(slot_time)
+      return :proceed
+    end
+
+    if reserved_at.present?
+      remaining = reserved_at - now
+      return :proceed if remaining <= 0
+
+      if remaining > MAX_INLINE_PACE_WAIT && solid_queue
+        self.class.set(wait_until: reserved_at).perform_later(delivery.id)
+        return :deferred
+      end
+
+      EmailRateSlot.sleep_until!(reserved_at)
+      return :proceed
+    end
+
+    # Fallback only when a bulk delivery was enqueued without a pre-reserved slot.
+    slot_time = EmailRateSlot.reserve_slot_time!(spacing: EmailRateSlot.bulk_transactional_spacing_seconds)
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
+    if (slot_time - Time.current) > MAX_INLINE_PACE_WAIT && solid_queue
       self.class.set(wait_until: slot_time).perform_later(delivery.id)
       return :deferred
     end
 
-    EmailRateSlot.dispatch!(spacing: EmailRateSlot.bulk_transactional_spacing_seconds) { nil }
+    EmailRateSlot.sleep_until!(slot_time)
     :proceed
   end
 
-  # Legacy non-roster guest orders created before guest_access_expires_at was
-  # populated at checkout receive their access window BEFORE acquiring the
-  # delivery row lock so rendering inside the delivery lock NEVER locks orders.
-  def ensure_guest_order_access_for_legacy_delivery!(delivery)
+  # Ensures guest orders (legacy orders with nil expiry, or orders whose event
+  # was postponed past the current expiry window) receive an updated access
+  # window BEFORE acquiring the delivery row lock so rendering inside the
+  # delivery lock NEVER locks orders (docs/LOCKING.md).
+  def ensure_guest_order_access_before_lock!(delivery)
     return if terminal?(delivery) || delivery.prepared_payload_present? || delivery.content_replay_blocked?
     return unless GUEST_ORDER_LINK_TEMPLATES.include?(delivery.template)
-    return if delivery.template == "order_recovery" || delivery.bulk_transactional?
+    return if delivery.template == "order_recovery"
 
-    order = delivery.order
+    order = if delivery.template == "pass_event_change" && delivery.metadata["event_change_id"].present?
+      change = EventChange.find_by(id: delivery.metadata["event_change_id"])
+      (change && EmailService.resolve_pass_event_change_target(delivery, change)&.fetch(:order)) || delivery.order
+    else
+      delivery.order
+    end
     return unless order && order.user_id.nil? && order.guest_access_revoked_at.nil? &&
-      order.guest_access_expires_at.nil? && !order.roster_order? && order.retention_anonymized_at.nil?
+      order.retention_anonymized_at.nil?
+    return if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+    return unless guest_access_extension_needed?(order)
 
-    GuestOrderAccess.issue!(order)
+    target_expires_at = GuestOrderAccess.default_expires_at(order)
+    order.with_lock do
+      next unless order.user_id.nil? && order.guest_access_revoked_at.nil? &&
+        order.retention_anonymized_at.nil?
+      next if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+      next unless guest_access_extension_needed?(order)
+
+      order.update!(guest_access_expires_at: [order.guest_access_expires_at, target_expires_at].compact.max)
+    end
+    delivery.association(:order).reload if delivery.order_id == order.id && delivery.association(:order).loaded?
+  end
+
+  def guest_access_extension_needed?(order, now: Time.current)
+    current_expiry = order.guest_access_expires_at
+    return true if current_expiry.nil?
+
+    event_end = order.event&.ends_at || order.event&.starts_at
+    event_floor = event_end ? event_end + GuestOrderAccess::AFTER_EVENT : nil
+    return true if event_floor && current_expiry < event_floor
+
+    target_expires_at = GuestOrderAccess.default_expires_at(order, from: now)
+    current_expiry < (target_expires_at - GUEST_ACCESS_REFRESH_BUFFER)
   end
 
   def compute_retry_wait(executions:)
@@ -583,6 +642,7 @@ class MessageDeliveryJob < ApplicationJob
       spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
       min_time: Time.current + poly_wait.to_f
     )
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
     [(slot_time - Time.current).ceil, 1].max
   end
 
@@ -596,6 +656,7 @@ class MessageDeliveryJob < ApplicationJob
       spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
       min_time: Time.current + base_wait
     )
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
     [(slot_time - Time.current).ceil, base_wait.ceil, 1].max
   end
 

@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider failures, and rollback compatibility" do
   include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
   let(:owner) { create(:user) }
@@ -139,6 +140,166 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
 
         MessageDeliveryJob.perform_now(paid_delivery.id)
         expect(paid_delivery.reload.status).to eq("sent")
+      end
+    end
+
+    it "executes a 12-ticket batch cleanly on real SolidQueueAdapter without double-reserving slots or deferring forever (B1)" do
+      with_mail_release_enabled do
+        previous_adapter = ActiveJob::Base.queue_adapter
+        previous_job_adapter = MessageDeliveryJob.queue_adapter
+        ActiveJob::Base.queue_adapter = :solid_queue
+        MessageDeliveryJob.queue_adapter = ActiveJob::QueueAdapters::SolidQueueAdapter.new
+        allow(EmailService).to receive(:configured?).and_return(true)
+        sent_ids = []
+        allow(Resend::Emails).to receive(:send) do |_params|
+          sent_ids << "re_sq_#{sent_ids.size + 1}"
+          { "id" => sent_ids.last }
+        end
+        sleep_calls = 0
+        allow(EmailRateSlot).to receive(:sleep) { sleep_calls += 1 }
+
+        begin
+          SolidQueue::Job.delete_all
+          batch_pts = (1..12).map { |i| issue_pilot_ticket!(300 + i) }
+          base_time = Time.current.change(usec: 0)
+
+          travel_to(base_time)
+          release_result = RosterImports::MailReleaser.call(
+            organization: organization,
+            event: event,
+            actor: owner,
+            participant_ticket_ids: batch_pts.map(&:id),
+            release_reference: "solid-queue-12-batch"
+          )
+          expect(release_result.released_count).to eq(12)
+
+          sq_jobs = SolidQueue::Job.where(class_name: "MessageDeliveryJob", queue_name: "marketing").order(:id).to_a
+          expect(sq_jobs.size).to eq(12)
+
+          slot_after_release = EmailRateSlot.peek_available_at
+          expect(slot_after_release).to be >= base_time + 23.seconds
+
+          # Early execution (> MAX_INLINE_PACE_WAIT before reserved slot) re-enqueues
+          # for its SAME reserved slot without advancing EmailRateSlot again.
+          last_delivery = MessageDelivery.find(release_result.items.last.delivery_id)
+          expect(last_delivery.paced_slot_at).to be >= base_time + 21.seconds
+          MessageDeliveryJob.perform_now(last_delivery.id)
+          expect(last_delivery.reload.status).to eq("queued")
+          expect(EmailRateSlot.peek_available_at).to eq(slot_after_release)
+
+          # Walking through each ticket at its reserved slot sends ALL 12 cleanly
+          # with zero extra slot reservations, zero deferrals, and zero sleeps.
+          release_result.items.each do |item|
+            delivery = MessageDelivery.find(item.delivery_id)
+            travel_to(delivery.paced_slot_at)
+            MessageDeliveryJob.perform_now(delivery.id)
+            expect(delivery.reload.status).to eq("sent")
+          end
+
+          expect(sent_ids.size).to eq(12)
+          expect(sleep_calls).to eq(0)
+          expect(EmailRateSlot.peek_available_at).to eq(slot_after_release)
+        ensure
+          travel_back
+          SolidQueue::Job.delete_all
+          ActiveJob::Base.queue_adapter = previous_adapter
+          MessageDeliveryJob.queue_adapter = previous_job_adapter
+        end
+      end
+    end
+
+    it "defers subsequent batch tickets past an active 429 cooldown on SolidQueueAdapter, then sends cleanly once cooldown passes (B1)" do
+      with_mail_release_enabled do
+        previous_adapter = ActiveJob::Base.queue_adapter
+        previous_job_adapter = MessageDeliveryJob.queue_adapter
+        ActiveJob::Base.queue_adapter = :solid_queue
+        MessageDeliveryJob.queue_adapter = ActiveJob::QueueAdapters::SolidQueueAdapter.new
+        allow(EmailService).to receive(:configured?).and_return(true)
+
+        begin
+          SolidQueue::Job.delete_all
+          pt1 = issue_pilot_ticket!(401)
+          pt2 = issue_pilot_ticket!(402)
+          base_time = Time.current.change(usec: 0)
+
+          travel_to(base_time)
+          rel = RosterImports::MailReleaser.call(
+            organization: organization, event: event, actor: owner,
+            participant_ticket_ids: [pt1.id, pt2.id]
+          )
+          d1 = MessageDelivery.find(rel.items.first.delivery_id)
+          d2 = MessageDelivery.find(rel.items.second.delivery_id)
+
+          # Ticket 1 hits a 429 with Retry-After: 17s
+          rate_error = Resend::Error::RateLimitExceededError.new("Too many requests", 429, { "retry-after" => "17" })
+          allow(Resend::Emails).to receive(:send).and_raise(rate_error)
+          MessageDeliveryJob.perform_now(d1.id)
+          expect(d1.reload.status).to eq("failed")
+          expect(EmailRateSlot.peek_backoff_until).to be >= base_time + 16.seconds
+
+          # Ticket 2 wakes up at T+2s (inside the 17s cooldown) -> defers past cooldown
+          allow(Resend::Emails).to receive(:send).and_return({ "id" => "re_after_cooldown_402" })
+          travel_to(d2.paced_slot_at)
+          MessageDeliveryJob.perform_now(d2.id)
+          expect(d2.reload.status).to eq("queued")
+          expect(d2.paced_slot_at).to be >= base_time + 16.seconds
+
+          # Once time reaches ticket 2's rescheduled slot past cooldown, it sends cleanly
+          travel_to(d2.paced_slot_at)
+          MessageDeliveryJob.perform_now(d2.id)
+          expect(d2.reload.status).to eq("sent")
+        ensure
+          travel_back
+          SolidQueue::Job.delete_all
+          ActiveJob::Base.queue_adapter = previous_adapter
+          MessageDeliveryJob.queue_adapter = previous_job_adapter
+        end
+      end
+    end
+
+    it "reports quota headroom safely without leaking another organization's raw platform email count" do
+      with_mail_release_enabled do
+        other_org = create(:organization)
+        other_event = create(:event, organization: other_org, status: :published, starts_at: 7.days.from_now)
+        other_order = create(:order, event: other_event, status: :completed, buyer_email: "other-org@example.test")
+        3.times do |i|
+          MessageDelivery.create!(
+            order: other_order,
+            event: other_event,
+            channel: "email",
+            template: "order_confirmation",
+            recipient: "other-org-#{i}@example.test",
+            provider: "simulated",
+            idempotency_key: "other-org-quota/#{other_order.id}/#{i}",
+            status: :sent,
+            sent_at: 10.minutes.ago
+          )
+        end
+
+        own_order = create(:order, event: event, status: :completed, buyer_email: "own-org@example.test")
+        MessageDelivery.create!(
+          order: own_order,
+          event: event,
+          channel: "email",
+          template: "order_confirmation",
+          recipient: "own-org@example.test",
+          provider: "simulated",
+          idempotency_key: "own-org-quota/#{own_order.id}",
+          status: :sent,
+          sent_at: 5.minutes.ago
+        )
+
+        issue_pilot_ticket!(501)
+        quota = RosterImports::MailPacer.quota_status(event: event)
+        expect(quota).not_to have_key(:sent_or_queued_last_24h)
+        expect(quota).not_to have_key(:daily_quota_limit)
+        expect(quota).not_to have_key(:remaining_daily_headroom)
+        expect(quota[:organization_sent_or_queued_last_24h]).to eq(1)
+        expect(quota[:next_batch_size]).to eq(1)
+        expect(quota[:max_batch_size]).to eq(RosterImports::MailReleaser::DEFAULT_BATCH_LIMIT)
+        expect(quota[:headroom_status]).to eq("available")
+        expect(quota[:sufficient_headroom_for_next_batch]).to be(true)
+        expect(quota[:sufficient_headroom_for_held]).to be(true)
       end
     end
   end
@@ -287,6 +448,85 @@ RSpec.describe "RosterImports a1.03 pilot pacing, priority latency, provider fai
         expect(recovered_jobs.all? { |j| j[:queue] == "marketing" }).to be(true)
         scheduled_at_values = recovered_jobs.map { |j| j[:at] || Time.current.to_f }.sort
         expect(scheduled_at_values.last - scheduled_at_values.first).to be >= 1.9
+      end
+    end
+
+    it "cancels >50 permanently ineligible bulk deliveries in RuntimeRecoveryJob so they never starve paid receipt recovery (SF4)" do
+      with_mail_release_enabled do
+        allow(RuntimeConfiguration).to receive(:solid_queue?).and_return(true)
+
+        # Create 55 bulk roster deliveries that become permanently ineligible
+        # (mix of erased, voided, and ended-event deliveries) BEFORE the paid receipt.
+        dead_delivery_ids = []
+        55.times do |idx|
+          order = create(
+            :order,
+            event: event,
+            user: nil,
+            status: :completed,
+            source: "roster_manual",
+            buyer_name: "Dead Bulk #{idx}",
+            buyer_email: "deadbulk#{idx}@example.test"
+          )
+          ticket = create(:ticket, order: order, event: event, ticket_type: athlete_type)
+          pt_status = idx.even? ? "erased" : "voided"
+          pt_conf = idx.even? ? "erased" : "released"
+          pt = RosterParticipantTicket.create!(
+            organization: organization,
+            event: event,
+            order: order,
+            ticket: ticket,
+            inventory_allocation: bulk_hold,
+            issuance_kind: "manual_pre_event",
+            email_intent: "held",
+            confirmation_state: pt_conf,
+            status: pt_status,
+            erased_at: idx.even? ? Time.current : nil,
+            voided_at: idx.odd? ? Time.current : nil
+          )
+          d = MessageDelivery.create!(
+            order: order,
+            ticket: ticket,
+            event: event,
+            roster_participant_ticket: pt,
+            channel: "email",
+            template: "order_confirmation",
+            delivery_lane: "bulk_transactional",
+            recipient: "deadbulk#{idx}@example.test",
+            provider: "simulated",
+            idempotency_key: "sf4-dead-bulk/#{order.id}/#{idx}",
+            status: :queued
+          )
+          dead_delivery_ids << d.id
+        end
+
+        # Paid checkout receipt created AFTER all 55 dead bulk rows (higher ID!)
+        paid_order = create(:order, event: event, user: nil, status: :completed, buyer_email: "paid-starve-check@example.test")
+        create(:ticket, order: paid_order, event: event, ticket_type: spectator_type)
+        paid_delivery = MessageDelivery.create!(
+          order: paid_order,
+          event: event,
+          channel: "email",
+          template: "order_confirmation",
+          delivery_lane: "standard",
+          recipient: "paid-starve-check@example.test",
+          provider: "simulated",
+          idempotency_key: "sf4-paid-receipt/#{paid_order.id}",
+          status: :queued
+        )
+
+        clear_enqueued_jobs
+        RuntimeRecoveryJob.perform_now
+
+        # All 55 dead bulk rows are closed cleanly to terminal :cancelled
+        statuses = MessageDelivery.where(id: dead_delivery_ids).distinct.pluck(:status)
+        expect(statuses).to eq(["cancelled"])
+        expect(RuntimeRecoveryJob.recoverable_deliveries.where(id: dead_delivery_ids).count).to eq(0)
+
+        # And the paid checkout receipt was recovered in the SAME run without starvation!
+        recovered_paid = enqueued_jobs.select { |j| j[:job] == MessageDeliveryJob && j[:args] == [paid_delivery.id] }
+        expect(recovered_paid.size).to eq(1)
+        expect(recovered_paid.sole[:queue]).to eq("emails")
       end
     end
   end

@@ -119,6 +119,15 @@ class MessageDelivery < ApplicationRecord
     bulk_marketing? || bulk_transactional?
   end
 
+  def paced_slot_at
+    raw = metadata.is_a?(Hash) ? metadata["paced_slot_at"] : nil
+    return nil if raw.blank?
+
+    Time.iso8601(raw.to_s)
+  rescue ArgumentError
+    nil
+  end
+
   def superseded?
     superseded_at.present?
   end

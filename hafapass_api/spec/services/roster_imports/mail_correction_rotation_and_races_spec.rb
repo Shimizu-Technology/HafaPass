@@ -545,5 +545,33 @@ RSpec.describe "RosterImports a1.03 recipient correction, credential rotation, b
         expect(delivery.last_error).to include("erased")
       end
     end
+
+    it "uses a distinct correction idempotency key when active_message_delivery is nil so it never collides with the release key" do
+      pt = issue_participant!(name: "Key Collision Check", email: "keycheck@example.test", member_id: "KEY-COLL-1")
+
+      with_mail_release_enabled do
+        rel = RosterImports::MailReleaser.call(
+          organization: organization, event: event, actor: owner, participant_ticket_ids: [pt.id]
+        )
+        release_delivery = MessageDelivery.find(rel.items.sole.delivery_id)
+        expect(release_delivery.idempotency_key).to eq("order-confirmation/#{pt.order_id}")
+
+        # Detach active_message_delivery_id while the original release key still exists
+        pt.update_columns(active_message_delivery_id: nil)
+
+        corrected = RosterImports::RecipientCorrector.call(
+          organization: organization,
+          event: event,
+          actor: owner,
+          participant_ticket_id: pt.id,
+          new_email: "keycheck.fixed@example.test",
+          correction_reference: "corr-key-no-collision"
+        )
+        replacement = MessageDelivery.find(corrected.replacement_delivery_id)
+        expect(replacement.idempotency_key).to start_with("order-confirmation/#{pt.order_id}/correction/")
+        expect(replacement.idempotency_key).not_to eq(release_delivery.idempotency_key)
+        expect(replacement.recipient).to eq("keycheck.fixed@example.test")
+      end
+    end
   end
 end

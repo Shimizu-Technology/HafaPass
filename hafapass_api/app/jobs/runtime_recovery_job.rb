@@ -132,17 +132,7 @@ class RuntimeRecoveryJob < ApplicationJob
     recover_event_notice_dispatches
     recover_cancellation_refund_runs
     recover_roster_commit_runs
-
-    self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
-      next if delivery.content_replay_blocked? || delivery.provider_replay_expired? || delivery.superseded?
-      next if delivery.bulk_transactional? && !RosterImports::MailReleaser.delivery_recoverable?(delivery)
-
-      if delivery.bulk_transactional?
-        enqueue_paced_unless_pending(delivery)
-      else
-        enqueue_unless_pending(MessageDeliveryJob, delivery.id)
-      end
-    end
+    recover_message_deliveries
     recover_privacy_confirmation_cleanups
     EventReminder.pending.where("remind_at <= ?", Time.current)
       .where(no_pending_job_sql("EventReminderJob", scheduled_arguments_sql("event_reminders", "remind_at")))
@@ -547,6 +537,68 @@ class RuntimeRecoveryJob < ApplicationJob
 
   def enqueue_unless_pending(job_class, *arguments)
     self.class.enqueue_unless_pending(job_class, *arguments)
+  end
+
+  MAX_DELIVERY_RECOVERY_SCAN_BATCHES = 20
+
+  def recover_message_deliveries
+    # Recover priority (standard lane) deliveries first so bulk roster backlogs
+    # or expired bulk rows can never starve paid checkout receipts or refunds.
+    recover_delivery_lane(
+      self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional"),
+      paced: false
+    )
+    recover_delivery_lane(
+      self.class.recoverable_deliveries.where(delivery_lane: "bulk_transactional"),
+      paced: true
+    )
+  end
+
+  def recover_delivery_lane(scope, paced:)
+    enqueued = 0
+    cursor = 0
+    batches = 0
+
+    while enqueued < BATCH_SIZE && batches < MAX_DELIVERY_RECOVERY_SCAN_BATCHES
+      batch = scope.where("message_deliveries.id > ?", cursor).order(:id).limit(BATCH_SIZE).to_a
+      break if batch.empty?
+
+      batches += 1
+      batch.each do |delivery|
+        cursor = delivery.id
+        next if delivery.content_replay_blocked? || delivery.provider_replay_expired? || delivery.superseded?
+
+        if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
+          cancel_ineligible_roster_delivery!(delivery)
+          next
+        end
+
+        if paced
+          enqueue_paced_unless_pending(delivery)
+        else
+          enqueue_unless_pending(MessageDeliveryJob, delivery.id)
+        end
+        enqueued += 1
+        break if enqueued >= BATCH_SIZE
+      end
+    end
+  end
+
+  def cancel_ineligible_roster_delivery!(delivery)
+    WaitlistLocks.for_delivery(delivery) do
+      next if MessageDeliveryJob.terminal?(delivery)
+      next if delivery.active_send_lease?
+
+      current_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery)
+      next unless current_reason.present?
+
+      delivery.update!(
+        status: :cancelled,
+        last_error: current_reason,
+        send_lease_token: nil,
+        send_lease_expires_at: nil
+      )
+    end
   end
 
   def enqueue_paced_unless_pending(delivery)

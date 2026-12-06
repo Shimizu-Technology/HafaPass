@@ -2123,14 +2123,17 @@ class EmailService
     def order_access_url(order, delivery: nil)
       token = if order.user_id.nil?
         # Never acquire an order row lock while holding the delivery lock
-        # (docs/LOCKING.md). All release/checkout/resend paths issue guest
-        # access under the order lock beforehand; rendering uses the read-only
-        # credential builder so concurrent erasure cannot deadlock.
-        read_only = delivery&.rendering_under_delivery_lock ||
-          delivery&.bulk_transactional? ||
-          order.roster_order? ||
-          order.guest_access_expires_at.present?
-        read_only ? GuestOrderAccess.credential_for(order) : GuestOrderAccess.issue!(order)
+        # (docs/LOCKING.md). Pre-lock preparation (checkout, release, resend,
+        # recovery, and MessageDeliveryJob's pre-lock access refresh) issues or
+        # extends guest access under the order lock beforehand; rendering under
+        # the delivery lock uses the read-only credential builder so concurrent
+        # erasure cannot deadlock. Outside a delivery lock, issue! preserves
+        # guest-link expiry extension (for example when an event is postponed).
+        if delivery&.rendering_under_delivery_lock
+          GuestOrderAccess.credential_for(order)
+        else
+          GuestOrderAccess.issue!(order)
+        end
       end
       base = "#{frontend_url}/orders/#{order.id}/confirmation"
       # The fragment never reaches servers, proxies or access logs; the page

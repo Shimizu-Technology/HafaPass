@@ -22,6 +22,7 @@ module RosterImports
     DEFAULT_BATCH_LIMIT = 100
     MAX_BATCH_LIMIT = 500
     MAX_REFERENCE_LENGTH = 128
+    ROSTER_CONFIRMATION_TEMPLATES = (MessageDelivery::TICKET_EMAIL_TEMPLATES + %w[ticket_delivery]).freeze
 
     ItemResult = Data.define(:participant_ticket_id, :order_id, :outcome, :delivery_id, :scheduled_at, :reason_code)
     Result = Data.define(:release_reference, :released_count, :already_released_count, :skipped_count, :items)
@@ -33,6 +34,12 @@ module RosterImports
     # Shared non-locking check used by MessageDeliveryJob (prepare & dispatch
     # gates) and RuntimeRecoveryJob so rendering and recovery NEVER acquire an
     # order lock under the delivery lock (docs/LOCKING.md).
+    #
+    # Strictly scoped to roster confirmation/ticket deliveries (the paced bulk
+    # confirmation lane and direct confirmation/resend templates on roster
+    # orders). Non-confirmation mail (order recovery, event change/cancellation
+    # notices, event reminders, refund notices) is NOT subject to roster
+    # confirmation supersession or event-end confirmation mail expiry.
     def self.delivery_ineligibility_reason(delivery, at: Time.current)
       return nil unless delivery
 
@@ -40,23 +47,23 @@ module RosterImports
         return "Delivery was superseded (#{delivery.superseded_reason || 'replaced'})"
       end
 
-      pt = delivery.roster_participant_ticket || delivery.order&.roster_participant_ticket
-      is_roster_delivery = delivery.bulk_transactional? || pt.present? || delivery.order&.roster_order?
-      return nil unless is_roster_delivery
+      roster_confirmation_lane = delivery.roster_participant_ticket_id.present? || delivery.bulk_transactional?
+      order = delivery.order || delivery.ticket&.order
+      roster_confirmation_template = order&.roster_order? && ROSTER_CONFIRMATION_TEMPLATES.include?(delivery.template)
+      return nil unless roster_confirmation_lane || roster_confirmation_template
 
-      if pt.nil?
-        return "Roster participant ticket is missing" if delivery.roster_participant_ticket_id.present? || delivery.order&.roster_order?
-      else
-        return "Roster participant was erased" if pt.erased?
-        return "Roster participant ticket was voided" if pt.voided? || delivery.order&.cancelled?
-        return "Roster participant is marked no-email" if pt.no_email?
-        return "Roster order confirmation is currently held" unless pt.confirmation_released?
-        if pt.active_message_delivery_id.present? && pt.active_message_delivery_id != delivery.id
-          return "Delivery was superseded by a newer confirmation"
-        end
+      pt = delivery.roster_participant_ticket || order&.roster_participant_ticket
+      return "Roster participant ticket is missing" if pt.nil?
+      return "Roster participant was erased" if pt.erased?
+      return "Roster participant ticket was voided" if pt.voided? || order&.cancelled?
+      return "Roster participant is marked no-email" if pt.no_email?
+      return "Roster order confirmation is currently held" unless pt.confirmation_released?
+
+      if roster_confirmation_lane && pt.active_message_delivery_id.present? && pt.active_message_delivery_id != delivery.id
+        return "Delivery was superseded by a newer confirmation"
       end
 
-      event = delivery.event || delivery.order&.event
+      event = delivery.event || order&.event
       if event
         return "Event is cancelled or archived" if event.cancelled? || event.archived?
         return "Event ended; roster confirmation mail expired" if Config.mail_expired?(event: event, at: at)

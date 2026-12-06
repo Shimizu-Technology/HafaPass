@@ -253,16 +253,20 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
     delivery = pt.active_message_delivery
     order = pt.order
     participant = pt.roster_participant
+    erased = pt.erased? || participant&.erased? || order&.retention_anonymized_at.present? ||
+      delivery&.privacy_redacted? == true
     provider_exposed = delivery.present? && (
       delivery.provider_id.present? ||
       delivery.sent? || delivery.delivered? || delivery.delayed? ||
       delivery.bounced? || delivery.complained?
     )
     can_release = RosterImports::Config.mail_release_enabled? &&
+      !erased &&
       !event_mail_expired &&
       !@event.cancelled? && !@event.archived? &&
       pt.active_status? && pt.confirmation_held? && !pt.no_email?
     can_correct = RosterImports::Config.mail_release_enabled? &&
+      !erased &&
       !@event.cancelled? && !@event.archived? &&
       pt.active_status? && !pt.no_email? &&
       order&.user_id.nil? &&
@@ -276,8 +280,8 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       order_reference: order&.reference,
       ticket_id: pt.ticket_id,
       ticket_status: pt.ticket&.status,
-      display_name: participant&.display_name || (pt.erased? ? nil : order&.buyer_name),
-      recipient_email: pt.no_email? || pt.erased? ? nil : order&.public_buyer_email,
+      display_name: erased ? nil : (participant&.display_name || order&.buyer_name),
+      recipient_email: pt.no_email? || erased ? nil : order&.public_buyer_email,
       issuance_kind: pt.issuance_kind,
       email_intent: pt.email_intent,
       confirmation_state: pt.confirmation_state,
@@ -289,16 +293,17 @@ class Api::V1::Organizer::RosterMailController < Api::V1::Organizer::BaseControl
       can_release: can_release,
       can_correct: can_correct,
       requires_credential_rotation_on_correct: provider_exposed,
-      active_delivery: delivery ? serialize_delivery(delivery, now: now) : nil
+      active_delivery: delivery ? serialize_delivery(delivery, now: now, redacted: erased) : nil
     }
   end
 
-  def serialize_delivery(delivery, now:)
+  def serialize_delivery(delivery, now:, redacted: false)
+    hide_recipient = redacted || delivery.privacy_redacted? || MessageDelivery.placeholder_email?(delivery.recipient)
     {
       id: delivery.id,
       status: delivery.status,
       delivery_lane: delivery.delivery_lane,
-      recipient: delivery.recipient,
+      recipient: hide_recipient ? nil : delivery.recipient,
       provider: delivery.provider,
       provider_id: delivery.provider_id,
       attempts: delivery.attempts,

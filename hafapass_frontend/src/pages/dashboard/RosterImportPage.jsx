@@ -212,6 +212,7 @@ function RosterImportSession({ eventId, identity }) {
   const [mailStatus, setMailStatus] = useState(null)
   const [loadingMailStatus, setLoadingMailStatus] = useState(false)
   const [releasingMail, setReleasingMail] = useState(false)
+  const [confirmingBatchRelease, setConfirmingBatchRelease] = useState(false)
   const [mailError, setMailError] = useState('')
   const [mailNotice, setMailNotice] = useState('')
   const [correctingTicketId, setCorrectingTicketId] = useState(null)
@@ -359,6 +360,7 @@ function RosterImportSession({ eventId, identity }) {
     setParticipantSearchDone(false)
     setMailReleaseEnabled(false)
     setMailStatus(null)
+    setConfirmingBatchRelease(false)
     setMailError('')
     setMailNotice('')
     setCorrectingTicketId(null)
@@ -1419,6 +1421,7 @@ function RosterImportSession({ eventId, identity }) {
       const response = await apiClient.get(`/organizer/events/${eventId}/roster_mail`, request.config)
       if (!mountedRef.current || !request.current()) return
       setMailStatus(response.data)
+      setConfirmingBatchRelease(false)
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
       setMailError(errorMessage(error, 'Could not load roster confirmation mail status.'))
@@ -1434,17 +1437,18 @@ function RosterImportSession({ eventId, identity }) {
     }
   }, [canIssue, loadError, loadMailStatus, loading, mailReleaseEnabled])
 
-  const handleReleaseMail = async (participantTicketIds = null) => {
+  const handleReleaseMail = async (participantTicketIds = null, { limit = null } = {}) => {
     if (!mailReleaseEnabled || !canIssue || releasingMail || !current()) return
     const request = beginRequest()
     if (!request) return
     setReleasingMail(true)
+    setConfirmingBatchRelease(false)
     setMailError('')
     setMailNotice('')
     try {
       const body = participantTicketIds && participantTicketIds.length > 0
         ? { participant_ticket_ids: participantTicketIds }
-        : { release_all_held: true }
+        : { release_all_held: true, ...(limit ? { limit } : {}) }
       const response = await apiClient.post(
         `/organizer/events/${eventId}/roster_mail/release`,
         body,
@@ -1457,7 +1461,7 @@ function RosterImportSession({ eventId, identity }) {
         released > 0
           ? `Released ${released} confirmation email${released === 1 ? '' : 's'} into the paced delivery queue.`
           : alreadyReleased > 0
-            ? 'Selected roster order confirmation was already released; no duplicate email was created.'
+            ? 'Selected participant confirmation was already released; no duplicate email was created.'
             : 'No eligible held confirmations were released.'
       )
       await loadMailStatus()
@@ -1511,8 +1515,14 @@ function RosterImportSession({ eventId, identity }) {
       setCorrectionReason('')
       setMailNotice(
         response.data?.credentials_rotated
-          ? 'Recipient updated, exposed credentials rotated, and paced replacement queued.'
-          : 'Recipient updated and previous unsent delivery cancelled.'
+          ? 'Recipient updated, previous ticket links and QR codes rotated, and replacement confirmation queued.'
+          : response.data?.previous_delivery_id && response.data?.replacement_delivery_id
+            ? 'Recipient updated, previous unsent email cancelled, and replacement confirmation queued.'
+            : response.data?.previous_delivery_id
+              ? 'Recipient updated and previous unsent email cancelled.'
+              : response.data?.replacement_delivery_id
+                ? 'Recipient updated and replacement confirmation queued.'
+                : 'Recipient email updated. Confirmation remains held until released.'
       )
       await loadMailStatus()
     } catch (error) {
@@ -1552,6 +1562,37 @@ function RosterImportSession({ eventId, identity }) {
   )
   const rowActionsDisabled = updatingRows || discarding || loadingRows || previewRefreshRequired || !rowsMatchView
   const canToggleRowSelection = Boolean(preview && preview.active !== false && !discarding && !(previewRefreshRequired && !loadingRows) && rowsMatchView)
+  const heldMailCount = mailStatus?.counts?.held ?? 0
+  const mailReleaseBatchLimit = mailStatus?.quota?.max_batch_size ?? 100
+  const nextReleaseBatchCount = Math.min(heldMailCount, mailReleaseBatchLimit)
+  const hasHeadroomForNextBatch = mailStatus?.quota
+    ? (mailStatus.quota.sufficient_headroom_for_next_batch !== false &&
+      mailStatus.quota.headroom_status !== 'exhausted' &&
+      mailStatus.quota.headroom_status !== 'insufficient' &&
+      (typeof mailStatus.quota.remaining_daily_headroom !== 'number' ||
+        mailStatus.quota.remaining_daily_headroom >= nextReleaseBatchCount))
+    : true
+  const hasHeadroomForSingle = mailStatus?.quota
+    ? (mailStatus.quota.sufficient_headroom_for_single !== false &&
+      mailStatus.quota.headroom_status !== 'exhausted' &&
+      (typeof mailStatus.quota.remaining_daily_headroom !== 'number' ||
+        mailStatus.quota.remaining_daily_headroom >= 1))
+    : true
+  const batchReleaseDisabled =
+    releasingMail ||
+    loadingMailStatus ||
+    mailStatus?.event_mail_expired ||
+    nextReleaseBatchCount === 0 ||
+    !hasHeadroomForNextBatch
+  const headroomLabel = !mailStatus?.quota
+    ? 'Available'
+    : mailStatus.quota.headroom_status === 'exhausted'
+      ? 'Exhausted'
+      : !hasHeadroomForNextBatch
+        ? 'Insufficient for next batch'
+        : mailStatus.quota.headroom_status === 'low'
+          ? 'Available for next batch (limited for full backlog)'
+          : 'Available'
 
   if (loading || loadError) {
     return (
@@ -2413,7 +2454,7 @@ function RosterImportSession({ eventId, identity }) {
                   4. Paced roster confirmation mail
                 </h2>
                 <p className="mt-1 text-sm text-neutral-600">
-                  Release held participant confirmations into the paced bulk transactional lane or leave tickets held for door check-in. No-email participants keep their named door ticket with zero email sent.
+                  Send held participant confirmation emails in paced batches, or keep tickets held for door check-in. Participants without an email keep their named door ticket and never receive email.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -2428,20 +2469,57 @@ function RosterImportSession({ eventId, identity }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleReleaseMail()}
-                  disabled={
-                    releasingMail ||
-                    loadingMailStatus ||
-                    mailStatus?.event_mail_expired ||
-                    (mailStatus?.counts?.held ?? 0) === 0
-                  }
+                  onClick={() => setConfirmingBatchRelease(true)}
+                  disabled={batchReleaseDisabled}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
                 >
                   {releasingMail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                  Release held confirmations ({mailStatus?.counts?.held ?? 0})
+                  Release next {nextReleaseBatchCount} confirmation{nextReleaseBatchCount === 1 ? '' : 's'}
                 </button>
               </div>
             </div>
+
+            {confirmingBatchRelease && !batchReleaseDisabled && (
+              <div role="region" aria-label="Confirm confirmation email release" className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950 space-y-2.5">
+                <p className="font-medium">
+                  Send {nextReleaseBatchCount} participant confirmation email{nextReleaseBatchCount === 1 ? '' : 's'} now?
+                </p>
+                <p className="text-xs text-amber-900">
+                  Emails will be sent one by one with at least {mailStatus?.quota?.min_spacing_seconds ?? 1}s between sends.
+                  {heldMailCount > nextReleaseBatchCount
+                    ? ` ${heldMailCount - nextReleaseBatchCount} additional held confirmation${heldMailCount - nextReleaseBatchCount === 1 ? '' : 's'} will stay held for a later batch.`
+                    : ''}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={releasingMail}
+                    onClick={() => handleReleaseMail(null, { limit: nextReleaseBatchCount })}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {releasingMail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                    Confirm release ({nextReleaseBatchCount})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={releasingMail}
+                    onClick={() => setConfirmingBatchRelease(false)}
+                    className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mailStatus && !mailStatus.event_mail_expired && nextReleaseBatchCount > 0 && !hasHeadroomForNextBatch && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Daily email headroom is currently insufficient for the next batch of {nextReleaseBatchCount} confirmation email{nextReleaseBatchCount === 1 ? '' : 's'}. Batch release is disabled until sending headroom recovers.
+                </span>
+              </div>
+            )}
 
             {mailStatus?.event_mail_expired && (
               <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -2496,8 +2574,9 @@ function RosterImportSession({ eventId, identity }) {
 
                 {mailStatus.quota && (
                   <p className="text-xs text-neutral-600">
-                    Pacing: minimum {mailStatus.quota.min_spacing_seconds}s between bulk sends (max {mailStatus.quota.max_requests_per_second}/s) ·
-                    24h quota headroom: {mailStatus.quota.remaining_daily_headroom} / {mailStatus.quota.daily_quota_limit} remaining.
+                    Pacing: at least {mailStatus.quota.min_spacing_seconds}s between confirmation emails ·{' '}
+                    Your organization (last 24h): {mailStatus.quota.organization_sent_or_queued_last_24h ?? 0} sent or queued ·{' '}
+                    Daily sending headroom: {headroomLabel}.
                   </p>
                 )}
 
@@ -2537,7 +2616,7 @@ function RosterImportSession({ eventId, identity }) {
                               {item.can_release && (
                                 <button
                                   type="button"
-                                  disabled={releasingMail}
+                                  disabled={releasingMail || !hasHeadroomForSingle}
                                   onClick={() => handleReleaseMail([item.id])}
                                   className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
                                 >
@@ -2579,7 +2658,7 @@ function RosterImportSession({ eventId, identity }) {
                                 />
                                 {item.requires_credential_rotation_on_correct && (
                                   <p className="text-xs text-amber-800">
-                                    Prior email was accepted by the provider; saving will rotate exposed ticket and guest order credentials.
+                                    The previous email was already sent; saving will rotate the old ticket QR code and guest order link.
                                   </p>
                                 )}
                                 <div className="flex gap-2">
