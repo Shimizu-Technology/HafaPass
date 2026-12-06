@@ -19,7 +19,9 @@ module Waivers
         target_email = recipient_email.to_s.strip.downcase.presence ||
           target_ticket.attendee_email.to_s.strip.downcase.presence ||
           target_ticket.order.buyer_email.to_s.strip.downcase
-        raise NotEligibleError, "No recipient email is available for this waiver link" if target_email.blank?
+        if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+          raise NotEligibleError, "No recipient email is available for this waiver link"
+        end
 
         now = Time.current
         link = target_ticket.waiver_signing_links

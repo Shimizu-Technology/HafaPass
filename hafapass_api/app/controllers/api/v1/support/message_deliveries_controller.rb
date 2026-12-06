@@ -22,6 +22,10 @@ class Api::V1::Support::MessageDeliveriesController < Api::V1::Support::BaseCont
     delivery = MessageDelivery.find(params[:id])
     error_message = nil
     delivery.with_lock do
+      if delivery.roster_reconciliation_settled?
+        error_message = "This roster delivery was reconciled; authorize a replacement instead of resending it"
+        next
+      end
       unless delivery.retryable?
         error_message = "Only failed pre-provider deliveries can be safely replayed"
         next
@@ -69,12 +73,15 @@ class Api::V1::Support::MessageDeliveriesController < Api::V1::Support::BaseCont
     provider_accepted = deliveries.provider_accepted.count
     content_replay_blocked = deliveries.where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
       .where.not(content_replay_blocked_at: nil).count
+    roster_reconciled = deliveries.where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
+      .where(content_replay_blocked_at: nil).roster_reconciliation_settled.count
     eligible = deliveries.retryable(now).not_recently_replayed(now)
     eligible_count = eligible.count
     candidates = eligible.order(:failed_at, :id).limit(BULK_RESEND_SCAN_LIMIT).pluck(:id)
     skipped = Hash.new(0).merge("provider_accepted" => provider_accepted,
       "content_replay_blocked" => content_replay_blocked,
-      "replay_window_expired" => [matched - retryable_count - provider_accepted - content_replay_blocked, 0].max,
+      "roster_reconciled" => roster_reconciled,
+      "replay_window_expired" => [matched - retryable_count - provider_accepted - content_replay_blocked - roster_reconciled, 0].max,
       "recently_queued" => retryable_count - eligible_count)
     queued = 0
     examined = 0

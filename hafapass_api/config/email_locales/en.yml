@@ -36,6 +36,8 @@ emails:
       cancelled: "Cancelled"
   footer: "Powered by HåfaPass · Shimizu Technology"
   my_tickets: "My Tickets"
+  get_directions: "Get directions"
+  getting_there: "Getting there:"
   formats:
     event_datetime: "%{month_name} %{day}, %{year} at %{hour}:%{minute} %{meridiem} %{zone}"
     month_names:
@@ -128,6 +130,8 @@ emails:
       doors_open_at: "Doors open"
       ends_at: "Ends"
       venue: "Venue"
+      map_pin: "Map pin"
+      getting_there: "Getting there"
     was: "Was: %{value}"
     now: "Now: %{value}"
     not_set: "Not set"

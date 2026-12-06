@@ -24,6 +24,9 @@ import { visibleWallets } from '../utils/walletPlatform'
 import { useSupportContact } from '../utils/supportContact'
 import { revokeObjectUrlLater } from '../utils/download'
 import { isClerkEnabled } from '../utils/demoMode'
+import GetDirections from '../components/GetDirections'
+import { hasDirections } from '../utils/directions'
+import { clearAllVenueDirections, listCachedVenueDirections, saveVenueDirections } from '../utils/venueDirectionsCache'
 
 // Mounted only with an authorized, scannable QR, so the lock follows the QR.
 function ScreenWakeLock() {
@@ -229,6 +232,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const eventContent = useTranslatedContent(ticket?.event)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [offlineDirections, setOfflineDirections] = useState([])
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState(null)
@@ -269,11 +273,23 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         })
         if (!current()) return
         setTicket(response.data)
+        setOfflineDirections([])
+        saveVenueDirections(response.data?.event)
+        if (Array.isArray(response.data?.child_tickets)) {
+          response.data.child_tickets.forEach(child => saveVenueDirections(child?.event))
+        }
       } catch (err) {
         if (!current()) return
         if (err.response?.status === 404) {
+          clearAllVenueDirections()
+          setOfflineDirections([])
           setError(t('buyerAccount.ticketPage.ticketNotFound'))
+        } else if (err.response?.status === 401 || err.response?.status === 403) {
+          clearAllVenueDirections()
+          setOfflineDirections([])
+          setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
         } else {
+          setOfflineDirections(!err.response ? listCachedVenueDirections() : [])
           setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
         }
       } finally {
@@ -400,6 +416,29 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
             {offline && <p className="mt-2 text-sm text-neutral-700">{t('buyerAccount.ticketPage.offlineTicket')}</p>}
           </div>
           <div className="flex flex-wrap justify-center gap-3"><button type="button" className="btn-primary text-sm" onClick={() => setLoadAttempt(value => value + 1)}>{t('buyerAccount.ticketPage.tryAgain')}</button><Link to="/orders/recover" className="btn-secondary text-sm">{t('buyerAccount.ticketPage.findMyOrder')}</Link></div>
+          {offlineDirections.length > 0 && (
+            <section aria-label={t('directions.savedVenueDirections')} className="mt-6 border-t border-neutral-200 pt-5 text-left">
+              <h2 className="text-sm font-semibold text-neutral-900">{t('directions.savedVenueDirections')}</h2>
+              <p className="mt-1 text-xs text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
+              <div className="mt-3 space-y-3">
+                {offlineDirections.map(loc => (
+                  <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                    {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
+                    {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                    {loc.getting_there_notes && (
+                      <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        {loc.getting_there_notes}
+                      </p>
+                    )}
+                    <div className="mt-2 -ml-2">
+                      <GetDirections location={loc} compact />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
     ))
   }
@@ -539,15 +578,28 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 </div>
               </div>
 
-              <div className="flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
-                <div>
-                  <p className="text-sm text-neutral-700 font-sans">{event.venue_name}</p>
-                  {event.venue_address && (
-                    <p className="text-sm text-neutral-500 font-sans">{event.venue_address}</p>
-                  )}
+              {(event.venue_name || event.venue_address) && (
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    {event.venue_name && <p className="text-sm text-neutral-700 font-sans [overflow-wrap:anywhere]">{event.venue_name}</p>}
+                    {event.venue_address && (
+                      <p className="text-sm text-neutral-500 font-sans [overflow-wrap:anywhere]">{event.venue_address}</p>
+                    )}
+                    {hasDirections(event) && event.getting_there_notes && (
+                      <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        {event.getting_there_notes}
+                      </p>
+                    )}
+                    {hasDirections(event) && (
+                      <div className="mt-1.5 -ml-2">
+                        <GetDirections event={event} compact />
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {event.doors_open_at && (
                 <div className="flex items-center gap-2.5">

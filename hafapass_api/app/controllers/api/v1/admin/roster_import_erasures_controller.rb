@@ -45,6 +45,8 @@ class Api::V1::Admin::RosterImportErasuresController < Api::V1::Admin::BaseContr
       binding_mode: result.binding_mode,
       verification_basis: result.verification_basis,
       erased_row_count: result.erased_row_count,
+      erased_participant_count: result.erased_participant_count,
+      erased_manual_request_count: result.erased_manual_request_count,
       invalidated_preview_ids: result.invalidated_preview_ids,
       evidence_chunk_count: result.evidence_chunk_count
     }, status: :ok

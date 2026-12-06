@@ -24,7 +24,7 @@ module RosterImports
           combined = IndividualEraser.evidence_from_chunks(records.map(&:last))
           raise Error, "Erasure evidence is incomplete" unless combined.fetch(:complete)
 
-          combined.slice(:erasure_operation_id, :privacy_request_id, :erased_row_ids, :invalidated_preview_ids)
+          combined.slice(:erasure_operation_id, :privacy_request_id, :erased_row_ids, :invalidated_preview_ids, :erased_participant_ids)
             .merge(organization_id: organization_id, event_id: event_id)
         end
     end
@@ -89,13 +89,19 @@ module RosterImports
       seen = Set.new
       evidence.map do |record|
         entry = record.is_a?(Hash) ? record.symbolize_keys : nil
+        participant_ids = entry.key?(:erased_participant_ids) ? entry[:erased_participant_ids] : []
+        has_row_ids = valid_ids?(entry[:erased_row_ids]) && valid_ids?(entry[:invalidated_preview_ids])
+        has_participant_ids = valid_ids?(participant_ids)
+        empty_rows_ok = entry[:erased_row_ids] == [] && entry[:invalidated_preview_ids] == [] && has_participant_ids
+        participants_ok = participant_ids == [] || has_participant_ids
+
         unless entry && UUID.match?(entry[:erasure_operation_id].to_s) && seen.add?(entry[:erasure_operation_id]) &&
             %i[organization_id event_id privacy_request_id].all? { |field| positive_id?(entry[field]) } &&
-            %i[erased_row_ids invalidated_preview_ids].all? { |field| valid_ids?(entry[field]) }
+            (has_row_ids || empty_rows_ok) && participants_ok
           raise Error, "Restore evidence has an invalid or duplicate operation"
         end
 
-        entry
+        entry.merge(erased_participant_ids: participant_ids)
       end
     end
 
@@ -107,11 +113,13 @@ module RosterImports
         previews = RosterImportPreview.where(id: entry.fetch(:invalidated_preview_ids)).order(:id).lock.to_a
         target_rows = RosterImportRow.where(id: entry.fetch(:erased_row_ids))
         rows = target_rows.order(:id).lock.to_a
+        target_participants = RosterParticipant.where(id: entry.fetch(:erased_participant_ids, []))
+        participants = target_participants.order(:id).lock.to_a
 
-        verify_scope!(entry, event, previews, rows)
+        verify_scope!(entry, event, previews, rows, participants)
         changed_preview_ids = rows.map(&:roster_import_preview_id).to_set
         affected_previews = previews.select { |preview| preview.status == "previewed" || changed_preview_ids.include?(preview.id) }
-        next if affected_previews.empty?
+        next if affected_previews.empty? && participants.empty?
 
         unless privacy_case&.kind == "deletion" && privacy_case.verified_at.present?
           raise Error, "Restore erasure requires verified deletion privacy request ##{entry.fetch(:privacy_request_id)} to be restored before replay"
@@ -119,7 +127,19 @@ module RosterImports
 
         case_emails = resolve_case_hold_emails!(privacy_case, verified_hold_selectors: verified_hold_selectors)
 
-        if LegalHoldGuard.subject_scope_held?(
+        hold_rows = rows + participants.map do |p|
+          IndividualEraser::ParticipantHoldSubject.new(
+            event_id: p.event_id,
+            email: p.contact_email,
+            contact_hold_state: p.contact_hold_state,
+            contact_hold_digest: p.contact_hold_digest
+          )
+        end
+        participant_order_ids = participants.filter_map(&:active_order_id).map(&:to_s)
+        participant_order_held = participant_order_ids.any? &&
+          LegalHold.active.where(scope_type: "order", scope_value: participant_order_ids).exists?
+
+        if participant_order_held || LegalHoldGuard.subject_scope_held?(
           organization: organization,
           event: event,
           organization_id: entry.fetch(:organization_id),
@@ -127,18 +147,37 @@ module RosterImports
           user_id: privacy_case.user_id,
           order_id: privacy_case.order_id,
           emails: case_emails,
-          rows: rows
+          rows: hold_rows
         )
           raise Error, "Restore erasure is blocked by an active hold"
         end
 
-        raise Error, "Restore erasure scope changed" unless target_rows.delete_all == rows.size
+        if rows.any?
+          raise Error, "Restore erasure scope changed" unless target_rows.delete_all == rows.size
+        end
         affected_previews.each do |preview|
           preview.status = "invalidated"
           preview.invalidated_at ||= Time.current
           preview.invalidation_reason ||= "individual_erasure"
           preview.revision += 1
           preview.recompute_counts!
+        end
+
+        if participants.any?
+          now = Time.current
+          pids = participants.map(&:id)
+          RosterParticipantTicket.where(roster_participant_id: pids)
+            .update_all(roster_participant_id: nil, confirmation_state: "erased", status: "erased", erased_at: now,
+              # Organizer-supplied references may name the participant.
+              confirmation_release_reference: nil, last_correction_reference: nil, updated_at: now)
+          RosterManualRequest.where(roster_participant_id: pids)
+            .update_all(roster_participant_id: nil, status: "erased", erased_at: now, updated_at: now)
+          RosterCommitRunItem.where(roster_participant_id: pids)
+            .update_all(roster_participant_id: nil, updated_at: now)
+          RosterImportRow.where(matched_participant_id: pids)
+            .update_all(matched_participant_id: nil, updated_at: now)
+          RosterParticipantAlias.where(roster_participant_id: pids).delete_all
+          raise Error, "Restore erasure scope changed" unless target_participants.delete_all == participants.size
         end
       end
     end
@@ -187,13 +226,14 @@ module RosterImports
       normalized
     end
 
-    def verify_scope!(entry, event, previews, rows)
+    def verify_scope!(entry, event, previews, rows, participants = [])
       org_id = entry.fetch(:organization_id)
       event_id = entry.fetch(:event_id)
       preview_ids = previews.map(&:id).to_set
       unless (event.nil? || event.organization_id == org_id) &&
           previews.all? { |preview| preview.organization_id == org_id && preview.event_id == event_id } &&
-          rows.all? { |row| row.event_id == event_id && preview_ids.include?(row.roster_import_preview_id) }
+          rows.all? { |row| row.event_id == event_id && preview_ids.include?(row.roster_import_preview_id) } &&
+          participants.all? { |participant| participant.organization_id == org_id && participant.event_id == event_id }
         raise Error, "Restore evidence IDs cross event or organization scope"
       end
     end
@@ -203,8 +243,9 @@ module RosterImports
         event = Event.find_by(id: entry.fetch(:event_id))
         previews = RosterImportPreview.where(id: entry.fetch(:invalidated_preview_ids)).to_a
         rows = RosterImportRow.where(id: entry.fetch(:erased_row_ids)).to_a
-        verify_scope!(entry, event, previews, rows)
-        if rows.any? || previews.any? { |preview| preview.status == "previewed" }
+        participants = RosterParticipant.where(id: entry.fetch(:erased_participant_ids, [])).to_a
+        verify_scope!(entry, event, previews, rows, participants)
+        if rows.any? || participants.any? || previews.any? { |preview| preview.status == "previewed" }
           raise Error, "An erased roster row or active affected preview remains"
         end
       end

@@ -8,7 +8,7 @@ class DataRetentionPurgeJob < ApplicationJob
   RUNNABLE = %w[orders payouts organizer_tax_informations audit_logs message_deliveries
     tickets registration_responses ticket_transfers guest_list_entries support_notes admission_actions
     admission_manifests event_scanner_invite_links message_provider_events privacy_requests marketing_unsubscribes
-    waiver_acceptances waiver_signing_links
+    waiver_acceptances waiver_signing_links roster_participants
     payments refunds disputes
     payment_events fee_components fee_changes fee_change_notices reconciliation_exceptions
     card_present_payment_attempts webhook_events].freeze
@@ -30,6 +30,7 @@ class DataRetentionPurgeJob < ApplicationJob
           next if RetentionGuard.protected?(record)
           next if record.is_a?(Order) && record.tickets.exists? && event_active_at?(record.event, at)
           next if record.is_a?(Ticket) && ticket_active_at?(record, at)
+          next if record.is_a?(RosterParticipant) && event_active_at?(record.event, at)
           next if unfinished_privacy_request?(record, at: at)
           next if active_or_pending_delivery?(record, at: at)
           related_order = record.order if record.respond_to?(:order)
@@ -178,9 +179,9 @@ class DataRetentionPurgeJob < ApplicationJob
   end
 
   def with_ranked_record_lock(record, &block)
-    if record.is_a?(Payout)
-      record.organization.with_lock do
-        record.event.with_lock { record.with_lock(&block) }
+    if record.is_a?(Payout) || record.is_a?(RosterParticipant)
+      record.organization.with_lock("FOR NO KEY UPDATE") do
+        record.event.with_lock("FOR NO KEY UPDATE") { record.with_lock(&block) }
       end
     elsif record.is_a?(MessageProviderEvent) && record.message_delivery
       record.message_delivery.with_lock { record.with_lock(&block) }

@@ -4,12 +4,42 @@ require "cgi"
 require "timeout"
 
 class MessageDeliveryJob < ApplicationJob
-  queue_as { MessageDelivery.find_by(id: arguments.first)&.bulk_marketing? ? :marketing : :emails }
+  queue_as { MessageDelivery.find_by(id: arguments.first)&.paced_bulk? ? :marketing : :emails }
 
   class UnknownProviderResult < StandardError; end
   class ReplayExpired < StandardError; end
 
-  retry_on StandardError, wait: :polynomially_longer, attempts: 5
+  MAX_RETRY_ATTEMPTS = 5
+  MAX_INLINE_PACE_WAIT = 5.seconds
+  MAX_INLINE_MARKETING_WAIT = 300.seconds
+  MAX_PACE_PASSES = 3
+  GUEST_ACCESS_REFRESH_BUFFER = 1.day
+
+  rescue_from StandardError do |error|
+    attempts_used = executions_for([StandardError])
+    if attempts_used < MAX_RETRY_ATTEMPTS
+      wait_seconds = compute_retry_wait(executions: attempts_used)
+      retry_job(wait: wait_seconds.to_f.seconds, error: error)
+    else
+      instrument :retry_stopped, error: error
+      run_after_discard_procs(error)
+      raise error
+    end
+  end
+
+  # Timeouts and 429s share the StandardError budget so alternating failures
+  # still stop at MAX_RETRY_ATTEMPTS; only the delay differs per error type.
+  rescue_from Resend::Error::RateLimitExceededError do |error|
+    attempts_used = executions_for([StandardError])
+    if attempts_used < MAX_RETRY_ATTEMPTS
+      wait_seconds = compute_rate_limit_retry_wait(error, executions: attempts_used)
+      retry_job(wait: wait_seconds.to_f.seconds, error: error)
+    else
+      instrument :retry_stopped, error: error
+      run_after_discard_procs(error)
+      raise error
+    end
+  end
 
   SEND_LEASE = 5.minutes
   PROVIDER_TIMEOUT = 30.seconds
@@ -55,7 +85,7 @@ class MessageDeliveryJob < ApplicationJob
 
     def terminal?(delivery)
       delivery.provider_id.present? || delivery.sent? || delivery.delivered? || delivery.bounced? ||
-        delivery.complained? || delivery.suppressed? || delivery.cancelled?
+        delivery.complained? || delivery.suppressed? || delivery.cancelled? || delivery.superseded?
     end
 
     def evaluate_live_dispatch_gate(delivery)
@@ -64,7 +94,10 @@ class MessageDeliveryJob < ApplicationJob
 
     def apply_blocked_dispatch!(delivery, blocked, previously_unknown:, clear_lease:)
       job = new
-      if blocked[:waitlist_offer_close]
+      if blocked[:pause_for_kill_switch]
+        job.send(:pause_delivery_for_kill_switch!, delivery,
+          previously_unknown: previously_unknown, clear_lease: clear_lease)
+      elsif blocked[:waitlist_offer_close]
         job.send(:release_closed_waitlist_offer!, delivery, reason: blocked[:reason],
           clear_lease: clear_lease, previously_unknown: previously_unknown)
       else
@@ -160,9 +193,29 @@ class MessageDeliveryJob < ApplicationJob
       raise ArgumentError, "Email provider deadline must be shorter than the send lease"
     end
     delivery = MessageDelivery.find(delivery_id)
+    @current_delivery = delivery
     delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
-    EmailRateSlot.dispatch! { nil } if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
+    paced_transport = false
+    if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
+      # A long 429 cooldown or backlog defers instead of parking a shared bulk
+      # worker thread in an inline sleep.
+      if (resume_at = EmailRateSlot.dispatch_or_defer!(max_wait: MAX_INLINE_MARKETING_WAIT))
+        self.class.set(wait_until: resume_at).perform_later(delivery.id)
+        return
+      end
+    elsif delivery.bulk_transactional? && !terminal?(delivery)
+      if bulk_roster_mail_paused?(delivery)
+        log_bulk_mail_release_paused(delivery, stage: :pre_lock)
+        return
+      end
+      if EmailService.configured?
+        return if pace_bulk_transactional_before_lock(delivery) == :deferred
+
+        paced_transport = true
+      end
+    end
+    ensure_guest_order_access_before_lock!(delivery)
     lease_token = SecureRandom.uuid
     previously_unknown = nil
     lease_claimed = false
@@ -303,6 +356,20 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
+        block_delivery!(delivery, status: :cancelled, reason: roster_reason,
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if delivery.template == "order_recovery" && delivery.order&.roster_confirmation_held?
+        block_delivery!(delivery, status: :cancelled, reason: "Roster order confirmation is currently held",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if bulk_roster_mail_paused?(delivery)
+        log_bulk_mail_release_paused(delivery, stage: :prepare)
+        next :paused
+      end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
         if delivery.provider == "resend" && !delivery.prepared_wire_present?
           raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"
@@ -361,7 +428,16 @@ class MessageDeliveryJob < ApplicationJob
         next :done
       end
 
-      payload = delivery.prepared_payload_present? ? delivery.effective_outbound_payload : EmailService.prepare_delivery_payload(delivery)
+      payload = if delivery.prepared_payload_present?
+        delivery.effective_outbound_payload
+      else
+        begin
+          delivery.rendering_under_delivery_lock = true
+          EmailService.prepare_delivery_payload(delivery)
+        ensure
+          delivery.rendering_under_delivery_lock = false
+        end
+      end
       content_attrs = if real_provider
         if delivery.prepared_wire_present? || delivery.wire_body_digest.present?
           MessageWirePayload.verify!(delivery, payload)
@@ -382,6 +458,7 @@ class MessageDeliveryJob < ApplicationJob
         MessageWirePayload.payload_digest_for(payload)
       end
 
+      delivery.dispatch_prior_attempt_state = { provider_attempted_at: delivery.provider_attempted_at }
       delivery.update!(
         **content_attrs,
         payload_digest: payload_digest_value,
@@ -406,6 +483,10 @@ class MessageDeliveryJob < ApplicationJob
       end
       return
     end
+    if paced_transport && space_paced_dispatch(delivery, lease_token: lease_token,
+      expected_attempts: expected_attempts, previously_unknown: previously_unknown) == :deferred
+      return
+    end
 
     # Recheck live gates and verify lease ownership immediately before provider
     # I/O, releasing the delivery row lock before networking (docs/LOCKING.md).
@@ -421,7 +502,9 @@ class MessageDeliveryJob < ApplicationJob
         next false
       end
       if (blocked = evaluate_dispatch_gate(delivery))
-        if blocked[:waitlist_offer_close]
+        if blocked[:pause_for_kill_switch]
+          pause_delivery_for_kill_switch!(delivery, previously_unknown: previously_unknown, clear_lease: true)
+        elsif blocked[:waitlist_offer_close]
           release_closed_waitlist_offer!(delivery, reason: blocked[:reason], clear_lease: true,
             previously_unknown: previously_unknown)
         else
@@ -477,7 +560,10 @@ class MessageDeliveryJob < ApplicationJob
     MessageProviderEventProcessor.reconcile_for!(delivery) if delivery
     nil
   rescue StandardError => error
-    EmailRateSlot.backoff! if delivery&.bulk_marketing? && error.is_a?(Resend::Error::RateLimitExceededError)
+    if delivery&.paced_bulk? && error.is_a?(Resend::Error::RateLimitExceededError)
+      provider_wait = EmailRateSlot.extract_retry_after_seconds(error)
+      EmailRateSlot.backoff!(seconds: provider_wait || EmailRateSlot.fallback_rate_limit_backoff_seconds(executions: executions))
+    end
     with_delivery_lock(delivery) do
       owns_attempt = if lease_claimed
         delivery.send_lease_token == lease_token &&
@@ -511,6 +597,8 @@ class MessageDeliveryJob < ApplicationJob
     raise
   ensure
     if delivery
+      delivery.rendering_under_delivery_lock = false
+      delivery.dispatch_prior_attempt_state = nil
       delivery.dispatch_previously_unknown = nil
       delivery.dispatch_expected_attempts = nil
       delivery.dispatch_provider_io_started = nil
@@ -518,6 +606,220 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   private
+
+  # Waits for the enqueue-time reservation and any 429 cooldown before any
+  # domain lock or attempt claim. The gap between actual provider requests is
+  # enforced later, after payload preparation (space_paced_dispatch).
+  def pace_bulk_transactional_before_lock(delivery)
+    if bulk_roster_mail_paused?(delivery)
+      log_bulk_mail_release_paused(delivery, stage: :pace)
+      return :deferred
+    end
+    return :proceed if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
+
+    spacing = EmailRateSlot.bulk_transactional_spacing_seconds
+    solid_queue = queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+    target = delivery.paced_slot_at
+
+    MAX_PACE_PASSES.times do
+      backoff_until = EmailRateSlot.peek_backoff_until
+      if backoff_until.present? && backoff_until > Time.current && (target.nil? || target < backoff_until)
+        target = reserve_paced_slot!(delivery, spacing: spacing, min_time: backoff_until)
+      elsif target.nil?
+        # Fallback only when a bulk delivery was enqueued without a pre-reserved slot.
+        target = reserve_paced_slot!(delivery, spacing: spacing)
+      end
+      return :deferred if wait_for_paced_start(delivery, target, solid_queue) == :deferred
+      # Another paced send may have recorded a 429 cooldown during the wait.
+      return :proceed unless paced_cooldown_active?
+    end
+
+    # The cooldown kept moving: defer on every adapter rather than send through it.
+    resume_at = [target, EmailRateSlot.peek_backoff_until, Time.current].compact.max
+    RosterImports::MailPacer.record_paced_slot!(delivery, resume_at)
+    self.class.set(wait_until: resume_at).perform_later(delivery.id)
+    :deferred
+  end
+
+  # Spaces actual provider requests on the paced bulk lane. Runs after payload
+  # preparation and outside every row lock, so render time cannot shorten the
+  # gap. A delivery deferred here keeps the start it claimed, so waking for it
+  # does not claim (and waste) another gap slot; a claim older than one spacing
+  # is stale, because the next claimant may already have sent. Deferring returns
+  # the attempt this execution claimed, so no provider attempt is charged.
+  def space_paced_dispatch(delivery, lease_token:, expected_attempts:, previously_unknown:)
+    spacing = EmailRateSlot.bulk_transactional_spacing_seconds
+    solid_queue = queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+    held = delivery.paced_dispatch_claim_at
+    start = if held && Time.current <= held + spacing
+      held
+    else
+      EmailRateSlot.claim_dispatch_start!(spacing: spacing)
+    end
+
+    # Other adapters wait inline, but never past the send lease this attempt holds.
+    max_inline_wait = solid_queue ? MAX_INLINE_PACE_WAIT : SEND_LEASE - (PROVIDER_TIMEOUT * 2)
+    if (start - Time.current) > max_inline_wait
+      return defer_paced_dispatch!(delivery, start, claim: start, lease_token: lease_token,
+        expected_attempts: expected_attempts, previously_unknown: previously_unknown)
+    end
+    EmailRateSlot.sleep_until!(start)
+    if paced_cooldown_active?
+      return defer_paced_dispatch!(delivery, EmailRateSlot.peek_backoff_until, lease_token: lease_token,
+        expected_attempts: expected_attempts, previously_unknown: previously_unknown)
+    end
+
+    RosterImports::MailPacer.clear_paced_dispatch_claim!(delivery)
+    :proceed
+  end
+
+  def defer_paced_dispatch!(delivery, resume_at, lease_token:, expected_attempts:, previously_unknown:, claim: nil)
+    with_delivery_lock(delivery) do
+      unless delivery.send_lease_token == lease_token && delivery.attempts == expected_attempts
+        raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
+      end
+
+      release_unsent_attempt!(delivery, previously_unknown: previously_unknown)
+    end
+    RosterImports::MailPacer.record_paced_slot!(delivery, resume_at, dispatch_claim: claim)
+    self.class.set(wait_until: resume_at).perform_later(delivery.id)
+    :deferred
+  end
+
+  def reserve_paced_slot!(delivery, spacing:, min_time: nil)
+    slot_time = EmailRateSlot.reserve_slot_time!(spacing: spacing, min_time: min_time)
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
+    slot_time
+  end
+
+  def wait_for_paced_start(delivery, target, solid_queue)
+    if (target - Time.current) > MAX_INLINE_PACE_WAIT && solid_queue
+      self.class.set(wait_until: target).perform_later(delivery.id)
+      return :deferred
+    end
+    EmailRateSlot.sleep_until!(target)
+    nil
+  end
+
+  def paced_cooldown_active?
+    backoff_until = EmailRateSlot.peek_backoff_until
+    backoff_until.present? && backoff_until > Time.current
+  end
+
+  # Ensures guest orders (legacy orders with nil expiry, or orders whose event
+  # was postponed past the current expiry window) receive an updated access
+  # window BEFORE acquiring the delivery row lock so rendering inside the
+  # delivery lock NEVER locks orders (docs/LOCKING.md).
+  def ensure_guest_order_access_before_lock!(delivery)
+    return if terminal?(delivery) || delivery.prepared_payload_present? || delivery.content_replay_blocked?
+    return unless GUEST_ORDER_LINK_TEMPLATES.include?(delivery.template)
+    return if delivery.template == "order_recovery"
+
+    order = if delivery.template == "pass_event_change" && delivery.metadata["event_change_id"].present?
+      change = EventChange.find_by(id: delivery.metadata["event_change_id"])
+      (change && EmailService.resolve_pass_event_change_target(delivery, change)&.fetch(:order)) || delivery.order
+    else
+      delivery.order
+    end
+    return unless order && order.user_id.nil? && order.guest_access_revoked_at.nil? &&
+      order.retention_anonymized_at.nil?
+    return if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+    return unless guest_access_extension_needed?(order)
+
+    order.with_lock do
+      next unless order.user_id.nil? && order.guest_access_revoked_at.nil? &&
+        order.retention_anonymized_at.nil?
+      next if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+      next unless guest_access_extension_needed?(order)
+
+      # Computed under the lock so an event edit committed before it was
+      # acquired cannot leave a link that expires before the new event date.
+      target_expires_at = GuestOrderAccess.default_expires_at(order)
+      order.update!(guest_access_expires_at: [order.guest_access_expires_at, target_expires_at].compact.max)
+    end
+    delivery.association(:order).reload if delivery.order_id == order.id && delivery.association(:order).loaded?
+  end
+
+  def guest_access_extension_needed?(order, now: Time.current)
+    current_expiry = order.guest_access_expires_at
+    return true if current_expiry.nil?
+
+    event_end = order.event&.ends_at || order.event&.starts_at
+    event_floor = event_end ? event_end + GuestOrderAccess::AFTER_EVENT : nil
+    return true if event_floor && current_expiry < event_floor
+
+    target_expires_at = GuestOrderAccess.default_expires_at(order, from: now)
+    current_expiry < (target_expires_at - GUEST_ACCESS_REFRESH_BUFFER)
+  end
+
+  def compute_retry_wait(executions:)
+    delivery = @current_delivery || MessageDelivery.find_by(id: arguments.first)
+    poly_wait = determine_delay(seconds_or_duration_or_algorithm: :polynomially_longer, executions: executions)
+    return poly_wait.to_f unless delivery&.bulk_transactional?
+
+    slot_time = EmailRateSlot.reserve_slot_time!(
+      spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
+      min_time: Time.current + poly_wait.to_f
+    )
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
+    [(slot_time - Time.current).ceil, 1].max
+  end
+
+  def compute_rate_limit_retry_wait(error, executions:)
+    delivery = @current_delivery || MessageDelivery.find_by(id: arguments.first)
+    provider_wait = EmailRateSlot.extract_retry_after_seconds(error)
+    base_wait = provider_wait || EmailRateSlot.fallback_rate_limit_backoff_seconds(executions: executions)
+    return [base_wait.ceil, 1].max unless delivery&.bulk_transactional?
+
+    slot_time = EmailRateSlot.reserve_slot_time!(
+      spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
+      min_time: Time.current + base_wait
+    )
+    RosterImports::MailPacer.record_paced_slot!(delivery, slot_time)
+    [(slot_time - Time.current).ceil, base_wait.ceil, 1].max
+  end
+
+  def bulk_roster_mail_paused?(delivery)
+    delivery.bulk_transactional? && !RosterImports::Config.mail_release_enabled?
+  end
+
+  def log_bulk_mail_release_paused(delivery, stage:)
+    Rails.logger.warn(
+      "[MessageDeliveryJob] Paused bulk_transactional delivery #{delivery.id} " \
+      "(stage=#{stage} status=#{delivery.status} reason=roster_mail_release_disabled)"
+    )
+  end
+
+  def pause_delivery_for_kill_switch!(delivery, previously_unknown:, clear_lease:)
+    log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    return unless clear_lease
+
+    release_unsent_attempt!(delivery, previously_unknown: previously_unknown)
+  end
+
+  # Stops this execution before provider I/O, so return the attempt it claimed
+  # (recovery only resumes rows under the attempt cap) and restore the prior
+  # unknown marker and attempt timestamp so a resumed replay keeps its original
+  # provider replay window.
+  def release_unsent_attempt!(delivery, previously_unknown:)
+    prior = delivery.dispatch_prior_attempt_state
+    reverted_attempts = [delivery.attempts - 1, 0].max
+    attempted_at = if prior
+      prior[:provider_attempted_at]
+    elsif reverted_attempts.zero? && !previously_unknown
+      nil
+    else
+      delivery.provider_attempted_at
+    end
+    delivery.update!(
+      status: :queued,
+      attempts: reverted_attempts,
+      provider_attempted_at: attempted_at,
+      provider_outcome_unknown: previously_unknown == true,
+      send_lease_token: nil,
+      send_lease_expires_at: nil
+    )
+  end
 
   def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
     now = Time.current
@@ -601,6 +903,19 @@ class MessageDeliveryJob < ApplicationJob
       unless delivery.event&.reload&.publicly_visible?
         return { waitlist_offer_close: true, reason: "Event is no longer public" }
       end
+    end
+    if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
+      return { status: :cancelled, reason: roster_reason }
+    end
+    if delivery.template == "order_recovery" && delivery.order&.roster_confirmation_held?
+      return { status: :cancelled, reason: "Roster order confirmation is currently held" }
+    end
+    if bulk_roster_mail_paused?(delivery)
+      return {
+        pause_for_kill_switch: true,
+        status: :queued,
+        reason: "Roster confirmation mail release is disabled"
+      }
     end
     template_eligibility = self.class.evaluate_template_eligibility(delivery, phase: :dispatch)
     unless template_eligibility[:allowed]
@@ -794,11 +1109,40 @@ class MessageDeliveryJob < ApplicationJob
   def obsolete_order_recovery?(delivery)
     return false unless delivery.template == "order_recovery"
     return true if delivery.order&.guest_access_revoked_at.present?
+    return true if order_recovery_recipient_changed?(delivery)
 
     tokens = prepared_link_tokens(delivery, /#guest_token=([^"&'\s<>]+)/)
     return false if tokens.empty?
 
     tokens.any? { |token| GuestOrderAccess.find(token).nil? }
+  end
+
+  # A roster recovery link must reach the order's current buyer address.
+  # Recipient correction can change buyer_email without rotating guest access
+  # (nothing was sent yet), so a pending recovery to the old inbox must not
+  # render or send a valid link. An unprepared multi-order list renders only
+  # orders still addressed to its recipient; prepared bytes cannot drop one
+  # link, so any corrected order linked in them blocks the whole email. An
+  # unconfirmed attempt keeps its byte-identical replay: correction counts it as
+  # exposed and rotates, which the token check below then catches.
+  def order_recovery_recipient_changed?(delivery)
+    return false if delivery.unconfirmed_provider_result?
+
+    recipient = delivery.recipient.to_s.strip.downcase
+    list = Array(delivery.metadata["order_ids"]).size > 1 || delivery.metadata["truncated"] == true
+    order_ids = list ? [] : [delivery.order_id].compact
+    order_ids |= prepared_link_order_ids(delivery) if delivery.prepared_payload_present?
+    return false if order_ids.empty?
+
+    Order.where(id: order_ids, source: Order::ROSTER_SOURCES)
+      .where("LOWER(BTRIM(COALESCE(buyer_email, ''))) <> ?", recipient).exists?
+  end
+
+  def prepared_link_order_ids(delivery)
+    html = delivery.effective_outbound_payload["html"].to_s
+    html.scan(GUEST_ORDER_URL_PATTERN).map { |order_id, _token| order_id.to_i }.uniq
+  rescue MessageWirePayload::Unavailable
+    []
   end
 
   # Frozen emails carrying a signed guest order confirmation URL must stop
