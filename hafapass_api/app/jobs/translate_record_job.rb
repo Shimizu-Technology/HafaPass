@@ -125,7 +125,8 @@ class TranslateRecordJob < ApplicationJob
         next
       end
 
-      merged = record.translations.is_a?(Hash) ? record.translations.deep_dup : {}
+      previous_translations = record.translations
+      merged = previous_translations.is_a?(Hash) ? previous_translations.deep_dup : {}
       current_fields = []
       sources.each do |field, source|
         current = record[field].to_s
@@ -150,10 +151,25 @@ class TranslateRecordJob < ApplicationJob
       elsif record.translation_status != "pending" && record.translation_complete?(merged)
         attributes[:translation_status] = "translated"
       end
-      translations_changed = merged != record.translations
+      translations_changed = merged != previous_translations
+      changed_wallet_locales = translations_changed ? wallet_title_change_locales(record, previous_translations, merged) : []
       record.update_columns(attributes)
       PublicEventCache.bump_after_commit! if translations_changed
+      if changed_wallet_locales.any?
+        ActiveRecord.after_all_transactions_commit do
+          Wallet::PassSync.event_changed(record, locales: changed_wallet_locales)
+        end
+      end
     end
+  end
+
+  def wallet_title_change_locales(record, previous_translations, new_translations)
+    return [] unless record.is_a?(Event)
+
+    record.wallet_localized_title_change_locales_for(
+      previous_translations: previous_translations,
+      new_translations: new_translations
+    )
   end
 
   def completion_status(record, current_fields, merged, failure_status = "failed")

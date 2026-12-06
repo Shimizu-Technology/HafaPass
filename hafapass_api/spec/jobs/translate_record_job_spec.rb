@@ -393,4 +393,115 @@ RSpec.describe TranslateRecordJob, type: :job do
     expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
     expect(event.content_for("ja")).to include(locale: "en")
   end
+
+  describe "wallet pass refresh after machine title writes" do
+    let(:ticket_type) { create(:ticket_type, event: event, name: "General Admission") }
+
+    def create_saved_wallet_pass(locale: "ja", provider: "apple")
+      order = create(:order, event: event, locale: locale)
+      item = create(:order_item, order: order, ticket_type: ticket_type)
+      ticket = create(:ticket, order: order, event: event, ticket_type: ticket_type, order_item: item)
+      WalletPass.create!(
+        ticket: ticket,
+        provider: provider,
+        serial_number: "#{provider}-ticket-#{ticket.id}-v#{ticket.scan_credential_version}",
+        scan_credential_version: ticket.scan_credential_version
+      )
+    end
+
+    it "enqueues WalletPassFanoutJob with exact changed locales after commit when machine title completes or updates" do
+      with_locales_enabled(%w[en ja ko], machine_translation: true)
+      create_saved_wallet_pass(locale: "ja", provider: "apple")
+      clear_enqueued_jobs
+
+      observed_open_transactions = []
+      allow(Wallet::PassSync).to receive(:event_changed).and_wrap_original do |original, *args, **kwargs|
+        observed_open_transactions << ActiveRecord.all_open_transactions.size
+        original.call(*args, **kwargs)
+      end
+
+      expect { described_class.perform_now("Event", event.id) }
+        .to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: %w[ja ko]).exactly(:once)
+      expect(observed_open_transactions).to eq([0])
+
+      # Re-running with unchanged machine translations does not re-enqueue.
+      expect { described_class.perform_now("Event", event.id) }.not_to have_enqueued_job(WalletPassFanoutJob)
+      expect(observed_open_transactions).to eq([0])
+
+      # Forced re-translation that only changes Japanese enqueues only ["ja"] after commit.
+      allow(service).to receive(:translate) do |fields, locales:, **|
+        locales == ["ja"] ? fake_translations(fields, locales, prefix: "forced ") : fake_translations(fields, locales)
+      end
+      expect { described_class.perform_now("Event", event.id, %w[title], true) }
+        .to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+      expect(observed_open_transactions).to eq([0, 0])
+    end
+
+    it "does not enqueue WalletPassFanoutJob when the surrounding transaction rolls back" do
+      with_locales_enabled(%w[en ja], machine_translation: true)
+      create_saved_wallet_pass(locale: "ja", provider: "apple")
+      clear_enqueued_jobs
+
+      expect do
+        Event.transaction do
+          described_class.perform_now("Event", event.id, %w[title])
+          raise ActiveRecord::Rollback
+        end
+      end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+      expect(event.reload.translations).to be_empty
+    end
+
+    it "does not enqueue WalletPassFanoutJob when record.with_lock rolls back after update_columns" do
+      with_locales_enabled(%w[en ja], machine_translation: true)
+      create_saved_wallet_pass(locale: "ja", provider: "apple")
+      clear_enqueued_jobs
+      allow(PublicEventCache).to receive(:bump_after_commit!).and_raise(ActiveRecord::Rollback)
+
+      expect { described_class.perform_now("Event", event.id, %w[title]) }
+        .not_to have_enqueued_job(WalletPassFanoutJob)
+
+      expect(event.reload.translations).to be_empty
+    end
+
+    it "skips WalletPassFanoutJob for description-only writes, manual-override-shadowed locales, preview-only locales, and TicketType writes" do
+      with_locales_enabled(%w[en ja], machine_translation: true)
+      create_saved_wallet_pass(locale: "ja", provider: "apple")
+      event.update!(description: "Bring a chair")
+      clear_enqueued_jobs
+
+      # Description-only translation never changes wallet titles.
+      expect { described_class.perform_now("Event", event.id, %w[description]) }
+        .not_to have_enqueued_job(WalletPassFanoutJob)
+
+      # TicketType names on wallet passes stay organizer English, so TicketType translations never fan out.
+      expect { described_class.perform_now("TicketType", ticket_type.id) }
+        .not_to have_enqueued_job(WalletPassFanoutJob)
+
+      # Manual organizer override shadows machine translation for Japanese.
+      event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_ORGANIZER_TITLE]" } })
+      clear_enqueued_jobs
+      expect { described_class.perform_now("Event", event.id, %w[title]) }
+        .not_to have_enqueued_job(WalletPassFanoutJob)
+
+      # When Korean is also enabled without a manual override, only Korean triggers wallet refresh.
+      with_locales_enabled(%w[en ja ko], machine_translation: true)
+      create_saved_wallet_pass(locale: "ko", provider: "apple")
+      clear_enqueued_jobs
+      expect { described_class.perform_now("Event", event.id, %w[title]) }
+        .to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ko"]).exactly(:once)
+
+      # Preview-only allowlisted rehearsal writes never trigger buyer wallet fan-out while HAFAPASS_ENABLED_LOCALES is en.
+      event.update_columns(translations: {}, supported_locales: ["en"], localized_content: {})
+      with_locales_enabled(%w[en], machine_translation: true)
+      stub_const("ENV", ENV.to_h.merge(
+        "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => event.id.to_s,
+        "HAFAPASS_LOCALE_PREVIEW_LOCALES" => "ja"
+      ))
+      clear_enqueued_jobs
+      expect { described_class.perform_now("Event", event.id, %w[title]) }
+        .not_to have_enqueued_job(WalletPassFanoutJob)
+      expect(event.reload.translations.dig("title", "ja")).to eq("[ja] Sunset Fiesta")
+    end
+  end
 end

@@ -261,4 +261,38 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(tba_pass).not_to have_key("locations")
     expect(tba_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("getting_there")
   end
+
+  it "preserves venue directions and getting_there backField alongside localized titles and language notice" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+    ticket.event.update!(
+      title: "Sunset Fiesta",
+      venue_name: "Tumon Bay",
+      latitude: 13.514321,
+      longitude: 144.806543,
+      getting_there_notes: "Park near Gate B.",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
+    )
+    allow(I18n).to receive(:exists?).and_call_original
+    allow(I18n).to receive(:t).and_call_original
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_header", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_body", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_header", locale: :ja).and_return("[JA_NOTICE_HEADER]")
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_body", locale: :ja).and_return("[JA_NOTICE_BODY]")
+
+    pass = pass_json(described_class.call(ticket))
+
+    expect(pass["locations"]).to eq([{
+      "latitude" => 13.514321,
+      "longitude" => 144.806543,
+      "relevantText" => "Tumon Bay — [JA_EVENT_TITLE]"
+    }])
+    expect(pass.dig("eventTicket", "backFields")).to include(
+      include("key" => "getting_there", "value" => "Park near Gate B."),
+      include("key" => "language_notice", "label" => "[JA_NOTICE_HEADER]", "value" => "[JA_NOTICE_BODY]")
+    )
+    expect(pass.dig("barcode", "message")).to eq(ticket.scan_credential)
+  end
 end

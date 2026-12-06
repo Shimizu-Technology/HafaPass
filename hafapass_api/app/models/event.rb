@@ -839,6 +839,19 @@ class Event < ApplicationRecord
     end
   end
 
+  # Enabled non-default locales whose effective wallet pass title changed
+  # between two `translations` snapshots (used by out-of-band machine
+  # translation writes that bypass Active Record update callbacks).
+  def wallet_localized_title_change_locales_for(previous_translations:, new_translations:)
+    return [] if previous_translations == new_translations
+
+    before_titles = effective_wallet_localized_titles(translations: previous_translations)
+    return [] if before_titles.empty?
+
+    after_titles = effective_wallet_localized_titles(translations: new_translations)
+    after_titles.keys.select { |code| before_titles[code] != after_titles[code] }.sort
+  end
+
   def has_available_inventory?(at: Time.current)
     return false unless sales_open?(at: at)
     return false unless remaining_capacity(at: at).positive?
