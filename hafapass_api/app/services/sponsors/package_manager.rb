@@ -16,6 +16,9 @@ module Sponsors
         .where(ticket_types: { event_id: package.selling_events.select(:id) })
         .where(purpose: "sponsor", sales_location: nil, offline_reserved_quantity: 0, sponsor_package_id: nil)
         .where.not(ticket_type_id: EventSeat.where.not(ticket_type_id: nil).select(:ticket_type_id))
+        .where.not(ticket_type_id: RosterEventConfiguration.select(:ticket_type_id))
+        .where.not(id: RosterEventConfiguration.select(:bulk_inventory_allocation_id))
+        .where.not(id: RosterEventConfiguration.select(:late_inventory_allocation_id))
         .where.not(id: pending_draws)
     end
 

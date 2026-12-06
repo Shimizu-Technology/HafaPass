@@ -147,7 +147,8 @@ class OrganizerSalesQuery
       pattern = "%#{ActiveRecord::Base.sanitize_sql_like(filters['search'])}%"
       search_clause = if @attendee_access
         "tickets.attendee_name ILIKE :q OR tickets.attendee_email ILIKE :q OR " \
-          "tickets.holder_email ILIKE :q OR orders.buyer_name ILIKE :q OR orders.buyer_email ILIKE :q OR " \
+          "tickets.holder_email ILIKE :q OR orders.buyer_name ILIKE :q OR " \
+          "(orders.buyer_email ILIKE :q AND LOWER(orders.buyer_email) NOT LIKE '%@hafapass.invalid') OR " \
           "orders.reference ILIKE :q"
       else
         "orders.reference ILIKE :q"
@@ -202,7 +203,9 @@ class OrganizerSalesQuery
     if filters["search"]
       pattern = "%#{ActiveRecord::Base.sanitize_sql_like(filters['search'])}%"
       search_clause = if @attendee_access
-        "orders.buyer_name ILIKE :q OR orders.buyer_email ILIKE :q OR orders.reference ILIKE :q"
+        "orders.buyer_name ILIKE :q OR " \
+          "(orders.buyer_email ILIKE :q AND LOWER(orders.buyer_email) NOT LIKE '%@hafapass.invalid') OR " \
+          "orders.reference ILIKE :q"
       else
         "orders.reference ILIKE :q"
       end

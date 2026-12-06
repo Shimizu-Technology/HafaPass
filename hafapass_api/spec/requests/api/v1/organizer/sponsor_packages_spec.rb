@@ -298,4 +298,32 @@ RSpec.describe "Organizer sponsor packages", type: :request do
     }
     expect(response).to have_http_status(:unprocessable_entity)
   end
+
+  it "excludes roster-reserved holds from sponsor linking and marks linked holds non-deletable" do
+    event.update!(max_capacity: 10)
+    roster_type = create(:ticket_type, :free, event: event, quantity_available: 4, visibility: :hidden)
+    bulk_hold = hold_for(roster_type, name: "Roster bulk", purpose: "sponsor", quantity: 2)
+    late_hold = hold_for(roster_type, name: "Roster late", purpose: "comps", quantity: 1)
+    RosterEventConfiguration.create!(
+      organization: organization,
+      event: event,
+      ticket_type: roster_type,
+      bulk_inventory_allocation: bulk_hold,
+      late_inventory_allocation: late_hold,
+      configured_by: user
+    )
+    package = package_for(event: event)
+    sponsor_hold = hold_for(quantity: 2)
+
+    expect(Sponsors::PackageManager.eligible_holds(package).pluck(:id)).to eq([sponsor_hold.id])
+    expect(bulk_hold.deletable?).to be(false)
+    expect(sponsor_hold.deletable?).to be(true)
+
+    post "#{packages_url}/#{package.id}/lines", headers: headers, params: { allocation_id: bulk_hold.id }
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    post "#{packages_url}/#{package.id}/lines", headers: headers, params: { allocation_id: sponsor_hold.id }
+    expect(response).to have_http_status(:no_content)
+    expect(sponsor_hold.reload.deletable?).to be(false)
+  end
 end

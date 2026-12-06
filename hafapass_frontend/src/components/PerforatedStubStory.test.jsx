@@ -1,12 +1,15 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import i18next from 'i18next'
 import PerforatedStubStory from './PerforatedStubStory'
+import { configureEnabledLanguages, setActiveLanguage } from '../utils/locale'
 
 const reduceMotion = reduce => vi.stubGlobal('matchMedia', vi.fn(query => ({
   matches: reduce && query === '(prefers-reduced-motion: reduce)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
 })))
 const setHeight = height => Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
 const initialHeight = window.innerHeight
+const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
 const event = { title: 'Reef night', starts_at: '2099-10-20T08:00:00Z', timezone: 'Pacific/Guam' }
 const story = () => screen.getByRole('region', { name: 'From your phone to the door' })
 
@@ -36,9 +39,41 @@ describe('PerforatedStubStory', () => {
       'Instant QR pass',
       'Fast scan at the door',
     ])
+    expect(story()).toHaveTextContent('HåfaPass · Digital Pass')
     expect(story()).toHaveTextContent('Reef night')
     expect(story()).toHaveTextContent('Admitted')
     scroll.mockRestore()
+  })
+
+  it('resolves stub artwork text through i18next when Japanese is active', async () => {
+    reduceMotion(true)
+    setHeight(844)
+    configureEnabledLanguages('en,ja')
+    i18next.options.supportedLngs = ['en', 'ja', 'cimode']
+    i18next.services.languageUtils.supportedLngs = ['en', 'ja', 'cimode']
+    i18next.services.languageUtils.resolveHierarchyCache = {}
+    try {
+      await i18next.changeLanguage('ja')
+      i18next.addResourceBundle('ja', 'translation', {
+        pass: {
+          home: {
+            storyDigitalPass: 'HåfaPass · デジタルパス',
+          },
+        },
+      }, true, true)
+
+      const view = render(<PerforatedStubStory event={event} />)
+      expect(story()).toHaveTextContent('HåfaPass · デジタルパス')
+      view.unmount()
+    } finally {
+      i18next.removeResourceBundle('ja', 'translation')
+      i18next.options.supportedLngs = originalSupported
+      i18next.services.languageUtils.supportedLngs = originalSupported
+      i18next.services.languageUtils.resolveHierarchyCache = {}
+      setActiveLanguage('en')
+      configureEnabledLanguages('en')
+      await i18next.changeLanguage('en')
+    }
   })
 
   it('activates live pinned mode on tall viewports and cleans up scroll listeners', async () => {

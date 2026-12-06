@@ -1,8 +1,17 @@
-import { activeIntlLocale } from './locale'
+import i18next from 'i18next'
+import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
 
 // Times always show in the event's own time zone; the language only changes
 // the wording and order (e.g. "Oct 21, 2026" or "2026年10月21日").
 export const DEFAULT_EVENT_TIME_ZONE = 'Pacific/Guam'
+
+function translationLanguage(locale) {
+  return normalizeLanguage(locale) || DEFAULT_LANGUAGE
+}
+
+function guamTimeLabel(locale) {
+  return i18next.t('eventTime.guamTime', { lng: translationLanguage(locale) })
+}
 
 const knownZones = new Map()
 // The event's IANA time zone when this browser knows it, otherwise Guam. Date
@@ -39,9 +48,10 @@ function formatZoned(value, timeZone, options) {
   const date = validDate(value)
   if (!date) return ''
   const { locale = activeIntlLocale(), includeZone = true, ...formatOptions } = options
+  const guamLabel = timeZone === DEFAULT_EVENT_TIME_ZONE && includeZone ? guamTimeLabel(locale) : null
   return new Intl.DateTimeFormat(locale, { ...formatOptions, timeZone, ...(includeZone ? { timeZoneName: 'short' } : {}) })
     .formatToParts(date)
-    .map(part => part.type === 'timeZoneName' && timeZone === DEFAULT_EVENT_TIME_ZONE ? 'Guam time' : part.value)
+    .map(part => (part.type === 'timeZoneName' && guamLabel ? guamLabel : part.value))
     .join('').replaceAll('\u202f', ' ')
 }
 
@@ -61,16 +71,19 @@ export function formatPlatformDateTime(value) {
 }
 
 export function formatEventTimeRange(start, end, timeZone = DEFAULT_EVENT_TIME_ZONE) {
-  const startTime = formatEventTime(start, timeZone).replace('Guam time', 'Guam\u00a0time')
+  const locale = activeIntlLocale()
+  const guamLabel = timeZone === DEFAULT_EVENT_TIME_ZONE ? guamTimeLabel(locale) : null
+  const keepZoneTogether = text => (guamLabel ? text.replaceAll(guamLabel, guamLabel.replaceAll(' ', '\u00a0')) : text)
+  const startTime = keepZoneTogether(formatEventTime(start, timeZone, { locale }))
   if (!startTime || !validDate(end)) return startTime
   const sameLocalDay = formatEventDate(start, timeZone) === formatEventDate(end, timeZone)
-  const endLabel = sameLocalDay ? formatEventTime(end, timeZone) : formatEventDateTime(end, timeZone)
-  const zone = value => new Intl.DateTimeFormat(activeIntlLocale(), { timeZone, timeZoneName: 'short' })
+  const endLabel = sameLocalDay ? formatEventTime(end, timeZone, { locale }) : formatEventDateTime(end, timeZone, { locale })
+  const zone = value => new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: 'short' })
     .formatToParts(validDate(value)).find(part => part.type === 'timeZoneName')?.value
   // A daylight-saving transition can change the zone label within one event.
   // Keep both labels in that case; otherwise name the zone once at the end.
-  const startLabel = zone(start) === zone(end) ? formatEventTime(start, timeZone, { includeZone: false }) : startTime
-  return `${startLabel} – ${endLabel}`.replaceAll('Guam time', 'Guam\u00a0time')
+  const startLabel = zone(start) === zone(end) ? formatEventTime(start, timeZone, { locale, includeZone: false }) : startTime
+  return keepZoneTogether(`${startLabel} – ${endLabel}`)
 }
 
 export function toEventLocalInput(value, timeZone = DEFAULT_EVENT_TIME_ZONE, { includeSeconds = false } = {}) {

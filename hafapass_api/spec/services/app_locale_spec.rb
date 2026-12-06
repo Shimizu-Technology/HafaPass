@@ -36,4 +36,16 @@ RSpec.describe AppLocale do
     expect(described_class.gt_code("tl")).to eq("fil")
     expect(described_class.gt_code("ko")).to eq("ko")
   end
+
+  it "adds preview targets only for explicitly allowlisted dispatch and keeps buyer resolution English" do
+    with_locales_enabled(%w[en])
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_LOCALE_PREVIEW_LOCALES" => "ja"))
+    expect(described_class.machine_translation_targets(12)).to eq([])
+
+    stub_const("ENV", ENV.to_h.merge("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => " 12, 21 "))
+    expect(described_class.machine_translation_targets(12)).to eq(["ja"])
+    expect(described_class.machine_translation_targets(112)).to eq([])
+    expect(described_class.resolve(param: "ja", accept_language: "ja")).to eq("en")
+    expect(described_class.enabled_i18n_locale("ja")).to eq(:en)
+  end
 end

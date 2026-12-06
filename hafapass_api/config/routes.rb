@@ -148,6 +148,7 @@ Rails.application.routes.draw do
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
       resources :marketplace_funnel_events, only: [:create]
+      post "map_locations/parse", to: "map_locations#parse"
 
       # Organizer events (protected)
       namespace :organizer do
@@ -310,6 +311,32 @@ Rails.application.routes.draw do
               post :redeem
             end
           end
+          resource :roster_configuration, only: [:show, :update], controller: "roster_configurations", format: false do
+            post :pause
+            post :resume
+          end
+          resources :roster_import_previews, only: [:index, :show, :create, :destroy], format: false do
+            member do
+              patch :resolve_no_email
+              post :commit, to: "roster_commit_runs#create"
+            end
+          end
+          resources :roster_commit_runs, only: [:index, :show, :create], format: false do
+            member do
+              post :pause
+              post :resume
+              post :cancel
+            end
+          end
+          resources :roster_manual_issues, only: [:create], format: false
+          resources :roster_participants, only: [:index], format: false
+          resource :roster_mail, only: [:show], controller: "roster_mail", format: false do
+            post :release
+            post :correct_recipient
+            post :reconcile
+            post :replay_unknown
+            post :authorize_replacement
+          end
           # Waitlist management
           resources :waitlist, only: [:index, :destroy], controller: "waitlist" do
             get :export, on: :collection
@@ -395,6 +422,7 @@ Rails.application.routes.draw do
         end
         get "monitoring", to: "monitoring#show"
         post "monitoring/test_alert", to: "monitoring#test_alert"
+        get "translations/rollout_status", to: "translations#rollout_status"
         resource :dashboard, only: [:show], controller: "dashboard"
         resources :events, only: [:index, :update] do
           member do
@@ -432,6 +460,7 @@ Rails.application.routes.draw do
         end
         get "events/:event_id/event_day_rehearsal", to: "event_day_rehearsal_reviews#show"
         post "events/:event_id/event_day_rehearsal_reviews", to: "event_day_rehearsal_reviews#create"
+        post "events/:event_id/roster_import_erasures", to: "roster_import_erasures#create", format: false
         resources :event_day_rehearsal_reviews, only: [] do
           member do
             post :approve

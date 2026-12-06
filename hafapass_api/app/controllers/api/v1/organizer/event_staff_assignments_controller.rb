@@ -51,6 +51,7 @@ class Api::V1::Organizer::EventStaffAssignmentsController < Api::V1::Organizer::
     role = validated_role
     return unless role
 
+    @event.lock!
     @assignment.update!(role: role, expires_at: params[:expires_at], status: :active)
     render json: assignment_json(@assignment)
   rescue ActiveRecord::RecordInvalid => e

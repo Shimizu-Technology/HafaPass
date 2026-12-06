@@ -51,11 +51,16 @@ class InventoryAllocation < ApplicationRecord
   validates :quantity, numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: 2_147_483_647 }
   validate :valid_location, if: -> { new_record? || will_save_change_to_sales_location? }
   validate :location_requires_box_office, if: -> { will_save_change_to_purpose? || will_save_change_to_sales_location? }
+  validate :roster_reserved_invariants, on: :update
   before_destroy :require_unused, prepend: true
 
   scope :unsettled, -> { where(UNSETTLED_SQL) }
   scope :due_for_release, ->(at:, cutoff:) {
-    unsettled.where(auto_release_at: ..cutoff).where(Arel.sql(UNASSIGNED_POSITIVE_SQL, at: at))
+    unsettled
+      .where(auto_release_at: ..cutoff)
+      .where(Arel.sql(UNASSIGNED_POSITIVE_SQL, at: at))
+      .where.not(id: RosterEventConfiguration.select(:bulk_inventory_allocation_id))
+      .where.not(id: RosterEventConfiguration.select(:late_inventory_allocation_id))
   }
 
   scope :box_office, -> { where(purpose: "box_office") }
@@ -106,6 +111,17 @@ class InventoryAllocation < ApplicationRecord
       remaining_quantity: [quantity - issued_quantity - released_quantity - pending - guests - offline_reserved_quantity, 0].max }
   end
 
+  def roster_reserved?
+    persisted? && RosterEventConfiguration.where(
+      "bulk_inventory_allocation_id = :id OR late_inventory_allocation_id = :id",
+      id: id
+    ).exists?
+  end
+
+  def deletable?
+    sponsor_package_id.nil? && !roster_reserved? && issued_quantity.zero? && offline_reserved_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
+  end
+
   private
 
   def valid_location
@@ -119,15 +135,32 @@ class InventoryAllocation < ApplicationRecord
     errors.add(:sales_location, "requires a box office hold") if sales_location.present? && purpose != "box_office"
   end
 
-  def deletable?
-    sponsor_package_id.nil? && issued_quantity.zero? && offline_reserved_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
-  end
-
   def require_unused
+    if roster_reserved?
+      errors.add(:base, "Reserved participant roster holds cannot be deleted.")
+      throw :abort
+    end
     return if deletable?
 
     errors.add(:base, sponsor_package_id ? LINKED_WRITE_ERROR : "Only holds without issued tickets, checkout draws, or guest assignments can be deleted.")
     throw :abort
+  end
+
+  def roster_reserved_invariants
+    return unless roster_reserved?
+
+    if will_save_change_to_ticket_type_id?
+      errors.add(:ticket_type_id, "cannot be changed on a reserved participant roster hold")
+    end
+    if will_save_change_to_purpose?
+      errors.add(:purpose, "cannot be changed on a reserved participant roster hold")
+    end
+    if will_save_change_to_sales_location? && sales_location.present?
+      errors.add(:sales_location, "cannot be set on a reserved participant roster hold")
+    end
+    if will_save_change_to_auto_release_at? && auto_release_at.present?
+      errors.add(:auto_release_at, "cannot be scheduled on a reserved participant roster hold")
+    end
   end
 
   def operational_audit_action(operation)

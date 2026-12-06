@@ -23,6 +23,7 @@ class EventWaiver < ApplicationRecord
   validates :collect_minor_age_mode, inclusion: { in: MINOR_AGE_MODES }
   validate :accepted_content_is_immutable
   validate :ticket_types_belong_to_event
+  validate :does_not_conflict_with_roster_ticket_type
 
   scope :published, -> { where(active: true).order(:id) }
 
@@ -82,5 +83,19 @@ class EventWaiver < ApplicationRecord
 
     known = event ? event.ticket_types.where(id: added).pluck(:id) : []
     errors.add(:ticket_type_ids, "must belong to this event") unless (added - known).empty?
+  end
+
+  def does_not_conflict_with_roster_ticket_type
+    return unless active? && required? && event_id.present?
+
+    config = RosterEventConfiguration.find_by(event_id: event_id)
+    return unless config
+
+    if applies_to_ticket_type?(config.ticket_type_id)
+      errors.add(
+        :ticket_type_ids,
+        "cannot apply a required waiver to the reserved participant roster ticket type; limit scope to non-roster ticket types"
+      )
+    end
   end
 end

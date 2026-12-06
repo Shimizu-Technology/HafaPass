@@ -49,7 +49,9 @@ module Api
           if @allocation.sponsor_package_id
             raise InventoryAllocationManager::Invalid, InventoryAllocation::LINKED_WRITE_ERROR
           end
-
+          if @allocation.roster_reserved? || @allocation.ticket_type.roster_reserved?
+            return render json: { error: "Reserved participant roster holds cannot issue generic comps." }, status: :unprocessable_entity
+          end
           key = request.headers["Idempotency-Key"].to_s
           if key.blank?
             return render json: { error: "Idempotency-Key is required" }, status: :bad_request

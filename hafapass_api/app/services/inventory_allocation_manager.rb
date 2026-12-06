@@ -59,6 +59,11 @@ class InventoryAllocationManager
         next @allocation.sponsor_package_id
       end
       require_unlinked!
+      if @allocation.roster_reserved?
+        return if due_at
+
+        raise Invalid, "Reserved participant roster holds cannot be released."
+      end
       next if due_at && (!@allocation.auto_release_at || @allocation.auto_release_at > due_at)
 
       remaining = due_at ? @allocation.remaining_quantity(at: due_at) : @allocation.raw_remaining_quantity

@@ -17,21 +17,28 @@ namespace :translations do
           .where(model.arel_table[:translation_requested_at].lt(Translatable::STUCK_PENDING_AFTER.ago)))
       puts "#{model.name}: #{scope.count} to check"
       scope.find_each do |record|
-        next unless record.machine_translation_eligible?
+        next unless record.machine_translation_dispatch_allowed?
+        next if AppLocale.machine_translation_targets(record.machine_translation_event_id).empty?
 
-        job.perform(model.name, record.id, nil, false)
+        requested_at = record.translation_requested_at
+        source_digests = record.translatable_field_names.index_with { |field| Translatable.digest(record[field]) }
+        job.perform(model.name, record.id, nil, false, requested_at, source_digests)
         status = record.reload.translation_status
-        failures += 1 unless status == "translated"
+        failures += 1 unless %w[translated withheld].include?(status)
         puts "  #{model.name}##{record.id} #{status}"
       rescue GtTranslationService::Unavailable => e
         abort "General Translation is unavailable (#{e.message}); nothing more was sent. Re-run later."
       rescue GtTranslationService::TranslationError => e
         failures += 1
-        record.update_column(:translation_status, "failed")
+        record.with_lock do
+          if record.translation_requested_at == requested_at && !record.translation_complete?
+            record.update_column(:translation_status, "failed")
+          end
+        end
         puts "  #{model.name}##{record.id} failed: #{e.message}"
       end
     end
-    abort "#{failures} record(s) were not fully translated; re-run to retry them." if failures.positive?
+    abort "#{failures} record(s) need translation; re-run to retry them." if failures.positive?
     puts "Done."
   end
 
