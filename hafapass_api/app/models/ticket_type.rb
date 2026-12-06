@@ -79,12 +79,21 @@ class TicketType < ApplicationRecord
   before_destroy :prevent_roster_reserved_destroy, prepend: true
   before_destroy :kept_by_codes, prepend: true
 
-  delegate :machine_translation_eligible?, to: :event
+  def machine_translation_event_id
+    event_id
+  end
+
+  def machine_translation_eligible?
+    publicly_listed? && event.machine_translation_eligible?
+  end
+
+  private def translation_became_eligible?
+    visibility_in_database != "public" && machine_translation_eligible?
+  end
 
   # Name and description in a buyer's language, falling back to English.
   def content_for(locale)
-    code = AppLocale.normalize(locale)
-    code = AppLocale::DEFAULT unless code && AppLocale.enabled?(code)
+    code = AppLocale.content_locale(locale, record: self)
     name_text, name_machine = translated_value(:name, code)
     description_text, description_machine = translated_value(:description, code)
     { name: name_text, description: description_text, machine_translated: name_machine || description_machine }
