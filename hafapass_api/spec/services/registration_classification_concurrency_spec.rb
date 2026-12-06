@@ -35,12 +35,13 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
       buyer_email: "buyer@example.invalid", buyer_name: "Sample Buyer", payment_required: false).order
   end
 
-  def while_blocking(operation, event: @event)
+  def while_blocking(operation, event: @event, lock_type: nil)
     pids = Queue.new
     worker = nil
     Event.transaction do
       Event.connection.execute("SET LOCAL lock_timeout = '2s'")
       event.lock!("FOR NO KEY UPDATE")
+      lock_type&.lock!
       holder = Event.connection.select_value("SELECT pg_backend_pid()").to_i
       worker = Thread.new do
         Event.connection_pool.with_connection do |connection|
@@ -127,7 +128,15 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
       stale = TicketType.find(@type.id)
       operation = -> { stale.update(kind: "registration") }
 
-      expect(while_blocking(operation) { @type.update!(attrs) }).to be(false)
+      result = while_blocking(operation) do
+        if attrs.key?(:is_pass)
+          # An outgoing writer could commit a pass flag on this event.
+          @type.update_columns(attrs)
+        else
+          @type.update!(attrs)
+        end
+      end
+      expect(result).to be(false)
       expect(@type.reload).not_to be_registration_kind
     end
 
@@ -168,5 +177,32 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
     expect(result).to be(false)
     expect(stale.errors.full_messages.join).to include("changed. Refresh")
     expect(@type.reload.event_id).to eq(other.id)
+  end
+
+  it "refuses reparenting when a competing edit made the locked type a pass" do
+    classified = create(:event, organizer_profile: @event.organizer_profile, doors_open_at: nil, registration_only: true)
+    allow(RegistrationClassification).to receive(:enabled?).and_return(false)
+    stale = TicketType.find(@type.id)
+
+    result = while_blocking(-> { stale.update(event: classified) }) { @type.update!(is_pass: true) }
+
+    expect(result).to be(false)
+    expect(stale.errors.full_messages.join).to include("Registration events cannot be part of a multi-night pass")
+    expect(@type.reload).to have_attributes(event_id: @event.id, is_pass: true)
+  end
+
+  it "checks a bearer hold against capacity just reserved on a different ticket type" do
+    @event.update!(venue: create(:venue))
+    configuration = create(:event_seating_configuration, event: @event)
+    seat = create(:event_seat, event_seating_configuration: configuration)
+    hold = -> do
+      Seating::HoldAllocator.call(event: Event.find(@event.id), event_seat_ids: [seat.id], accessibility_attested: false)
+    rescue Seating::HoldAllocator::HoldError => error
+      error.message
+    end
+
+    expect(while_blocking(hold, lock_type: @type) { expect(reserve).to be_completed }).to match(/no longer available/)
+    expect(configuration.seat_hold_sessions).not_to exist
+    expect(seat.ticket_type.reload.first_stock_reserved_at).to be_nil
   end
 end

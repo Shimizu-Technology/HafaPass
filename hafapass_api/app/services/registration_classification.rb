@@ -5,6 +5,7 @@ require "time"
 class RegistrationClassification
   CAPABILITY = :registration_classification
   DRAIN_TIMESTAMP = /\A\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/
+  REGISTRATION_PASS_ERROR = "Registration events cannot be part of a multi-night pass"
 
   def self.drained_at
     value = ENV["HAFAPASS_REGISTRATION_STAMPERS_DRAINED_AT"]
@@ -79,14 +80,17 @@ class RegistrationClassification
 
     if @record.new_record?
       type = @record
-      event = Event.lock("FOR NO KEY UPDATE").find_by(id: type.event_id) if type.event_id
+      if type.pass? || type.registration_kind?
+        event = type.event_id ? Event.lock("FOR NO KEY UPDATE").find_by(id: type.event_id) : type.event
+      end
       if type.registration_kind?
-        unless event
+        unless event&.persisted?
           @errors.add(:event, :required)
           return
         end
         return unless writer_enabled?(:kind, event.organization_id)
       end
+      EventSeatingConfiguration.lock_for_events!(type.event_id) if type.event_id
     else
       previous_event_id = @record.event_id_in_database
       proposed_event_id = changes.fetch("event_id", previous_event_id)
@@ -107,13 +111,21 @@ class RegistrationClassification
         @errors.add(:event, "cannot move a team-entry product to another event")
         return
       end
+      if previous_event_id != proposed_event_id
+        EventSeatingConfiguration.lock_for_events!([previous_event_id, proposed_event_id])
+      end
       if type.kind != proposed_kind
         return unless change_allowed?(type, :kind, event.organization_id)
       end
       type.assign_attributes(changes)
     end
     type.validate_inventory_setup(@errors)
-    return unless type.registration_kind?
+    unless type.registration_kind?
+      if event&.registration_without_door? && (type.pass? || type.ticket_type_included_events.exists?)
+        @errors.add(:base, REGISTRATION_PASS_ERROR)
+      end
+      return
+    end
 
     unless event.registration_event? && !event.event_series_memberships.where.not(role: :registration).exists?
       @errors.add(:kind, "requires a registration-only event or a Registration series role")
@@ -201,6 +213,7 @@ class RegistrationClassification
   def change_allowed?(record, field, organization_id)
     return false unless writer_enabled?(field, organization_id)
 
+    EventSeatingConfiguration.lock_for_events!(record.id) if record.is_a?(Event)
     if RegistrationStockHistory.historical_reservation_at(record)
       @errors.add(field, "cannot change after stock has been reserved")
       return false
@@ -216,7 +229,7 @@ class RegistrationClassification
     other_passes = event.ticket_types.where(is_pass: true)
     other_passes = other_passes.where.not(id: except_type_id) if except_type_id
     if event.pass_inclusions.exists? || other_passes.exists?
-      @errors.add(:base, "Registration events cannot be part of a multi-night pass")
+      @errors.add(:base, REGISTRATION_PASS_ERROR)
     end
   end
 end

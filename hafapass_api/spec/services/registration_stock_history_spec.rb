@@ -38,6 +38,72 @@ RSpec.describe RegistrationStockHistory, webmock: true do
     expect(described_class.historical_reservation_at(type)).to eq(audit.occurred_at)
   end
 
+  describe "history on an included pass night" do
+    let(:seller) { create(:event, organizer_profile: event.organizer_profile) }
+    let(:pass_type) { create(:ticket_type, event: seller) }
+
+    before { pass_type.ticket_type_included_events.create!(included_event: event) }
+
+    it "uses a parent type stamp even when the night is backfilled before the selling event" do
+      at = 2.days.ago.change(usec: 0)
+      pass_type.update_columns(first_stock_reserved_at: at)
+      expect(seller.id).to be > event.id
+      expect(seller.first_stock_reserved_at).to be_nil
+
+      expect(described_class.historical_reservation_at(event)).to eq(at)
+      2.times { described_class.backfill!(after_event_id: event.id - 1, limit: 1) }
+      expect(event.reload.first_stock_reserved_at).to eq(at)
+      expect(seller.reload.first_stock_reserved_at).to be_nil
+    end
+
+    it "uses a sold counter with no surviving parent ticket or order item" do
+      pass_type.update!(quantity_sold: 1)
+
+      expect(described_class.historical_reservation_at(event)).to eq(pass_type.reload.updated_at)
+      expect { described_class.record_unused!(event_id: event.id, evidence: "review/night") }
+        .to raise_error(ArgumentError, "Stock history already exists")
+    end
+
+    it "uses the selling-event audits after the allocation and offered waitlist rows are gone" do
+      allocation = pass_type.inventory_allocations.create!(name: "Reserved passes", purpose: "other", quantity: 1)
+      allocation_audit = AuditLog.find_by!(auditable: allocation, action: "inventory_allocation.created")
+      allocation.delete
+      expect(described_class.historical_reservation_at(event)).to eq(allocation_audit.occurred_at)
+
+      other_night = create(:event, organizer_profile: event.organizer_profile)
+      other_pass = create(:ticket_type, event: seller)
+      other_pass.ticket_type_included_events.create!(included_event: other_night)
+      offer = create(:waitlist_offer, waitlist_entry: create(:waitlist_entry, event: seller, ticket_type: other_pass))
+      offer_audit = AuditLog.find_by!(auditable: offer, action: "waitlist_offer.created")
+      offer.delete
+
+      expect(described_class.historical_reservation_at(other_night)).to eq(offer_audit.occurred_at)
+      expect { described_class.record_unused!(event_id: other_night.id, evidence: "review/night") }
+        .to raise_error(ArgumentError, "Stock history already exists")
+      described_class.backfill!(after_event_id: event.id - 1, limit: 3)
+      expect(event.reload.first_stock_reserved_at).to eq(allocation_audit.occurred_at)
+      expect(other_night.reload.first_stock_reserved_at).to eq(offer_audit.occurred_at)
+      expect(other_pass.reload.first_stock_reserved_at).to eq(offer_audit.occurred_at)
+    end
+
+    it "ignores unrelated seller stock, audits scoped to a different event, and non-offered waitlist audits" do
+      other_type = create(:ticket_type, event: seller, quantity_sold: 1)
+      unrelated = create(:event, organizer_profile: event.organizer_profile)
+      unrelated_pass = create(:ticket_type, event: unrelated)
+      unrelated_pass.ticket_type_included_events.create!(included_event: event)
+      AuditLogger.record!(action: "inventory_allocation.created", auditable: other_type, event: seller,
+        after_data: { ticket_type_id: other_type.id })
+      AuditLogger.record!(action: "inventory_allocation.created", auditable: unrelated, event: unrelated,
+        after_data: { ticket_type_id: pass_type.id })
+      offer = create(:waitlist_offer, status: :expired,
+        waitlist_entry: create(:waitlist_entry, event: seller, ticket_type: pass_type))
+      offer.delete
+
+      expect(described_class.historical_reservation_at(event)).to be_nil
+      expect(described_class.verified_unused?(event, cutoff: cutoff)).to be(false)
+    end
+  end
+
   it "backfills a durable identity only after drain for a compatible legacy series event" do
     series = create(:event_series, organization: event.organization)
     incompatible = create(:event, organizer_profile: event.organizer_profile)

@@ -183,7 +183,7 @@ RSpec.describe "Per-capability launch control", type: :request do
     expect(response.parsed_body.fetch("launch_capabilities")).to eq(
       "assigned_seating" => false, "recurring_events" => false, "advanced_sales_tools" => false,
       "ticket_transfers" => true, "door_card" => false, "age_no_refund_disclosure" => false,
-      "sponsor_public_claims" => false, "captain_entered_player_lists" => false
+      "sponsor_public_claims" => false, "captain_entered_player_lists" => false, "registration_classification" => false
     )
     expect(LaunchCapabilities).to be_configured
   end

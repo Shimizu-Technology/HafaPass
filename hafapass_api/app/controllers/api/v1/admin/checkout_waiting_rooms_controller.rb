@@ -27,6 +27,7 @@ class Api::V1::Admin::CheckoutWaitingRoomsController < Api::V1::Admin::BaseContr
       after = { enabled: enabled, admissions_per_second: rate }
       toggled = before[:enabled] != enabled
       if toggled
+        EventSeatingConfiguration.lock_for_events!(@event.id)
         # Disable/re-enable cannot revive an old position or admission token.
         if enabled
           room.generation += 1

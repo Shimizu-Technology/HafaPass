@@ -39,4 +39,53 @@ RSpec.describe RegistrationClassification do
       expect(described_class.drained_at).to be_nil
     end
   end
+
+  describe "multi-night passes" do
+    let(:classified) { create(:event, doors_open_at: nil) }
+    let(:ordinary) { create(:event, organizer_profile: classified.organizer_profile) }
+
+    it "refuses new passes, flag edits and reparenting onto a classified event with edits disabled" do
+      allow(described_class).to receive(:enabled?).and_return(true)
+      allow(described_class).to receive(:drained_at).and_return(1.hour.ago)
+      classified.update!(registration_only: true)
+      allow(described_class).to receive(:enabled?).and_return(false)
+      type = create(:ticket_type, event: classified)
+      pass = create(:ticket_type, event: ordinary, is_pass: true)
+
+      expect { create(:ticket_type, event: classified, is_pass: true) }
+        .to raise_error(ActiveRecord::RecordInvalid, /Registration events cannot be part of a multi-night pass/)
+      unsaved = build(:event, registration_only: true, doors_open_at: nil)
+      expect { create(:ticket_type, event: unsaved, is_pass: true) }
+        .to raise_error(ActiveRecord::RecordInvalid, /Registration events cannot be part of a multi-night pass/)
+      expect(unsaved).to be_new_record
+      expect(type.update(is_pass: true)).to be(false)
+      expect(type.reload).not_to be_pass
+      expect(pass.update(event: classified)).to be(false)
+      expect(pass.reload).to have_attributes(event_id: ordinary.id, is_pass: true)
+    end
+
+    it "keeps ordinary passes and distinguishes a legacy registration role from a classified role" do
+      series = create(:event_series, organization: classified.organization)
+      EventSeriesMembership.insert!({ event_id: classified.id, event_series_id: series.id, role: :registration, position: 0 })
+      allow(described_class).to receive(:enabled?).and_return(false)
+      legacy_type = create(:ticket_type, event: classified)
+      seller = create(:ticket_type, event: ordinary)
+
+      expect(legacy_type.update(is_pass: true)).to be(true)
+      expect(legacy_type.update(is_pass: false)).to be(true)
+      described_class.assign_external_id!(classified)
+      expect(legacy_type.update(is_pass: true)).to be(false)
+      expect { seller.ticket_type_included_events.create!(included_event: classified) }
+        .to raise_error(ActiveRecord::RecordInvalid, /cannot be part of a multi-night pass/)
+      expect { legacy_type.ticket_type_included_events.create!(included_event: ordinary) }
+        .to raise_error(ActiveRecord::RecordInvalid, /cannot be part of a multi-night pass/)
+
+      night = create(:event, organizer_profile: ordinary.organizer_profile)
+      seller.ticket_type_included_events.create!(included_event: night)
+      expect(seller.reload).to be_pass
+      expect(seller.update(event: classified, is_pass: false)).to be(false)
+      expect(seller.reload).to have_attributes(event_id: ordinary.id, is_pass: true)
+      expect(seller.included_events.ids).to eq([night.id])
+    end
+  end
 end

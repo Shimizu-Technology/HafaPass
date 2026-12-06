@@ -1347,6 +1347,7 @@ class Event < ApplicationRecord
 
     if will_save_change_to_max_capacity?
       Event.where(id: id).lock("FOR NO KEY UPDATE").pick(:id)
+      EventSeatingConfiguration.lock_for_events!(id)
     end
     committed = EventCapacity.committed_for(self, at: Time.current)
     errors.add(:max_capacity, "cannot be less than sold and actively held inventory") if max_capacity < committed

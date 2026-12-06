@@ -12,6 +12,10 @@ class EventSeatingConfiguration < ApplicationRecord
   validates :event_id, uniqueness: true
   validate :layout_matches_event
 
+  def self.lock_for_events!(event_ids)
+    where(event_id: event_ids).order(:event_id).lock("FOR NO KEY UPDATE").to_a
+  end
+
   private
 
   def layout_matches_event

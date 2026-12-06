@@ -111,7 +111,7 @@ module Api
       # The code's ticket types this buyer may see: public ones and hidden
       # ones the code unlocks, never switched-off ones (as on the event page).
       def visible_scoped_ids(event, promo)
-        event.ticket_types.where(id: promo.scoped_ticket_type_ids).order(:id).pluck(:id, :visibility)
+        event.ticket_types.legacy_checkout.where(id: promo.scoped_ticket_type_ids).order(:id).pluck(:id, :visibility)
           .filter_map { |id, visibility| id if visibility == "public" || (visibility == "hidden" && promo.unlocks?(id)) }
       end
 
@@ -126,7 +126,7 @@ module Api
           quantity = item[:quantity].to_i
           sums[id] += quantity if id.positive? && quantity.positive?
         end
-        types = event.ticket_types.where(id: quantities.keys).includes(:pricing_tiers).index_by(&:id)
+        types = event.ticket_types.legacy_checkout.where(id: quantities.keys).includes(:pricing_tiers).index_by(&:id)
         quantities.sort.filter_map do |id, quantity|
           type = types[id]
           next unless type && (type.publicly_listed? || (type.hidden? && promo.unlocks?(id)))

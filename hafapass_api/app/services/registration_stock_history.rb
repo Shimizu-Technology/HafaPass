@@ -55,6 +55,7 @@ class RegistrationStockHistory
 
       Event.transaction do
         event = Event.lock("FOR NO KEY UPDATE").find(event_id)
+        EventSeatingConfiguration.lock_for_events!(event.id) unless ticket_type_id
         record = ticket_type_id ? event.ticket_types.lock.find(ticket_type_id) : event
         raise ArgumentError, "Stock history already exists" if historical_reservation_at(record)
 
@@ -122,13 +123,22 @@ class RegistrationStockHistory
     end
 
     def pass_history_at(event)
-      types = event.pass_inclusions.select(:ticket_type_id)
+      links = event.pass_inclusions
+      return unless links.exists?
+
+      type_ids = links.select(:ticket_type_id)
+      types = TicketType.where(id: type_ids)
+      audited_types = types.where("ticket_types.event_id = audit_logs.event_id")
+        .where("ticket_types.id::text = audit_logs.after_data->>'ticket_type_id'")
       [
-        Ticket.where(ticket_type_id: types).minimum(:created_at),
-        OrderItem.where(ticket_type_id: types).minimum(:created_at),
-        InventoryHold.where(ticket_type_id: types).minimum(:created_at),
-        WaitlistOffer.where(ticket_type_id: types).minimum(:created_at),
-        InventoryAllocation.where(ticket_type_id: types).minimum(:created_at)
+        types.minimum(:first_stock_reserved_at),
+        types.where("quantity_sold > 0").minimum(:updated_at),
+        Ticket.where(ticket_type_id: type_ids).minimum(:created_at),
+        OrderItem.item_ticket.where(ticket_type_id: type_ids).minimum(:created_at),
+        InventoryHold.where(ticket_type_id: type_ids).minimum(:created_at),
+        WaitlistOffer.where(ticket_type_id: type_ids).minimum(:created_at),
+        InventoryAllocation.where(ticket_type_id: type_ids).minimum(:created_at),
+        inventory_audits(types.select(:event_id)).where(audited_types.select(:id).arel.exists).minimum(:occurred_at)
       ].compact.min
     end
 

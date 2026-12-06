@@ -64,6 +64,11 @@ RSpec.describe "Assigned seating APIs", type: :request do
     end
     expect(response).to have_http_status(:created)
     expect(statements.grep(/FROM "(events|organizations)".*FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/i)).to be_empty
+    expect(statements.grep(/\bUPDATE "events"/i)).to be_empty
+    held_at = SeatHoldSession.last.created_at
+    expect(ticket_type.reload.first_stock_reserved_at).to eq(held_at)
+    expect(RegistrationStockHistory.historical_reservation_at(event.reload)).to eq(held_at)
+    expect(SeatAuditEvent.where(event: event, action: "seat_hold.created")).to exist
     token = response.parsed_body.fetch("token")
     expect(token.length).to be >= 40
     expect(SeatHoldSession.last.token_digest).not_to eq(token)
