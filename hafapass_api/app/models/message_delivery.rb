@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "digest"
+require_relative "../../config/encryption_configuration"
+
 class MessageDelivery < ApplicationRecord
   belongs_to :audience_mailing, optional: true
   belongs_to :platform_subscriber, optional: true
@@ -13,18 +16,41 @@ class MessageDelivery < ApplicationRecord
   belongs_to :privacy_request, optional: true
   has_many :message_provider_events, dependent: :nullify
 
+  encrypts :encrypted_outbound_payload
+  encrypts :encrypted_outbound_wire_body
+  self.filter_attributes += [
+    :outbound_payload,
+    :outbound_wire_body,
+    :encrypted_outbound_payload,
+    :encrypted_outbound_wire_body
+  ]
+
   enum :status, {
     queued: 0, sent: 1, failed: 2, suppressed: 3, delivered: 4, delayed: 5, bounced: 6, complained: 7, cancelled: 8
   }
 
+  CONTENT_REPLAY_BLOCK_REASONS = %w[privacy_redacted content_purged].freeze
+  ENCRYPTED_WRITES_ENV = EncryptionConfiguration::ENCRYPTED_DELIVERY_WRITES_ENV
+  CONTENT_ATTRIBUTES = %w[
+    outbound_payload
+    encrypted_outbound_payload
+    outbound_wire_body
+    encrypted_outbound_wire_body
+    wire_body_digest
+  ].freeze
+
   validates :channel, :template, :recipient, :provider, :idempotency_key, presence: true
   validates :idempotency_key, uniqueness: true, length: { maximum: 256 }
   validates :attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :content_replay_block_reason, inclusion: { in: CONTENT_REPLAY_BLOCK_REASONS }, allow_nil: true
   validate :subject_present
+  validate :consistent_content_replay_block
+  validate :single_content_format
   validate :immutable_provider_request
   validate :consistent_wire_body
 
-  attr_accessor :preparing_outbound_payload
+  attr_accessor :preparing_outbound_payload, :dispatch_previously_unknown, :dispatch_expected_attempts,
+    :dispatch_provider_io_started
 
   TICKET_EMAIL_TEMPLATES = %w[order_confirmation fulfillment_resend].freeze
   # Keep this classification in sync with docs/EMAIL_COMPLIANCE.md.
@@ -47,6 +73,21 @@ class MessageDelivery < ApplicationRecord
   }.freeze
   EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update].freeze
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze
+
+  def self.encrypted_writes_enabled?(env: ENV)
+    EncryptionConfiguration.encrypted_delivery_writes_enabled?(env: env)
+  end
+
+  def self.encryption_usable?(env: ENV, environment: Rails.env)
+    EncryptionConfiguration.usable?(env: env, environment: environment)
+  end
+
+  def self.require_usable_encryption!(env: ENV, environment: Rails.env)
+    return if encryption_usable?(env: env, environment: environment)
+
+    raise MessageWirePayload::EncryptionUnavailable,
+      "Active Record encryption keys must be usable before writing encrypted delivery content"
+  end
 
   def blocks_complaints?
     promotional? || template == "event_update"
@@ -86,7 +127,9 @@ class MessageDelivery < ApplicationRecord
     end
     entry.nil? || entry.requested_at.nil? || unsubscribe.unsubscribed_at >= entry.requested_at
   end
+
   scope :ticket_email, -> { where(channel: "email", template: TICKET_EMAIL_TEMPLATES) }
+  scope :not_content_replay_blocked, -> { where(content_replay_blocked_at: nil, content_replay_block_reason: nil) }
   scope :unconfirmed_provider_result, -> {
     where(provider_outcome_unknown: true).or(
       where(provider: "resend", provider_attempted_at: nil)
@@ -100,13 +143,17 @@ class MessageDelivery < ApplicationRecord
   REPLAY_COOLDOWN = 15.minutes
 
   scope :provider_accepted, -> { where.not("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'") }
-  # SQL form of retryable?: failed, never accepted by the provider, and not past
-  # the replay window when the provider outcome is unknown.
+  # SQL form of retryable?: failed, never accepted by the provider, not blocked
+  # from replay by redaction/purge, and not past the replay window when the
+  # provider outcome is unknown.
   scope :retryable, ->(now = Time.current) {
-    failed.where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'").where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
-      (provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0))
-        AND COALESCE(provider_attempted_at, created_at) <= :cutoff
-    SQL
+    failed.not_content_replay_blocked
+      .where.not(template: "guest_privacy_challenge")
+      .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
+      .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
+        (provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0))
+          AND COALESCE(provider_attempted_at, created_at) <= :cutoff
+      SQL
   }
   scope :not_recently_replayed, ->(now = Time.current) {
     where("replay_requested_at IS NULL OR replay_requested_at <= ?", now - REPLAY_COOLDOWN)
@@ -118,19 +165,156 @@ class MessageDelivery < ApplicationRecord
     channel == "email" && TICKET_EMAIL_TEMPLATES.include?(template)
   end
 
+  def content_replay_blocked?
+    content_replay_blocked_at.present? || content_replay_block_reason.present?
+  end
+
+  def privacy_redacted?
+    content_replay_block_reason == "privacy_redacted" ||
+      recipient.to_s.strip.downcase.end_with?("@privacy.invalid") ||
+      retention_anonymized_at.present?
+  end
+
+  def active_send_lease?(now = Time.current)
+    send_lease_expires_at.present? && send_lease_expires_at > now
+  end
+
+  def encrypted_content?
+    raw_encrypted_column_present?(:encrypted_outbound_payload) ||
+      raw_encrypted_column_present?(:encrypted_outbound_wire_body)
+  end
+
+  def legacy_content?
+    outbound_payload.present? || outbound_wire_body.present?
+  end
+
+  def content_format
+    return :encrypted if encrypted_content?
+    return :legacy if legacy_content?
+
+    :none
+  end
+
+  def prepared_payload_present?
+    raw_encrypted_column_present?(:encrypted_outbound_payload) || outbound_payload.present?
+  end
+
+  def prepared_wire_present?
+    raw_encrypted_column_present?(:encrypted_outbound_wire_body) || outbound_wire_body.present?
+  end
+
+  def prepared_request?
+    prepared_payload_present? || prepared_wire_present? || wire_body_digest.present?
+  end
+
+  def effective_outbound_payload
+    if raw_encrypted_column_present?(:encrypted_outbound_payload)
+      raw_json = encrypted_outbound_payload
+      parsed = JSON.parse(raw_json)
+      unless parsed.is_a?(Hash) && parsed.present?
+        raise MessageWirePayload::Unavailable, "The encrypted email payload is invalid"
+      end
+
+      return parsed
+    end
+
+    outbound_payload.is_a?(Hash) ? outbound_payload : {}
+  rescue ActiveRecord::Encryption::Errors::Base
+    raise MessageWirePayload::Unavailable, "The encrypted email payload could not be decrypted"
+  rescue JSON::ParserError
+    raise MessageWirePayload::Unavailable, "The encrypted email payload is invalid"
+  end
+
+  def effective_outbound_wire_body
+    if raw_encrypted_column_present?(:encrypted_outbound_wire_body)
+      body = encrypted_outbound_wire_body
+      unless body.is_a?(String) && body.present?
+        raise MessageWirePayload::Unavailable, "The encrypted email wire body is unavailable"
+      end
+
+      utf8 = body.encoding == Encoding::UTF_8 ? body : body.dup.force_encoding(Encoding::UTF_8)
+      raise MessageWirePayload::Unavailable, "The encrypted email wire body must be valid UTF-8" unless utf8.valid_encoding?
+
+      return utf8
+    end
+
+    outbound_wire_body
+  rescue ActiveRecord::Encryption::Errors::Base
+    raise MessageWirePayload::Unavailable, "The encrypted email wire body could not be decrypted"
+  end
+
+  def prepared_content_attributes(payload:, wire_body: nil, wire_body_digest: nil, encrypted: nil)
+    use_encrypted = if !encrypted.nil?
+      !!encrypted
+    elsif legacy_content?
+      false
+    elsif encrypted_content?
+      true
+    else
+      self.class.encrypted_writes_enabled?
+    end
+
+    if wire_body.present?
+      utf8_wire = wire_body.encoding == Encoding::UTF_8 ? wire_body : wire_body.dup.force_encoding(Encoding::UTF_8)
+      raise MessageWirePayload::Unavailable, "Email wire bytes must be valid UTF-8" unless utf8_wire.valid_encoding?
+
+      wire_body = utf8_wire
+    else
+      wire_body = nil
+      wire_body_digest = nil
+    end
+
+    if use_encrypted
+      self.class.require_usable_encryption!
+      {
+        outbound_payload: {},
+        outbound_wire_body: nil,
+        encrypted_outbound_payload: payload.present? ? JSON.generate(payload) : nil,
+        encrypted_outbound_wire_body: wire_body,
+        wire_body_digest: wire_body_digest
+      }
+    else
+      {
+        outbound_payload: payload.presence || {},
+        outbound_wire_body: wire_body,
+        encrypted_outbound_payload: nil,
+        encrypted_outbound_wire_body: nil,
+        wire_body_digest: wire_body_digest
+      }
+    end
+  end
+
+  # Narrow model-level bypass for encryption-aware privacy redaction and
+  # retention content clearing. Normal writes remain strictly immutable.
+  def with_content_redaction_bypass(reason:)
+    normalized = reason.to_s
+    unless CONTENT_REPLAY_BLOCK_REASONS.include?(normalized)
+      raise ArgumentError, "Unsupported content redaction reason: #{normalized.inspect}"
+    end
+
+    previous_bypass = @content_redaction_bypass
+    previous_reason = @content_redaction_reason
+    @content_redaction_bypass = true
+    @content_redaction_reason = normalized
+    yield self
+  ensure
+    @content_redaction_bypass = previous_bypass
+    @content_redaction_reason = previous_reason
+  end
+
   def unconfirmed_provider_result?
     provider_outcome_unknown? || (provider == "resend" && provider_id.blank? &&
       provider_attempted_at.nil? && attempts.positive?)
   end
 
   def retryable?
-    failed? && provider_id.blank? && !provider_replay_expired?
+    failed? && template != "guest_privacy_challenge" && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
   end
 
-  def provider_replay_expired?
+  def provider_replay_expired?(now = Time.current)
     # Legacy attempted rows have no marker: a crash may have followed acceptance.
     unknown = provider_outcome_unknown? || (provider == "resend" && provider_attempted_at.nil? && attempts.positive?)
-    unknown && (provider_attempted_at || created_at) <= PROVIDER_REPLAY_WINDOW.ago
+    unknown && (provider_attempted_at || created_at) <= now - PROVIDER_REPLAY_WINDOW
   end
 
   # HåfaPass's own reserved placeholder addresses (e.g. guest-list entries without
@@ -189,7 +373,26 @@ class MessageDelivery < ApplicationRecord
         )
       SQL
       .select(:message_delivery_id)
-    hard_bounces = history.where(status: :bounced).where.not(id: transient_bounces)
+    classified_transient = history.where(status: :bounced)
+      .where("metadata ->> 'bounce_classification' = 'transient'")
+      .where(<<~SQL.squish)
+        NOT EXISTS (
+          SELECT 1 FROM message_provider_events hard_bounce
+          WHERE hard_bounce.message_delivery_id = message_deliveries.id
+            AND hard_bounce.event_type = 'email.bounced'
+            AND hard_bounce.occurred_at = message_deliveries.last_event_at
+            AND (hard_bounce.processed_at IS NULL OR hard_bounce.payload ? 'bounce')
+            AND COALESCE(hard_bounce.payload #>> '{bounce,type}', '') != 'Transient'
+        )
+      SQL
+      .select(:id)
+    legacy_transient = history.where(status: :bounced)
+      .where("metadata ->> 'bounce_classification' IS NULL")
+      .where(id: transient_bounces)
+      .select(:id)
+    hard_bounces = history.where(status: :bounced)
+      .where.not(id: classified_transient)
+      .where.not(id: legacy_transient)
     provider_suppressions = history.where(status: :suppressed).where.not(provider_id: [nil, ""])
       .or(history.where("metadata ->> 'provider_address_invalid' = 'true'"))
     [hard_bounces.or(provider_suppressions), history.where(status: :complained)]
@@ -197,31 +400,132 @@ class MessageDelivery < ApplicationRecord
 
   private
 
-  def immutable_provider_request
-    %w[outbound_wire_body wire_body_digest].each do |field|
-      if attribute_in_database(field).present? && will_save_change_to_attribute?(field)
-        errors.add(field, "cannot change after the provider wire request is prepared")
+  def raw_encrypted_column_present?(column)
+    read_attribute_before_type_cast(column.to_s).present?
+  end
+
+  def encrypted_column_in_database_present?(column)
+    key = column.to_s
+    return false if new_record?
+
+    if will_save_change_to_attribute?(key)
+      original = mutations_from_database.original_value(key)
+      original.present?
+    else
+      raw_encrypted_column_present?(key)
+    end
+  end
+
+  def content_columns_changed?
+    CONTENT_ATTRIBUTES.any? { |field| will_save_change_to_attribute?(field) }
+  end
+
+  def consistent_content_replay_block
+    if content_replay_blocked_at.present? != content_replay_block_reason.present?
+      errors.add(:content_replay_blocked_at, "and content_replay_block_reason must be set together")
+    end
+    if !new_record? && content_replay_blocked_at_in_database.present?
+      if content_replay_blocked_at.nil? || content_replay_block_reason.nil?
+        errors.add(:content_replay_blocked_at, "cannot be cleared once replay is blocked")
       end
     end
-    if transport_context_digest_in_database.present? && will_save_change_to_transport_context_digest?
+  end
+
+  def single_content_format
+    legacy_payload = outbound_payload.present?
+    encrypted_payload = raw_encrypted_column_present?(:encrypted_outbound_payload)
+    legacy_wire = outbound_wire_body.present?
+    encrypted_wire = raw_encrypted_column_present?(:encrypted_outbound_wire_body)
+
+    if (legacy_payload && encrypted_payload) || (legacy_wire && encrypted_wire) ||
+        (legacy_payload && encrypted_wire) || (encrypted_payload && legacy_wire)
+      errors.add(:base, "Delivery content must use a single storage format")
+    end
+  end
+
+  def immutable_provider_request
+    return if new_record?
+
+    changing_wire = %w[outbound_wire_body encrypted_outbound_wire_body wire_body_digest].any? do |field|
+      will_save_change_to_attribute?(field)
+    end
+    changing_payload_or_identity = %w[outbound_payload encrypted_outbound_payload recipient idempotency_key].any? do |field|
+      will_save_change_to_attribute?(field)
+    end
+    changing_context = will_save_change_to_transport_context_digest?
+    return unless changing_wire || changing_payload_or_identity || changing_context
+
+    wire_in_db = outbound_wire_body_in_database.present? ||
+      encrypted_column_in_database_present?(:encrypted_outbound_wire_body) ||
+      wire_body_digest_in_database.present?
+    payload_in_db = outbound_payload_in_database.present? ||
+      encrypted_column_in_database_present?(:encrypted_outbound_payload)
+
+    if @content_redaction_bypass
+      if (payload_in_db || wire_in_db) && will_save_change_to_attribute?("idempotency_key")
+        errors.add(:idempotency_key, "cannot change after the provider request is prepared")
+      end
+      prepared_bytes_or_recipient_changed = (wire_in_db && changing_wire) ||
+        (payload_in_db && %w[outbound_payload encrypted_outbound_payload recipient].any? { |f| will_save_change_to_attribute?(f) })
+      if prepared_bytes_or_recipient_changed &&
+          !(content_replay_blocked_at.present? && CONTENT_REPLAY_BLOCK_REASONS.include?(content_replay_block_reason))
+        errors.add(:content_replay_blocked_at, "must record a terminal no-replay disposition when modifying prepared content")
+      end
+      return
+    end
+
+    if wire_in_db
+      %w[outbound_wire_body encrypted_outbound_wire_body wire_body_digest].each do |field|
+        if will_save_change_to_attribute?(field)
+          errors.add(field, "cannot change after the provider wire request is prepared")
+        end
+      end
+    end
+    if transport_context_digest_in_database.present? && changing_context
       errors.add(:transport_context_digest, "cannot change after the provider context is prepared")
     end
-    return if outbound_payload_in_database.blank?
+    return unless payload_in_db
 
-    %w[outbound_payload recipient idempotency_key].each do |field|
+    %w[outbound_payload encrypted_outbound_payload recipient idempotency_key].each do |field|
       errors.add(field, "cannot change after the provider request is prepared") if will_save_change_to_attribute?(field)
     end
   end
 
   def consistent_wire_body
-    return if outbound_wire_body.nil? && wire_body_digest.nil?
+    return unless new_record? || content_columns_changed?
 
-    unless outbound_wire_body.present? && wire_body_digest == Digest::SHA256.hexdigest(outbound_wire_body) &&
-        JSON.parse(outbound_wire_body) == outbound_payload
-      errors.add(:outbound_wire_body, "must match the frozen payload and wire digest")
+    if raw_encrypted_column_present?(:encrypted_outbound_payload)
+      begin
+        parsed_payload = JSON.parse(encrypted_outbound_payload)
+        unless parsed_payload.is_a?(Hash) && parsed_payload.present?
+          errors.add(:encrypted_outbound_payload, "must be a non-empty JSON object")
+          return
+        end
+      rescue JSON::ParserError
+        errors.add(:encrypted_outbound_payload, "must be valid JSON")
+        return
+      rescue ActiveRecord::Encryption::Errors::Base
+        errors.add(:encrypted_outbound_payload, "could not be decrypted")
+        return
+      end
+    end
+
+    has_encrypted_wire = raw_encrypted_column_present?(:encrypted_outbound_wire_body)
+    wire_field = has_encrypted_wire ? :encrypted_outbound_wire_body : :outbound_wire_body
+    return if !has_encrypted_wire && outbound_wire_body.nil? && wire_body_digest.nil?
+
+    body = effective_outbound_wire_body
+    payload = effective_outbound_payload
+    utf8_body = body.is_a?(String) ? (body.encoding == Encoding::UTF_8 ? body : body.dup.force_encoding(Encoding::UTF_8)) : nil
+    unless utf8_body.present? && utf8_body.valid_encoding? &&
+        wire_body_digest == Digest::SHA256.hexdigest(utf8_body) &&
+        JSON.parse(utf8_body) == payload
+      errors.add(wire_field, "must match the frozen payload and wire digest")
     end
   rescue JSON::ParserError
-    errors.add(:outbound_wire_body, "must be valid JSON")
+    errors.add(wire_field || :outbound_wire_body, "must be valid JSON")
+  rescue MessageWirePayload::Unavailable, ActiveRecord::Encryption::Errors::Base
+    errors.add(wire_field || :encrypted_outbound_wire_body, "must match the frozen payload and wire digest")
   end
 
   def subject_present

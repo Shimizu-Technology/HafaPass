@@ -23,9 +23,14 @@ class MessageAddressFailure
   end
 
   def self.receipt?(receipt)
-    bounce = receipt.payload.fetch("bounce", {})
-    error = receipt.payload.fetch("error", {})
-    failed = receipt.payload.fetch("failed", {})
+    payload?(receipt.payload)
+  end
+
+  def self.payload?(payload)
+    data = payload.is_a?(Hash) ? payload : {}
+    bounce = data.fetch("bounce", {})
+    error = data.fetch("error", {})
+    failed = data.fetch("failed", {})
     invalid?(message: error["message"] || bounce["message"] || failed["reason"],
       code: error["code"] || bounce["code"] || failed["reason"],
       bounce_type: bounce["type"], bounce_subtype: bounce["subType"], diagnostics: bounce["diagnosticCode"])

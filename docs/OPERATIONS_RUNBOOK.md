@@ -124,6 +124,14 @@ After restoring the database/queue or restarting its owning service:
 4. Reconcile email/payment side effects against their provider before retrying ambiguous jobs.
 5. Watch the worker exception alert and queue latency until the backlog is cleared.
 
+### Privacy confirmation cleanup
+
+When the failed-background-job alert fires, inspect failed executions for `PrivacyRequestConfirmationCleanupJob`. Use the internal request and queue job IDs to inspect the pending cleanup and confirm the job arguments match the request. After correcting the failure, such as restoring audit writes, check the request's current legal hold and delivery lease before retrying the exact failed Solid Queue execution with `SolidQueue::FailedExecution#retry` in the affected runtime. Verify the request status, confirmation redaction, and audit afterward. An interruption during S3 or Clerk deletion can leave a manual follow-up when the handoff lease expires. Check the external system for the actual result before repeating the operation, and record that outcome in the case.
+
+### Guest privacy challenge lock timeout
+
+Guest privacy challenge creation, activation, and verification acquire the global retention advisory lock with a bounded wait controlled by `HAFAPASS_GUEST_CHALLENGE_LOCK_TIMEOUT_MS` (default `2000` ms, valid range `1..15000`), inside a single 19-second per-request deadline shared with Resend HTTP I/O. If background retention work holds the retention lock past the wait budget, the endpoint rolls back and returns a retryable `503 Service Unavailable` (`retryable: true`, `Retry-After: 60` on create, `Retry-After: 5` on verify). On create, a pre-send timeout blocks the request without calling Resend; a post-acceptance activation timeout leaves the code inactive without replaying the email and prompts the guest to request a new code. On verify, attempts are not incremented and the guest can retry the same code once the lock clears.
+
 ## Refund recovery
 
 - In **Refund issues**, retry a failed local refund only after checking the earlier provider attempt. A selected-ticket retry retains its selection: pending blocks those tickets, and success releases only their eligible inventory once. A provider timeout is an unknown result, not permission to submit a second return.
