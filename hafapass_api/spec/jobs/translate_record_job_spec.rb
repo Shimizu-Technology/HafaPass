@@ -224,6 +224,40 @@ RSpec.describe TranslateRecordJob, type: :job do
     end
   end
 
+  it "marks the record translated when an older full job completes remaining fields after a newer partial job settled" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    older_requested_at = event.reload.translation_requested_at - 1.second
+    older_digests = event.translatable_field_names.index_with { |field| Translatable.digest(event[field]) }
+
+    event.update!(title: "Renamed Fiesta")
+    described_class.perform_now("Event", event.id, %w[title])
+    expect(event.reload.translation_status).to eq("untranslated")
+
+    described_class.perform_now("Event", event.id, nil, false, older_requested_at, older_digests)
+
+    expect(event.reload.translation_status).to eq("translated")
+    expect(event.translations["title"]["ja"]).to eq("[ja] Renamed Fiesta")
+    expect(event.translations["short_description"]["ja"]).to eq("[ja] Music by the bay")
+  end
+
+  it "keeps a newer pending status even when an older job completes remaining fields" do
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    older_requested_at = event.reload.translation_requested_at
+    older_digests = event.translatable_field_names.index_with { |field| Translatable.digest(event[field]) }
+
+    event.update!(title: "Renamed Fiesta")
+    event.update_columns(
+      translations: { "title" => { "_digest" => Translatable.digest("Renamed Fiesta"), "ja" => "[ja] Renamed Fiesta" } },
+      translation_status: "pending",
+      translation_requested_at: older_requested_at + 1.second
+    )
+
+    described_class.perform_now("Event", event.id, nil, false, older_requested_at, older_digests)
+
+    expect(event.reload.translation_complete?).to be(true)
+    expect(event.translation_status).to eq("pending")
+  end
+
   it "records a missing untouched result even when another field is superseded" do
     with_locales_enabled(%w[en ja], machine_translation: true)
     allow(service).to receive(:translate) do

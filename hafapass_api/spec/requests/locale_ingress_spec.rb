@@ -49,6 +49,69 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
     expect(response.headers["Vary"].split(",").map(&:strip)).to include("Accept-Language", "Authorization")
   end
 
+  context "with a MemoryStore cache" do
+    let(:memory_cache) { ActiveSupport::Cache::MemoryStore.new(size: 32.megabytes) }
+
+    around do |example|
+      previous_cache = Rails.cache
+      Rails.cache = memory_cache
+      example.run
+    ensure
+      Rails.cache = previous_cache
+    end
+
+    it "does not read from or poison the shared public show cache during admin rehearsal" do
+      SiteSetting.instance
+      path = "/api/v1/events/#{event.slug}"
+      admin_headers = auth_headers(create(:user, :admin))
+      public_en_key = ["public_events/v4/show", event.slug, "en", "en", {}]
+      public_ja_key = ["public_events/v4/show", event.slug, "ja", "ja", {}]
+
+      allow(memory_cache).to receive(:read).and_call_original
+      allow(memory_cache).to receive(:write).and_call_original
+
+      # Admin rehearsal on a cold cache must not populate any public show cache entry.
+      get path, params: { locale: "ja" }, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
+      expect(memory_cache.exist?(public_en_key)).to be(false)
+      expect(memory_cache.exist?(public_ja_key)).to be(false)
+      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v4/show"))
+      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v4/show"), any_args)
+
+      # Ordinary public request warms the shared show cache with English.
+      get path, params: { locale: "ja" }, headers: { "Accept-Language" => "ja" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("content_locale" => "en", "title" => "Sunset Fiesta")
+      expect(memory_cache).to have_received(:write).with(public_en_key, anything, hash_including(:expires_in)).once
+      cached_entry = memory_cache.read(public_en_key)
+      expect(cached_entry).to be_a(Hash)
+      expect(cached_entry.dig(:payload, :title)).to eq("Sunset Fiesta")
+      expect(cached_entry.dig(:payload, :content_locale)).to eq("en")
+
+      # Admin rehearsal on a warm cache must bypass the cached English entry and leave it unpoisoned.
+      RSpec::Mocks.space.proxy_for(memory_cache).reset
+      allow(memory_cache).to receive(:read).and_call_original
+      allow(memory_cache).to receive(:write).and_call_original
+
+      get path, params: { locale: "ja" }, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
+      expect(response.parsed_body.fetch("ticket_types").first).to include("name" => "一般入場")
+      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v4/show"))
+      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v4/show"), any_args)
+
+      # Subsequent public read still hits the unpoisoned English cache entry.
+      get path, params: { locale: "ja" }, headers: { "Accept-Language" => "ja" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("content_locale" => "en", "title" => "Sunset Fiesta")
+      expect(response.parsed_body.fetch("ticket_types").first).to include("name" => "General Admission")
+      expect(memory_cache).to have_received(:read).with(public_en_key).once
+      expect(memory_cache).not_to have_received(:write).with(public_en_key, any_args)
+      expect(memory_cache.exist?(public_ja_key)).to be(false)
+    end
+  end
+
   it "keeps a Japanese checkout and sign-later delivery request in English" do
     waiver = create(:event_waiver, event: event, version: "2.0", required: true, active: true, ticket_type_ids: [ticket_type.id])
     ticket_type.update!(attendee_info_mode: "name_only")

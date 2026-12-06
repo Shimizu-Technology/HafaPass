@@ -147,6 +147,8 @@ class TranslateRecordJob < ApplicationJob
       attributes = { translations: merged }
       if record.translation_requested_at == requested_at
         attributes[:translation_status] = completion_status(record, current_fields, merged)
+      elsif record.translation_status != "pending" && record.translation_complete?(merged)
+        attributes[:translation_status] = "translated"
       end
       translations_changed = merged != record.translations
       record.update_columns(attributes)

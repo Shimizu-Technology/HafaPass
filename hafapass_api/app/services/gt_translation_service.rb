@@ -13,6 +13,7 @@ class GtTranslationService
   CONTACT_DETAILS = %r{
     [[:alnum:]._%+\-]+@[[:alnum:].\-]+ | (?:https?://|www\.|\bmailto:|\btel:) |
     \b[[:alnum:]\-]+(?:\.[[:alnum:]\-]+)*\.(?:com|net|org|gov|edu|io|gu)\b |
+    (?<![[:alnum:]_.\-])[a-z0-9]+(?:-+[a-z0-9]+)*(?:\.[a-z0-9]+(?:-+[a-z0-9]+)*)*\.[a-z]{2,}/\S |
     (?<![[:alnum:]_])@[[:alnum:]_.]+
   }ix
 

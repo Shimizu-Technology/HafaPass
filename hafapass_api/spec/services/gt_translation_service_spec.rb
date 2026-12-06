@@ -73,7 +73,16 @@ RSpec.describe GtTranslationService, :webmock do
       "2027-01-12 - 2027-01-15",
       "Tickets 1000-2500",
       "Room 101 102 103, capacity 100 200 300",
-      "hotel: Pacific Ballroom"
+      "hotel: Pacific Ballroom",
+      "Open 9:00 a.m./5:00 p.m.",
+      "U.S./Guam cultural showcase",
+      "Rated 5.0/5 by attendees",
+      "Dr./Mrs. Santos",
+      "Mon./Tue. workshops",
+      "Inc./LLC sponsors",
+      "Details e.g./i.e. bring water",
+      "Schedule v1.2/v1.3",
+      "Section 2.a/b"
     ]
     contacts = [
       "host@example.test",
@@ -81,7 +90,13 @@ RSpec.describe GtTranslationService, :webmock do
       "Call (671) 555-0100",
       "Phone +81 90 1234 5678",
       "See https://example.test/venue",
-      "Message (@example_host)"
+      "Message (@example_host)",
+      "RSVP at bit.ly/fiesta-rsvp",
+      "Join linktr.ee/djmike",
+      "Sign up: forms.gle/AbC123",
+      "Chat t.me/fiestagroup",
+      "Discord discord.gg/abc",
+      "Register at hafafiesta.co/vip"
     ]
 
     expect(ordinary_copy.select { |source| described_class.contact_details?(source) }).to be_empty
