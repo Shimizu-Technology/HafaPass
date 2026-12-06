@@ -290,7 +290,7 @@ and event IDs, and pinned Netlify deploy ID (required on every step unless
 Example verification command:
 
 ```bash
-read -r -s -p "Admin token: " HAFAPASS_ADMIN_TOKEN && echo && export HAFAPASS_ADMIN_TOKEN
+printf 'Admin token: ' >&2; IFS= read -r -s HAFAPASS_ADMIN_TOKEN && echo >&2 && export HAFAPASS_ADMIN_TOKEN
 node scripts/verify-release-revisions.mjs \
   --expected-sha="<candidate-git-sha>" \
   --expected-render-rollout-id="rollout-2027-02-01-step1" \
