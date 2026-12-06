@@ -252,13 +252,17 @@ class EmailService
               "Provider request lease changed; reconcile acceptance before replay"
           end
 
-          delivery.update!(
-            status: :sent,
-            provider_id: provider_id,
-            sent_at: Time.current,
-            provider_outcome_unknown: false,
-            send_lease_token: nil,
-            send_lease_expires_at: nil
+          now = Time.current
+          delivery.update_with_finalization!(
+            {
+              status: :sent,
+              provider_id: provider_id,
+              sent_at: now,
+              provider_outcome_unknown: false,
+              send_lease_token: nil,
+              send_lease_expires_at: nil
+            },
+            now: now
           )
         end
       else
@@ -268,7 +272,8 @@ class EmailService
           delivery.with_lock do
             ensure_guest_challenge_sendable!(delivery)
             verify_guest_challenge_recipient!(privacy_request, order, delivery, payload, credential)
-            delivery.update!(attempts: 1, status: :sent, sent_at: Time.current)
+            now = Time.current
+            delivery.update_with_finalization!({ attempts: 1, status: :sent, sent_at: now }, now: now)
           end
         end
         raise GuestChallengeIneligible unless settled
@@ -293,15 +298,23 @@ class EmailService
           end
           next unless owns_attempt
 
-          delivery.update_columns(
+          now = Time.current
+          outcome_unknown = lease_claimed && provider_io_started ? delivery.provider_outcome_unknown : false
+          legacy_unknown = delivery.provider == "resend" && delivery.provider_id.blank? &&
+            delivery.provider_attempted_at.nil? && delivery.attempts.positive?
+          failure_attrs = {
             status: MessageDelivery.statuses.fetch("failed"),
             last_error: error.class.name,
-            failed_at: Time.current,
-            provider_outcome_unknown: lease_claimed && provider_io_started ? delivery.provider_outcome_unknown : false,
+            failed_at: now,
+            provider_outcome_unknown: outcome_unknown,
             send_lease_token: nil,
             send_lease_expires_at: nil,
-            updated_at: Time.current
-          )
+            updated_at: now
+          }
+          if !outcome_unknown && !legacy_unknown && !delivery.live_guest_challenge?(now)
+            failure_attrs[:content_finalized_at] = delivery.content_finalized_at || now
+          end
+          delivery.update_columns(failure_attrs)
         end
       end
       raise
@@ -1299,6 +1312,7 @@ class EmailService
       digest_source = "#{digest_source}|#{invitation_subject.class.name}/#{invitation_subject.id}" if invitation_subject
       suppressed = recipient.to_s.strip.downcase.end_with?("@boxoffice.local") ||
         (template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(recipient))
+      now = Time.current if suppressed
       attributes = {
         order: order,
         ticket: ticket,
@@ -1313,7 +1327,9 @@ class EmailService
         provider: delivery_provider,
         payload_digest: Digest::SHA256.hexdigest(digest_source),
         metadata: suppressed ? {} : metadata,
-        status: suppressed ? :suppressed : :queued
+        status: suppressed ? :suppressed : :queued,
+        suppressed_at: now,
+        content_finalized_at: now
       }
       return MessageDelivery.create!(attributes) unless idempotency_key
 

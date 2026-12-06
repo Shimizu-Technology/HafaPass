@@ -1514,9 +1514,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.text "encrypted_outbound_wire_body"
     t.datetime "content_replay_blocked_at"
     t.string "content_replay_block_reason", limit: 32
+    t.datetime "content_finalized_at"
+    t.datetime "content_purged_at"
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
+    t.index ["content_finalized_at", "id"], name: "idx_message_deliveries_content_purge_candidates", where: "((content_finalized_at IS NOT NULL) AND (content_purged_at IS NULL))"
     t.index ["created_at", "id"], name: "idx_waitlist_deliveries_pending_reconciliation", where: "((reconciled_at IS NULL) AND ((template)::text = ANY (ARRAY[('waitlist_notification'::character varying)::text, ('waitlist_offer'::character varying)::text])) AND (status = ANY (ARRAY[2, 3, 6, 7])))"
     t.index ["event_id"], name: "index_message_deliveries_on_event_id"
     t.index ["idempotency_key"], name: "index_message_deliveries_on_idempotency_key", unique: true
@@ -1533,6 +1536,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
     t.check_constraint "NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_payload IS NOT NULL) AND NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_wire_body IS NOT NULL) AND NOT (encrypted_outbound_payload IS NOT NULL AND outbound_wire_body IS NOT NULL)", name: "message_deliveries_single_content_format"
     t.check_constraint "attempts >= 0", name: "message_deliveries_attempts_nonnegative"
+    t.check_constraint "content_purged_at IS NULL OR content_finalized_at IS NOT NULL AND content_purged_at >= content_finalized_at", name: "message_deliveries_content_purge_requires_finalized"
+    t.check_constraint "content_purged_at IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND outbound_payload = '{}'::jsonb AND encrypted_outbound_payload IS NULL AND outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL", name: "message_deliveries_content_purge_clears_content"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
     t.check_constraint "outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text) OR outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body <> ''::text AND wire_body_digest IS NOT NULL AND wire_body_digest::text ~ '^[0-9a-f]{64}$'::text", name: "message_deliveries_dual_wire_digest_valid"

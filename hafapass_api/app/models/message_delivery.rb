@@ -30,6 +30,7 @@ class MessageDelivery < ApplicationRecord
   }
 
   CONTENT_REPLAY_BLOCK_REASONS = %w[privacy_redacted content_purged].freeze
+  CONTENT_PURGE_RETENTION_PERIOD = "30_days"
   ENCRYPTED_WRITES_ENV = EncryptionConfiguration::ENCRYPTED_DELIVERY_WRITES_ENV
   CONTENT_ATTRIBUTES = %w[
     outbound_payload
@@ -45,6 +46,7 @@ class MessageDelivery < ApplicationRecord
   validates :content_replay_block_reason, inclusion: { in: CONTENT_REPLAY_BLOCK_REASONS }, allow_nil: true
   validate :subject_present
   validate :consistent_content_replay_block
+  validate :consistent_content_finalization_and_purge
   validate :single_content_format
   validate :immutable_provider_request
   validate :consistent_wire_body
@@ -130,6 +132,11 @@ class MessageDelivery < ApplicationRecord
 
   scope :ticket_email, -> { where(channel: "email", template: TICKET_EMAIL_TEMPLATES) }
   scope :not_content_replay_blocked, -> { where(content_replay_blocked_at: nil, content_replay_block_reason: nil) }
+  scope :not_content_finalized, -> { where(content_finalized_at: nil) }
+  scope :content_purge_candidates, ->(cutoff) {
+    where("content_finalized_at IS NOT NULL AND content_purged_at IS NULL")
+      .where("content_finalized_at <= ?", cutoff)
+  }
   scope :unconfirmed_provider_result, -> {
     where(provider_outcome_unknown: true).or(
       where(provider: "resend", provider_attempted_at: nil)
@@ -144,10 +151,11 @@ class MessageDelivery < ApplicationRecord
 
   scope :provider_accepted, -> { where.not("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'") }
   # SQL form of retryable?: failed, never accepted by the provider, not blocked
-  # from replay by redaction/purge, and not past the replay window when the
-  # provider outcome is unknown.
+  # from replay by redaction/purge/finalization, and not past the replay window
+  # when the provider outcome is unknown.
   scope :retryable, ->(now = Time.current) {
     failed.not_content_replay_blocked
+      .where(content_finalized_at: nil, content_purged_at: nil)
       .where.not(template: "guest_privacy_challenge")
       .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
       .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
@@ -167,6 +175,14 @@ class MessageDelivery < ApplicationRecord
 
   def content_replay_blocked?
     content_replay_blocked_at.present? || content_replay_block_reason.present?
+  end
+
+  def content_finalized?
+    content_finalized_at.present?
+  end
+
+  def content_purged?
+    content_purged_at.present?
   end
 
   def privacy_redacted?
@@ -307,14 +323,164 @@ class MessageDelivery < ApplicationRecord
       provider_attempted_at.nil? && attempts.positive?)
   end
 
-  def retryable?
-    failed? && template != "guest_privacy_challenge" && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
+  def retryable?(now = Time.current)
+    failed? && template != "guest_privacy_challenge" && provider_id.blank? &&
+      !content_replay_blocked? && !content_finalized? && !content_purged? && !provider_replay_expired?(now)
   end
 
   def provider_replay_expired?(now = Time.current)
     # Legacy attempted rows have no marker: a crash may have followed acceptance.
-    unknown = provider_outcome_unknown? || (provider == "resend" && provider_attempted_at.nil? && attempts.positive?)
-    unknown && (provider_attempted_at || created_at) <= now - PROVIDER_REPLAY_WINDOW
+    unconfirmed_provider_result? && (provider_attempted_at || created_at) <= now - PROVIDER_REPLAY_WINDOW
+  end
+
+  def pending_replay?(now = Time.current, ignore_current_job: false, current_active_job_id: nil,
+    current_provider_job_id: nil)
+    return true if replay_requested_at.present? && replay_requested_at > now - REPLAY_COOLDOWN
+    return false if ignore_current_job || id.nil?
+
+    pending_delivery_job?(
+      now: now,
+      current_active_job_id: current_active_job_id,
+      current_provider_job_id: current_provider_job_id
+    )
+  end
+
+  def pending_delivery_job?(now: Time.current, current_active_job_id: nil, current_provider_job_id: nil)
+    return false if id.nil?
+
+    adapter = MessageDeliveryJob.queue_adapter
+    if PrivacyRequestProcessor.solid_queue_message_delivery_adapter?
+      live_jobs = PrivacyRequestProcessor.live_solid_queue_delivery_jobs
+        .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = ?::jsonb", [id].to_json)
+      if current_active_job_id.present? || current_provider_job_id.present?
+        claimed = live_jobs.where(id: SolidQueue::ClaimedExecution.select(:job_id))
+        claimed = claimed.where(id: current_provider_job_id) if current_provider_job_id.present?
+        claimed = claimed.where(active_job_id: current_active_job_id) if current_active_job_id.present?
+        live_jobs = live_jobs.where.not(id: claimed.select(:id))
+      end
+      return live_jobs.exists?
+    end
+
+    if adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter)
+      return adapter.enqueued_jobs.any? do |entry|
+        next false unless entry[:job] == MessageDeliveryJob || entry["job_class"] == "MessageDeliveryJob"
+        next false unless Integer(Array(entry[:args] || entry["arguments"]).first, exception: false) == id
+
+        raw_scheduled = entry[:at] || entry["at"] || entry["scheduled_at"]
+        scheduled_at = if raw_scheduled.is_a?(Numeric)
+          Time.zone.at(raw_scheduled)
+        elsif raw_scheduled.is_a?(String) && raw_scheduled.present?
+          begin
+            Time.iso8601(raw_scheduled)
+          rescue ArgumentError
+            nil
+          end
+        else
+          raw_scheduled
+        end
+        next true if scheduled_at.present? && scheduled_at >= now
+
+        raw_enqueued = entry["enqueued_at"]
+        enqueued_at = if raw_enqueued.is_a?(String) && raw_enqueued.present?
+          begin
+            Time.iso8601(raw_enqueued)
+          rescue ArgumentError
+            nil
+          end
+        end
+        content_finalized_at.nil? || (enqueued_at.present? && enqueued_at > content_finalized_at)
+      end
+    end
+
+    false
+  end
+
+  def campaign_reauthorization_pending?
+    template == "communication_campaign" &&
+      cancelled? &&
+      last_error == CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR &&
+      !content_replay_blocked? &&
+      communication_campaign.present? &&
+      %w[draft scheduled sending failed].include?(communication_campaign.status)
+  end
+
+  def live_guest_challenge?(now = Time.current)
+    template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE &&
+      privacy_request&.live_guest_challenge?(at: now) == true
+  end
+
+  def eligible_for_content_finalization?(now: Time.current, ignore_current_job: false,
+    current_active_job_id: nil, current_provider_job_id: nil)
+    return false if queued? || delayed?
+    return false if active_send_lease?(now)
+    return false if unconfirmed_provider_result?
+    return false if pending_replay?(
+      now,
+      ignore_current_job: ignore_current_job,
+      current_active_job_id: current_active_job_id,
+      current_provider_job_id: current_provider_job_id
+    )
+    return false if retryable?(now)
+    return false if campaign_reauthorization_pending?
+    return false if live_guest_challenge?(now)
+    return false if bounced? && provider_id.blank? && sent_at.nil? && WaitlistDelivery.transient_bounce?(self)
+
+    if failed?
+      return provider_id.present? || content_replay_blocked? || template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+    end
+
+    sent? || delivered? || bounced? || complained? || suppressed? || cancelled?
+  end
+
+  # Provable historical settlement timestamp for legacy backfill. Never uses
+  # updated_at or created_at; falls back to +now+ when no provable settlement
+  # timestamp exists so the 30-day retention clock starts upon first verification.
+  def historical_finalization_timestamp(now: Time.current)
+    return content_finalized_at if content_finalized_at.present?
+
+    evidence = case status
+    when "sent"
+      sent_at
+    when "delivered"
+      sent_at || delivered_at || last_event_at
+    when "bounced"
+      if WaitlistDelivery.transient_bounce?(self)
+        sent_at
+      else
+        sent_at || bounced_at || last_event_at
+      end
+    when "complained"
+      sent_at || complained_at || last_event_at
+    when "suppressed"
+      suppressed_at || sent_at || last_event_at
+    when "cancelled"
+      content_replay_blocked_at || retention_anonymized_at || reconciled_at
+    when "failed"
+      if provider_id.present?
+        sent_at || failed_at || last_event_at
+      elsif content_replay_blocked?
+        content_replay_blocked_at || retention_anonymized_at
+      elsif template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+        failed_at
+      end
+    end
+
+    evidence.present? ? [evidence, now].min : now
+  end
+
+  def update_with_finalization!(attributes, now: Time.current, ignore_current_job: false,
+    current_active_job_id: nil, current_provider_job_id: nil)
+    assign_attributes(attributes)
+    if content_finalized_at.nil? &&
+        eligible_for_content_finalization?(
+          now: now,
+          ignore_current_job: ignore_current_job,
+          current_active_job_id: current_active_job_id,
+          current_provider_job_id: current_provider_job_id
+        )
+      self.content_finalized_at = now
+    end
+    save!
   end
 
   # HåfaPass's own reserved placeholder addresses (e.g. guest-list entries without
@@ -428,6 +594,28 @@ class MessageDelivery < ApplicationRecord
       if content_replay_blocked_at.nil? || content_replay_block_reason.nil?
         errors.add(:content_replay_blocked_at, "cannot be cleared once replay is blocked")
       end
+    end
+  end
+
+  def consistent_content_finalization_and_purge
+    if !new_record? && content_finalized_at_in_database.present? && will_save_change_to_content_finalized_at?
+      errors.add(:content_finalized_at, "cannot be changed once stamped")
+    end
+    if !new_record? && content_purged_at_in_database.present? && will_save_change_to_content_purged_at?
+      errors.add(:content_purged_at, "cannot be changed once purged")
+    end
+    return unless content_purged_at.present?
+
+    if content_finalized_at.nil?
+      errors.add(:content_purged_at, "requires content_finalized_at to be set")
+    elsif content_purged_at < content_finalized_at
+      errors.add(:content_purged_at, "must be on or after content_finalized_at")
+    end
+    unless content_replay_blocked_at.present? && CONTENT_REPLAY_BLOCK_REASONS.include?(content_replay_block_reason)
+      errors.add(:content_purged_at, "requires a terminal no-replay disposition")
+    end
+    if prepared_request?
+      errors.add(:content_purged_at, "requires all delivery content and wire digest to be cleared")
     end
   end
 

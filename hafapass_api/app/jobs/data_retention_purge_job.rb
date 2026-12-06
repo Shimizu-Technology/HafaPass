@@ -105,37 +105,53 @@ class DataRetentionPurgeJob < ApplicationJob
           end
         end
       end
+    backfill_result = MessageDeliveries::FinalizationBackfill.call(now: at, dry_run: DataRetention.dry_run?)
+    counts["message_delivery_finalizations"] += backfill_result[:finalized] if backfill_result[:finalized].positive?
+    purge_finalized_delivery_content(at: at, counts: counts)
     Rails.logger.info("[DataRetention] dry_run=#{DataRetention.dry_run?} counts=#{counts.sort.to_h.to_json}")
     counts
   end
 
   private
 
-  def unfinished_privacy_request?(record, at: Time.current)
-    return false unless record.is_a?(PrivacyRequest)
-    if record.executed_at.nil?
-      return !record.abandoned_guest_challenge?(at: at)
+  def purge_finalized_delivery_content(at:, counts:)
+    cutoff = DataRetention.cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at)
+    return unless cutoff
+
+    last_finalized_at = nil
+    last_id = nil
+    loop do
+      scope = MessageDelivery.content_purge_candidates(cutoff)
+      if last_finalized_at && last_id
+        scope = scope.where("(content_finalized_at, id) > (?, ?)", last_finalized_at, last_id)
+      end
+      batch = scope.order(content_finalized_at: :asc, id: :asc).limit(DataRetention::BATCH_SIZE).to_a
+      break if batch.empty?
+
+      dry_run = DataRetention.dry_run?
+      batch.each do |delivery|
+        next unless DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
+
+        if dry_run
+          counts["message_delivery_content_purges"] += 1
+          next
+        end
+
+        counts["message_delivery_content_purges"] += 1 if DataRetention.purge_delivery_content!(delivery, at: at)
+      end
+
+      last_finalized_at = batch.last.content_finalized_at
+      last_id = batch.last.id
+      break if batch.size < DataRetention::BATCH_SIZE
     end
+  end
 
-    result = record.result
-    return false unless result.is_a?(Hash)
-
-    %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
-      .any? { |marker| result[marker] == true }
+  def unfinished_privacy_request?(record, at: Time.current)
+    DataRetention.unfinished_privacy_request?(record, at: at)
   end
 
   def active_or_pending_delivery?(record, at: Time.current)
-    return false unless record.is_a?(MessageDelivery)
-    return true if record.delayed?
-    return record.queued? unless record.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
-
-    eligibility_time = [at, Time.current].min
-    return true if record.active_send_lease?(eligibility_time) || record.privacy_request&.live_guest_challenge?(at: at)
-    return false unless record.queued?
-    return true if record.provider_id.present?
-    return false if record.send_lease_expires_at.present? || record.attempts.positive?
-
-    record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
+    DataRetention.active_or_pending_delivery?(record, at: at)
   end
 
   def event_active_at?(event, at)

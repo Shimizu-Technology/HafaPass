@@ -28,6 +28,7 @@ class DataRetention
     when "3_years_after_withdrawal" then at - 3.years
     when "2_days" then at - 2.days
     when "7_days" then at - 7.days
+    when "30_days" then at - 30.days
     when "90_days" then at - 90.days
     else nil
     end
@@ -442,12 +443,104 @@ class DataRetention
         end
 
         delivery.with_content_redaction_bypass(reason: "privacy_redacted") do
-          delivery.update!(attrs)
+          delivery.update_with_finalization!(attrs, now: now)
         end
         written = true
       end
     end
     written
+  end
+
+  def self.unfinished_privacy_request?(record, at: Time.current)
+    return false unless record.is_a?(PrivacyRequest)
+    if record.executed_at.nil?
+      return !record.abandoned_guest_challenge?(at: at)
+    end
+
+    result = record.result
+    return false unless result.is_a?(Hash)
+
+    %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
+      .any? { |marker| result[marker] == true }
+  end
+
+  def self.active_or_pending_delivery?(record, at: Time.current)
+    return false unless record.is_a?(MessageDelivery)
+    return true if record.delayed?
+    return record.queued? unless record.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
+
+    eligibility_time = [at, Time.current].min
+    return true if record.active_send_lease?(eligibility_time) || record.privacy_request&.live_guest_challenge?(at: at)
+    return false unless record.queued?
+    return true if record.provider_id.present?
+    return false if record.send_lease_expires_at.present? || record.attempts.positive?
+
+    record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
+  end
+
+  def self.delivery_content_purge_eligible?(delivery, at: Time.current,
+    cutoff: cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at))
+    return false unless delivery.is_a?(MessageDelivery)
+    return false unless delivery.content_finalized_at.present? && cutoff.present? && delivery.content_finalized_at <= cutoff
+    return false if delivery.content_purged_at.present?
+
+    eligibility_time = [at, Time.current].min
+    return false if delivery.active_send_lease?(eligibility_time)
+    return false if delivery.pending_replay?(eligibility_time)
+    return false if delivery.unconfirmed_provider_result?
+    return false if delivery.retryable?(eligibility_time)
+    return false if delivery.campaign_reauthorization_pending?
+    return false if active_or_pending_delivery?(delivery, at: at)
+    return false if delivery.privacy_request && unfinished_privacy_request?(delivery.privacy_request, at: at)
+    return false if RetentionGuard.protected?(delivery)
+
+    true
+  end
+
+  # Lock order (docs/LOCKING.md): LegalHold.with_retention_lock -> MessageDelivery row lock.
+  # Clears both legacy and encrypted payload/wire columns and the wire digest atomically
+  # with the terminal content_purged no-replay disposition while preserving outcome,
+  # receipt, provider IDs, and audit metadata intact.
+  def self.purge_delivery_content!(delivery, at: Time.current, skip_locked: false)
+    ensure_destructive_enabled!
+    cutoff_time = cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at)
+    written = false
+
+    LegalHold.with_retention_lock do
+      locked = if skip_locked
+        MessageDelivery.where(id: delivery.id).lock("FOR UPDATE SKIP LOCKED").first
+      else
+        delivery.lock!
+        delivery
+      end
+      next unless locked
+
+      ensure_destructive_enabled!
+      unless delivery_content_purge_eligible?(locked, at: at, cutoff: cutoff_time)
+        Rails.logger.info("[DataRetention] skipped ineligible message_deliveries content purge record")
+        next
+      end
+
+      purge_time = [Time.current, locked.content_finalized_at].max
+      attrs = {
+        outbound_payload: {},
+        encrypted_outbound_payload: nil,
+        outbound_wire_body: nil,
+        encrypted_outbound_wire_body: nil,
+        wire_body_digest: nil,
+        content_purged_at: purge_time,
+        content_replay_blocked_at: locked.content_replay_blocked_at || purge_time,
+        content_replay_block_reason: locked.content_replay_block_reason || "content_purged"
+      }
+      locked.with_content_redaction_bypass(reason: "content_purged") do
+        locked.update!(attrs)
+      end
+      written = true
+    end
+
+    written
+  rescue ActiveRecord::RecordNotFound
+    false
   end
 
   # Keep only minimal non-diagnostic semantic tokens while a receipt has not
@@ -538,6 +631,12 @@ class DataRetention
 
     scopes = []
     scopes << ["organization", record.organization_id.to_s] if record.respond_to?(:organization_id) && record.organization_id
+    if record.respond_to?(:organization_membership) && record.organization_membership&.organization_id
+      scopes << ["organization", record.organization_membership.organization_id.to_s]
+    end
+    if record.respond_to?(:audience_mailing) && record.audience_mailing&.organization_id
+      scopes << ["organization", record.audience_mailing.organization_id.to_s]
+    end
     scopes << ["event", record.event_id.to_s] if record.respond_to?(:event_id) && record.event_id
     scopes << ["order", record.order_id.to_s] if record.respond_to?(:order_id) && record.order_id
     scopes << ["user", record.user_id.to_s] if record.respond_to?(:user_id) && record.user_id

@@ -146,6 +146,8 @@ class Api::V1::Support::MessageDeliveriesController < Api::V1::Support::BaseCont
       provider_outcome_unknown: delivery.provider_outcome_unknown,
       content_replay_blocked_at: delivery.content_replay_blocked_at,
       content_replay_block_reason: delivery.content_replay_block_reason,
+      content_finalized_at: delivery.content_finalized_at,
+      content_purged_at: delivery.content_purged_at,
       retryable: delivery.retryable?,
       requested_by: delivery.requested_by&.email,
       created_at: delivery.created_at

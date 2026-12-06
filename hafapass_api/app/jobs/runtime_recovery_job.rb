@@ -31,6 +31,8 @@ class RuntimeRecoveryJob < ApplicationJob
       scope.where(status: [:queued, :failed], provider_id: [nil, ""])
         .where.not(template: "guest_privacy_challenge")
         .not_content_replay_blocked
+        .not_content_finalized
+        .where(content_purged_at: nil)
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
         .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
           "AND COALESCE(provider_attempted_at, created_at) <= ?)", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
@@ -132,7 +134,8 @@ class RuntimeRecoveryJob < ApplicationJob
     recover_cancellation_refund_runs
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
-      next if delivery.content_replay_blocked? || delivery.provider_replay_expired?
+      next if delivery.content_replay_blocked? || delivery.content_finalized? || delivery.content_purged? ||
+        delivery.provider_replay_expired?
 
       enqueue_unless_pending(MessageDeliveryJob, delivery.id)
     end

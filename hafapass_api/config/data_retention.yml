@@ -630,7 +630,12 @@
       ],
       "reviewed_non_pii_columns": [
         "payload_digest"
-      ]
+      ],
+      "content_purge_rule": {
+        "period": "30_days",
+        "trigger": "content_finalized_at",
+        "action": "purge_content"
+      }
     },
     "message_provider_events": {
       "category": "marketing consent",
@@ -2414,7 +2419,9 @@
       "encrypted_outbound_payload": "pii",
       "encrypted_outbound_wire_body": "pii",
       "content_replay_blocked_at": "system",
-      "content_replay_block_reason": "non-personal"
+      "content_replay_block_reason": "non-personal",
+      "content_finalized_at": "system",
+      "content_purged_at": "system"
     },
     "message_provider_events": {
       "id": "system",
