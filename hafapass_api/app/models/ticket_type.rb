@@ -19,15 +19,17 @@ class TicketType < ApplicationRecord
   belongs_to :event
   has_many :tickets, dependent: :restrict_with_error
   has_many :order_items, dependent: :restrict_with_error
-  before_destroy :lock_settled_inventory_allocations, prepend: true
-  has_many :inventory_allocations, dependent: :destroy
   has_many :inventory_holds, dependent: :restrict_with_error
-  has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   has_many :waitlist_offers, dependent: :restrict_with_error
   has_many :event_seats, dependent: :restrict_with_error
   has_many :seat_holds, through: :event_seats
+  # Destroy pass links before inventory allocations so link removal still reads
+  # settled allocations when preserving an included night's earliest stock stamp.
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
+  before_destroy :lock_settled_inventory_allocations, prepend: true
+  has_many :inventory_allocations, dependent: :destroy
+  has_many :pricing_tiers, -> { order(:position, :id) }, dependent: :destroy
   # Deleting a type a code names would widen a scoped code to every type, so
   # the organizer removes it from those codes first (kept_by_codes).
   has_many :promo_code_ticket_types
@@ -77,9 +79,11 @@ class TicketType < ApplicationRecord
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
-  # Prepended so the check runs before any dependent: :destroy association
-  # deletes rows.
+  # Prepended callbacks run last-declared first: lock event(s) -> type first,
+  # then verify promo code links and settled allocations before dependent destroys.
   before_destroy :kept_by_codes, prepend: true
+  before_destroy :lock_destroy_context, prepend: true
+  after_destroy :preserve_seller_stock_history
 
   delegate :machine_translation_eligible?, to: :event
 
@@ -272,6 +276,39 @@ class TicketType < ApplicationRecord
   end
 
   private
+
+  def lock_destroy_context
+    persisted_event_id = event_id_in_database || event_id
+    included_ids = TicketTypeIncludedEvent.where(ticket_type_id: id).pluck(:included_event_id)
+    events = Event.where(id: [persisted_event_id, *included_ids].compact.uniq).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+    locked_type = TicketType.lock.find_by(id: id)
+    unless locked_type && locked_type.event_id == persisted_event_id
+      errors.add(:event, "changed. Refresh and try again.")
+      throw :abort
+    end
+
+    current_included_ids = TicketTypeIncludedEvent.where(ticket_type_id: id).pluck(:included_event_id)
+    if (current_included_ids - events.keys).any?
+      errors.add(:base, "Included events changed. Refresh and try again.")
+      throw :abort
+    end
+
+    seller = events[persisted_event_id]
+    if seller && seller.first_stock_reserved_at.nil? && !destroyed_by_association
+      type_history = RegistrationStockHistory.historical_reservation_at(locked_type)
+      if type_history
+        @pre_destroy_seller_id = seller.id
+        @pre_destroy_seller_history_at = [RegistrationStockHistory.historical_reservation_at(seller), type_history].compact.min
+      end
+    end
+  end
+
+  def preserve_seller_stock_history
+    return unless @pre_destroy_seller_id && @pre_destroy_seller_history_at && !destroyed_by_association
+
+    seller = Event.find_by(id: @pre_destroy_seller_id)
+    RegistrationStockHistory.stamp!(events: [seller], at: @pre_destroy_seller_history_at) if seller
+  end
 
   def kept_by_codes
     codes = PromoCode.joins(:promo_code_ticket_types).where(promo_code_ticket_types: { ticket_type_id: id })

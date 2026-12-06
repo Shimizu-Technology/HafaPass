@@ -11,6 +11,7 @@ class Event < ApplicationRecord
   before_save :stamp_suspension_lifted_at
   before_save :assign_registration_external_id, if: :will_save_change_to_registration_only?
   before_update :advance_age_rule_version, if: -> { will_save_change_to_age_restriction? && !will_save_change_to_age_rule_version? }
+  before_destroy :lock_pass_destroy_context, prepend: true
   after_update :audit_sales_suspension_change
 
   audits_operations :event,
@@ -1334,6 +1335,16 @@ class Event < ApplicationRecord
   def chronological_event_times
     errors.add(:ends_at, "must be after the start time") if starts_at && ends_at && ends_at <= starts_at
     errors.add(:doors_open_at, "must be at or before the start time") if starts_at && doors_open_at && doors_open_at > starts_at
+  end
+
+  def lock_pass_destroy_context
+    included_ids = pass_included_events.pluck(:id)
+    locked = Event.where(id: [id, *included_ids].compact.uniq).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+    rechecked_ids = pass_included_events.pluck(:id)
+    return if (rechecked_ids - locked.keys).empty?
+
+    errors.add(:base, "Included events changed. Refresh and try again.")
+    throw :abort
   end
 
   def assign_registration_external_id

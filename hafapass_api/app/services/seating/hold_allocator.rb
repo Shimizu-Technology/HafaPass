@@ -39,13 +39,17 @@ module Seating
 
       result = nil
       SeatHoldSession.transaction do
-        if waiting_room_required
-          Commerce::CheckoutLock.with_timeout do
-            event.organization.lock!("FOR KEY SHARE")
-            event.lock!("FOR NO KEY UPDATE")
+        # Rank 1 (organization FOR KEY SHARE only when waiting room applies) ->
+        # Rank 2 (event FOR NO KEY UPDATE) before Rank 5 (types -> config -> seats).
+        # Plain bearer and box-office holds take no organization lock.
+        Commerce::CheckoutLock.with_timeout do
+          event.organization.lock!("FOR KEY SHARE") if waiting_room_required
+          event.lock!("FOR NO KEY UPDATE")
+          if @public_checkout && CheckoutWaitingRooms::Admission.required?(event)
             CheckoutWaitingRooms::Admission.check!(event: event, token: @waiting_room_token)
           end
         end
+        raise HoldError, "This event is not currently on sale" unless event.sales_open?(at: at)
 
         # Share at least one type lock with every stock writer on a seated
         # event, including general admission sales from other ticket types.
@@ -57,11 +61,6 @@ module Seating
         if (event.ticket_types.ids - types.keys).any?
           raise Commerce::CheckoutLock::Busy, Commerce::CheckoutLock::MESSAGE
         end
-        event.reload
-        if @public_checkout && !waiting_room_required && CheckoutWaitingRooms::Admission.required?(event)
-          raise CheckoutWaitingRooms::Admission::Required
-        end
-        raise HoldError, "This event is not currently on sale" unless event.sales_open?(at: at)
 
         selected = configuration.event_seats.where(id: event_seat_ids)
         seats = selected.includes(venue_seat: { seating_row: :seating_section }).order(:id).lock.to_a
@@ -103,14 +102,10 @@ module Seating
             unit_price_cents: tier&.price_cents || types.fetch(seat.ticket_type_id).price_cents
           )
         end
-        # For a bearer hold, the required audit is the durable event-side
-        # evidence. Updating the event row here would invert the lock order.
-        RegistrationStockHistory.stamp!(events: waiting_room_required ? [event] : [],
+        RegistrationStockHistory.stamp!(events: [event],
           types: types.values_at(*quantities.keys), at: session.created_at)
-        Commerce::CheckoutLock.with_timeout do
-          Audit.record!(event: event, action: "seat_hold.created", session: session, actor: user,
-            metadata: { source: source, event_seat_ids: event_seat_ids })
-        end
+        Audit.record!(event: event, action: "seat_hold.created", session: session, actor: user,
+          metadata: { source: source, event_seat_ids: event_seat_ids })
         result = Result.new(session: session, token: token)
       end
       result

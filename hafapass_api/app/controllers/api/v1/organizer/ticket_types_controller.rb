@@ -104,12 +104,20 @@ module Api
           # from a later callback or restrict_with_error would otherwise
           # commit the rows earlier dependent: :destroy associations deleted.
           destroyed = false
-          TicketType.transaction do
-            @event.organization.lock!("FOR KEY SHARE")
-            @event.lock!("FOR NO KEY UPDATE")
-            @ticket_type.lock!
-            destroyed = @ticket_type.destroy
-            raise ActiveRecord::Rollback unless destroyed
+          Passes::Locking.with_lock_retry do
+            @ticket_type.errors.clear
+            destroyed = false
+            TicketType.transaction do
+              @event.organization.lock!("FOR KEY SHARE")
+              Passes::Locking.lock_events_for_line_items!(event: @event, line_items: [{ ticket_type_id: @ticket_type.id }])
+              @ticket_type.lock!
+              if @ticket_type.event_id != @event.id
+                @ticket_type.errors.add(:event, "changed. Refresh and try again.")
+                raise ActiveRecord::Rollback
+              end
+              destroyed = @ticket_type.destroy
+              raise ActiveRecord::Rollback unless destroyed
+            end
           end
           if destroyed
             head :no_content

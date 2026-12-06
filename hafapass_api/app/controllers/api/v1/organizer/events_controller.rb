@@ -207,12 +207,34 @@ module Api
         end
 
         def destroy
-          unless @event.draft?
-            return render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
-              status: :unprocessable_entity
+          not_draft = false
+          destroyed = false
+          Passes::Locking.with_lock_retry do
+            @event.errors.clear
+            not_draft = false
+            destroyed = false
+            Event.transaction do
+              @event.organization.lock!("FOR KEY SHARE")
+              locked = Passes::Locking.lock_events!([@event, *@event.pass_included_events.to_a])
+              rechecked_ids = @event.pass_included_events.pluck(:id)
+              if (rechecked_ids - locked.map(&:id)).any?
+                raise Passes::Locking::LockSetChanged, "Pass included events changed while acquiring event locks"
+              end
+              @event.reload
+              unless @event.draft?
+                not_draft = true
+                raise ActiveRecord::Rollback
+              end
+
+              destroyed = @event.destroy
+              raise ActiveRecord::Rollback unless destroyed
+            end
           end
 
-          if @event.destroy
+          if not_draft
+            render json: { error: "Only draft events can be deleted; archive or cancel this event instead" },
+              status: :unprocessable_entity
+          elsif destroyed
             head :no_content
           else
             render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity

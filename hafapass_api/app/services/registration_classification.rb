@@ -91,6 +91,14 @@ class RegistrationClassification
         return unless writer_enabled?(:kind, event.organization_id)
       end
       EventSeatingConfiguration.lock_for_events!(type.event_id) if type.event_id
+      if type.pass? && event&.persisted?
+        if EventSeatingConfiguration.where(event_id: event.id).exists?
+          @errors.add(:is_pass, "cannot be a multi-night pass on an event with assigned seating")
+        end
+        if TicketTypeIncludedEvent.where(included_event_id: event.id).exists?
+          @errors.add(:is_pass, "belongs to an event that is already included in another multi-night pass")
+        end
+      end
     else
       previous_event_id = @record.event_id_in_database
       proposed_event_id = changes.fetch("event_id", previous_event_id)
@@ -107,17 +115,37 @@ class RegistrationClassification
         return
       end
       proposed_kind = changes.fetch("kind", type.kind)
-      if previous_event_id != proposed_event_id && (type.registration_kind? || proposed_kind == "registration")
+      reparenting = previous_event_id != proposed_event_id
+      if reparenting && (type.registration_kind? || proposed_kind == "registration")
         @errors.add(:event, "cannot move a team-entry product to another event")
         return
       end
-      if previous_event_id != proposed_event_id
+      if reparenting
         EventSeatingConfiguration.lock_for_events!([previous_event_id, proposed_event_id])
       end
       if type.kind != proposed_kind
         return unless change_allowed?(type, :kind, event.organization_id)
       end
       type.assign_attributes(changes)
+      if reparenting && type.event_seats.exists?
+        @errors.add(:event, "cannot move a ticket type with assigned seats to another event")
+      end
+      if type.pass? || type.ticket_type_included_events.exists?
+        target_field = reparenting ? :event : :is_pass
+        if EventSeatingConfiguration.where(event_id: event.id).exists?
+          @errors.add(target_field, "cannot be a multi-night pass on an event with assigned seating")
+        end
+        if type.ticket_type_included_events.where(included_event_id: event.id).exists?
+          @errors.add(:event, "cannot be an included night of the same pass")
+        end
+        if TicketTypeIncludedEvent.where(included_event_id: event.id).exists?
+          @errors.add(target_field, "belongs to an event that is already included in another multi-night pass")
+        end
+        if reparenting && events[previous_event_id]&.organization_id != event.organization_id &&
+            type.ticket_type_included_events.exists?
+          @errors.add(:event, "must belong to the same organization as its included events")
+        end
+      end
     end
     type.validate_inventory_setup(@errors)
     unless type.registration_kind?
