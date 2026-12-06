@@ -451,7 +451,9 @@ export function parseCliArgs(argv, env = process.env) {
     allowUnpinnedNetlifyDeploy: false,
     adminToken: env.HAFAPASS_ADMIN_TOKEN,
     checkIndexMeta: true,
-    timeoutMs: env.VERIFY_TIMEOUT_MS !== undefined ? env.VERIFY_TIMEOUT_MS : 15_000,
+    timeoutMs: env.VERIFY_TIMEOUT_MS !== undefined && String(env.VERIFY_TIMEOUT_MS).trim() !== ''
+      ? env.VERIFY_TIMEOUT_MS
+      : 15_000,
   }
 
   const valueFlags = new Map([

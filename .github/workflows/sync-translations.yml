@@ -130,11 +130,19 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           set -euo pipefail
-          git add \
-            hafapass_frontend/src/locales \
-            hafapass_frontend/gt-lock.json \
-            hafapass_api/config/email_locales \
-            hafapass_api/config/locales
+          git add -- \
+            ':(glob)hafapass_frontend/src/locales/*.json' \
+            'hafapass_frontend/gt-lock.json' \
+            ':(glob)hafapass_api/config/email_locales/*.yml' \
+            ':(glob)hafapass_api/config/locales/*.yml'
+
+          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml)'
+          unexpected_files="$(git diff --cached --name-status --no-renames | grep -Ev "^[AM]$(printf '\t')${allowed_path_pattern}\$" || true)"
+          if [ -n "$unexpected_files" ]; then
+            echo "Refusing to package patch: staged diff includes disallowed status or path:" >&2
+            echo "$unexpected_files" >&2
+            exit 1
+          fi
 
           if git diff --cached --quiet; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -206,10 +214,11 @@ jobs:
           git apply --index --check "$patch_file"
           git apply --index "$patch_file"
 
-          # Enforce that only expected catalog paths are staged in the sync PR.
-          unexpected_files="$(git diff --cached --name-only | grep -Ev '^(hafapass_frontend/src/locales/|hafapass_frontend/gt-lock\.json$|hafapass_api/config/email_locales/|hafapass_api/config/locales/)' || true)"
+          # Enforce that only added/modified expected catalog data paths are staged (no deletes/renames, no .rb/.js/workflow files).
+          allowed_path_pattern='(hafapass_frontend/src/locales/[^/]+\.json|hafapass_frontend/gt-lock\.json|hafapass_api/config/email_locales/[^/]+\.yml|hafapass_api/config/locales/[^/]+\.yml)'
+          unexpected_files="$(git diff --cached --name-status --no-renames | grep -Ev "^[AM]$(printf '\t')${allowed_path_pattern}\$" || true)"
           if [ -n "$unexpected_files" ]; then
-            echo "Refusing to publish PR: patch touched unexpected files:" >&2
+            echo "Refusing to publish PR: patch touched unexpected files or status:" >&2
             echo "$unexpected_files" >&2
             exit 1
           fi
@@ -262,7 +271,7 @@ jobs:
           if [ "$USING_SYNC_TOKEN" != "true" ]; then
             {
               echo ""
-              echo "> **CI check trigger note:** This PR was created/updated using the default \`GITHUB_TOKEN\`, so GitHub will not automatically trigger PR CI workflows. Close and reopen the PR (or push an operator commit) to trigger required PR CI checks, or configure the optional \`TRANSLATIONS_SYNC_TOKEN\` secret (PAT or GitHub App token)."
+              echo "> **CI check trigger note:** This PR was created/updated using the default \`GITHUB_TOKEN\`, so GitHub will not automatically trigger PR CI workflows. Close and reopen the PR to trigger required PR CI checks, or configure the optional \`TRANSLATIONS_SYNC_TOKEN\` secret (PAT or GitHub App token)."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 

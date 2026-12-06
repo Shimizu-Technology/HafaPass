@@ -39,9 +39,10 @@ module TranslationRolloutStatus
     ActiveModel::Type::Boolean.new.cast(env.fetch("HAFAPASS_MACHINE_TRANSLATION", "false")) == true
   end
 
-  # Matches GtTranslationService.event_allowed? token parsing:
-  # blank env allows all eligible events ("all"); non-blank env restricts to the
-  # exact stripped non-blank tokens ("allowlist").
+  # T4 reporting/gate contract aligned with T1 (#338)'s GtTranslationService.event_allowed?
+  # runtime enforcement (not enforced at runtime until T1 lands):
+  # blank env reports "all" (all eligible events); non-blank env reports "allowlist"
+  # with the exact stripped non-blank tokens.
   def machine_translation_allowlist_tokens(env: ENV)
     env.fetch("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS", "")
       .to_s

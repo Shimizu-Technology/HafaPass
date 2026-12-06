@@ -486,3 +486,29 @@ test('parses CLI arguments securely, reads HAFAPASS_ADMIN_TOKEN from env only, a
     CANDIDATE_SHA,
   )
 })
+
+test('treats empty VERIFY_TIMEOUT_MS env var as unset default 15000 while still rejecting invalid non-empty values', async () => {
+  const fromEmptyEnv = parseCliArgs([], { VERIFY_TIMEOUT_MS: '' })
+  assert.equal(fromEmptyEnv.timeoutMs, 15_000)
+
+  const fromWhitespaceEnv = parseCliArgs([], { VERIFY_TIMEOUT_MS: '   ' })
+  assert.equal(fromWhitespaceEnv.timeoutMs, 15_000)
+
+  const result = await verifyReleaseRevisions(
+    baseOptions({ timeoutMs: fromEmptyEnv.timeoutMs }),
+    { fetchImpl: makeFakeFetch() },
+  )
+  assert.equal(result.ok, true, result.failures.join('\n'))
+
+  for (const invalidEnvTimeout of ['abc', '0', '-1', 'NaN']) {
+    const parsedInvalid = parseCliArgs([], { VERIFY_TIMEOUT_MS: invalidEnvTimeout })
+    await assert.rejects(
+      () => verifyReleaseRevisions(baseOptions({ timeoutMs: parsedInvalid.timeoutMs }), {
+        fetchImpl: () => {
+          throw new Error('fetch should not be called for invalid VERIFY_TIMEOUT_MS')
+        },
+      }),
+      /timeoutMs must be a finite positive integer/,
+    )
+  }
+})

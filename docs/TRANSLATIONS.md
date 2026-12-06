@@ -35,7 +35,7 @@ three places, all following the pattern used by Marianas Open:
 | `HAFAPASS_ENABLED_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `en`) | Comma list of languages the API serves and validates on deploy (`bin/release-migrate`). Shared across Puma, embedded Solid Queue worker, and `bin/rails` tasks. |
 | `HAFAPASS_LOCALE_PREVIEW_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma list of operator-only rehearsal/preview locales while ordinary buyer ingress stays English. |
 | `HAFAPASS_MACHINE_TRANSLATION` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `false`) | `true` to send allowlisted/public organizer event text to GT and serve machine translations. Stays `false` pre-Copa. |
-| `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma-separated positive integer event IDs allowed for bounded machine-translation rehearsal. Blank means all eligible events (`scope: "all"`); non-blank restricts to exact stripped tokens (`scope: "allowlist"`). Never exposed in public health; readable only via admin `rollout_status`. |
+| `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma-separated positive integer event IDs for bounded machine-translation rehearsal. T4 reporting/gate contract aligned with T1 (`#338`)'s `GtTranslationService.event_allowed?` runtime enforcement (not enforced at runtime until T1 lands): blank reports `scope: "all"` (all eligible events); non-blank reports `scope: "allowlist"` with exact stripped tokens. Never exposed in public health; readable only via admin `rollout_status`. |
 | `HAFAPASS_ROLLOUT_ID` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) and Netlify build env (`HAFAPASS_ROLLOUT_ID` or `VITE_HAFAPASS_ROLLOUT_ID`) | Fresh opaque rollout step identifier set on each approved rollout change so restarted old deployments cannot masquerade as the new step. |
 | `HAFAPASS_PARITY_ROLLOUT_LOCALES` | Optional CI / local parity verification env | Extra comma-separated locales to enforce under strict catalog parity before promoting them into `RELEASE_GATE_LOCALES`. |
 
@@ -138,8 +138,8 @@ Catalog generation runs through one trusted workflow,
   `TRANSLATIONS_SYNC_TOKEN` (a fine-grained PAT or GitHub App token) when
   configured, falling back to `GITHUB_TOKEN`. Because PRs opened or updated
   with the default `GITHUB_TOKEN` do not automatically trigger GitHub Actions
-  PR CI checks, an operator must close and reopen the PR (or push a commit) to
-  run required PR checks whenever `TRANSLATIONS_SYNC_TOKEN` is unset.
+  PR CI checks, an operator must close and reopen the PR to run required PR
+  checks whenever `TRANSLATIONS_SYNC_TOKEN` is unset.
 - **Safe defaults:** `dry_run` defaults to `true` (runs payload hygiene +
   offline parity checks with zero GT calls, zero writes, and no GT secrets) and
   `rebind_lock` defaults to `false`.
@@ -228,8 +228,9 @@ Both hosts build and deploy solely from committed, validated catalogs:
 
 Before flipping any translation rollout flag or promoting a locale, run
 `scripts/verify-release-revisions.mjs` to prove Render and Netlify are serving
-the exact same reviewed commit SHA, rollout IDs, locale posture, allowlist
-event IDs, and (on Render-only steps) pinned Netlify deploy ID:
+the exact same reviewed commit SHA, rollout IDs, locale posture, allowlist scope
+and event IDs, and pinned Netlify deploy ID (required on every step unless
+`--allow-unpinned-netlify-deploy` is explicitly passed):
 
 - **Render public health (`GET /api/v1/health`):** adds only `enabled_locales`,
   `preview_locales`, `machine_translation`,
@@ -242,7 +243,8 @@ event IDs, and (on Render-only steps) pinned Netlify deploy ID:
   `preview_locales`, `machine_translation`,
   `machine_translation_allowlist_scope` (`"all"` when blank, `"allowlist"` when
   non-blank), `machine_translation_allowlist_event_ids` (exact stripped
-  non-blank tokens matching `GtTranslationService.event_allowed?`),
+  non-blank tokens aligned with T1 `#338`'s `GtTranslationService.event_allowed?`
+  runtime enforcement, which takes effect once T1 lands),
   `machine_translation_allowlist_count`,
   `machine_translation_allowlist_invalid_count`, and `rollout_id` from the
   serving process.
@@ -262,6 +264,7 @@ node scripts/verify-release-revisions.mjs \
   --expected-render-preview-locales="ja" \
   --expected-netlify-locales="en" \
   --expected-machine-translation="true" \
+  --expected-allowlist-scope="allowlist" \
   --expected-allowlist-event-ids="101,202" \
   --expected-netlify-deploy-id="<pinned-reviewed-netlify-deploy-id>"
 ```
@@ -271,11 +274,16 @@ node scripts/verify-release-revisions.mjs \
   tokens never appear in argv or shell history). Clerk session tokens are
   short-lived (typically ~60 seconds); mint a fresh admin token immediately
   before running the command.
+- **Allowlist scope:** `--expected-allowlist-scope` (or
+  `EXPECTED_ALLOWLIST_SCOPE`) accepts `"all"` or `"allowlist"` (optional; when
+  omitted, inferred as `"all"` when `--expected-allowlist-event-ids` is empty
+  and `"allowlist"` when non-empty, and rejected if the explicit scope
+  contradicts the event ID list).
 - **Pinned Netlify deploy ID:** `--expected-netlify-deploy-id` (or
-  `EXPECTED_NETLIFY_DEPLOY_ID`) is required by default so Render-only rollout
-  steps cannot miss an unapproved Netlify promotion. Pass
-  `--allow-unpinned-netlify-deploy` only when deliberately skipping deploy-ID
-  pinning (emits a visible warning).
+  `EXPECTED_NETLIFY_DEPLOY_ID`) is required on every step by default (not only
+  Render-only steps) so an unapproved Netlify promotion cannot slip through.
+  Pass `--allow-unpinned-netlify-deploy` only when deliberately skipping
+  deploy-ID pinning (emits a visible warning).
 
 Each approved rollout step assigns a fresh opaque `HAFAPASS_ROLLOUT_ID` in the
 same Render env change (and Netlify build env when Netlify changes; remember to
