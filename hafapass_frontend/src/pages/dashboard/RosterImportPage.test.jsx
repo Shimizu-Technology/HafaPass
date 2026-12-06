@@ -2543,6 +2543,8 @@ describe('RosterImportPage', () => {
       }
       const wakeGet1 = createDeferred()
       const wakeGet2 = createDeferred()
+      let wakeGet1Signal = null
+      let wakeGet2Signal = null
       let detailCalls = 0
       const baseGet = apiClient.get.getMockImplementation()
       apiClient.get.mockImplementation((url, config) => {
@@ -2551,9 +2553,15 @@ describe('RosterImportPage', () => {
         }
         if (url === '/organizer/events/11/roster_import_previews/109') {
           detailCalls += 1
-          if (detailCalls === 2) return wakeGet1.promise
-          if (detailCalls === 3) return Promise.reject({ response: { status: 500, data: { error: 'Ready filter failed' } } })
-          if (detailCalls === 5) return wakeGet2.promise
+          if (detailCalls === 2) {
+            wakeGet1Signal = config?.signal
+            return wakeGet1.promise
+          }
+          if (detailCalls === 4) {
+            wakeGet2Signal = config?.signal
+            return wakeGet2.promise
+          }
+          if (detailCalls === 5) return Promise.reject({ response: { status: 500, data: { error: 'Ready filter failed' } } })
           return Promise.resolve({
             data: {
               preview: activePreview,
@@ -2575,19 +2583,41 @@ describe('RosterImportPage', () => {
         await Promise.resolve()
       })
       expect(detailCalls).toBe(2)
+      expect(wakeGet1Signal?.aborted).toBe(false)
       expect(screen.queryByText('Wake Cancel Athlete')).not.toBeInTheDocument()
 
       await user.upload(screen.getByLabelText(/UTF-8 CSV file/i), makeCsvFile('Full Name,Email\nOther,o@example.test\n', 'other.csv'))
+      expect(wakeGet1Signal?.aborted).toBe(true)
       expect(screen.queryByText(/No rows match this filter/i)).not.toBeInTheDocument()
       expect(screen.getByText(/Preview rows are hidden until refreshed/i)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Refresh preview/i })).toBeEnabled()
 
-      // 2. Switching to Ready filter fails -> Refresh preview stays available; clicking it recovers
+      await user.click(screen.getByRole('button', { name: /Refresh preview/i }))
+      expect(detailCalls).toBe(3)
+      expect(await screen.findByText('Wake Cancel Athlete')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
+
+      // 2. Trigger a second wake recheck and keep wakeGet2 pending, then fail the Ready filter GET ->
+      // rows stay hidden and Refresh preview remains available; clicking it recovers
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+      expect(detailCalls).toBe(4)
+      expect(wakeGet2Signal?.aborted).toBe(false)
+      expect(screen.queryByText('Wake Cancel Athlete')).not.toBeInTheDocument()
+
       await user.click(screen.getByRole('button', { name: /^ready$/i }))
+      expect(detailCalls).toBe(5)
+      expect(wakeGet2Signal?.aborted).toBe(true)
       expect(await screen.findByRole('alert')).toHaveTextContent('Ready filter failed')
+      expect(screen.queryByText('Wake Cancel Athlete')).not.toBeInTheDocument()
+      expect(screen.queryByText(/No rows match this filter/i)).not.toBeInTheDocument()
+      expect(screen.getByText(/Preview rows are hidden until refreshed/i)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Refresh preview/i })).toBeEnabled()
 
       await user.click(screen.getByRole('button', { name: /Refresh preview/i }))
+      expect(detailCalls).toBe(6)
       expect(await screen.findByText('Wake Cancel Athlete')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
     } finally {
