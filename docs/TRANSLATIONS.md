@@ -29,11 +29,17 @@ three places, all following the pattern used by Marianas Open:
 
 | Name | Where | Used for |
 | --- | --- | --- |
-| `GT_API_KEY` | Local `npm run translate` runs, Render API service, and any Render worker that runs jobs | Generating interface/email translations to review and commit; event text translation jobs. Netlify builds don't use it (they run `build:no-translate`). |
-| `GT_PROJECT_ID` | Same places as `GT_API_KEY` | Same. |
-| `VITE_ENABLED_LOCALES` | Netlify | Comma list of buyer languages offered in the app (default `en`). With only English the language switcher is hidden. |
-| `HAFAPASS_ENABLED_LOCALES` | Render API and worker | Comma list of languages the API answers in (event text, the language saved on orders). Default `en`; keep it in step with `VITE_ENABLED_LOCALES`. |
-| `HAFAPASS_MACHINE_TRANSLATION` | Render API and worker | `true` to send organizer event text to GT and serve the results. Default off. |
+| `GT_API_KEY` | Trusted `.github/workflows/sync-translations.yml` secrets, Render API (`render.yaml`, `sync: false`) | Post-Copa catalog generation (`workflow_dispatch`) and API event-text translation jobs. Never used on Netlify deploys (`build:no-translate` is offline). |
+| `GT_PROJECT_ID` | Same places as `GT_API_KEY` | Dedicated HåfaPass General Translation project ID. Provisioned post-Copa (T8). |
+| `VITE_ENABLED_LOCALES` | Netlify build env | Comma list of buyer languages offered in the app (default `en`). Also drives Netlify's offline parity gate and `/release.json` `enabled_locales`. |
+| `HAFAPASS_ENABLED_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `en`) | Comma list of languages the API serves and validates on deploy (`bin/release-migrate`). Shared across Puma, embedded Solid Queue worker, and `bin/rails` tasks. |
+| `HAFAPASS_LOCALE_PREVIEW_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma list of operator-only rehearsal/preview locales while ordinary buyer ingress stays English. |
+| `HAFAPASS_MACHINE_TRANSLATION` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `false`) | `true` to send allowlisted/public organizer event text to GT and serve machine translations. Stays `false` pre-Copa. |
+| `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma-separated positive integer event IDs for bounded machine-translation rehearsal. T4 reporting/gate contract aligned with T1 (`#338`)'s `GtTranslationService.event_allowed?` runtime enforcement (not enforced at runtime until T1 lands): blank reports `scope: "all"` (all eligible events); non-blank reports `scope: "allowlist"` with exact stripped tokens. Never exposed in public health; readable only via admin `rollout_status`. |
+| `HAFAPASS_ROLLOUT_ID` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) and Netlify build env (`HAFAPASS_ROLLOUT_ID` or `VITE_HAFAPASS_ROLLOUT_ID`) | Fresh opaque rollout step identifier set on each approved rollout change so restarted old deployments cannot masquerade as the new step. |
+| `HAFAPASS_PARITY_ROLLOUT_LOCALES` | Optional CI / local parity verification env | Extra comma-separated locales to enforce under strict catalog parity before promoting them into `RELEASE_GATE_LOCALES`. |
+
+> **Render Blueprint sync policy:** `render.yaml` declares the flags-off defaults in the `hafapass-staging-runtime` `envVarGroup` and keeps `GT_API_KEY`/`GT_PROJECT_ID` as `sync: false`. During T9 activation and subsequent rollout steps, commit rollout flag and `HAFAPASS_ROLLOUT_ID` changes to `render.yaml` (or ensure Render Blueprint auto-sync cannot overwrite dashboard edits) so a Blueprint sync never unexpectedly reverts an active rollout.
 
 ## Rollout gates (current state)
 
@@ -65,23 +71,268 @@ Without the GT variables nothing is sent to GT: builds use the committed locale
 files, event text stays English in every language, and the organizer page says
 automatic translation is not set up.
 
-## Privacy
+## Privacy policy status
 
-General Translation is a subprocessor when machine translation is on: it
-receives the English title, short description and description of **published,
-publicly visible** events and the names and descriptions of their ticket
-types. Drafts, hidden (policy-held) events and live-money proof events are never
-sent, and nothing about buyers (names, emails, orders) is sent. The interface and
-email copy sent by the `gt` CLI contains no personal data. The privacy policy's
-subprocessor list should name General Translation before the switch is turned
-on (policy text is maintained separately).
+General Translation is a subprocessor **only once live catalog uploads (T8) or
+runtime machine translation (T9) are enabled after Copa**. Before Copa, all
+translation rollout flags stay off (`en` only, `HAFAPASS_MACHINE_TRANSLATION=false`,
+blank preview/allowlist/rollout IDs), zero paid GT calls are executed, and no
+catalog or event text is uploaded to General Translation.
 
-Use a GT project that belongs to HåfaPass. GT applies project-level context to
-every request; the first locale files were generated in the Marianas Open
-project, which describes jiu-jitsu tournaments, and words like “event” came back
-as “tournament” (대회, 大会, 赛事) until they were corrected by hand. Once
-HåfaPass has its own project, run `npm run translate -- --force` once (see
-below) and review the result.
+When runtime machine translation is turned on after Copa, General Translation
+receives only the English title, short description, and description of
+**published, publicly visible** (or explicitly allowlisted) events and the names
+and descriptions of their ticket types. Drafts, hidden (policy-held) events, and
+live-money proof events are never sent, and buyer personal data (names, emails,
+orders, tickets) is never sent. Interface and email source catalogs are checked
+by an explicit payload-hygiene gate (`checkPayloadHygiene`) before any GT CLI
+invocation to block secrets and non-placeholder email addresses.
+
+**Status:** Privacy policy subprocessor disclosure (`privacy-scope`) naming
+General Translation is still required and must be signed off before production
+activation (T9).
+
+## Project-level glossary and GT directives
+
+Use a dedicated General Translation project owned by HåfaPass (not Marianas
+Open). GT applies project-level instructions to every catalog and runtime call;
+the initial prototype catalogs came from the Marianas Open project, which skewed
+“event” toward “tournament” (대회, 大会, 赛事). Configure the dedicated HåfaPass
+GT project with these directives before the first post-Copa upload:
+
+- **Domain:** HåfaPass is a local event ticketing platform on Guam covering
+  concerts, festivals, community gatherings, workshops, classes, and sports
+  events — translate “event” generally, not as “tournament”.
+- **Keep unchanged:** Brand names (`HåfaPass`, `Shimizu Technology`), CHamoru
+  greetings and terms (`Håfa Adai`, `Guåhan`), Guam village names (e.g.
+  `Hagåtña`, `Tumon`, `Tamuning`, `Dededo`, `Yigo`), venue names, street
+  addresses, and organizer/person names.
+- **Currency & time:** Prices are always in US dollars (`USD` / `$`), and event
+  times default to Guam time (`ChST` / `Pacific/Guam`). Never convert currencies
+  or invent time zones.
+- **Disclosures & fees:** Distinguish the ticketing service fee from government
+  taxes. Translate all-in pricing, refund deadlines, transfer rules, and age/ID
+  requirements literally and accurately without softening obligations.
+- **Placeholders & markup:** Preserve `{{placeholder}}`, `%{placeholder}`, `%@`,
+  ICU syntax, link targets, and safe tag names exactly.
+
+## Trusted catalog sync workflow and lock rebind
+
+Catalog generation runs through one trusted workflow,
+`.github/workflows/sync-translations.yml`, backed by
+`hafapass_frontend/scripts/sync-translations.mjs` and
+`hafapass_frontend/scripts/sync-translations-lib.mjs`:
+
+- **Trigger and branch restriction:** `workflow_dispatch` only on
+  `refs/heads/main` in `Shimizu-Technology/HafaPass` — never `pull_request`,
+  `pull_request_target`, or feature branches, so `GT_API_KEY` and
+  `GT_PROJECT_ID` are never exposed to fork PRs or unreviewed branches.
+- **Least-privilege isolation:** Workflow-level permissions are `contents: read`
+  and checkout uses `persist-credentials: false`. Dry runs (`dry_run=true`)
+  never receive `GT_API_KEY` or `GT_PROJECT_ID` in the step environment. Live
+  sync runs `npm ci` and `gt` inside the read-only `sync-catalogs` job, uploads
+  the validated catalog diff patch, and delegates git push and PR creation to a
+  separate `publish-pr` job (`contents: write`, `pull-requests: write`) that
+  never sees GT credentials.
+- **PR CI trigger behavior:** `publish-pr` uses optional secret
+  `TRANSLATIONS_SYNC_TOKEN` (a fine-grained PAT or GitHub App token) when
+  configured, falling back to `GITHUB_TOKEN`. Because PRs opened or updated
+  with the default `GITHUB_TOKEN` do not automatically trigger GitHub Actions
+  PR CI checks, an operator must close and reopen the PR to run required PR
+  checks whenever `TRANSLATIONS_SYNC_TOKEN` is unset.
+- **Safe defaults:** `dry_run` defaults to `true` (runs payload hygiene +
+  offline parity checks with zero GT calls, zero writes, and no GT secrets) and
+  `rebind_lock` defaults to `false`.
+- **Execution flow (`dry_run=false`):**
+  1. Validates every token in `locales` and `release_locales` upfront (unknown
+     locale codes fail fast before invoking GT) and rejects `rebind_lock=true`
+     on partial locale subsets.
+  2. Runs `checkPayloadHygiene` across `en.json`, `en.metadata.json`,
+     `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, all existing
+     translated target catalogs (because pinned `gt@2.16.4` enables
+     `--save-local` by default), and `gt.config.json` (`tl` → `fil` mapping and
+     all six target locales). Any secret, personal email, or metadata hygiene
+     failure aborts before invoking GT.
+  3. Snapshots `gt.config.json`, `gt-lock.json`,
+     `hafapass_api/config/translation_catalog_manifest.json`, all target
+     catalogs, and all English source files (`en.json`, `en.metadata.json`,
+     `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, and
+     `receipt_dates.yml`), recording SHA-256 hashes of every English source file
+     and non-requested target catalog.
+  4. Runs `npx gt translate --omit-config-ids` (for non-rebind metered
+     subset runs such as `ja` or `ko`, passes a temporary subset `--config`
+     containing only the requested locales alongside `--locales <subset>` so
+     `gt@2.16.4`'s config-union behavior cannot translate sibling locales).
+  5. Verifies no English source file, `gt.config.json`, or non-requested target
+     catalog was mutated or deleted, validates every generated frontend JSON
+     file, Rails email YAML file, and `gt-lock.json` v2 schema with T3's strict
+     parser (rejecting YAML aliases), updates
+     `hafapass_api/config/translation_catalog_manifest.json` with current
+     source/target SHA-256 hashes for the synced locales, and verifies
+     `ticket_documents.*.yml` and manifest hashes for any requested
+     `release_locales`.
+  6. On any GT failure, timeout, English source mutation, rebind mismatch, or
+     parity error, restores all snapshotted files atomically, redacts
+     credentials from logs, records retry ownership (`@leonshimizu` / release
+     lead) in `$GITHUB_STEP_SUMMARY`, and exits non-zero.
+  7. On success, passes the validated catalog patch to `publish-pr`, which opens
+     or updates one PR containing frontend JSON, `gt-lock.json`, and Rails email
+     YAML from the exact same `main` revision.
+
+### Post-Copa `gt-lock.json` rebind procedure (T8 only)
+
+> **Do not run live rebind before Copa.** Pre-Copa testing uses local stubs and
+> fixtures only (`hafapass_frontend/src/test/syncTranslations.test.js`). Live
+> lock rebind uploads English source catalogs to the dedicated HåfaPass GT
+> project and cannot be unsent.
+
+Once Leon confirms funding, provisions scoped `GT_API_KEY` and `GT_PROJECT_ID`
+for the dedicated HåfaPass GT project, and verifies payload hygiene:
+
+1. Run `Sync Translations` from `main` with `dry_run=true`, `rebind_lock=true`,
+   `locales=all` to confirm payload hygiene and command plan without touching
+   GT. (`rebind_lock=true` requires `locales=all` — all six configured target
+   locales — so `gt-lock.json` is never rewritten with a partial locale subset
+   that fails full `validate()`.)
+2. Run `Sync Translations` from `main` with `dry_run=false`, `rebind_lock=true`,
+   `locales=all` to cleanly rebind `gt-lock.json` to the dedicated HåfaPass GT
+   project. The script removes the old Marianas Open `gt-lock.json`, runs
+   `npx gt translate --omit-config-ids --no-save-local --force`, and refuses the
+   result unless the new `gt-lock.json` passes full six-locale v2 schema
+   validation with a **new `branchId`** different from the prior lockfile.
+3. For targeted follow-up or metered per-locale refreshes after the lockfile is
+   bound (e.g. `ja`, then `ko`, then `zh`, `zh-Hant`, `tl`, `pt`), run with
+   `rebind_lock=false` and `locales=<subset>` so the existing six-locale
+   `gt-lock.json` stays intact.
+4. Confirm incremental caching and override preservation with a second normal
+   run (`rebind_lock=false`, `force=false`) after making a reviewed override;
+   `gt translate` uses `--save-local` by default so hand-reviewed edits survive.
+
+## Bootstrap-to-hard-gate transition and offline build parity
+
+Both hosts build and deploy solely from committed, validated catalogs:
+
+- **Netlify (`netlify.toml` and `hafapass_frontend/netlify.toml`):** runs
+  `npm run build:no-translate`, which executes `npm run verify:translations`
+  (`hafapass_frontend/scripts/verify-catalog-parity.mjs`) before `vite build`.
+  It never calls General Translation and never mutates files on disk.
+- **Render / Rails (`hafapass_api`):** CI runs
+  `bundle exec rails translations:verify_parity`, and Render's
+  `preDeployCommand` (`hafapass_api/bin/release-migrate`) runs
+  `TranslationCatalogParity.verify!` before `db:migrate`. If an enabled release
+  locale is missing or invalid in `config/email_locales/<locale>.yml` or
+  `config/locales/ticket_documents.<locale>.yml`, the deploy aborts before
+  migrating so Render keeps the last-good release.
+- **Source-change staleness approval manifest:**
+  `hafapass_api/config/translation_catalog_manifest.json` records SHA-256 hashes
+  of English source files and target catalogs for each approved locale. During
+  pre-Copa English-only bootstrap (`{"version": 1, "locales": {}}`), manifest
+  hash enforcement is inactive. Once a locale is enabled, both Netlify
+  (`verify-catalog-parity.mjs`) and Render (`TranslationCatalogParity`) require
+  the manifest entry for that locale to match the current English sources and
+  target catalogs — so an English wording edit (even with unchanged keys and
+  placeholders) fails build/deploy until the locale is re-synced or explicitly
+  re-approved offline after human review:
+  ```bash
+  cd hafapass_frontend
+  node scripts/sync-translations.mjs --approve-locales=ja
+  ```
+  `--approve-locales=<list>` is 100% offline (zero GT calls, zero GT secrets):
+  it runs payload hygiene and strict parity across frontend JSON, Rails email
+  YAML, and `ticket_documents.<locale>.yml` before updating
+  `hafapass_api/config/translation_catalog_manifest.json`.
+- **Bootstrap vs. hard gate:** During pre-Copa bootstrap, `RELEASE_GATE_LOCALES`
+  is `[]` in both `hafapass_frontend/scripts/translate-safe-lib.mjs` (and
+  `parity.test.js`) and `hafapass_api/app/services/translation_catalog_parity.rb`
+  (and `ticket_documents_parity_spec.rb`), and all target locales stay disabled.
+  English-only `T5a`–`T7c` updates pass while disabled catalogs still pass parse
+  integrity, root structure, and markup/link safety checks. Once a locale is
+  enabled via `VITE_ENABLED_LOCALES` / `HAFAPASS_ENABLED_LOCALES` (or promoted
+  into `RELEASE_GATE_LOCALES` in T8), every source change must ship with
+  complete validated frontend JSON, Rails email YAML, and
+  `ticket_documents.<locale>.yml` from the same commit or fail build/deploy.
+
+## Cross-deployment revision and rollout-identity gate
+
+Before flipping any translation rollout flag or promoting a locale, run
+`scripts/verify-release-revisions.mjs` to prove Render and Netlify are serving
+the exact same reviewed commit SHA, rollout IDs, locale posture, allowlist scope
+and event IDs, and pinned Netlify deploy ID (required on every step unless
+`--allow-unpinned-netlify-deploy` is explicitly passed):
+
+- **Render public health (`GET /api/v1/health`):** adds only `enabled_locales`,
+  `preview_locales`, `machine_translation`,
+  `machine_translation_allowlist_count`, and `rollout_id` alongside existing
+  `status`, `timestamp`, and `revision`. Never exposes event IDs, credentials,
+  or malformed raw env values.
+- **Render operator rollout status (`GET /api/v1/admin/translations/rollout_status`):**
+  platform-admin authenticated (`401`/`403` otherwise,
+  `Cache-Control: private, no-store`), returning `revision`, `enabled_locales`,
+  `preview_locales`, `machine_translation`,
+  `machine_translation_allowlist_scope` (`"all"` when blank, `"allowlist"` when
+  non-blank), `machine_translation_allowlist_event_ids` (exact stripped
+  non-blank tokens aligned with T1 `#338`'s `GtTranslationService.event_allowed?`
+  runtime enforcement, which takes effect once T1 lands),
+  `machine_translation_allowlist_count`,
+  `machine_translation_allowlist_invalid_count`, and `rollout_id` from the
+  serving process.
+- **Netlify `/release.json` and HTML shell `<meta>` tags:** emits build-time
+  `revision`, `enabled_locales`, `rollout_id`, and `deploy_id` (from Netlify's
+  `DEPLOY_ID`) in `/release.json` and atomically embeds the exact same four
+  non-secret values as `<meta name="hafapass-revision">`,
+  `<meta name="hafapass-deploy-id">`, `<meta name="hafapass-rollout-id">`, and
+  `<meta name="hafapass-enabled-locales">` in `index.html`.
+  `verify-release-revisions.mjs` requires all four HTML `<meta>` tags to match
+  both `/release.json` and the expected values (even when
+  `--allow-unpinned-netlify-deploy` is used), catching any mixed mid-promotion
+  deployment.
+
+Example verification command:
+
+```bash
+printf 'Admin token: ' >&2; IFS= read -r -s HAFAPASS_ADMIN_TOKEN && echo >&2 && export HAFAPASS_ADMIN_TOKEN
+node scripts/verify-release-revisions.mjs \
+  --expected-sha="<candidate-git-sha>" \
+  --expected-render-rollout-id="rollout-2027-02-01-step1" \
+  --expected-netlify-rollout-id="rollout-2027-02-01-step0" \
+  --expected-render-locales="en" \
+  --expected-render-preview-locales="ja" \
+  --expected-netlify-locales="en" \
+  --expected-machine-translation="true" \
+  --expected-allowlist-scope="allowlist" \
+  --expected-allowlist-event-ids="101,202" \
+  --expected-netlify-deploy-id="<pinned-reviewed-netlify-deploy-id>"
+unset HAFAPASS_ADMIN_TOKEN
+```
+
+- **Bearer token handling:** `verify-release-revisions.mjs` reads the admin
+  bearer token ONLY from `HAFAPASS_ADMIN_TOKEN` (no `--admin-token` CLI flag, so
+  tokens never appear in process `argv`). Reading the token with a hidden
+  `read -r -s` prompt and running `unset HAFAPASS_ADMIN_TOKEN` afterward also
+  keeps the token out of shell history and the interactive shell environment.
+  Clerk session tokens are short-lived (typically ~60 seconds); mint a fresh
+  admin token immediately before running the command.
+- **Allowlist scope:** `--expected-allowlist-scope` (or
+  `EXPECTED_ALLOWLIST_SCOPE`) accepts `"all"` or `"allowlist"` (optional; when
+  omitted, inferred as `"all"` when `--expected-allowlist-event-ids` is empty
+  and `"allowlist"` when non-empty, and rejected if the explicit scope
+  contradicts the event ID list).
+- **Pinned Netlify deploy ID:** `--expected-netlify-deploy-id` (or
+  `EXPECTED_NETLIFY_DEPLOY_ID`) is required on every step by default (not only
+  Render-only steps) so an unapproved Netlify promotion cannot slip through.
+  Pass `--allow-unpinned-netlify-deploy` only when deliberately skipping
+  deploy-ID pinning (emits a visible warning).
+
+Each approved rollout step assigns a fresh opaque `HAFAPASS_ROLLOUT_ID` in the
+same Render env change (and Netlify build env when Netlify changes; remember to
+commit `render.yaml` updates or prevent Blueprint auto-sync from overwriting
+dashboard flips). The gate fails non-zero if either host is unreachable/failing,
+either host lags on an older SHA, a live deployment has the expected SHA but
+stale locale/flag config, a restarted old Render deployment keeps an old
+`rollout_id`, the allowlist scope mismatches (`"all"` vs `"allowlist"`), invalid
+allowlist tokens are present, the allowlist has the expected count but a
+different event ID, or Netlify serves a different `deploy_id` than the pinned
+reviewed deploy.
 
 ## Interface text (frontend)
 
@@ -110,19 +361,20 @@ Commands:
 
 ```bash
 cd hafapass_frontend
-npm run translate          # translate changed keys (needs GT_API_KEY/GT_PROJECT_ID)
-npm run translate -- --force  # retranslate everything
-npm run build              # runs translate:safe first, then vite build
-npm run build:no-translate # vite build only
+npm run verify:translations # offline strict parity gate (zero GT calls, zero writes)
+npm run build:no-translate  # verify:translations + vite build (used by Netlify & CI)
+npm run translate           # translate changed keys locally (post-Copa, needs GT creds)
+npm run translate -- --force # retranslate everything (post-Copa)
+npm run build               # runs translate:safe first, then vite build
 ```
 
-Netlify runs `npm run build:no-translate`, so deploys never call General
-Translation, even with the variables set on the site. Translations are
-generated deliberately (`npm run translate`), reviewed and committed; the
-build only bundles the committed files. Switching Netlify back to
-`npm run build` is a spending decision for Leon. Commit `gt-lock.json` with
-the reviewed locale files so later translate runs, local builds, CI and the
-API's email copy all start from the same text.
+Netlify runs `npm run build:no-translate`, so deploys verify committed catalog
+parity offline and never call General Translation, even if `GT_API_KEY` is set
+on the site. Translations are generated deliberately via
+`.github/workflows/sync-translations.yml`, reviewed, and committed; both hosts
+deploy solely from committed, validated catalogs. Commit `gt-lock.json` with the
+reviewed locale files so later sync runs, CI, and Rails email/document copy all
+start from the same source revision.
 
 Runtime (`src/i18n.js`): react-i18next with English bundled and the other
 languages as separate chunks loaded on demand. Detection order is the saved
