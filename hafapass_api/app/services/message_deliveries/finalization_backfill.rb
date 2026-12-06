@@ -4,20 +4,24 @@ module MessageDeliveries
   class FinalizationBackfill
     DEFAULT_BATCH_SIZE = 100
     DEFAULT_MAX_ROWS = 1_000
+    DEFAULT_MAX_SCAN = 50_000
 
     def self.call(after_id: 0, batch_size: DEFAULT_BATCH_SIZE, max_rows: DEFAULT_MAX_ROWS,
-      now: Time.current, dry_run: false)
-      new(after_id: after_id, batch_size: batch_size, max_rows: max_rows, now: now, dry_run: dry_run).call
+      max_scan: nil, now: Time.current, dry_run: false)
+      new(after_id: after_id, batch_size: batch_size, max_rows: max_rows, max_scan: max_scan,
+        now: now, dry_run: dry_run).call
     end
 
-    def initialize(after_id:, batch_size:, max_rows:, now:, dry_run:)
+    def initialize(after_id:, batch_size:, max_rows:, max_scan:, now:, dry_run:)
       @after_id = Integer(after_id)
       @batch_size = Integer(batch_size)
       @max_rows = Integer(max_rows)
+      @max_scan = max_scan.nil? ? [@max_rows * 50, DEFAULT_MAX_SCAN].max : Integer(max_scan)
       @now = now
       @dry_run = dry_run == true
       raise ArgumentError, "batch_size must be positive" unless @batch_size.positive?
       raise ArgumentError, "max_rows must be positive" unless @max_rows.positive?
+      raise ArgumentError, "max_scan must be positive" unless @max_scan.positive?
     end
 
     def call
@@ -25,35 +29,40 @@ module MessageDeliveries
       examined = 0
       finalized = 0
       skipped = 0
+      errors = 0
       exhausted = false
 
-      while examined < @max_rows
-        limit = [@batch_size, @max_rows - examined].min
+      while finalized < @max_rows && examined < @max_scan
+        limit = [@batch_size, @max_scan - examined].min
         ids = candidate_scope.where("id > ?", cursor).order(:id).limit(limit).pluck(:id)
         if ids.empty?
           exhausted = true
           break
         end
 
-        cursor = ids.last
-        examined += ids.size
-
         ids.each do |id|
-          if process_candidate(id)
+          cursor = id
+          examined += 1
+          case process_candidate(id)
+          when :finalized
             finalized += 1
+          when :error
+            errors += 1
           else
             skipped += 1
           end
+
+          break if finalized >= @max_rows || examined >= @max_scan
         end
 
-        if ids.size < limit
+        if finalized < @max_rows && examined < @max_scan && ids.size < limit
           exhausted = true
           break
         end
       end
 
       exhausted = !candidate_scope.where("id > ?", cursor).exists? unless exhausted
-      { examined: examined, finalized: finalized, skipped: skipped, last_id: cursor, exhausted: exhausted }
+      { examined: examined, finalized: finalized, skipped: skipped, errors: errors, last_id: cursor, exhausted: exhausted }
     end
 
     private
@@ -63,6 +72,8 @@ module MessageDeliveries
         .slice("sent", "delivered", "bounced", "complained", "suppressed", "cancelled")
         .values
       failed_status = MessageDelivery.statuses.fetch("failed")
+      cancelled_status = MessageDelivery.statuses.fetch("cancelled")
+      campaign_cancelled_status = CommunicationCampaign.statuses.fetch("cancelled")
 
       MessageDelivery
         .where(content_finalized_at: nil)
@@ -72,29 +83,37 @@ module MessageDeliveries
           terminal_statuses, failed_status, PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
         )
         .where("send_lease_expires_at IS NULL OR send_lease_expires_at <= ?", @now)
-        .where(provider_outcome_unknown: false)
-        .where.not(
-          "provider = 'resend' AND (provider_id IS NULL OR provider_id ~ '^[[:space:]]*$') " \
-          "AND provider_attempted_at IS NULL AND attempts > 0"
+        .where("replay_requested_at IS NULL OR replay_requested_at <= ?", @now - MessageDelivery::REPLAY_COOLDOWN)
+        .without_unconfirmed_provider_result
+        .where(
+          "NOT (template = 'communication_campaign' AND status = ? AND last_error = ? " \
+          "AND content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL " \
+          "AND communication_campaign_id IS NOT NULL " \
+          "AND EXISTS (SELECT 1 FROM communication_campaigns cc " \
+          "WHERE cc.id = message_deliveries.communication_campaign_id AND cc.status <> ?))",
+          cancelled_status, CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR, campaign_cancelled_status
         )
     end
 
     def process_candidate(id)
       if @dry_run
         delivery = MessageDelivery.find_by(id: id)
-        return false unless delivery && delivery.content_finalized_at.nil?
+        return :skipped unless delivery && delivery.content_finalized_at.nil?
 
-        return delivery.eligible_for_content_finalization?(now: @now)
+        return delivery.eligible_for_content_finalization?(now: @now) ? :finalized : :skipped
       end
 
       MessageDelivery.transaction do
         delivery = MessageDelivery.where(id: id).lock("FOR UPDATE SKIP LOCKED").first
-        next false unless delivery && delivery.content_finalized_at.nil?
-        next false unless delivery.eligible_for_content_finalization?(now: @now)
+        next :skipped unless delivery && delivery.content_finalized_at.nil?
+        next :skipped unless delivery.eligible_for_content_finalization?(now: @now)
 
         delivery.update!(content_finalized_at: delivery.historical_finalization_timestamp(now: @now))
-        true
+        :finalized
       end
+    rescue StandardError => error
+      Rails.logger.warn("[MessageDeliveries::FinalizationBackfill] row_error error_class=#{error.class.name}")
+      :error
     end
   end
 end

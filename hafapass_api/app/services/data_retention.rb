@@ -522,6 +522,8 @@ class DataRetention
       end
 
       purge_time = [Time.current, locked.content_finalized_at].max
+      cleaned_metadata = locked.metadata.is_a?(Hash) ?
+        locked.metadata.except(*MessageDelivery::PURGED_METADATA_CONTENT_KEYS) : {}
       attrs = {
         outbound_payload: {},
         encrypted_outbound_payload: nil,
@@ -532,6 +534,7 @@ class DataRetention
         content_replay_blocked_at: locked.content_replay_blocked_at || purge_time,
         content_replay_block_reason: locked.content_replay_block_reason || "content_purged"
       }
+      attrs[:metadata] = cleaned_metadata if locked.metadata.is_a?(Hash) && cleaned_metadata != locked.metadata
       locked.with_content_redaction_bypass(reason: "content_purged") do
         locked.update!(attrs)
       end
@@ -686,7 +689,9 @@ class DataRetention
 
     event = record.event if record.respond_to?(:event)
     event ||= record.ticket&.event if record.respond_to?(:ticket)
-    event && LegalHold.active.where(scope_type: "organization", scope_value: event.organization_id.to_s)
+    return false unless event
+
+    LegalHold.active.where(scope_type: "organization", scope_value: event.organization_id.to_s)
       .or(LegalHold.active.where(scope_type: "event", scope_value: event.id.to_s)).exists?
   end
 

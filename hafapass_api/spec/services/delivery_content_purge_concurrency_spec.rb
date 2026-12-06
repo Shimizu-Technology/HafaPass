@@ -65,51 +65,40 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     [delivery.reload, payload, wire, digest]
   end
 
-  it "Order 1 (retry lock first): blocks purge on the same delivery lock while support resend commits replay_requested_at and preserves content" do
+  it "Order 1 (replay lock first): blocks purge on a pre-finalized eligible row while replay_requested_at commits and preserves content" do
     order = create(:order, event: create(:event, :past))
-    support = create(:user, role: :support)
     delivery, payload, wire, digest = build_prepared_delivery(
       order: order,
       status: :failed,
-      content_finalized_at: nil,
+      content_finalized_at: 40.days.ago,
       encrypted: true
     )
+    expect(DataRetention.delivery_content_purge_eligible?(delivery)).to be(true)
 
     resend_locked = Queue.new
     purge_pid = Queue.new
     blocked_locks = Queue.new
-    purge_finished = Queue.new
 
-    # Hold the delivery lock inside support resend while purge tries to acquire the same row lock
-    allow_any_instance_of(MessageDelivery).to receive(:with_lock).and_wrap_original do |original, *args, &block|
-      original.call(*args) do
-        if original.receiver.id == delivery.id && Thread.current[:role] == :resend
-          resend_locked << true
-          blocked_locks << wait_for_blocked_locks(pop(purge_pid))
-        end
-        block.call
-      end
-    end
-
+    # Simulate a concurrent replay/p1.03 rollback-floor resend holding the
+    # delivery lock and stamping replay_requested_at before purge acquires it.
     resend_thread = connected_thread do
-      Thread.current[:role] = :resend
-      session = ActionDispatch::Integration::Session.new(Rails.application)
-      session.post "/api/v1/support/message_deliveries/#{delivery.id}/resend", headers: auth_headers(support)
-      session.response
-    ensure
-      Thread.current[:role] = nil
+      row = MessageDelivery.find(delivery.id)
+      row.with_lock do
+        resend_locked << true
+        blocked_locks << wait_for_blocked_locks(pop(purge_pid))
+        row.update_columns(replay_requested_at: Time.current)
+      end
+      :stamped
     end
 
     purge_thread = connected_thread do
       pop(resend_locked)
       purge_pid << backend_pid
-      result = DataRetention.purge_delivery_content!(MessageDelivery.find(delivery.id))
-      purge_finished << result
-      result
+      DataRetention.purge_delivery_content!(MessageDelivery.find(delivery.id))
     end
 
     expect(pop(blocked_locks)).not_to be_empty
-    expect(thread_result(resend_thread)).to have_http_status(:accepted)
+    expect(thread_result(resend_thread)).to eq(:stamped)
     expect(thread_result(purge_thread)).to be(false)
 
     reloaded = MessageDelivery.find(delivery.id)
@@ -119,42 +108,41 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     expect(reloaded.effective_outbound_payload).to eq(payload)
     expect(reloaded.effective_outbound_wire_body).to eq(wire)
     expect(reloaded.wire_body_digest).to eq(digest)
+
+    # Confirm only replay_requested_at stopped the purge on this finalized row.
+    reloaded.update_columns(replay_requested_at: nil)
+    expect(DataRetention.delivery_content_purge_eligible?(reloaded.reload)).to be(true)
   ensure
     stop_threads(resend_thread, purge_thread)
   end
 
-  it "Order 1 (job claim lock first): blocks purge while MessageDeliveryJob claims active send lease, preserving content without deadlock" do
+  it "Order 1 (lease claim lock first): blocks purge on a pre-finalized eligible row while an active send lease commits, preserving content without deadlock" do
     order = create(:order, event: create(:event, :past))
     delivery, _payload, wire, digest = build_prepared_delivery(
       order: order,
       status: :failed,
-      content_finalized_at: nil,
+      content_finalized_at: 40.days.ago,
       encrypted: false
     )
-
-    allow(Resend::Emails).to receive(:send).and_return({ id: "re_race_order1_job" })
+    expect(DataRetention.delivery_content_purge_eligible?(delivery)).to be(true)
 
     claim_locked = Queue.new
     purge_pid = Queue.new
     blocked_locks = Queue.new
-    captured = false
 
-    allow(WaitlistLocks).to receive(:for_delivery).and_wrap_original do |original, row, &block|
-      original.call(row) do |*args|
-        if row.id == delivery.id && Thread.current[:role] == :job && !captured
-          captured = true
-          claim_locked << true
-          blocked_locks << wait_for_blocked_locks(pop(purge_pid))
-        end
-        block.call(*args)
-      end
-    end
-
+    # Simulate a concurrent worker / p1.03 rollback-floor job acquiring the
+    # delivery lock and claiming an active send lease before purge acquires it.
     job_thread = connected_thread do
-      Thread.current[:role] = :job
-      MessageDeliveryJob.perform_now(delivery.id)
-    ensure
-      Thread.current[:role] = nil
+      row = MessageDelivery.find(delivery.id)
+      WaitlistLocks.for_delivery(row) do
+        claim_locked << true
+        blocked_locks << wait_for_blocked_locks(pop(purge_pid))
+        row.update_columns(
+          send_lease_token: SecureRandom.uuid,
+          send_lease_expires_at: 5.minutes.from_now
+        )
+      end
+      :leased
     end
 
     purge_thread = connected_thread do
@@ -164,16 +152,19 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     end
 
     expect(pop(blocked_locks)).not_to be_empty
+    expect(thread_result(job_thread)).to eq(:leased)
     expect(thread_result(purge_thread)).to be(false)
-    thread_result(job_thread)
 
     reloaded = MessageDelivery.find(delivery.id)
-    expect(reloaded.status).to eq("sent")
-    expect(reloaded.provider_id).to eq("re_race_order1_job")
+    expect(reloaded.active_send_lease?).to be(true)
     expect(reloaded.content_finalized_at).to be_present
     expect(reloaded.content_purged_at).to be_nil
     expect(reloaded.effective_outbound_wire_body).to eq(wire)
     expect(reloaded.wire_body_digest).to eq(digest)
+
+    # Confirm only the active lease stopped the purge on this finalized row.
+    reloaded.update_columns(send_lease_token: nil, send_lease_expires_at: nil)
+    expect(DataRetention.delivery_content_purge_eligible?(reloaded.reload)).to be(true)
   ensure
     stop_threads(job_thread, purge_thread)
   end
@@ -327,6 +318,59 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     expect(reloaded.wire_body_digest).to eq(digest)
   ensure
     stop_threads(hold_thread, purge_thread)
+  end
+
+  it "skips a locked delivery row cleanly in DataRetentionPurgeJob via SKIP LOCKED without blocking while purging unlocked rows" do
+    order = create(:order, event: create(:event, :past))
+    locked_delivery, locked_payload, locked_wire, locked_digest = build_prepared_delivery(
+      order: order,
+      status: :delivered,
+      provider_id: "re_skip_locked_busy",
+      content_finalized_at: 40.days.ago,
+      encrypted: true
+    )
+    unlocked_delivery, _payload, _wire, _digest = build_prepared_delivery(
+      order: order,
+      status: :delivered,
+      provider_id: "re_skip_locked_free",
+      content_finalized_at: 39.days.ago,
+      encrypted: true
+    )
+
+    row_locked = Queue.new
+    release_lock = Queue.new
+
+    holder_thread = connected_thread do
+      MessageDelivery.transaction do
+        MessageDelivery.lock("FOR UPDATE").find(locked_delivery.id)
+        row_locked << true
+        pop(release_lock)
+      end
+    end
+
+    pop(row_locked)
+    counts = Timeout.timeout(5) do
+      DataRetentionPurgeJob.perform_now(at: Time.current)
+    end
+    release_lock << true
+    thread_result(holder_thread)
+
+    expect(counts["message_delivery_content_purges"]).to eq(1)
+
+    locked_reloaded = MessageDelivery.find(locked_delivery.id)
+    expect(locked_reloaded.content_purged_at).to be_nil
+    expect(locked_reloaded.content_replay_blocked?).to be(false)
+    expect(locked_reloaded.effective_outbound_payload).to eq(locked_payload)
+    expect(locked_reloaded.effective_outbound_wire_body).to eq(locked_wire)
+    expect(locked_reloaded.wire_body_digest).to eq(locked_digest)
+
+    unlocked_reloaded = MessageDelivery.find(unlocked_delivery.id)
+    expect(unlocked_reloaded.content_purged_at).to be_present
+    expect(unlocked_reloaded.content_replay_block_reason).to eq("content_purged")
+    expect(unlocked_reloaded.prepared_request?).to be(false)
+  ensure
+    release_lock << true if defined?(release_lock) && release_lock
+    stop_threads(holder_thread)
   end
 
   def wait_for_blocked_locks(waiter_pid)

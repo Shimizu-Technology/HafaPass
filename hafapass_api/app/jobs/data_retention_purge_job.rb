@@ -107,6 +107,7 @@ class DataRetentionPurgeJob < ApplicationJob
       end
     backfill_result = MessageDeliveries::FinalizationBackfill.call(now: at, dry_run: DataRetention.dry_run?)
     counts["message_delivery_finalizations"] += backfill_result[:finalized] if backfill_result[:finalized].positive?
+    counts["message_delivery_finalization_errors"] += backfill_result[:errors] if backfill_result[:errors].positive?
     purge_finalized_delivery_content(at: at, counts: counts)
     Rails.logger.info("[DataRetention] dry_run=#{DataRetention.dry_run?} counts=#{counts.sort.to_h.to_json}")
     counts
@@ -130,14 +131,23 @@ class DataRetentionPurgeJob < ApplicationJob
 
       dry_run = DataRetention.dry_run?
       batch.each do |delivery|
-        next unless DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
+        begin
+          next unless DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
 
-        if dry_run
-          counts["message_delivery_content_purges"] += 1
-          next
+          if dry_run
+            counts["message_delivery_content_purges"] += 1
+            next
+          end
+
+          if DataRetention.purge_delivery_content!(delivery, at: at, skip_locked: true)
+            counts["message_delivery_content_purges"] += 1
+          end
+        rescue DataRetention::DestructiveDisabled
+          raise
+        rescue StandardError => error
+          counts["message_delivery_content_purge_errors"] += 1
+          Rails.logger.warn("[DataRetention] message_delivery_content_purge_error error_class=#{error.class.name}")
         end
-
-        counts["message_delivery_content_purges"] += 1 if DataRetention.purge_delivery_content!(delivery, at: at)
       end
 
       last_finalized_at = batch.last.content_finalized_at

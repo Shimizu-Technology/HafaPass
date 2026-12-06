@@ -34,8 +34,7 @@ class RuntimeRecoveryJob < ApplicationJob
         .not_content_finalized
         .where(content_purged_at: nil)
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
-        .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
-          "AND COALESCE(provider_attempted_at, created_at) <= ?)", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
+        .without_expired_provider_replay(now)
         .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
     end
 
@@ -335,12 +334,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = ''")
       .where(content_replay_blocked_at: nil, content_replay_block_reason: nil)
       .where("message_deliveries.attempts < 5")
-      .where(
-        "NOT ((message_deliveries.provider_outcome_unknown OR " \
-        "(message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
-        "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= ?)",
-        now - MessageDelivery::PROVIDER_REPLAY_WINDOW
-      )
+      .without_expired_provider_replay(now)
 
     scope = active_lease.or(eligible_base.where(status: :queued))
     failed_deliveries = pending_failed_confirmation_deliveries_scope(eligible_base, now: now)

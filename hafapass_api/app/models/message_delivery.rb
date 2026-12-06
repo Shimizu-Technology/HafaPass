@@ -39,6 +39,7 @@ class MessageDelivery < ApplicationRecord
     encrypted_outbound_wire_body
     wire_body_digest
   ].freeze
+  PURGED_METADATA_CONTENT_KEYS = %w[subject body html html_body text text_body token].freeze
 
   validates :channel, :template, :recipient, :provider, :idempotency_key, presence: true
   validates :idempotency_key, uniqueness: true, length: { maximum: 256 }
@@ -137,17 +138,30 @@ class MessageDelivery < ApplicationRecord
     where("content_finalized_at IS NOT NULL AND content_purged_at IS NULL")
       .where("content_finalized_at <= ?", cutoff)
   }
-  scope :unconfirmed_provider_result, -> {
-    where(provider_outcome_unknown: true).or(
-      where(provider: "resend", provider_attempted_at: nil)
-        .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'").where("attempts > 0")
-    )
-  }
+  UNCONFIRMED_PROVIDER_RESULT_SQL = <<~SQL.squish.freeze
+    (message_deliveries.provider_outcome_unknown OR (
+      message_deliveries.provider = 'resend'
+      AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id ~ '^[[:space:]]*$')
+      AND message_deliveries.provider_attempted_at IS NULL
+      AND message_deliveries.attempts > 0
+    ))
+  SQL
+
+  scope :unconfirmed_provider_result, -> { where(UNCONFIRMED_PROVIDER_RESULT_SQL) }
+  scope :without_unconfirmed_provider_result, -> { where("NOT #{UNCONFIRMED_PROVIDER_RESULT_SQL}") }
 
   PROVIDER_REPLAY_WINDOW = 23.hours
   # A replay already queued this recently is still in flight; a repeated bulk
   # re-send skips it instead of queueing it twice.
   REPLAY_COOLDOWN = 15.minutes
+
+  scope :without_expired_provider_replay, ->(now = Time.current) {
+    where(
+      "NOT (#{UNCONFIRMED_PROVIDER_RESULT_SQL} " \
+      "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= ?)",
+      now - PROVIDER_REPLAY_WINDOW
+    )
+  }
 
   scope :provider_accepted, -> { where.not("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'") }
   # SQL form of retryable?: failed, never accepted by the provider, not blocked
@@ -158,10 +172,7 @@ class MessageDelivery < ApplicationRecord
       .where(content_finalized_at: nil, content_purged_at: nil)
       .where.not(template: "guest_privacy_challenge")
       .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
-      .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
-        (provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0))
-          AND COALESCE(provider_attempted_at, created_at) <= :cutoff
-      SQL
+      .without_expired_provider_replay(now)
   }
   scope :not_recently_replayed, ->(now = Time.current) {
     where("replay_requested_at IS NULL OR replay_requested_at <= ?", now - REPLAY_COOLDOWN)
@@ -401,7 +412,7 @@ class MessageDelivery < ApplicationRecord
       last_error == CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR &&
       !content_replay_blocked? &&
       communication_campaign.present? &&
-      %w[draft scheduled sending failed].include?(communication_campaign.status)
+      !communication_campaign.cancelled?
   end
 
   def live_guest_challenge?(now = Time.current)
@@ -604,6 +615,12 @@ class MessageDelivery < ApplicationRecord
     if !new_record? && content_purged_at_in_database.present? && will_save_change_to_content_purged_at?
       errors.add(:content_purged_at, "cannot be changed once purged")
     end
+    if will_save_change_to_content_finalized_at? && content_finalized_at.present? && campaign_reauthorization_pending?
+      errors.add(:content_finalized_at, "cannot be stamped while campaign reauthorization is pending")
+    end
+    if (content_finalized_at.present? || content_purged_at.present?) && queued?
+      errors.add(:status, "cannot be queued once delivery content is finalized or purged")
+    end
     return unless content_purged_at.present?
 
     if content_finalized_at.nil?
@@ -616,6 +633,9 @@ class MessageDelivery < ApplicationRecord
     end
     if prepared_request?
       errors.add(:content_purged_at, "requires all delivery content and wire digest to be cleared")
+    end
+    if metadata.is_a?(Hash) && (metadata.keys & PURGED_METADATA_CONTENT_KEYS).any?
+      errors.add(:content_purged_at, "requires message content keys to be cleared from metadata")
     end
   end
 

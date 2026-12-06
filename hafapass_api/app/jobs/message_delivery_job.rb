@@ -179,6 +179,12 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if delivery.content_finalized?
+        block_delivery!(delivery, status: :cancelled,
+          reason: "Delivery content is already finalized and cannot be replayed",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
       if delivery.template == "fee_change_notice" &&
           !FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")).effective_owner?
         block_delivery!(delivery, status: :cancelled, reason: "Recipient is no longer an effective owner",

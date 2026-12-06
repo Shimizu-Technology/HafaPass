@@ -171,19 +171,78 @@ RSpec.describe "Delivery content finalization and purge migrations (p1.04)" do
     end
   end
 
-  describe "reversibility" do
+  describe "concurrent candidate index repair and reversibility" do
+    it "skips creating the index when pg_index reports it as already valid" do
+      migration = AddDeliveryContentPurgeCandidateIndex.new
+      allow(migration).to receive(:pg_index_status)
+        .with("idx_message_deliveries_content_purge_candidates")
+        .and_return(:valid)
+      expect(migration).not_to receive(:execute)
+      expect(migration).not_to receive(:add_index)
+
+      migration.up
+    end
+
+    it "drops an invalid concurrent index and rebuilds it when pg_index reports indisvalid=false" do
+      migration = AddDeliveryContentPurgeCandidateIndex.new
+      allow(migration).to receive(:pg_index_status)
+        .with("idx_message_deliveries_content_purge_candidates")
+        .and_return(:invalid)
+      expect(migration).to receive(:execute)
+        .with('DROP INDEX CONCURRENTLY IF EXISTS "idx_message_deliveries_content_purge_candidates"')
+        .ordered
+      expect(migration).to receive(:add_index).with(
+        :message_deliveries,
+        [:content_finalized_at, :id],
+        where: "content_finalized_at IS NOT NULL AND content_purged_at IS NULL",
+        name: "idx_message_deliveries_content_purge_candidates",
+        algorithm: :concurrently
+      ).ordered
+
+      migration.up
+    end
+
+    it "creates the index concurrently when pg_index reports it as missing" do
+      migration = AddDeliveryContentPurgeCandidateIndex.new
+      allow(migration).to receive(:pg_index_status)
+        .with("idx_message_deliveries_content_purge_candidates")
+        .and_return(:missing)
+      expect(migration).not_to receive(:execute)
+      expect(migration).to receive(:add_index).with(
+        :message_deliveries,
+        [:content_finalized_at, :id],
+        where: "content_finalized_at IS NOT NULL AND content_purged_at IS NULL",
+        name: "idx_message_deliveries_content_purge_candidates",
+        algorithm: :concurrently
+      )
+
+      migration.up
+    end
+
+    it "inspects real pg_index validity status accurately" do
+      migration = AddDeliveryContentPurgeCandidateIndex.new
+      expect(migration.send(:pg_index_status, "idx_message_deliveries_content_purge_candidates")).to eq(:valid)
+      expect(migration.send(:pg_index_status, "idx_message_deliveries_nonexistent_test")).to eq(:missing)
+    end
+
     it "defines clean down operations for all three p1.04 migrations" do
       validate_migration = ValidateDeliveryContentPurgeConstraints.new
       expect { validate_migration.down }.not_to raise_error
 
       index_migration = AddDeliveryContentPurgeCandidateIndex.new
-      expect(index_migration).to receive(:remove_index).with(
-        :message_deliveries,
-        name: "idx_message_deliveries_content_purge_candidates",
-        algorithm: :concurrently,
-        if_exists: true
-      )
+      allow(index_migration).to receive(:pg_index_status)
+        .with("idx_message_deliveries_content_purge_candidates")
+        .and_return(:valid)
+      expect(index_migration).to receive(:execute)
+        .with('DROP INDEX CONCURRENTLY IF EXISTS "idx_message_deliveries_content_purge_candidates"')
       index_migration.down
+
+      missing_index_migration = AddDeliveryContentPurgeCandidateIndex.new
+      allow(missing_index_migration).to receive(:pg_index_status)
+        .with("idx_message_deliveries_content_purge_candidates")
+        .and_return(:missing)
+      expect(missing_index_migration).not_to receive(:execute)
+      missing_index_migration.down
 
       columns_migration = AddDeliveryContentFinalizationAndPurge.new
       expect(columns_migration).to receive(:remove_check_constraint)

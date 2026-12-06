@@ -191,6 +191,88 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
       expect(delivery.errors[:content_purged_at]).to include("cannot be changed once purged")
     end
 
+    it "prevents finalized or purged deliveries from transitioning back to queued and prevents finalizing pending campaign reauthorizations" do
+      finalized = create(:message_delivery, order: order, status: :sent, content_finalized_at: 35.days.ago)
+      expect(finalized.update(status: :queued)).to be(false)
+      expect(finalized.errors[:status]).to include("cannot be queued once delivery content is finalized or purged")
+
+      expect(DataRetention.purge_delivery_content!(finalized.reload)).to be(true)
+      expect(finalized.reload.update(status: :queued)).to be(false)
+      expect(finalized.errors[:status]).to include("cannot be queued once delivery content is finalized or purged")
+
+      campaign = create(:communication_campaign, event: order.event, status: :sent, sent_at: 1.minute.ago)
+      reauth_delivery = create(:message_delivery, order: order, event: order.event,
+        communication_campaign: campaign, template: "communication_campaign",
+        status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR)
+      expect(reauth_delivery.update(content_finalized_at: Time.current)).to be(false)
+      expect(reauth_delivery.errors[:content_finalized_at]).to include("cannot be stamped while campaign reauthorization is pending")
+    end
+
+    it "does not prematurely finalize a sent-campaign delivery on authorization failure and delivers cleanly after reauthorization retry (Opus B1)" do
+      allow(EmailService).to receive(:configured?).and_return(true)
+      sent_calls = []
+      allow(Resend::Emails).to receive(:send) do |payload, **_kwargs|
+        sent_calls << payload
+        { id: "re_p104_campaign_recovered_#{sent_calls.size}" }
+      end
+
+      event = create(:event, :published)
+      event.organization.update!(
+        marketing_mailing_address: "123 Marine Drive, Hagåtña, GU 96910",
+        marketing_address_certified_at: Time.current
+      )
+      ticket_type = create(:ticket_type, event: event)
+      opted_order = create(:order, event: event, buyer_email: "campaign-buyer@example.test", marketing_opt_in: true)
+      create(:ticket, order: opted_order, event: event, ticket_type: ticket_type)
+
+      marketer = create(:user)
+      membership = create(:organization_membership, organization: event.organization, user: marketer, role: :marketer)
+      owner = event.organizer_profile.user
+
+      campaign = create(:communication_campaign, event: event, created_by_user: marketer,
+        subject: "VIP Update", body: "Doors open early")
+
+      # Sender queues the delivery; dispatch marks the campaign sent before MessageDeliveryJob runs
+      CommunicationCampaigns::Sender.call(campaign, actor: marketer)
+      CommunicationCampaignDispatchJob.perform_now(campaign.id)
+
+      expect(campaign.reload).to be_sent
+      delivery = campaign.message_deliveries.sole
+      expect(delivery.status).to eq("queued")
+      expect(delivery.content_finalized_at).to be_nil
+
+      # Revoke the marketer's permission before MessageDeliveryJob runs while campaign is still `sent`
+      membership.update!(expires_at: 1.second.ago)
+      MessageDeliveryJob.perform_now(delivery.id)
+
+      # (a) Delivery is cancelled for authorization failure and NOT prematurely finalized
+      delivery.reload
+      expect(delivery.status).to eq("cancelled")
+      expect(delivery.last_error).to eq(CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR)
+      expect(delivery.content_finalized_at).to be_nil
+      expect(delivery.campaign_reauthorization_pending?).to be(true)
+      expect(sent_calls).to be_empty
+
+      # (b) Campaign moves from sent -> failed
+      campaign.reload
+      expect(campaign).to be_failed
+      expect(campaign.last_error).to eq(CommunicationCampaign::AUTHORIZATION_ERROR)
+
+      # (c) Moving campaign back to draft and retrying via Sender requeues and delivers cleanly
+      campaign.update!(status: :draft, last_error: nil)
+      expect { CommunicationCampaigns::Sender.call(campaign, actor: owner) }.not_to change(MessageDelivery, :count)
+      expect(delivery.reload).to have_attributes(status: "queued", requested_by_id: owner.id, last_error: nil)
+
+      CommunicationCampaignDispatchJob.perform_now(campaign.id)
+      MessageDeliveryJob.perform_now(delivery.id)
+
+      delivery.reload
+      expect(sent_calls.size).to eq(1)
+      expect(delivery.status).to eq("sent")
+      expect(delivery.provider_id).to eq("re_p104_campaign_recovered_1")
+      expect(delivery.content_finalized_at).to be_present
+    end
+
     it "allows late provider webhooks on an already-purged row without reopening content or moving timestamps" do
       finalized_at = 40.days.ago
       delivery = create(:message_delivery, order: order, event: order.event, status: :sent,
@@ -325,6 +407,65 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
       expect(third).to include(examined: 1, finalized: 1, last_id: rows[4].id, exhausted: true)
 
       expect(rows.map { |r| r.reload.content_finalized_at }).to all(be_present)
+    end
+
+    it "does not starve high-ID eligible legacy rows behind low-ID unfinalizable rows exceeding batch_size and max_rows" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        failed_campaign = create(:communication_campaign, event: order.event, status: :failed,
+          last_error: CommunicationCampaign::AUTHORIZATION_ERROR)
+
+        # Low-ID SQL-filtered unfinalizable rows (reauthorizable campaign cancellations)
+        3.times do |i|
+          create(:message_delivery, order: order, event: order.event,
+            communication_campaign: failed_campaign, template: "communication_campaign",
+            recipient: "reauth-#{i}@example.test", status: :cancelled,
+            last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR, content_finalized_at: nil)
+        end
+
+        # Low-ID Ruby-skipped unfinalizable rows (unaccepted transient bounces)
+        4.times do |i|
+          create(:message_delivery, order: order, event: order.event,
+            recipient: "transient-#{i}@example.test", status: :bounced, provider: "resend",
+            provider_id: nil, sent_at: nil, bounced_at: 40.days.ago,
+            metadata: { "bounce_classification" => "transient" }, content_finalized_at: nil)
+        end
+
+        # High-ID eligible legacy row that must NOT be starved
+        eligible = create(:message_delivery, order: order, event: order.event, status: :sent,
+          provider: "resend", provider_id: "re_high_id_eligible", sent_at: 45.days.ago,
+          content_finalized_at: nil)
+
+        result = MessageDeliveries::FinalizationBackfill.call(batch_size: 2, max_rows: 2, now: now)
+        expect(result[:finalized]).to eq(1)
+        expect(result[:skipped]).to eq(4)
+        expect(result[:errors]).to eq(0)
+        expect(result[:exhausted]).to be(true)
+        expect(eligible.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
+      end
+    end
+
+    it "isolates per-row errors in FinalizationBackfill so subsequent legacy rows still backfill and purge still runs" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        corrupt_legacy = create(:message_delivery, order: order, event: order.event, status: :sent,
+          provider: "resend", provider_id: "re_corrupt_bf", sent_at: 45.days.ago, content_finalized_at: nil)
+        corrupt_legacy.update_columns(recipient: "")
+
+        good_legacy = create(:message_delivery, order: order, event: order.event, status: :sent,
+          provider: "resend", provider_id: "re_good_bf", sent_at: 45.days.ago, content_finalized_at: nil,
+          **build_prepared_attrs(encrypted: true))
+
+        counts = DataRetentionPurgeJob.perform_now(at: now)
+        expect(counts["message_delivery_finalization_errors"]).to eq(1)
+        expect(counts["message_delivery_finalizations"]).to eq(1)
+        expect(counts["message_delivery_content_purges"]).to eq(1)
+
+        expect(corrupt_legacy.reload.content_finalized_at).to be_nil
+        expect(good_legacy.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
+        expect(good_legacy.content_purged_at).to be_within(1.second).of(now)
+        expect(good_legacy.prepared_request?).to be(false)
+      end
     end
   end
 
@@ -615,6 +756,124 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(DataRetention.purge_delivery_content!(delivery, at: now)).to be(true)
         expect(delivery.reload.content_purged_at).to be_present
         expect(delivery.content_replay_block_reason).to eq("content_purged")
+      end
+    end
+
+    it "isolates per-row purge errors in DataRetentionPurgeJob so subsequent eligible rows still purge" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        corrupt = create(:message_delivery, order: order, event: order.event, status: :delivered,
+          provider: "resend", provider_id: "re_corrupt_purge", sent_at: 40.days.ago,
+          content_finalized_at: 40.days.ago, **build_prepared_attrs(encrypted: true))
+        corrupt.update_columns(recipient: "")
+
+        healthy = create(:message_delivery, order: order, event: order.event, status: :delivered,
+          provider: "resend", provider_id: "re_healthy_purge", sent_at: 39.days.ago,
+          content_finalized_at: 39.days.ago, **build_prepared_attrs(encrypted: true))
+
+        counts = DataRetentionPurgeJob.perform_now(at: now)
+        expect(counts["message_delivery_content_purge_errors"]).to eq(1)
+        expect(counts["message_delivery_content_purges"]).to eq(1)
+
+        expect(corrupt.reload.content_purged_at).to be_nil
+        expect(healthy.reload.content_purged_at).to be_within(1.second).of(now)
+        expect(healthy.prepared_request?).to be(false)
+      end
+    end
+
+    it "strips email content keys from metadata on campaign, audience mailing, and confirmation deliveries while preserving non-content metadata" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        campaign = create(:communication_campaign, event: order.event, status: :sent, sent_at: 40.days.ago)
+        campaign_delivery = create(:message_delivery, order: order, event: order.event,
+          communication_campaign: campaign, template: "communication_campaign",
+          recipient: order.buyer_email, status: :delivered, provider: "resend",
+          provider_id: "re_campaign_meta_purge", sent_at: 40.days.ago, delivered_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          metadata: {
+            "subject" => "Private promo subject",
+            "body" => "Personal campaign body text",
+            "html_body" => "<p>Secret html</p>",
+            "text_body" => "Secret plain text",
+            "mailing_address" => "123 Marine Drive, Hagåtña, GU 96910",
+            "organizer_name" => "Island Events",
+            "bounce_classification" => "definitive",
+            "custom_outcome_marker" => "preserve-me"
+          },
+          **build_prepared_attrs(encrypted: true))
+
+        subscriber = PlatformSubscriber.create!(email: "sub@example.test", source: "footer", status: "confirmed")
+        confirm_delivery = create(:message_delivery, order: nil, event: nil,
+          platform_subscriber: subscriber, template: "platform_confirmation",
+          recipient: subscriber.email, status: :sent, provider: "resend",
+          provider_id: "re_confirm_meta_purge", sent_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          metadata: { "token" => "signed-secret-token", "audit_marker" => "keep" },
+          **build_prepared_attrs(recipient: subscriber.email, encrypted: false))
+
+        expect(DataRetention.purge_delivery_content!(campaign_delivery, at: now)).to be(true)
+        expect(DataRetention.purge_delivery_content!(confirm_delivery, at: now)).to be(true)
+
+        campaign_delivery.reload
+        expect(campaign_delivery.content_purged_at).to be_present
+        expect(campaign_delivery.communication_campaign_id).to eq(campaign.id)
+        expect(campaign_delivery.metadata).to eq(
+          "mailing_address" => "123 Marine Drive, Hagåtña, GU 96910",
+          "organizer_name" => "Island Events",
+          "bounce_classification" => "definitive",
+          "custom_outcome_marker" => "preserve-me"
+        )
+        expect(campaign_delivery.metadata.keys).not_to include("subject", "body", "html_body", "text_body")
+
+        confirm_delivery.reload
+        expect(confirm_delivery.content_purged_at).to be_present
+        expect(confirm_delivery.metadata).to eq("audit_marker" => "keep")
+        expect(confirm_delivery.metadata).not_to have_key("token")
+      end
+    end
+
+    it "honors organization legal holds via organization_membership and audience_mailing in DataRetention.held? and content purge" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        org = create(:organization)
+        invited_user = create(:user, email: "invitee@example.test")
+        membership = create(:organization_membership, organization: org, user: invited_user, role: :manager)
+        org_invite_delivery = create(:message_delivery, order: nil, event: nil,
+          organization_membership: membership, template: "organization_invitation",
+          recipient: invited_user.email, status: :delivered, provider: "resend",
+          provider_id: "re_org_member_hold", sent_at: 40.days.ago, delivered_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          **build_prepared_attrs(recipient: invited_user.email, encrypted: true))
+
+        mailing = AudienceMailing.create!(organization: org, created_by: admin,
+          subject: "Org news", body: "Exclusive content", audience: "buyers")
+        mailing_delivery = create(:message_delivery, order: nil, event: nil,
+          audience_mailing: mailing, template: "audience_mailing",
+          recipient: "audience-member@example.test", status: :delivered, provider: "resend",
+          provider_id: "re_audience_org_hold", sent_at: 40.days.ago, delivered_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          metadata: { "subject" => mailing.subject, "body" => mailing.body, "organizer_name" => org.name },
+          **build_prepared_attrs(recipient: "audience-member@example.test", encrypted: true))
+
+        hold = LegalHold.place!(scope_type: "organization", scope_value: org.id.to_s,
+          reason: "Organization-wide litigation hold", actor: admin)
+
+        expect(DataRetention.held?(org_invite_delivery)).to be(true)
+        expect(DataRetention.held?(mailing_delivery)).to be(true)
+        expect(DataRetention.purge_delivery_content!(org_invite_delivery, at: now)).to be(false)
+        expect(DataRetention.purge_delivery_content!(mailing_delivery, at: now)).to be(false)
+        expect(org_invite_delivery.reload.content_purged_at).to be_nil
+        expect(mailing_delivery.reload.content_purged_at).to be_nil
+
+        hold.release!(actor: admin)
+
+        expect(DataRetention.held?(org_invite_delivery.reload)).to be(false)
+        expect(DataRetention.held?(mailing_delivery.reload)).to be(false)
+        expect(DataRetention.purge_delivery_content!(org_invite_delivery, at: now)).to be(true)
+        expect(DataRetention.purge_delivery_content!(mailing_delivery, at: now)).to be(true)
+        expect(org_invite_delivery.reload.content_purged_at).to be_present
+        expect(mailing_delivery.reload.content_purged_at).to be_present
+        expect(mailing_delivery.metadata).to eq("organizer_name" => org.name)
       end
     end
   end
