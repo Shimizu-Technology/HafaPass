@@ -4,12 +4,37 @@ require "cgi"
 require "timeout"
 
 class MessageDeliveryJob < ApplicationJob
-  queue_as { MessageDelivery.find_by(id: arguments.first)&.bulk_marketing? ? :marketing : :emails }
+  queue_as { MessageDelivery.find_by(id: arguments.first)&.paced_bulk? ? :marketing : :emails }
 
   class UnknownProviderResult < StandardError; end
   class ReplayExpired < StandardError; end
 
-  retry_on StandardError, wait: :polynomially_longer, attempts: 5
+  MAX_RETRY_ATTEMPTS = 5
+  MAX_INLINE_PACE_WAIT = 5.seconds
+
+  rescue_from StandardError do |error|
+    attempts_used = executions_for([StandardError])
+    if attempts_used < MAX_RETRY_ATTEMPTS
+      wait_seconds = compute_retry_wait(executions: attempts_used)
+      retry_job(wait: wait_seconds.to_f.seconds, error: error)
+    else
+      instrument :retry_stopped, error: error
+      run_after_discard_procs(error)
+      raise error
+    end
+  end
+
+  rescue_from Resend::Error::RateLimitExceededError do |error|
+    attempts_used = executions_for([Resend::Error::RateLimitExceededError])
+    if attempts_used < MAX_RETRY_ATTEMPTS
+      wait_seconds = compute_rate_limit_retry_wait(error, executions: attempts_used)
+      retry_job(wait: wait_seconds.to_f.seconds, error: error)
+    else
+      instrument :retry_stopped, error: error
+      run_after_discard_procs(error)
+      raise error
+    end
+  end
 
   SEND_LEASE = 5.minutes
   PROVIDER_TIMEOUT = 30.seconds
@@ -55,7 +80,7 @@ class MessageDeliveryJob < ApplicationJob
 
     def terminal?(delivery)
       delivery.provider_id.present? || delivery.sent? || delivery.delivered? || delivery.bounced? ||
-        delivery.complained? || delivery.suppressed? || delivery.cancelled?
+        delivery.complained? || delivery.suppressed? || delivery.cancelled? || delivery.superseded?
     end
 
     def evaluate_live_dispatch_gate(delivery)
@@ -152,9 +177,15 @@ class MessageDeliveryJob < ApplicationJob
       raise ArgumentError, "Email provider deadline must be shorter than the send lease"
     end
     delivery = MessageDelivery.find(delivery_id)
+    @current_delivery = delivery
     delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
-    EmailRateSlot.dispatch! { nil } if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
+    if delivery.bulk_marketing? && EmailService.configured? && !terminal?(delivery)
+      EmailRateSlot.dispatch! { nil }
+    elsif delivery.bulk_transactional? && EmailService.configured? && !terminal?(delivery)
+      return if pace_bulk_transactional_before_lock(delivery) == :deferred
+    end
+    ensure_guest_order_access_for_legacy_delivery!(delivery)
     lease_token = SecureRandom.uuid
     previously_unknown = nil
     lease_claimed = false
@@ -289,9 +320,9 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
-      if %w[order_confirmation fulfillment_resend ticket_delivery order_recovery].include?(delivery.template) &&
-          delivery.order&.roster_confirmation_held?
-        delivery.update!(status: :cancelled, last_error: "Roster order confirmation is currently held")
+      if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
+        block_delivery!(delivery, status: :cancelled, reason: roster_reason,
+          previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
@@ -352,7 +383,16 @@ class MessageDeliveryJob < ApplicationJob
         next :done
       end
 
-      payload = delivery.prepared_payload_present? ? delivery.effective_outbound_payload : EmailService.prepare_delivery_payload(delivery)
+      payload = if delivery.prepared_payload_present?
+        delivery.effective_outbound_payload
+      else
+        begin
+          delivery.rendering_under_delivery_lock = true
+          EmailService.prepare_delivery_payload(delivery)
+        ensure
+          delivery.rendering_under_delivery_lock = false
+        end
+      end
       content_attrs = if real_provider
         if delivery.prepared_wire_present? || delivery.wire_body_digest.present?
           MessageWirePayload.verify!(delivery, payload)
@@ -460,7 +500,10 @@ class MessageDeliveryJob < ApplicationJob
     MessageProviderEventProcessor.reconcile_for!(delivery) if delivery
     nil
   rescue StandardError => error
-    EmailRateSlot.backoff! if delivery&.bulk_marketing? && error.is_a?(Resend::Error::RateLimitExceededError)
+    if delivery&.paced_bulk? && error.is_a?(Resend::Error::RateLimitExceededError)
+      provider_wait = EmailRateSlot.extract_retry_after_seconds(error)
+      EmailRateSlot.backoff!(seconds: provider_wait || EmailRateSlot.fallback_rate_limit_backoff_seconds(executions: executions))
+    end
     with_delivery_lock(delivery) do
       owns_attempt = if lease_claimed
         delivery.send_lease_token == lease_token &&
@@ -489,6 +532,7 @@ class MessageDeliveryJob < ApplicationJob
     raise
   ensure
     if delivery
+      delivery.rendering_under_delivery_lock = false
       delivery.dispatch_previously_unknown = nil
       delivery.dispatch_expected_attempts = nil
       delivery.dispatch_provider_io_started = nil
@@ -496,6 +540,64 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   private
+
+  def pace_bulk_transactional_before_lock(delivery)
+    return :proceed if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
+
+    available_at = EmailRateSlot.peek_available_at
+    if available_at.present? && (available_at - Time.current) > MAX_INLINE_PACE_WAIT &&
+        queue_adapter.is_a?(ActiveJob::QueueAdapters::SolidQueueAdapter)
+      slot_time = EmailRateSlot.reserve_slot_time!(
+        spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
+        min_time: available_at
+      )
+      self.class.set(wait_until: slot_time).perform_later(delivery.id)
+      return :deferred
+    end
+
+    EmailRateSlot.dispatch!(spacing: EmailRateSlot.bulk_transactional_spacing_seconds) { nil }
+    :proceed
+  end
+
+  # Legacy non-roster guest orders created before guest_access_expires_at was
+  # populated at checkout receive their access window BEFORE acquiring the
+  # delivery row lock so rendering inside the delivery lock NEVER locks orders.
+  def ensure_guest_order_access_for_legacy_delivery!(delivery)
+    return if terminal?(delivery) || delivery.prepared_payload_present? || delivery.content_replay_blocked?
+    return unless GUEST_ORDER_LINK_TEMPLATES.include?(delivery.template)
+    return if delivery.template == "order_recovery" || delivery.bulk_transactional?
+
+    order = delivery.order
+    return unless order && order.user_id.nil? && order.guest_access_revoked_at.nil? &&
+      order.guest_access_expires_at.nil? && !order.roster_order? && order.retention_anonymized_at.nil?
+
+    GuestOrderAccess.issue!(order)
+  end
+
+  def compute_retry_wait(executions:)
+    delivery = @current_delivery || MessageDelivery.find_by(id: arguments.first)
+    poly_wait = determine_delay(seconds_or_duration_or_algorithm: :polynomially_longer, executions: executions)
+    return poly_wait.to_f unless delivery&.bulk_transactional?
+
+    slot_time = EmailRateSlot.reserve_slot_time!(
+      spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
+      min_time: Time.current + poly_wait.to_f
+    )
+    [(slot_time - Time.current).ceil, 1].max
+  end
+
+  def compute_rate_limit_retry_wait(error, executions:)
+    delivery = @current_delivery || MessageDelivery.find_by(id: arguments.first)
+    provider_wait = EmailRateSlot.extract_retry_after_seconds(error)
+    base_wait = provider_wait || EmailRateSlot.fallback_rate_limit_backoff_seconds(executions: executions)
+    return [base_wait.ceil, 1].max unless delivery&.bulk_transactional?
+
+    slot_time = EmailRateSlot.reserve_slot_time!(
+      spacing: EmailRateSlot.bulk_transactional_spacing_seconds,
+      min_time: Time.current + base_wait
+    )
+    [(slot_time - Time.current).ceil, base_wait.ceil, 1].max
+  end
 
   def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
     attrs = { status: status, last_error: reason }
@@ -577,6 +679,9 @@ class MessageDeliveryJob < ApplicationJob
       unless delivery.event&.reload&.publicly_visible?
         return { waitlist_offer_close: true, reason: "Event is no longer public" }
       end
+    end
+    if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
+      return { status: :cancelled, reason: roster_reason }
     end
     template_eligibility = self.class.evaluate_template_eligibility(delivery, phase: :dispatch)
     unless template_eligibility[:allowed]

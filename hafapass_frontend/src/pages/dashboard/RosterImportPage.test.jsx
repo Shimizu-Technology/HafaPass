@@ -2888,4 +2888,152 @@ describe('RosterImportPage', () => {
     })
     expect(manualCall[2].headers['Idempotency-Key']).toMatch(/^roster-manual-/)
   })
+
+  it('keeps paced roster confirmation mail controls hidden when mail_release_enabled is false', async () => {
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: false, can_issue: true, previews: [] },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText(/3\. Door lookup & unlisted participant add/i)).toBeInTheDocument()
+    expect(screen.queryByText(/4\. Paced roster confirmation mail/i)).not.toBeInTheDocument()
+  })
+
+  it('shows flag-gated paced roster mail status, releases held confirmations, and corrects recipient emails', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let mailCallCount = 0
+
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: { intake_enabled: true, issuance_enabled: true, mail_release_enabled: true, can_issue: true, previews: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail') {
+        mailCallCount += 1
+        return Promise.resolve({
+          data: {
+            mail_release_enabled: true,
+            event_mail_expired: false,
+            counts: {
+              total: 3,
+              held: mailCallCount === 1 ? 1 : 0,
+              released: mailCallCount === 1 ? 1 : 2,
+              no_email: 1,
+              deliveries: { queued: 1, sent: 1, delivered: 0, failed: 0, bounced: 0, suppressed: 0, cancelled: 0, unknown: 0 },
+            },
+            quota: {
+              min_spacing_seconds: 1.0,
+              max_requests_per_second: 1.0,
+              daily_quota_limit: 1500,
+              remaining_daily_headroom: 1498,
+            },
+            participant_tickets: [
+              {
+                id: 701,
+                order_id: 801,
+                order_reference: 'HP-ROSTER-1',
+                display_name: 'Maria Cruz',
+                recipient_email: 'maria@example.test',
+                confirmation_state: mailCallCount === 1 ? 'held' : 'released',
+                status: 'active',
+                can_release: mailCallCount === 1,
+                can_correct: true,
+                requires_credential_rotation_on_correct: false,
+                active_delivery: mailCallCount === 1 ? null : { id: 901, status: 'queued', provider_outcome_unknown: false },
+              },
+              {
+                id: 702,
+                order_id: 802,
+                order_reference: 'HP-ROSTER-2',
+                display_name: 'Kenji Sato',
+                recipient_email: 'wrong@example.test',
+                confirmation_state: 'released',
+                status: 'active',
+                can_release: false,
+                can_correct: true,
+                requires_credential_rotation_on_correct: true,
+                active_delivery: { id: 902, status: 'sent', provider_outcome_unknown: false },
+              },
+              {
+                id: 703,
+                order_id: 803,
+                order_reference: 'HP-ROSTER-3',
+                display_name: 'Door Athlete',
+                recipient_email: null,
+                confirmation_state: 'no_email',
+                status: 'active',
+                can_release: false,
+                can_correct: false,
+                requires_credential_rotation_on_correct: false,
+                active_delivery: null,
+              },
+            ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation((url, body) => {
+      if (url === '/organizer/events/11/roster_mail/release') {
+        return Promise.resolve({
+          data: { release_reference: 'roster-release/test', released_count: 1, already_released_count: 0, skipped_count: 0, items: [] },
+        })
+      }
+      if (url === '/organizer/events/11/roster_mail/correct_recipient') {
+        return Promise.resolve({
+          data: {
+            participant_ticket_id: body.participant_ticket_id,
+            credentials_rotated: body.rotate_credentials,
+            manifest_generation: 4,
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    expect(await screen.findByText(/4\. Paced roster confirmation mail/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Pacing: minimum 1s between bulk sends/i)).toBeInTheDocument()
+    expect(screen.getByText('HP-ROSTER-1')).toBeInTheDocument()
+    expect(screen.getByText('No email (door only)')).toBeInTheDocument()
+
+    // Release held confirmations
+    await user.click(screen.getByRole('button', { name: /Release held confirmations \(1\)/i }))
+    expect(await screen.findByText(/Released 1 confirmation email into the paced delivery queue\./i)).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/roster_mail/release',
+      { release_all_held: true },
+      expect.anything()
+    )
+
+    // Correct recipient on accepted delivery (shows credential rotation notice)
+    const correctButtons = screen.getAllByRole('button', { name: /Correct email/i })
+    await user.click(correctButtons[1])
+    expect(screen.getByText(/saving will rotate exposed ticket and guest order credentials/i)).toBeInTheDocument()
+    const emailInput = screen.getByLabelText(/Corrected recipient email/i)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'kenji.fixed@example.test')
+    await user.click(screen.getByRole('button', { name: /Save recipient/i }))
+
+    expect(await screen.findByText(/Recipient updated, exposed credentials rotated, and paced replacement queued\./i)).toBeInTheDocument()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/roster_mail/correct_recipient',
+      expect.objectContaining({
+        participant_ticket_id: 702,
+        new_email: 'kenji.fixed@example.test',
+        rotate_credentials: true,
+      }),
+      expect.anything()
+    )
+  })
 })

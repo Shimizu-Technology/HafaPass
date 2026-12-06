@@ -29,6 +29,7 @@ class RuntimeRecoveryJob < ApplicationJob
 
     def recoverable_deliveries(scope = MessageDelivery.all, now: Time.current)
       scope.where(status: [:queued, :failed], provider_id: [nil, ""])
+        .where(superseded_at: nil)
         .where.not(template: "guest_privacy_challenge")
         .not_content_replay_blocked
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
@@ -133,9 +134,14 @@ class RuntimeRecoveryJob < ApplicationJob
     recover_roster_commit_runs
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
-      next if delivery.content_replay_blocked? || delivery.provider_replay_expired?
+      next if delivery.content_replay_blocked? || delivery.provider_replay_expired? || delivery.superseded?
+      next if delivery.bulk_transactional? && !RosterImports::MailReleaser.delivery_recoverable?(delivery)
 
-      enqueue_unless_pending(MessageDeliveryJob, delivery.id)
+      if delivery.bulk_transactional?
+        enqueue_paced_unless_pending(delivery)
+      else
+        enqueue_unless_pending(MessageDeliveryJob, delivery.id)
+      end
     end
     recover_privacy_confirmation_cleanups
     EventReminder.pending.where("remind_at <= ?", Time.current)
@@ -541,6 +547,14 @@ class RuntimeRecoveryJob < ApplicationJob
 
   def enqueue_unless_pending(job_class, *arguments)
     self.class.enqueue_unless_pending(job_class, *arguments)
+  end
+
+  def enqueue_paced_unless_pending(delivery)
+    pending = SolidQueue::Job.where(finished_at: nil, class_name: "MessageDeliveryJob")
+      .where("arguments::jsonb -> 'arguments' = ?::jsonb", [delivery.id].to_json).exists?
+    return if pending
+
+    RosterImports::MailPacer.enqueue!(delivery)
   end
 
   def no_pending_job_sql(class_name, arguments_sql)

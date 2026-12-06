@@ -278,6 +278,9 @@ module Commerce
             Event.where(id: order.event_id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
           end
           unless offline_cash_at || suppress_confirmation_email || order.roster_order?
+            if order.user_id.nil? && order.guest_access_revoked_at.nil? && order.guest_access_expires_at.nil?
+              GuestOrderAccess.issue!(order)
+            end
             EmailService.send_order_confirmation_async(order)
           end
           completed_now = true

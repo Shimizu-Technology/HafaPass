@@ -2478,7 +2478,14 @@
       "encrypted_outbound_payload": "pii",
       "encrypted_outbound_wire_body": "pii",
       "content_replay_blocked_at": "system",
-      "content_replay_block_reason": "non-personal"
+      "content_replay_block_reason": "non-personal",
+      "delivery_lane": "non-personal",
+      "roster_participant_ticket_id": "system",
+      "supersedes_message_delivery_id": "system",
+      "release_reference": "non-personal",
+      "correction_reference": "non-personal",
+      "superseded_at": "system",
+      "superseded_reason": "non-personal"
     },
     "message_provider_events": {
       "id": "system",
@@ -4006,6 +4013,13 @@
       "status": "non-personal",
       "voided_at": "system",
       "erased_at": "system",
+      "confirmation_released_at": "system",
+      "confirmation_released_by_id": "system",
+      "confirmation_release_reference": "non-personal",
+      "active_message_delivery_id": "system",
+      "last_corrected_at": "system",
+      "last_corrected_by_id": "system",
+      "last_correction_reference": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },

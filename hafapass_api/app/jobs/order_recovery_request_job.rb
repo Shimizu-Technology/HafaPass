@@ -90,9 +90,10 @@ class OrderRecoveryRequestJob < ApplicationJob
       .where("LOWER(BTRIM(buyer_email)) = ?", email)
       .left_outer_joins(:roster_participant_ticket)
       .where(
-        "COALESCE(orders.source, '') NOT IN (?) OR roster_participant_tickets.confirmation_state = ?",
+        "COALESCE(orders.source, '') NOT IN (?) OR (roster_participant_tickets.confirmation_state = ? AND roster_participant_tickets.status = ?)",
         Order::ROSTER_SOURCES,
-        "released"
+        "released",
+        "active"
       )
     if reference.present?
       [scope.where(reference: reference).limit(1).to_a, false]

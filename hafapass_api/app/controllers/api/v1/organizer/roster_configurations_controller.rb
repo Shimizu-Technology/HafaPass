@@ -9,6 +9,7 @@ class Api::V1::Organizer::RosterConfigurationsController < Api::V1::Organizer::B
     config = @event.roster_event_configuration
     render json: {
       issuance_enabled: RosterImports::Config.issuance_enabled?,
+      mail_release_enabled: RosterImports::Config.mail_release_enabled?,
       configuration: config ? serialize_configuration(config) : nil
     }
   end

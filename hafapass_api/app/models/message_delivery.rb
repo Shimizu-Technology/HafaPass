@@ -14,6 +14,11 @@ class MessageDelivery < ApplicationRecord
   belongs_to :organization_membership, optional: true
   belongs_to :platform_invitation, optional: true
   belongs_to :privacy_request, optional: true
+  belongs_to :roster_participant_ticket, optional: true
+  belongs_to :supersedes_message_delivery, class_name: "MessageDelivery", optional: true
+  has_one :superseded_by_message_delivery, class_name: "MessageDelivery",
+    foreign_key: :supersedes_message_delivery_id, inverse_of: :supersedes_message_delivery,
+    dependent: :restrict_with_error
   has_many :message_provider_events, dependent: :nullify
 
   encrypts :encrypted_outbound_payload
@@ -30,6 +35,7 @@ class MessageDelivery < ApplicationRecord
   }
 
   CONTENT_REPLAY_BLOCK_REASONS = %w[privacy_redacted content_purged].freeze
+  DELIVERY_LANES = %w[standard bulk_transactional].freeze
   ENCRYPTED_WRITES_ENV = EncryptionConfiguration::ENCRYPTED_DELIVERY_WRITES_ENV
   CONTENT_ATTRIBUTES = %w[
     outbound_payload
@@ -42,15 +48,17 @@ class MessageDelivery < ApplicationRecord
   validates :channel, :template, :recipient, :provider, :idempotency_key, presence: true
   validates :idempotency_key, uniqueness: true, length: { maximum: 256 }
   validates :attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :delivery_lane, inclusion: { in: DELIVERY_LANES }
   validates :content_replay_block_reason, inclusion: { in: CONTENT_REPLAY_BLOCK_REASONS }, allow_nil: true
   validate :subject_present
   validate :consistent_content_replay_block
+  validate :consistent_superseded_state
   validate :single_content_format
   validate :immutable_provider_request
   validate :consistent_wire_body
 
-  attr_accessor :preparing_outbound_payload, :dispatch_previously_unknown, :dispatch_expected_attempts,
-    :dispatch_provider_io_started
+  attr_accessor :preparing_outbound_payload, :rendering_under_delivery_lock,
+    :dispatch_previously_unknown, :dispatch_expected_attempts, :dispatch_provider_io_started
 
   TICKET_EMAIL_TEMPLATES = %w[order_confirmation fulfillment_resend].freeze
   # Keep this classification in sync with docs/EMAIL_COMPLIANCE.md.
@@ -103,6 +111,18 @@ class MessageDelivery < ApplicationRecord
     channel == "email" && %w[audience_mailing communication_campaign].include?(template)
   end
 
+  def bulk_transactional?
+    channel == "email" && delivery_lane == "bulk_transactional"
+  end
+
+  def paced_bulk?
+    bulk_marketing? || bulk_transactional?
+  end
+
+  def superseded?
+    superseded_at.present?
+  end
+
   def transactional?
     channel == "email" && !promotional?
   end
@@ -148,6 +168,7 @@ class MessageDelivery < ApplicationRecord
   # provider outcome is unknown.
   scope :retryable, ->(now = Time.current) {
     failed.not_content_replay_blocked
+      .where(superseded_at: nil)
       .where.not(template: "guest_privacy_challenge")
       .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
       .where.not(<<~SQL.squish, cutoff: now - PROVIDER_REPLAY_WINDOW)
@@ -308,7 +329,8 @@ class MessageDelivery < ApplicationRecord
   end
 
   def retryable?
-    failed? && template != "guest_privacy_challenge" && provider_id.blank? && !content_replay_blocked? && !provider_replay_expired?
+    failed? && template != "guest_privacy_challenge" && provider_id.blank? && !superseded? &&
+      !content_replay_blocked? && !provider_replay_expired?
   end
 
   def provider_replay_expired?(now = Time.current)
@@ -437,6 +459,15 @@ class MessageDelivery < ApplicationRecord
       if content_replay_blocked_at.nil? || content_replay_block_reason.nil?
         errors.add(:content_replay_blocked_at, "cannot be cleared once replay is blocked")
       end
+    end
+  end
+
+  def consistent_superseded_state
+    if superseded_at.present? != superseded_reason.present?
+      errors.add(:superseded_at, "and superseded_reason must be set together")
+    end
+    if id.present? && supersedes_message_delivery_id.present? && supersedes_message_delivery_id == id
+      errors.add(:supersedes_message_delivery_id, "cannot reference itself")
     end
   end
 
