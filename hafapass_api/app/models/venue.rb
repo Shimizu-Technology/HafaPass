@@ -2,6 +2,7 @@
 
 class Venue < ApplicationRecord
   include PublicSlug
+  include MappableCoordinates
 
   has_many :events, dependent: :restrict_with_error
   has_many :venue_layouts, dependent: :restrict_with_error
@@ -17,9 +18,18 @@ class Venue < ApplicationRecord
   # The link is generated from the name once. Renaming a venue keeps its
   # link; an admin who sets a new link name retires the old one as a redirect.
   before_validation :assign_slug
+  after_update :refresh_inheriting_event_wallet_passes, if: -> { saved_change_to_latitude? || saved_change_to_longitude? }
   scope :published, -> { where(active: true) }
 
   private
+
+  def refresh_inheriting_event_wallet_passes
+    events.where(latitude: nil, longitude: nil)
+      .where(id: Ticket.where(id: WalletPass.select(:ticket_id)).select(:event_id))
+      .find_each do |event|
+        Wallet::PassSync.event_changed(event)
+      end
+  end
 
   def assign_slug
     @slug_chosen = slug_changed? && slug.present? && slug != @generated_slug

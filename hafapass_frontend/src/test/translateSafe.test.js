@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { jsonProblems, translateSafely, translationTargets, yamlProblems } from '../../scripts/translate-safe-lib.mjs'
+import { documentYamlProblems, jsonProblems, translateSafely, translationTargets, yamlProblems } from '../../scripts/translate-safe-lib.mjs'
 
 const englishYaml = [
   'emails:',
@@ -627,5 +627,33 @@ describe('translate-safe', () => {
     })
     expect(translateSafely({ root, env, run: missingFilRun, log })).toBe('restored')
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('is missing translation for locale tl'))
+  })
+
+  it('rejects YAML aliases in both email and ticket document YAML catalogs', () => {
+    const enEmail = 'emails:\n  greeting: "Hello %{name}"\n  footer: "Thank you"\n'
+    const aliasedEmail = 'emails:\n  greeting: &g "こんにちは %{name}"\n  footer: *g\n'
+    expect(yamlProblems(enEmail, aliasedEmail, 'ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining('ja.yml: not valid YAML'),
+    ])
+
+    const enDoc = 'en:\n  ticket_documents:\n    pdf:\n      seller_line: "Sold by %{seller}"\n    wallet:\n      status_change: "Status: %@"\n'
+    const aliasedDoc = 'ja:\n  ticket_documents:\n    pdf:\n      seller_line: &s "販売者: %{seller}"\n    wallet:\n      status_change: *s\n'
+    expect(documentYamlProblems(enDoc, aliasedDoc, 'ticket_documents.ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining('ticket_documents.ja.yml: not valid YAML'),
+    ])
+  })
+
+  it('requires the ticket_documents wrapper in English ticket document YAML independently even when both English and target omit it', () => {
+    const enWithoutWrapper = 'en:\n  pdf:\n    seller_line: "Sold by %{seller}"\n'
+    const jaWithoutWrapper = 'ja:\n  pdf:\n    seller_line: "販売者: %{seller}"\n'
+
+    expect(documentYamlProblems(enWithoutWrapper, jaWithoutWrapper, 'ticket_documents.ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining("English document source must have a single 'ticket_documents' mapping under 'en'"),
+    ])
+
+    const validEn = 'en:\n  ticket_documents:\n    pdf:\n      seller_line: "Sold by %{seller}"\n'
+    expect(documentYamlProblems(validEn, jaWithoutWrapper, 'ticket_documents.ja.yml', { locale: 'ja' })).toEqual([
+      expect.stringContaining("expected single 'ticket_documents' mapping under 'ja'"),
+    ])
   })
 })

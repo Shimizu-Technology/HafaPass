@@ -90,7 +90,8 @@ class OrganizationAuthorization
     eligible_link_events
   end
 
-  def initialize(user:, organization:, permission: nil, event: nil, at: Time.current, membership: UNSET, assignment_roles: nil, scanner_link_active: nil)
+  def initialize(user:, organization:, permission: nil, event: nil, at: Time.current, membership: UNSET,
+    assignment_roles: nil, scanner_link_active: nil, allow_platform_admin: true)
     @user = user
     @organization = organization
     @permission = permission&.to_sym
@@ -99,6 +100,7 @@ class OrganizationAuthorization
     @membership = membership
     @assignment_roles = assignment_roles
     @scanner_link_active = scanner_link_active
+    @allow_platform_admin = allow_platform_admin
   end
 
   def permissions
@@ -106,7 +108,7 @@ class OrganizationAuthorization
   end
 
   def allowed?(permission = @permission)
-    return true if user.admin?
+    return true if @allow_platform_admin && user.admin?
     return false unless event.nil? || event.organization_id == organization.id
 
     current_membership = resolved_membership

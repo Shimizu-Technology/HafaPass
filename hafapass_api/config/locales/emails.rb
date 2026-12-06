@@ -11,7 +11,7 @@
 require "yaml"
 
 directory = File.expand_path("../email_locales", File.dirname(__FILE__))
-placeholders = ->(text) { text.scan(/%\{(\w+)\}/).flatten.sort }
+placeholders = ->(text) { text.scan(/%%|(%\{\w+\})/).flatten.compact.sort }
 compatible = lambda do |english, translated, recurse|
   case english
   when Hash

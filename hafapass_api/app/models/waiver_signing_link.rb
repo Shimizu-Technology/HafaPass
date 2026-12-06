@@ -153,7 +153,7 @@ class WaiverSigningLink < ApplicationRecord
   def normalize_recipient
     self.recipient_email = recipient_email.to_s.strip.downcase
     self.participant_name = participant_name.to_s.squish.presence if participant_name.present?
-    self.locale = AppLocale.normalize(locale) || AppLocale::DEFAULT
+    self.locale = AppLocale.resolve(param: locale) if new_record? || will_save_change_to_locale?
   end
 
   def assign_token_material

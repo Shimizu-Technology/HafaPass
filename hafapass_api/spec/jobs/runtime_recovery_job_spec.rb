@@ -220,6 +220,32 @@ RSpec.describe RuntimeRecoveryJob do
     expect(ActiveJob::Arguments.deserialize(recovered_purge.arguments.fetch("arguments"))).to eq([purge_options])
   end
 
+  it "leaves interrupted bulk roster deliveries paused while release is OFF and retries interrupted standard mail" do
+    bulk = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
+      recipient: order.buyer_email, provider: "simulated", idempotency_key: "interrupted-bulk",
+      delivery_lane: "bulk_transactional")
+    standard = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
+      recipient: order.buyer_email, provider: "simulated", idempotency_key: "interrupted-standard")
+    rows = [bulk, standard].map do |delivery|
+      row = SolidQueue::Job.find_by!(active_job_id: MessageDeliveryJob.perform_later(delivery.id).job_id)
+      row.ready_execution.destroy!
+      SolidQueue::FailedExecution.create!(job: row, error: { exception_class: "SolidQueue::Processes::ProcessPrunedError", message: "fixture" })
+      row
+    end
+    allow(RosterImports::Config).to receive(:mail_release_enabled?).and_return(false)
+
+    described_class.perform_now
+
+    expect(rows.first.reload.failed_execution).to be_present
+    expect(rows.first.ready_execution).to be_nil
+    expect(rows.last.reload.failed_execution).to be_nil
+    expect(rows.last.ready_execution).to be_present
+
+    allow(RosterImports::Config).to receive(:mail_release_enabled?).and_return(true)
+    described_class.perform_now
+    expect(rows.first.reload.failed_execution).to be_nil
+  end
+
   it "recovers orphaned claimed messages with the original acceptance identity" do
     delivery = MessageDelivery.create!(order: order, event: order.event, template: "order_confirmation",
       recipient: order.buyer_email, provider: "resend", idempotency_key: "lost-acceptance", attempts: 1,

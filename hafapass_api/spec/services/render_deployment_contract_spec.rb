@@ -116,12 +116,15 @@ RSpec.describe "Initial single-service deployment contract" do
     expect(service).to include("plan" => "0.5c-512mb", "runtime" => "docker", "healthCheckPath" => "/up")
     env = blueprint.fetch("envVarGroups").first.fetch("envVars").to_h { |entry| [entry["key"], entry["value"]] }
     expect(env).to include("RAILS_ENV" => "production", "HAFAPASS_PROVIDER_REHEARSAL" => "false",
-      "HAFAPASS_RUNTIME" => "embedded", "DB_POOL" => "10")
+      "HAFAPASS_RUNTIME" => "embedded", "DB_POOL" => "10",
+      "HAFAPASS_ENABLED_LOCALES" => "en", "HAFAPASS_LOCALE_PREVIEW_LOCALES" => "",
+      "HAFAPASS_MACHINE_TRANSLATION" => "false", "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => "",
+      "HAFAPASS_ROLLOUT_ID" => "")
     expect(service.fetch("envVars").none? { |entry| entry["key"] == "REDIS_URL" }).to be(true)
     secrets = service.fetch("envVars").select { |entry| entry["sync"] == false }.pluck("key")
     expect(secrets).to include("STRIPE_TEST_SECRET_KEY", "STRIPE_TEST_PUBLISHABLE_KEY", "STRIPE_TEST_PLATFORM_ACCOUNT_ID",
       "STRIPE_WEBHOOK_SECRET", "STRIPE_LIVE_SECRET_KEY", "STRIPE_LIVE_PUBLISHABLE_KEY", "STRIPE_LIVE_PLATFORM_ACCOUNT_ID",
-      "STRIPE_LIVE_WEBHOOK_SECRET", "DATABASE_MIGRATION_URL")
+      "STRIPE_LIVE_WEBHOOK_SECRET", "DATABASE_MIGRATION_URL", "GT_API_KEY", "GT_PROJECT_ID")
   end
 
   it "matches the live service: its release branch and every secret it needs, none hardcoded" do

@@ -6,12 +6,18 @@ class Api::V1::Admin::VenuesController < Api::V1::Admin::BaseController
   end
 
   def create
-    persist(Venue.new(venue_params), :created)
+    attributes = resolved_venue_attributes
+    return unless attributes
+
+    persist(Venue.new(attributes), :created)
   end
 
   def update
     venue = Venue.find(params[:id])
-    venue.assign_attributes(venue_params)
+    attributes = resolved_venue_attributes
+    return unless attributes
+
+    venue.assign_attributes(attributes)
     persist(venue)
   end
 
@@ -24,7 +30,22 @@ class Api::V1::Admin::VenuesController < Api::V1::Admin::BaseController
 
   def venue_params
     params.permit(:name, :slug, :address, :village, :description, :website_url, :accessibility_notes,
-      :verified, :active)
+      :verified, :active, :latitude, :longitude, :map_location)
+  end
+
+  def resolved_venue_attributes
+    attributes = venue_params.to_h
+    map_location = attributes.delete("map_location")
+    if map_location.present?
+      parsed = MapLocationParser.call(map_location)
+      unless parsed.success?
+        render json: { errors: [parsed.error] }, status: :unprocessable_entity
+        return nil
+      end
+      attributes["latitude"] = parsed.latitude
+      attributes["longitude"] = parsed.longitude
+    end
+    attributes
   end
 
   def persist(venue, status = :ok)
@@ -41,6 +62,10 @@ class Api::V1::Admin::VenuesController < Api::V1::Admin::BaseController
   end
 
   def serialize(venue)
-    venue.as_json.merge(upcoming_event_count: venue.events.merge(Event.discoverable).count)
+    venue.as_json.merge(
+      latitude: venue.latitude&.to_f,
+      longitude: venue.longitude&.to_f,
+      upcoming_event_count: venue.events.merge(Event.discoverable).count
+    )
   end
 end

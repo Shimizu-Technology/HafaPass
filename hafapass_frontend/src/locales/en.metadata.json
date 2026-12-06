@@ -1206,5 +1206,58 @@
         "context": "Option to collect minor date of birth in addition to guardian details."
       }
     }
+  },
+  "directions": {
+    "getDirections": {
+      "context": "Button label that opens a chooser of map apps for venue directions."
+    },
+    "chooseMapApp": {
+      "context": "Section label inside the directions chooser listing Google Maps, Apple Maps, and Waze."
+    },
+    "googleMaps": {
+      "context": "Brand name for Google Maps in the directions chooser."
+    },
+    "appleMaps": {
+      "context": "Brand name for Apple Maps in the directions chooser."
+    },
+    "waze": {
+      "context": "Brand name for Waze in the directions chooser."
+    },
+    "copyAddress": {
+      "context": "Action button to copy the venue address to the clipboard."
+    },
+    "addressCopied": {
+      "context": "Confirmation label shown after copying the venue address."
+    },
+    "copyFailed": {
+      "context": "Error message when copying the venue address fails."
+    },
+    "close": {
+      "context": "Close button label for the directions dialog."
+    },
+    "opensInNewTab": {
+      "context": "Screen-reader notice appended to external map links."
+    },
+    "gettingThere": {
+      "context": "Label for organizer-written parking or entrance instructions under a venue address."
+    },
+    "savedVenueDirections": {
+      "context": "Heading for the public venue directions saved for offline viewing on My Tickets or the ticket view."
+    },
+    "savedDirectionsOfflineHint": {
+      "context": "Short hint explaining that saved public venue directions remain available while offline."
+    },
+    "mapPreviewAlt": {
+      "context": "Alt text for the static venue map preview image on the event page; tapping it opens the directions chooser. Keep {{venue}}."
+    },
+    "mapPreviewAltGeneric": {
+      "context": "Fallback alt text for the static venue map preview image on the event page when no venue name or address is shown."
+    },
+    "mapPreviewBadge": {
+      "context": "Small pill label in the top-right corner of the static venue map preview showing that tapping it opens directions."
+    },
+    "mapPreviewAttribution": {
+      "context": "Required map data attribution caption shown below the static venue map preview. Keep OpenStreetMap and Geoapify names."
+    }
   }
 }

@@ -136,6 +136,7 @@ Rails.application.routes.draw do
       end
       get "event_categories", to: "events#categories"
       get "events/:slug", to: "events#show", as: :event
+      get "events/:slug/map_preview", to: "event_map_previews#show", as: :event_map_preview
       get "events/:slug/private_preview", to: "events#private_preview"
       get "events/:slug/waiting_room", to: "checkout_waiting_rooms#show"
       post "events/:slug/waiting_room", to: "checkout_waiting_rooms#create"
@@ -148,6 +149,7 @@ Rails.application.routes.draw do
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
       resources :marketplace_funnel_events, only: [:create]
+      post "map_locations/parse", to: "map_locations#parse"
 
       # Organizer events (protected)
       namespace :organizer do
@@ -296,10 +298,31 @@ Rails.application.routes.draw do
               post :redeem
             end
           end
+          resource :roster_configuration, only: [:show, :update], controller: "roster_configurations", format: false do
+            post :pause
+            post :resume
+          end
           resources :roster_import_previews, only: [:index, :show, :create, :destroy], format: false do
             member do
               patch :resolve_no_email
+              post :commit, to: "roster_commit_runs#create"
             end
+          end
+          resources :roster_commit_runs, only: [:index, :show, :create], format: false do
+            member do
+              post :pause
+              post :resume
+              post :cancel
+            end
+          end
+          resources :roster_manual_issues, only: [:create], format: false
+          resources :roster_participants, only: [:index], format: false
+          resource :roster_mail, only: [:show], controller: "roster_mail", format: false do
+            post :release
+            post :correct_recipient
+            post :reconcile
+            post :replay_unknown
+            post :authorize_replacement
           end
           # Waitlist management
           resources :waitlist, only: [:index, :destroy], controller: "waitlist" do
@@ -386,6 +409,7 @@ Rails.application.routes.draw do
         end
         get "monitoring", to: "monitoring#show"
         post "monitoring/test_alert", to: "monitoring#test_alert"
+        get "translations/rollout_status", to: "translations#rollout_status"
         resource :dashboard, only: [:show], controller: "dashboard"
         resources :events, only: [:index, :update] do
           member do
