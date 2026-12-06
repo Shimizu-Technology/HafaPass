@@ -335,6 +335,11 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if delivery.template == "order_recovery" && delivery.order&.roster_confirmation_held?
+        block_delivery!(delivery, status: :cancelled, reason: "Roster order confirmation is currently held",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
       if bulk_roster_mail_paused?(delivery)
         log_bulk_mail_release_paused(delivery, stage: :prepare)
         next :paused
@@ -791,6 +796,9 @@ class MessageDeliveryJob < ApplicationJob
     end
     if (roster_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery))
       return { status: :cancelled, reason: roster_reason }
+    end
+    if delivery.template == "order_recovery" && delivery.order&.roster_confirmation_held?
+      return { status: :cancelled, reason: "Roster order confirmation is currently held" }
     end
     if bulk_roster_mail_paused?(delivery)
       return {

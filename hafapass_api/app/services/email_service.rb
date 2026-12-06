@@ -1362,12 +1362,12 @@ class EmailService
 
     # ── Unified delivery method ─────────────────────────────────────
     def deliver(to:, subject:, html:, tag: nil, delivery: nil, attachments: nil, **log_meta)
-      effective_to = delivery ? delivery.recipient : to
-      return if effective_to.blank? || MessageDelivery.placeholder_email?(effective_to)
+      recipient = delivery ? delivery.recipient : to
+      return if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
 
       sender_name = log_meta[:sender_name].to_s.gsub(/[\r\n<>"\\]/, " ").squish.first(80)
       from = sender_name.present? ? %("#{sender_name} via HåfaPass" <#{from_email}>) : from_email
-      params = { from: from, to: effective_to, subject: subject, html: html }
+      params = { from: from, to: recipient, subject: subject, html: html }
       # Ticket PDFs travel as provider-fetched URLs (see TicketEmailAttachments).
       params[:attachments] = attachments if attachments.present?
       params[:reply_to] = ENV["MAILER_REPLY_TO"].to_s.strip.presence || SiteSetting::DEFAULT_SUPPORT_EMAIL

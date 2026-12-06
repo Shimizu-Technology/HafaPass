@@ -811,10 +811,15 @@ module Commerce
         return if status.active_link.present?
 
         details = attendee.to_h
+        target_email = details["attendee_email"].to_s.strip.downcase.presence ||
+          parent_ticket.attendee_email.to_s.strip.downcase.presence ||
+          order.buyer_email.to_s.strip.downcase
+        return if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+
         Waivers::SigningLinks.issue!(
           ticket: parent_ticket,
           pass_admission_number: pass_admission_number,
-          recipient_email: details["attendee_email"].presence || parent_ticket.attendee_email.presence || order.buyer_email,
+          recipient_email: target_email,
           participant_name: details["attendee_name"].presence || parent_ticket.attendee_name,
           locale: order.locale,
           send_email: true
@@ -883,10 +888,15 @@ module Commerce
 
         return unless sign_later_entry
 
+        target_email = sign_later_entry["participant_email"].to_s.strip.downcase.presence ||
+          ticket.attendee_email.to_s.strip.downcase.presence ||
+          order.buyer_email.to_s.strip.downcase
+        return if target_email.blank? || MessageDelivery.placeholder_email?(target_email)
+
         Waivers::SigningLinks.issue!(
           ticket: ticket,
           pass_admission_number: pass_admission_number,
-          recipient_email: sign_later_entry["participant_email"],
+          recipient_email: target_email,
           participant_name: sign_later_entry["participant_name"],
           locale: order.locale,
           send_email: true

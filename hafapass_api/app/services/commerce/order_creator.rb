@@ -175,6 +175,7 @@ module Commerce
         @inventory_exhausted = false
         @sales_snapshot = nil
         @locked_events_by_id = nil
+        @roster_reserved_by_ticket_type_id = {}
         Order.transaction do
         lock_checkout_context!
         if (previous = @checkout_attempt&.order)
@@ -815,10 +816,10 @@ module Commerce
         unless ticket_type && buyer_may_see?(ticket_type, offer)
           raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
         end
-        if ticket_type.roster_reserved? && !roster_source
+        if roster_reserved_ticket_type?(ticket_type) && !roster_source
           raise CheckoutError, "Ticket type #{ticket_type.name} is reserved for participant roster issuance"
         end
-        if roster_source && !ticket_type.roster_reserved?
+        if roster_source && !roster_reserved_ticket_type?(ticket_type)
           raise CheckoutError, "Roster issuance must target the event's reserved participant roster ticket type"
         end
 
@@ -1260,12 +1261,19 @@ module Commerce
       end
     end
 
+    def roster_reserved_ticket_type?(ticket_type)
+      @roster_reserved_by_ticket_type_id ||= {}
+      return @roster_reserved_by_ticket_type_id[ticket_type.id] if @roster_reserved_by_ticket_type_id.key?(ticket_type.id)
+
+      @roster_reserved_by_ticket_type_id[ticket_type.id] = ticket_type.roster_reserved?
+    end
+
     # Public buyers never see a switched-off type, nor a hidden type unless
     # their code unlocks it (or a staff-issued waitlist offer names it). Staff
     # sales see every type and get the on-sale answer for a switched-off one.
     def buyer_may_see?(ticket_type, offer)
       if @enforce_buyer_limits
-        return false if ticket_type.roster_reserved?
+        return false if roster_reserved_ticket_type?(ticket_type)
       end
       return true unless @enforce_buyer_limits
       return false if ticket_type.switched_off?
