@@ -179,6 +179,7 @@ entries are described above and defined in the registry's audience variants.
 | `connected_account.readiness_recomputed` | yes | payout_settings | A | yes | no | — | — | Recomputed payout account readiness. |
 | `connected_account.readiness_revoked` | yes | payout_settings | A | yes | no | — | — | Revoked payout account readiness approval. |
 | `connected_account.synced` | yes | payout_settings | A | yes | no | — | — | Synchronized payout account provider data. |
+| `dispute.evidence_packet_exported` | yes | disputes | A | yes | yes | — | — | Exported a dispute evidence packet. |
 | `dispute.lost` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Lost a payment dispute. |
 | `dispute.loss_reversed` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Recorded that a lost payment dispute was later won. |
 | `dispute.opened` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Opened a payment dispute. |
