@@ -42,6 +42,38 @@ RSpec.describe SendTicketRemindersJob do
     end
   end
 
+  def with_roster_mail_release_flag(value)
+    previous = ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"]
+    if value.nil?
+      ENV.delete("ROSTER_IMPORT_MAIL_RELEASE_ENABLED")
+    else
+      ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = value
+    end
+    yield
+  ensure
+    if previous.nil?
+      ENV.delete("ROSTER_IMPORT_MAIL_RELEASE_ENABLED")
+    else
+      ENV["ROSTER_IMPORT_MAIL_RELEASE_ENABLED"] = previous
+    end
+  end
+
+  def with_max_per_run(value)
+    previous = ENV["EVENT_TICKET_REMINDER_MAX_PER_RUN"]
+    if value.nil?
+      ENV.delete("EVENT_TICKET_REMINDER_MAX_PER_RUN")
+    else
+      ENV["EVENT_TICKET_REMINDER_MAX_PER_RUN"] = value
+    end
+    yield
+  ensure
+    if previous.nil?
+      ENV.delete("EVENT_TICKET_REMINDER_MAX_PER_RUN")
+    else
+      ENV["EVENT_TICKET_REMINDER_MAX_PER_RUN"] = previous
+    end
+  end
+
   def create_order_with_ticket(event_record: event, ticket_type_record: ticket_type, order_attrs: {}, ticket_attrs: {})
     order = create(:order, { event: event_record, status: :completed }.merge(order_attrs))
     ticket = create(:ticket, { order: order, event: event_record, ticket_type: ticket_type_record, status: :issued }.merge(ticket_attrs))
@@ -49,7 +81,7 @@ RSpec.describe SendTicketRemindersJob do
   end
 
   def create_roster_order(event_record: event, ticket_type_record: ticket_type, email: "athlete@example.com",
-    confirmation_state: "held", participant_status: "active", no_email: false)
+    confirmation_state: "held", participant_status: "active", no_email: false, confirmation_delivery_status: nil)
     allocation = InventoryAllocation.create!(
       ticket_type: ticket_type_record,
       name: "Roster Hold #{SecureRandom.hex(4)}",
@@ -83,7 +115,7 @@ RSpec.describe SendTicketRemindersJob do
       issuance_status: participant_status == "active" ? "issued" : participant_status,
       source_channel: "bulk_import"
     )
-    RosterParticipantTicket.create!(
+    pt = RosterParticipantTicket.create!(
       organization: event_record.organization,
       event: event_record,
       roster_participant: participant,
@@ -96,6 +128,21 @@ RSpec.describe SendTicketRemindersJob do
       confirmation_released_at: confirmation_state == "released" ? now - 1.hour : nil,
       status: participant_status
     )
+    if confirmation_delivery_status.present?
+      confirmation = create(
+        :message_delivery,
+        order: order,
+        ticket: ticket,
+        event: event_record,
+        roster_participant_ticket: pt,
+        template: "order_confirmation",
+        delivery_lane: "bulk_transactional",
+        recipient: email,
+        status: confirmation_delivery_status,
+        sent_at: %i[sent delivered].include?(confirmation_delivery_status.to_sym) ? now - 1.hour : nil
+      )
+      pt.update!(active_message_delivery: confirmation)
+    end
     [order, ticket]
   end
 
@@ -267,10 +314,25 @@ RSpec.describe SendTicketRemindersJob do
       create(:ticket, order: partial_refund_order, event: event, ticket_type: ticket_type, status: :cancelled)
 
       released_roster_order, _t4 = create_roster_order(
-        email: "released-athlete@example.com", confirmation_state: "released", participant_status: "active"
+        email: "released-athlete@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: :sent
       )
 
       # Ineligible orders that MUST be skipped:
+      queued_confirmation_roster_order, _qt = create_roster_order(
+        email: "queued-confirmation-athlete@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: :queued
+      )
+      unsent_confirmation_roster_order, _ut = create_roster_order(
+        email: "unsent-confirmation-athlete@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: nil
+      )
       create_order_with_ticket(order_attrs: { status: :pending, buyer_email: "pending@example.com" })
       create_order_with_ticket(order_attrs: { status: :cancelled, buyer_email: "cancelled@example.com" })
       create_order_with_ticket(order_attrs: { status: :refunded, buyer_email: "refunded@example.com" })
@@ -320,9 +382,11 @@ RSpec.describe SendTicketRemindersJob do
       )
 
       with_ticket_reminders_flag("true") do
-        result = described_class.perform_now(at: now)
-        expect(result.enqueued).to eq(5)
-        expect(result.skipped_suppressed).to eq(2)
+        with_roster_mail_release_flag("true") do
+          result = described_class.perform_now(at: now)
+          expect(result.enqueued).to eq(5)
+          expect(result.skipped_suppressed).to eq(2)
+        end
       end
 
       reminded_order_ids = MessageDelivery.where(template: "ticket_reminder").pluck(:order_id)
@@ -333,9 +397,10 @@ RSpec.describe SendTicketRemindersJob do
         released_roster_order.id,
         transient_order.id
       )
-      # Held roster order must NEVER have guest access issued or leaked
+      # Held or unsent-confirmation roster orders must NEVER receive reminders or have guest access issued
       expect(held_roster_order.reload.guest_access_expires_at).to be_nil
-      expect(MessageDelivery.where(order: held_roster_order, template: "ticket_reminder")).to be_empty
+      expect(MessageDelivery.where(order: [held_roster_order, queued_confirmation_roster_order, unsent_confirmation_roster_order],
+        template: "ticket_reminder")).to be_empty
     end
   end
 
@@ -546,35 +611,37 @@ RSpec.describe SendTicketRemindersJob do
       held_roster_order, _t5 = create_roster_order(email: "held-late@example.com", confirmation_state: "held")
 
       with_ticket_reminders_flag("true") do
-        travel_to(now) do
-          described_class.perform_now(at: now)
-          d1 = MessageDelivery.find_by!(order: cancelled_order, template: "ticket_reminder")
-          d2 = MessageDelivery.find_by!(order: ticket_cancelled_order, template: "ticket_reminder")
-          d3 = MessageDelivery.find_by!(order: email_changed_order, template: "ticket_reminder")
-          d4 = MessageDelivery.find_by!(order: rescheduled_order, template: "ticket_reminder")
-          # Manually create a queued delivery for a held roster order to test defense-in-depth gate
-          d5 = create(
-            :message_delivery,
-            order: held_roster_order,
-            event: event,
-            template: "ticket_reminder",
-            recipient: held_roster_order.buyer_email,
-            metadata: { "event_starts_at" => event.starts_at.utc.iso8601 }
-          )
+        with_roster_mail_release_flag("true") do
+          travel_to(now) do
+            described_class.perform_now(at: now)
+            d1 = MessageDelivery.find_by!(order: cancelled_order, template: "ticket_reminder")
+            d2 = MessageDelivery.find_by!(order: ticket_cancelled_order, template: "ticket_reminder")
+            d3 = MessageDelivery.find_by!(order: email_changed_order, template: "ticket_reminder")
+            d4 = MessageDelivery.find_by!(order: rescheduled_order, template: "ticket_reminder")
+            # Manually create a queued delivery for a held roster order to test defense-in-depth gate
+            d5 = create(
+              :message_delivery,
+              order: held_roster_order,
+              event: event,
+              template: "ticket_reminder",
+              recipient: held_roster_order.buyer_email,
+              metadata: { "event_starts_at" => event.starts_at.utc.iso8601 }
+            )
 
-          cancelled_order.update!(status: :refunded)
-          t2.update!(status: :cancelled)
-          email_changed_order.update!(buyer_email: "corrected-email@example.com")
-          rescheduled_event.update!(starts_at: now + 10.days, ends_at: now + 10.days + 4.hours)
+            cancelled_order.update!(status: :refunded)
+            t2.update!(status: :cancelled)
+            email_changed_order.update!(buyer_email: "corrected-email@example.com")
+            rescheduled_event.update!(starts_at: now + 10.days, ends_at: now + 10.days + 4.hours)
 
-          allow(EmailService).to receive(:send_delivery_payload)
-          [d1, d2, d3, d4, d5].each { |d| MessageDeliveryJob.new.perform(d.id) }
+            allow(EmailService).to receive(:send_delivery_payload)
+            [d1, d2, d3, d4, d5].each { |d| MessageDeliveryJob.new.perform(d.id) }
 
-          [d1, d2, d3, d4, d5].each do |d|
-            expect(d.reload).to be_cancelled
+            [d1, d2, d3, d4, d5].each do |d|
+              expect(d.reload).to be_cancelled
+            end
+            expect(held_roster_order.reload.guest_access_expires_at).to be_nil
+            expect(EmailService).not_to have_received(:send_delivery_payload)
           end
-          expect(held_roster_order.reload.guest_access_expires_at).to be_nil
-          expect(EmailService).not_to have_received(:send_delivery_payload)
         end
       end
     end
@@ -663,6 +730,340 @@ RSpec.describe SendTicketRemindersJob do
       summary = logged.find { |line| line.to_s.include?("[TicketReminders]") }
       expect(summary).to include("events_checked=1", "enqueued=1")
       expect(summary).not_to include("secret-buyer@example.com", "Private Person", event.title)
+    end
+  end
+
+  describe "roster kill switch and sent-confirmation gates (Opus SF1)" do
+    it "blocks roster reminders when ROSTER_IMPORT_MAIL_RELEASE_ENABLED is OFF while still reminding non-roster buyers" do
+      regular_order, _t1 = create_order_with_ticket(order_attrs: { buyer_email: "regular-buyer@example.com" })
+      roster_order, _t2 = create_roster_order(
+        email: "sent-roster@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: :delivered
+      )
+
+      with_ticket_reminders_flag("true") do
+        with_roster_mail_release_flag("false") do
+          result = described_class.perform_now(at: now)
+          expect(result).to have_attributes(enqueued: 1, skipped_ineligible: 1)
+          expect(MessageDelivery.where(order: regular_order, template: "ticket_reminder")).to exist
+          expect(MessageDelivery.where(order: roster_order, template: "ticket_reminder")).to be_empty
+          expect(EmailService.send_ticket_reminder_async(roster_order, event: event, at: now)).to be_nil
+        end
+      end
+    end
+
+    it "pauses already-queued roster reminders at pre-lock, mid-flight dispatch gate, and recovery when ROSTER_IMPORT_MAIL_RELEASE_ENABLED is flipped OFF" do
+      roster_order, _t = create_roster_order(
+        email: "pause-roster@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: :sent
+      )
+      delivery = nil
+
+      with_ticket_reminders_flag("true") do
+        with_roster_mail_release_flag("true") do
+          described_class.perform_now(at: now)
+          delivery = MessageDelivery.find_by!(order: roster_order, template: "ticket_reminder")
+        end
+
+        clear_enqueued_jobs
+        with_roster_mail_release_flag("false") do
+          allow(EmailService).to receive(:send_delivery_payload)
+          allow(Resend::Emails).to receive(:send)
+
+          # Pre-lock halt: stays queued, 0 attempts, no guest access mutation
+          MessageDeliveryJob.new.perform(delivery.id)
+          expect(delivery.reload).to have_attributes(status: "queued", attempts: 0, sent_at: nil, provider_id: nil)
+          expect(roster_order.reload.guest_access_expires_at).to be_nil
+          expect(EmailService).not_to have_received(:send_delivery_payload)
+
+          # Recovery skips paused roster ticket reminders while ROSTER_IMPORT_MAIL_RELEASE_ENABLED is OFF
+          allow(RuntimeConfiguration).to receive(:solid_queue?).and_return(true)
+          allow(Admissions::ScanAccessBackfill).to receive(:within_post_boot_window?).and_return(false)
+          RuntimeRecoveryJob.new.perform
+          expect(enqueued_jobs.select { |j| j["job_class"] == "MessageDeliveryJob" && j["arguments"] == [delivery.id] }).to be_empty
+        end
+
+        # Mid-flight dispatch gate halt right before provider I/O when flipped OFF after preparation
+        allow(EmailService).to receive(:configured?).and_return(true)
+        allow(Resend::Emails).to receive(:send)
+        lease_observed = false
+        allow(RosterImports::Config).to receive(:mail_release_enabled?).and_wrap_original do |_orig, **|
+          leased = MessageDelivery.where(id: delivery.id).where.not(send_lease_token: nil).exists?
+          lease_observed ||= leased
+          !leased
+        end
+
+        travel_to(now) do
+          MessageDeliveryJob.new.perform(delivery.id)
+        end
+
+        expect(lease_observed).to be(true)
+
+        expect(delivery.reload).to have_attributes(
+          status: "queued",
+          attempts: 0,
+          sent_at: nil,
+          provider_id: nil,
+          send_lease_token: nil,
+          send_lease_expires_at: nil,
+          provider_outcome_unknown: false
+        )
+        expect(Resend::Emails).not_to have_received(:send)
+      end
+    end
+
+    it "cancels a queued roster reminder at dispatch gate if confirmation mail has not been sent yet" do
+      roster_order, _t = create_roster_order(
+        email: "queued-conf@example.com",
+        confirmation_state: "released",
+        participant_status: "active",
+        confirmation_delivery_status: :queued
+      )
+      delivery = create(
+        :message_delivery,
+        order: roster_order,
+        event: event,
+        template: "ticket_reminder",
+        recipient: roster_order.buyer_email,
+        metadata: { "event_starts_at" => event.starts_at.utc.iso8601 }
+      )
+
+      with_ticket_reminders_flag("true") do
+        with_roster_mail_release_flag("true") do
+          allow(EmailService).to receive(:send_delivery_payload)
+          travel_to(now) do
+            MessageDeliveryJob.new.perform(delivery.id)
+          end
+
+          expect(delivery.reload).to be_cancelled
+          expect(delivery.last_error).to include("confirmation has not been sent")
+          expect(roster_order.reload.guest_access_expires_at).to be_nil
+          expect(EmailService).not_to have_received(:send_delivery_payload)
+        end
+      end
+    end
+  end
+
+  describe "query efficiency and deduplication (Sonnet SF1)" do
+    def capture_sql_queries
+      queries = []
+      callback = lambda do |_name, _started, _finished, _id, payload|
+        next if payload[:name] == "SCHEMA" || payload[:cached]
+        next if payload[:sql].start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE SAVEPOINT", "ROLLBACK")
+
+        queries << payload[:sql]
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+      queries
+    end
+
+    it "does not fire per-ticket Order N+1 queries and deduplicates existing deliveries before loading orders/tickets" do
+      one_ticket_event = create(:event, :published, starts_at: now + 30.hours, ends_at: now + 34.hours)
+      one_tt = create(:ticket_type, event: one_ticket_event)
+      create_order_with_ticket(
+        event_record: one_ticket_event,
+        ticket_type_record: one_tt,
+        order_attrs: { buyer_email: "one-ticket@example.com" }
+      )
+
+      many_ticket_event = create(:event, :published, starts_at: now + 70.hours, ends_at: now + 74.hours)
+      many_tt = create(:ticket_type, event: many_ticket_event)
+      many_order, _first = create_order_with_ticket(
+        event_record: many_ticket_event,
+        ticket_type_record: many_tt,
+        order_attrs: { buyer_email: "ten-tickets@example.com" }
+      )
+      9.times do
+        create(:ticket, order: many_order, event: many_ticket_event, ticket_type: many_tt, status: :issued)
+      end
+
+      SiteSetting.instance
+
+      with_ticket_reminders_flag("true") do
+        one_ticket_queries = capture_sql_queries { described_class.perform_now(at: now) }
+        many_ticket_queries = capture_sql_queries { described_class.perform_now(at: now + 36.hours) }
+
+        order_selects = many_ticket_queries.select { |sql| sql.include?('FROM "orders"') }
+        expect(order_selects.size).to eq(1)
+        expect(many_ticket_queries.size).to eq(one_ticket_queries.size)
+
+        # Second hourly tick deduplicates existing idempotency keys BEFORE loading orders or tickets
+        second_tick_queries = capture_sql_queries { described_class.perform_now(at: now + 37.hours) }
+        expect(second_tick_queries.none? { |sql| sql.include?('FROM "orders"') }).to be(true)
+        expect(second_tick_queries.none? { |sql| sql.include?('FROM "disputes"') }).to be(true)
+        expect(second_tick_queries.none? { |sql| sql.include?('FROM "payments"') }).to be(true)
+      end
+    end
+
+    it "keeps standalone EmailService.send_ticket_reminder_async safe when tickets are omitted" do
+      cancelled_order, _t = create_order_with_ticket(
+        order_attrs: { buyer_email: "standalone-cancelled@example.com" },
+        ticket_attrs: { status: :cancelled }
+      )
+      valid_order, _t2 = create_order_with_ticket(order_attrs: { buyer_email: "standalone-valid@example.com" })
+
+      with_ticket_reminders_flag("true") do
+        expect(EmailService.send_ticket_reminder_async(cancelled_order, event: event, at: now)).to be_nil
+
+        delivery = EmailService.send_ticket_reminder_async(valid_order, event: event, at: now)
+        expect(delivery).to be_present
+        expect(delivery).to be_queued
+      end
+    end
+  end
+
+  describe "per-run burst cap (Sonnet SF2)" do
+    it "stops cleanly at EVENT_TICKET_REMINDER_MAX_PER_RUN and picks up remaining orders on the next run without duplicates" do
+      orders = 5.times.map do |idx|
+        order, _t = create_order_with_ticket(order_attrs: { buyer_email: "capped#{idx}@example.com" })
+        order
+      end
+
+      with_ticket_reminders_flag("true") do
+        with_max_per_run("2") do
+          first = described_class.perform_now(at: now)
+          expect(first).to have_attributes(enqueued: 2, skipped_existing: 0, cap_reached: true)
+          expect(MessageDelivery.where(template: "ticket_reminder").count).to eq(2)
+
+          second = described_class.perform_now(at: now + 1.hour)
+          expect(second).to have_attributes(enqueued: 2, skipped_existing: 2, cap_reached: true)
+          expect(MessageDelivery.where(template: "ticket_reminder").count).to eq(4)
+
+          third = described_class.perform_now(at: now + 2.hours)
+          expect(third).to have_attributes(enqueued: 1, skipped_existing: 4, cap_reached: false)
+          expect(MessageDelivery.where(template: "ticket_reminder").pluck(:order_id)).to match_array(orders.map(&:id))
+          expect(enqueued_jobs.select { |j| j["job_class"] == "MessageDeliveryJob" }.size).to eq(5)
+        end
+      end
+    end
+
+    it "clamps EVENT_TICKET_REMINDER_MAX_PER_RUN safely and defaults blank values to 250" do
+      expect(described_class.max_per_run(env: {})).to eq(250)
+      expect(described_class.max_per_run(env: { "EVENT_TICKET_REMINDER_MAX_PER_RUN" => "" })).to eq(250)
+      expect(described_class.max_per_run(env: { "EVENT_TICKET_REMINDER_MAX_PER_RUN" => "0" })).to eq(1)
+      expect(described_class.max_per_run(env: { "EVENT_TICKET_REMINDER_MAX_PER_RUN" => "99999" })).to eq(5000)
+    end
+  end
+
+  describe "per-event and per-order error isolation (Sonnet SF3) and stat/render polish" do
+    it "isolates an error on event 1 so event 2 still receives reminders and logs PII-free failure details" do
+      event_one = create(:event, :published, title: "Broken Event Secret", starts_at: now + 30.hours, ends_at: now + 34.hours)
+      event_two = create(:event, :published, title: "Healthy Event", starts_at: now + 32.hours, ends_at: now + 36.hours)
+      tt_one = create(:ticket_type, event: event_one)
+      tt_two = create(:ticket_type, event: event_two)
+      create_order_with_ticket(event_record: event_one, ticket_type_record: tt_one, order_attrs: { buyer_email: "ev1@example.com" })
+      order_two, _t2 = create_order_with_ticket(event_record: event_two, ticket_type_record: tt_two, order_attrs: { buyer_email: "ev2@example.com" })
+
+      logged_errors = []
+      allow(Rails.logger).to receive(:error) { |msg| logged_errors << msg }
+      allow_any_instance_of(described_class).to receive(:candidate_order_ids_for).and_wrap_original do |orig, ev|
+        raise StandardError, "boom for ev1@example.com" if ev.id == event_one.id
+
+        orig.call(ev)
+      end
+
+      with_ticket_reminders_flag("true") do
+        result = described_class.perform_now(at: now)
+        expect(result).to have_attributes(events_checked: 2, enqueued: 1, failed: 1)
+      end
+
+      expect(MessageDelivery.where(order: order_two, template: "ticket_reminder")).to exist
+      expect(logged_errors.join("\n")).to include("event_id=#{event_one.id}", "error=StandardError")
+      expect(logged_errors.join("\n")).not_to include("ev1@example.com", "Broken Event Secret")
+    end
+
+    it "isolates a per-order error so remaining orders in the same event still get reminders" do
+      bad_order, _t1 = create_order_with_ticket(order_attrs: { buyer_email: "bad-order@example.com" })
+      good_order, _t2 = create_order_with_ticket(order_attrs: { buyer_email: "good-order@example.com" })
+
+      allow(EmailService).to receive(:send_ticket_reminder_async).and_wrap_original do |orig, order, **kwargs|
+        raise RuntimeError, "failed for bad-order@example.com" if order.id == bad_order.id
+
+        orig.call(order, **kwargs)
+      end
+
+      with_ticket_reminders_flag("true") do
+        result = described_class.perform_now(at: now)
+        expect(result).to have_attributes(enqueued: 1, failed: 1)
+      end
+
+      expect(MessageDelivery.where(order: good_order, template: "ticket_reminder")).to exist
+      expect(MessageDelivery.where(order: bad_order, template: "ticket_reminder")).to be_empty
+    end
+
+    it "counts enqueued only for genuinely queued deliveries, not suppressed or enqueue-failed deliveries" do
+      suppressed_race_order, _t1 = create_order_with_ticket(order_attrs: { buyer_email: "race-suppressed@example.com" })
+      enqueue_fail_order, _t2 = create_order_with_ticket(order_attrs: { buyer_email: "enqueue-fail@example.com" })
+      healthy_order, _t3 = create_order_with_ticket(order_attrs: { buyer_email: "healthy@example.com" })
+
+      allow(TicketReminders::Eligibility).to receive(:suppressed_emails).and_return(Set.new)
+      PrivacyEmailSuppression.suppress!(suppressed_race_order.buyer_email)
+
+      allow(MessageDeliveryJob).to receive(:perform_later).and_wrap_original do |orig, delivery_id|
+        delivery = MessageDelivery.find(delivery_id)
+        raise StandardError, "queue unavailable" if delivery.order_id == enqueue_fail_order.id
+
+        orig.call(delivery_id)
+      end
+
+      with_ticket_reminders_flag("true") do
+        result = described_class.perform_now(at: now)
+        expect(result).to have_attributes(enqueued: 1, skipped_suppressed: 1, failed: 1)
+      end
+
+      expect(MessageDelivery.find_by!(order: suppressed_race_order, template: "ticket_reminder")).to be_suppressed
+      expect(MessageDelivery.find_by!(order: enqueue_fail_order, template: "ticket_reminder")).to be_failed
+      expect(MessageDelivery.find_by!(order: healthy_order, template: "ticket_reminder")).to be_queued
+    end
+
+    it "loads SiteSetting once rather than per ticket when rendering a multi-ticket paid order in production mode" do
+      SiteSetting.instance.update!(payment_mode: "live", platform_name: "HåfaPass")
+      order, _t1 = create_order_with_ticket(
+        order_attrs: {
+          buyer_email: "multi-render@example.com",
+          subtotal_cents: 5000,
+          service_fee_cents: 0,
+          discount_cents: 0,
+          total_cents: 5000
+        }
+      )
+      4.times do
+        create(:ticket, order: order, event: event, ticket_type: ticket_type, status: :issued)
+      end
+      create(
+        :payment,
+        order: order,
+        provider: "stripe",
+        provider_environment: "live",
+        provider_platform_account_id: "acct_live_1",
+        provider_payment_id: "pi_live_123",
+        amount_cents: 5000,
+        currency: order.currency,
+        status: :succeeded
+      )
+      delivery = create(:message_delivery, order: order, event: event, template: "ticket_reminder",
+        recipient: order.buyer_email)
+
+      site_setting_queries = []
+      callback = lambda do |_name, _started, _finished, _id, payload|
+        next if payload[:name] == "SCHEMA" || payload[:cached]
+
+        site_setting_queries << payload[:sql] if payload[:sql].include?('FROM "site_settings"')
+      end
+
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+      allow(PublicSiteUrl).to receive(:frontend).and_return("https://hafapass.com")
+      expect(SiteSetting).not_to receive(:instance)
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        payload = EmailService.prepare_delivery_payload(delivery)
+        expect(payload.fetch("html")).to include(event.title)
+      end
+
+      expect(site_setting_queries.size).to eq(1)
     end
   end
 end

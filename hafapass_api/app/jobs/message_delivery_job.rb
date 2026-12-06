@@ -710,12 +710,20 @@ class MessageDeliveryJob < ApplicationJob
     return unless order && order.user_id.nil? && order.guest_access_revoked_at.nil? &&
       order.retention_anonymized_at.nil?
     return if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+    if delivery.template == TicketReminders::Eligibility::TEMPLATE && order.roster_order? &&
+        !TicketReminders::Eligibility.roster_confirmation_sent?(order.roster_participant_ticket, buyer_email: order.buyer_email)
+      return
+    end
     return unless guest_access_extension_needed?(order)
 
     order.with_lock do
       next unless order.user_id.nil? && order.guest_access_revoked_at.nil? &&
         order.retention_anonymized_at.nil?
       next if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+      if delivery.template == TicketReminders::Eligibility::TEMPLATE && order.roster_order? &&
+          !TicketReminders::Eligibility.roster_confirmation_sent?(order.roster_participant_ticket, buyer_email: order.buyer_email)
+        next
+      end
       next unless guest_access_extension_needed?(order)
 
       # Computed under the lock so an event edit committed before it was
@@ -770,7 +778,7 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def ticket_reminder_paused?(delivery)
-    delivery.template == TicketReminders::Eligibility::TEMPLATE && !TicketReminders::Eligibility.enabled?
+    TicketReminders::Eligibility.paused_for_delivery?(delivery)
   end
 
   def log_bulk_mail_release_paused(delivery, stage:)
@@ -781,9 +789,10 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def log_ticket_reminder_paused(delivery, stage:)
+    reason = TicketReminders::Eligibility.enabled? ? "roster_mail_release_disabled" : "ticket_reminders_disabled"
     Rails.logger.warn(
       "[MessageDeliveryJob] Paused ticket_reminder delivery #{delivery.id} " \
-      "(stage=#{stage} status=#{delivery.status} reason=ticket_reminders_disabled)"
+      "(stage=#{stage} status=#{delivery.status} reason=#{reason})"
     )
   end
 
@@ -847,10 +856,13 @@ class MessageDeliveryJob < ApplicationJob
       return { status: :cancelled, reason: "Reminder was cancelled or rescheduled" }
     end
     if ticket_reminder_paused?(delivery)
+      reason = TicketReminders::Eligibility.enabled? ?
+        "Roster confirmation mail release is disabled" :
+        "Pre-event ticket reminder emails are disabled"
       return {
         pause_for_kill_switch: true,
         status: :queued,
-        reason: "Pre-event ticket reminder emails are disabled"
+        reason: reason
       }
     end
     if (ticket_reminder_reason = obsolete_ticket_reminder_reason(delivery))

@@ -684,13 +684,14 @@ class EmailService
       raise
     end
 
-    def send_ticket_reminder_async(order, event: nil, payment_mode: nil, at: Time.current)
+    def send_ticket_reminder_async(order, event: nil, tickets: nil, payment_mode: nil, at: Time.current)
       return nil unless TicketReminders::Eligibility.enabled?
 
       target_event = event || order&.event
       reason = TicketReminders::Eligibility.order_ineligibility_reason(
         order,
         event: target_event,
+        tickets: tickets,
         payment_mode: payment_mode,
         at: at,
         require_window: false
@@ -1282,15 +1283,26 @@ class EmailService
     def send_ticket_reminder(order, event: nil, delivery: nil)
       target_event = event || delivery&.event || order&.event
       return nil if order.nil? || target_event.nil?
-      return nil if order.roster_no_email? || order.roster_confirmation_held? ||
-        MessageDelivery.placeholder_email?(order.buyer_email)
+      return nil if MessageDelivery.placeholder_email?(order.buyer_email)
+      if order.roster_order?
+        return nil if order.roster_no_email? || order.roster_confirmation_held? ||
+          !TicketReminders::Eligibility.roster_confirmation_sent?(
+            order.roster_participant_ticket,
+            buyer_email: order.buyer_email
+          )
+        return nil if !delivery&.preparing_outbound_payload && !RosterImports::Config.mail_release_enabled?
+      end
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
-      tickets = TicketReminders::Eligibility.eligible_tickets(order, event: target_event)
+      site_settings = SiteSetting.select(:payment_mode, :platform_name).first
+      payment_mode = site_settings&.payment_mode || "simulate"
+      platform_name = site_settings&.platform_name.presence || "HåfaPass"
+
+      tickets = TicketReminders::Eligibility.eligible_tickets(order, event: target_event, payment_mode: payment_mode)
       return nil if tickets.empty?
 
       html, subject = in_locale(order.locale) do
-        [build_ticket_reminder_html(order, target_event, tickets, delivery: delivery),
+        [build_ticket_reminder_html(order, target_event, tickets, delivery: delivery, platform_name: platform_name),
           safe_subject(t("ticket_reminder.subject", event: event_title(target_event)))]
       end
 
@@ -1795,7 +1807,7 @@ class EmailService
       end
     end
 
-    def build_ticket_reminder_html(order, event, tickets, delivery: nil)
+    def build_ticket_reminder_html(order, event, tickets, delivery: nil, platform_name: nil)
       guest = order.user_id.nil?
       guest_revoked = guest && order.guest_access_revoked_at.present?
       recover_url = "#{frontend_url}/orders/recover"
@@ -1865,7 +1877,7 @@ class EmailService
         ""
       end
 
-      seller = SellerIdentity.for_event(event)
+      seller = SellerIdentity.for_event(event, platform_name: platform_name)
       email_wrapper(t("ticket_reminder.title")) do
         <<~HTML
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{ht('ticket_reminder.heading')}</h2>

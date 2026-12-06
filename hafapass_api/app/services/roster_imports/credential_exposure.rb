@@ -3,10 +3,11 @@
 module RosterImports
   # Shared credential-exposure rules for recipient correction and replacement
   # authorization: every email that carried this order's guest link or ticket
-  # credentials (confirmations, resends, and guest order recovery, including a
-  # multi-order recovery list that linked this order) counts toward rotation.
+  # credentials (confirmations, resends, pre-event ticket reminders, and guest
+  # order recovery, including a multi-order recovery list that linked this
+  # order) counts toward rotation.
   module CredentialExposure
-    CREDENTIAL_TEMPLATES = (MessageDelivery::TICKET_EMAIL_TEMPLATES + %w[order_recovery]).freeze
+    CREDENTIAL_TEMPLATES = (MessageDelivery::TICKET_EMAIL_TEMPLATES + %w[order_recovery ticket_reminder]).freeze
 
     module_function
 

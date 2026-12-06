@@ -537,6 +537,102 @@ RSpec.describe "RosterImports a1.03 delivery fences: pacing, retries, reconcilia
         expect(corrected.credentials_rotated).to be(true)
       end
     end
+
+    it "forces credential rotation on RecipientCorrector and DeliveryReconciler when a ticket_reminder was accepted at a mistyped address" do
+      with_mail_release_enabled do
+        # Case 1: RecipientCorrector sees an accepted ticket_reminder to wrong address A
+        # even if the active confirmation delivery itself is unsent/failed.
+        pt = issue_participant!(33, email: "mistyped-a@example.test")
+        confirmation = released_delivery(pt)
+        confirmation.update!(status: :failed, last_error: "temporary reject")
+        create(
+          :message_delivery,
+          order: pt.order,
+          event: event,
+          template: "ticket_reminder",
+          recipient: "mistyped-a@example.test",
+          status: :sent,
+          provider_id: "re_reminder_exposed_1",
+          sent_at: Time.current
+        )
+        old_scan_cred = pt.ticket.reload.scan_credential
+        old_display_cred = pt.ticket.display_credential
+        gen_before = event.reload.admission_manifest_generation
+
+        expect { correct!(pt, "corrected-b@example.test", rotate_credentials: false) }
+          .to raise_error(RosterImports::RecipientCorrector::Error) { |e| expect(e.code).to eq("credential_rotation_required") }
+
+        corrected = correct!(pt, "corrected-b@example.test")
+        expect(corrected.credentials_rotated).to be(true)
+        expect(pt.ticket.reload.scan_credential).not_to eq(old_scan_cred)
+        expect(pt.ticket.display_credential).not_to eq(old_display_cred)
+        expect(event.reload.admission_manifest_generation).to eq(gen_before + 1)
+
+        # Case 2: DeliveryReconciler.authorize_replacement! also rotates when an
+        # accepted ticket_reminder exposed credentials to mistyped address A.
+        pt2 = issue_participant!(34, email: "mistyped-c@example.test")
+        confirmation2 = released_delivery(pt2)
+        confirmation2.update!(status: :failed, last_error: "temporary reject")
+        create(
+          :message_delivery,
+          order: pt2.order,
+          event: event,
+          template: "ticket_reminder",
+          recipient: "mistyped-c@example.test",
+          status: :delivered,
+          provider_id: "re_reminder_exposed_2",
+          sent_at: Time.current
+        )
+        old_scan_cred2 = pt2.ticket.reload.scan_credential
+        gen_before2 = event.reload.admission_manifest_generation
+
+        replacement = RosterImports::DeliveryReconciler.authorize_replacement!(
+          organization: organization,
+          event: event,
+          actor: owner,
+          delivery_id: confirmation2.id,
+          new_email: "corrected-d@example.test",
+          rotate_credentials: false
+        )
+        expect(replacement.credentials_rotated).to be(true)
+        expect(pt2.ticket.reload.scan_credential).not_to eq(old_scan_cred2)
+        expect(event.reload.admission_manifest_generation).to eq(gen_before2 + 1)
+      end
+    end
+
+    it "refuses correction and replacement while a sibling ticket_reminder is in flight" do
+      with_mail_release_enabled do
+        pt = issue_participant!(35, email: "inflight-rem@example.test")
+        confirmation = released_delivery(pt)
+        MessageDeliveryJob.perform_now(confirmation.id)
+
+        reminder = create(
+          :message_delivery,
+          order: pt.order,
+          event: event,
+          template: "ticket_reminder",
+          recipient: "inflight-rem@example.test",
+          status: :queued,
+          send_lease_token: SecureRandom.uuid,
+          send_lease_expires_at: 2.minutes.from_now
+        )
+        expect(reminder.active_send_lease?).to be(true)
+
+        expect { correct!(pt, "inflight-rem-fixed@example.test") }
+          .to raise_error(RosterImports::RecipientCorrector::Error) { |e| expect(e.code).to eq("delivery_in_flight") }
+        expect(pt.order.reload.buyer_email).to eq("inflight-rem@example.test")
+
+        expect {
+          RosterImports::DeliveryReconciler.authorize_replacement!(
+            organization: organization,
+            event: event,
+            actor: owner,
+            delivery_id: confirmation.id,
+            new_email: "inflight-rem-fixed@example.test"
+          )
+        }.to raise_error(RosterImports::DeliveryReconciler::Error) { |e| expect(e.code).to eq("delivery_in_flight") }
+      end
+    end
   end
 
   describe "organizer-supplied references as personal data" do
