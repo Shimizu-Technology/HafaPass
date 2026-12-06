@@ -482,4 +482,114 @@ RSpec.describe "RosterImports permissions, G6 capacity separation, channel/hold 
       expect(MessageDelivery.count).to eq(0)
     end
   end
+
+  describe "null events.ends_at issuance cutoff fallback" do
+    it "keeps door issuance and active commit runs open through starts_at + 12.hours when ends_at is nil and refuses/expires past that window" do
+      # Put the event 2 hours past starts_at with ends_at: nil (inside the 12-hour admit_now_window)
+      started_at = 2.hours.ago.change(usec: 0)
+      event.update_columns(starts_at: started_at, ends_at: nil)
+      event.reload
+      roster_config.reload
+
+      expected_window_close = started_at + Event::ADMIT_NOW_DEFAULT_DURATION
+      expect(RosterImports::Config.event_end_anchor(event)).to eq(expected_window_close)
+      expect(roster_config.effective_cutoff_at).to eq(expected_window_close)
+      expect(roster_config.cutoff_passed?(at: Time.current)).to be(false)
+
+      # ConfigurationManager accepts an explicit cutoff within the 12h door window and refuses one beyond it
+      RosterImports::ConfigurationManager.configure!(
+        organization: organization,
+        event: event,
+        actor: owner,
+        ticket_type_id: athlete_type.id,
+        bulk_inventory_allocation_id: bulk_hold.id,
+        late_inventory_allocation_id: late_hold.id,
+        issuance_cutoff_at: started_at + 6.hours
+      )
+      expect(roster_config.reload.effective_cutoff_at).to eq(started_at + 6.hours)
+
+      expect {
+        RosterImports::ConfigurationManager.configure!(
+          organization: organization,
+          event: event,
+          actor: owner,
+          ticket_type_id: athlete_type.id,
+          bulk_inventory_allocation_id: bulk_hold.id,
+          late_inventory_allocation_id: late_hold.id,
+          issuance_cutoff_at: started_at + 13.hours
+        )
+      }.to raise_error(RosterImports::ConfigurationManager::Error) { |e| expect(e.code).to eq("invalid_cutoff") }
+
+      # Reset explicit cutoff to nil so fallback to starts_at + 12.hours governs
+      RosterImports::ConfigurationManager.configure!(
+        organization: organization,
+        event: event,
+        actor: owner,
+        ticket_type_id: athlete_type.id,
+        bulk_inventory_allocation_id: bulk_hold.id,
+        late_inventory_allocation_id: late_hold.id,
+        issuance_cutoff_at: nil
+      )
+      expect(roster_config.reload.effective_cutoff_at).to eq(expected_window_close)
+
+      # During the 12-hour door window: door manual add succeeds end-to-end (including OrderCreator)
+      door_res = RosterImports::ManualIssuer.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        idempotency_key: "null-ends-at-door-ok",
+        channel: "door",
+        display_name: "Door Window Athlete",
+        email: "door-window@example.test",
+        member_id: "NULL-END-1"
+      )
+      expect(door_res.outcome).to eq("issued")
+
+      # Active commit run created during the 12-hour window stays active (not expired)
+      csv = "Full Name,Email,Member ID\nWindow Bulk Athlete,window-bulk@example.test,NULL-END-2\n"
+      preview = RosterImports::PreviewBuilder.call(
+        organization: organization,
+        event: event,
+        actor: owner,
+        uploaded_file: build_upload(csv),
+        source_scope: "gi",
+        mapping: { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" },
+        eligible_only_confirmed: true
+      )
+      started = RosterImports::CommitStarter.call(
+        organization: organization,
+        event: event,
+        preview: preview,
+        actor: owner,
+        idempotency_key: "null-ends-at-commit-1",
+        expected_revision: preview.revision,
+        enqueue: false
+      )
+      expect(RosterImports::RunControl.expire_stale_runs!(at: started_at + 11.hours, event_id: event.id)).to eq(0)
+      expect(started.run.reload.status).to eq("queued")
+
+      # Past starts_at + 12.hours: door manual add is refused and the active run expires cleanly
+      past_window = expected_window_close + 1.minute
+      expect {
+        RosterImports::ManualIssuer.call(
+          organization: organization,
+          event: event,
+          actor: owner,
+          idempotency_key: "null-ends-at-door-late",
+          channel: "door",
+          display_name: "Past Window Athlete",
+          email: "past-window@example.test",
+          member_id: "NULL-END-3",
+          at: past_window
+        )
+      }.to raise_error(RosterImports::ManualIssuer::Error) { |e|
+        expect(e.code).to eq("issuance_cutoff_passed")
+        expect(e.status).to eq(:conflict)
+      }
+
+      expect(RosterImports::RunControl.expire_stale_runs!(at: past_window, event_id: event.id)).to eq(1)
+      expect(started.run.reload.status).to eq("expired")
+      expect(started.run.failure_code).to eq("issuance_cutoff_passed")
+    end
+  end
 end

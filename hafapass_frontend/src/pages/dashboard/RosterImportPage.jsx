@@ -64,8 +64,23 @@ const EMPTY_MANUAL_FORM = {
 
 const MAX_EXPIRY_TIMER_MS = 2_147_483_647
 const CLOCK_DISAGREEMENT_TOLERANCE_MS = 1_000
+const ACTIVE_COMMIT_RUN_STATUSES = ['queued', 'running', 'paused_stock', 'paused_operator']
+const POLLABLE_COMMIT_RUN_STATUSES = ['queued', 'running']
+const RETRYABLE_TERMINAL_RUN_STATUSES = ['failed', 'cancelled', 'expired']
+const COMMIT_RUN_POLL_INTERVAL_MS = 3_000
 const EXPIRY_CLEARED_MESSAGE = 'This preview has expired. Staged rows were cleared from view; upload a fresh CSV to preview again.'
 const INACTIVE_PREVIEW_MESSAGE = 'This preview has expired or been invalidated. Staged rows were cleared from view; upload a fresh CSV to preview again.'
+
+const selectRelevantCommitRun = (runs, activePreviewId = null) => {
+  if (!Array.isArray(runs) || runs.length === 0) return null
+  const activeRun = runs.find(run => ACTIVE_COMMIT_RUN_STATUSES.includes(run?.status))
+  if (activeRun) return activeRun
+  if (activePreviewId != null) {
+    const previewRun = runs.find(run => run?.roster_import_preview_id === activePreviewId)
+    if (previewRun) return previewRun
+  }
+  return runs[0] || null
+}
 
 const errorMessage = (error, fallback) =>
   error.response?.data?.errors?.join(', ') || error.response?.data?.error || fallback
@@ -167,10 +182,12 @@ function RosterImportSession({ eventId, identity }) {
   const pendingMutationRef = useRef(null)
   const pendingDiscardRef = useRef(null)
   const pendingSubmitRef = useRef(null)
+  const pendingCommitRunsRef = useRef(null)
   const rowsRequestSeqRef = useRef(0)
   const mutationSeqRef = useRef(0)
   const discardSeqRef = useRef(0)
   const submitSeqRef = useRef(0)
+  const commitRunsSeqRef = useRef(0)
   const fileParseSeqRef = useRef(0)
   const previewEpochRef = useRef(0)
   const activePreviewIdRef = useRef(null)
@@ -265,6 +282,12 @@ function RosterImportSession({ eventId, identity }) {
     if (mountedRef.current) setDiscarding(false)
   }, [])
 
+  const abortPendingCommitRuns = useCallback(() => {
+    commitRunsSeqRef.current += 1
+    pendingCommitRunsRef.current?.controller.abort()
+    pendingCommitRunsRef.current = null
+  }, [])
+
   const abortAllPendingRequests = useCallback(() => {
     previewEpochRef.current += 1
     pendingLoad.current?.controller.abort()
@@ -273,7 +296,8 @@ function RosterImportSession({ eventId, identity }) {
     invalidatePendingNoEmailMutation()
     abortPendingSubmit()
     abortPendingDiscard()
-  }, [abortPendingDiscard, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
+    abortPendingCommitRuns()
+  }, [abortPendingCommitRuns, abortPendingDiscard, abortPendingRowRequests, abortPendingSubmit, invalidatePendingNoEmailMutation])
 
   const clearLocalFileState = useCallback(() => {
     fileParseSeqRef.current += 1
@@ -473,6 +497,52 @@ function RosterImportSession({ eventId, identity }) {
     }
   }, [abortPendingRowRequests, beginRequest, clearPreviewState, clearPrivateState, eventId, reconcileLoadedView])
 
+  const applyCommitRun = useCallback(nextRun => {
+    if (nextRun && RETRYABLE_TERMINAL_RUN_STATUSES.includes(nextRun.status)) {
+      commitKeyRef.current = { signature: null, key: null }
+    }
+    setCommitRun(nextRun || null)
+  }, [])
+
+  const loadCommitRuns = useCallback(async ({ silent = false, previewId = activePreviewIdRef.current } = {}) => {
+    abortPendingCommitRuns()
+    const request = beginRequest()
+    if (!request) return { status: 'superseded', run: null }
+    const seq = commitRunsSeqRef.current
+    pendingCommitRunsRef.current = request
+    try {
+      const response = await apiClient.get(
+        `/organizer/events/${eventId}/roster_commit_runs`,
+        request.config
+      )
+      if (!mountedRef.current || !request.current() || seq !== commitRunsSeqRef.current) {
+        return { status: 'superseded', run: null }
+      }
+      const runs = response.data?.commit_runs
+      if (Array.isArray(runs)) {
+        const selectedRun = selectRelevantCommitRun(runs, previewId)
+        applyCommitRun(selectedRun)
+        return { status: 'loaded', run: selectedRun }
+      }
+      return { status: 'loaded', run: null }
+    } catch (error) {
+      if (!mountedRef.current || !request.current() || seq !== commitRunsSeqRef.current) {
+        return { status: 'superseded', run: null }
+      }
+      if ([401, 403, 404].includes(error.response?.status)) {
+        applyCommitRun(null)
+        return { status: 'unauthorized', run: null }
+      }
+      if (!silent) {
+        setActionError(errorMessage(error, 'Could not load roster commit runs.'))
+      }
+      return { status: 'failed', run: null }
+    } finally {
+      if (pendingCommitRunsRef.current === request) pendingCommitRunsRef.current = null
+      request.release()
+    }
+  }, [abortPendingCommitRuns, applyCommitRun, beginRequest, eventId])
+
   const fetchInitial = useCallback(async () => {
     abortAllPendingRequests()
     const request = beginRequest()
@@ -488,15 +558,19 @@ function RosterImportSession({ eventId, identity }) {
         apiClient.get(`/organizer/events/${eventId}/roster_import_previews`, request.config),
       ])
       if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
+      const nextIssuanceEnabled = Boolean(previewsRes.data.issuance_enabled)
+      const nextCanIssue = Boolean(previewsRes.data.can_issue)
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
-      setIssuanceEnabled(Boolean(previewsRes.data.issuance_enabled))
-      setCanIssue(Boolean(previewsRes.data.can_issue))
+      setIssuanceEnabled(nextIssuanceEnabled)
+      setCanIssue(nextCanIssue)
       const latestPreview = (previewsRes.data.previews || [])[0]
       const activePreview = latestPreview?.active ? latestPreview : null
       const activeDeadline = computeExpiryDeadline(activePreview, requestSentAt)
+      const hasUsablePreview = Boolean(activePreview && !isExpiryDeadlinePassed(activeDeadline))
       const nextEpoch = ++previewEpochRef.current
-      if (activePreview && !isExpiryDeadlinePassed(activeDeadline)) {
+      const pendingFetches = []
+      if (hasUsablePreview) {
         activePreviewIdRef.current = activePreview.id
         outcomeFilterRef.current = 'all'
         pageRef.current = 1
@@ -506,7 +580,7 @@ function RosterImportSession({ eventId, identity }) {
         setPreviewExpiryDeadline(activeDeadline)
         setOutcomeFilter('all')
         setPage(1)
-        await loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch, isInitialLoad: true })
+        pendingFetches.push(loadPreviewRows(activePreview.id, 'all', 1, { expectedEpoch: nextEpoch, isInitialLoad: true }))
       } else {
         activePreviewIdRef.current = null
         outcomeFilterRef.current = 'all'
@@ -518,6 +592,14 @@ function RosterImportSession({ eventId, identity }) {
         setRows([])
         setSelectedRowIds([])
       }
+      if (nextIssuanceEnabled && nextCanIssue) {
+        pendingFetches.push(loadCommitRuns({ silent: false, previewId: hasUsablePreview ? activePreview.id : null }))
+      } else {
+        applyCommitRun(null)
+      }
+      if (pendingFetches.length > 0) {
+        await Promise.all(pendingFetches)
+      }
     } catch (error) {
       if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
       setLoading(false)
@@ -528,9 +610,69 @@ function RosterImportSession({ eventId, identity }) {
       if (pendingLoad.current === request) pendingLoad.current = null
       request.release()
     }
-  }, [abortAllPendingRequests, beginRequest, clearPrivateState, current, eventId, loadPreviewRows])
+  }, [abortAllPendingRequests, applyCommitRun, beginRequest, clearPrivateState, current, eventId, loadCommitRuns, loadPreviewRows])
 
   useEffect(() => { fetchInitial() }, [fetchInitial])
+
+  const commitRunId = commitRun?.id ?? null
+  const commitRunStatus = commitRun?.status ?? null
+  const isPollingCommitRun = Boolean(
+    issuanceEnabled && canIssue && commitRunId && POLLABLE_COMMIT_RUN_STATUSES.includes(commitRunStatus)
+  )
+
+  useEffect(() => {
+    if (!isPollingCommitRun) return undefined
+
+    let cancelled = false
+    let timeoutId = null
+
+    const clearTimer = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId)
+        timeoutId = null
+      }
+    }
+
+    const shouldContinuePolling = result =>
+      !cancelled &&
+      (result.status === 'failed' ||
+        (result.status === 'loaded' && POLLABLE_COMMIT_RUN_STATUSES.includes(result.run?.status)))
+
+    const scheduleNext = () => {
+      clearTimer()
+      if (cancelled || !mountedRef.current || !current()) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      timeoutId = window.setTimeout(async () => {
+        timeoutId = null
+        if (cancelled || !mountedRef.current || !current()) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        const result = await loadCommitRuns({ silent: true, previewId: activePreviewIdRef.current })
+        if (shouldContinuePolling(result)) scheduleNext()
+      }, COMMIT_RUN_POLL_INTERVAL_MS)
+    }
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return
+      if (document.visibilityState === 'hidden') {
+        clearTimer()
+        abortPendingCommitRuns()
+      } else if (document.visibilityState === 'visible') {
+        clearTimer()
+        loadCommitRuns({ silent: true, previewId: activePreviewIdRef.current }).then(result => {
+          if (shouldContinuePolling(result)) scheduleNext()
+        })
+      }
+    }
+
+    scheduleNext()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      cancelled = true
+      clearTimer()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      abortPendingCommitRuns()
+    }
+  }, [abortPendingCommitRuns, commitRunId, commitRunStatus, current, isPollingCommitRun, loadCommitRuns])
 
   useEffect(() => {
     if (!preview || preview.active === false || previewExpiryDeadline === null) return undefined
@@ -1083,14 +1225,20 @@ function RosterImportSession({ eventId, identity }) {
     loadPreviewRows(preview.id, outcomeFilterRef.current, nextPage)
   }
 
+  const hasActiveCommitRun = Boolean(commitRun && ACTIVE_COMMIT_RUN_STATUSES.includes(commitRun.status))
+
   const handleRefreshPreview = () => {
     if (!preview || discarding || loadingRowsRef.current || !current()) return
     setActionError('')
     loadPreviewRows(preview.id, outcomeFilterRef.current, pageRef.current)
+    if (issuanceEnabled && canIssue) {
+      loadCommitRuns({ silent: false, previewId: preview.id })
+    }
   }
 
   const handleCommitPreview = async () => {
-    if (!preview || !issuanceEnabled || !canIssue || committing || previewRefreshRequired || !current()) return
+    if (!preview || !issuanceEnabled || !canIssue || committing || previewRefreshRequired || hasActiveCommitRun || !current()) return
+    abortPendingCommitRuns()
     const request = beginRequest()
     if (!request) return
     setCommitting(true)
@@ -1098,7 +1246,10 @@ function RosterImportSession({ eventId, identity }) {
     setNotice('')
     try {
       const signature = `${preview.id}:${preview.revision}`
-      if (commitKeyRef.current.signature !== signature) {
+      if (
+        commitKeyRef.current.signature !== signature ||
+        (commitRun && RETRYABLE_TERMINAL_RUN_STATUSES.includes(commitRun.status))
+      ) {
         commitKeyRef.current = { signature, key: generateIdempotencyKey('roster-commit') }
       }
       const response = await apiClient.post(
@@ -1110,7 +1261,7 @@ function RosterImportSession({ eventId, identity }) {
         }
       )
       if (!mountedRef.current || !request.current()) return
-      setCommitRun(response.data.commit_run)
+      applyCommitRun(response.data.commit_run)
       setNotice(
         response.data.replayed
           ? 'Replayed existing roster commit run.'
@@ -1119,6 +1270,9 @@ function RosterImportSession({ eventId, identity }) {
     } catch (error) {
       if (!mountedRef.current || !request.current()) return
       setActionError(errorMessage(error, 'Could not start roster issuance run.'))
+      if (error.response?.status === 409 && error.response?.data?.code === 'active_run_exists') {
+        loadCommitRuns({ silent: true, previewId: preview.id })
+      }
     } finally {
       if (mountedRef.current) setCommitting(false)
       request.release()
@@ -1127,6 +1281,7 @@ function RosterImportSession({ eventId, identity }) {
 
   const handleToggleRunState = async action => {
     if (!commitRun || controllingRun || !current()) return
+    abortPendingCommitRuns()
     const request = beginRequest()
     if (!request) return
     setControllingRun(true)
@@ -1138,7 +1293,7 @@ function RosterImportSession({ eventId, identity }) {
         request.config
       )
       if (!mountedRef.current || !request.current()) return
-      setCommitRun(response.data.commit_run)
+      applyCommitRun(response.data.commit_run)
       const noticeByAction = {
         pause: 'Roster issuance run paused.',
         resume: 'Roster issuance run resumed.',
@@ -1621,6 +1776,61 @@ function RosterImportSession({ eventId, identity }) {
           )}
         </form>
 
+        {/* Standalone Commit Run Banner when no active preview is loaded */}
+        {!preview && commitRun && issuanceEnabled && canIssue && (
+          <div className="rounded-xl border border-neutral-200 bg-white p-5">
+            <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
+              <div>
+                <span className="font-semibold">Commit run #{commitRun.id}:</span>{' '}
+                <span className="uppercase">{commitRun.status}</span> · Issued {commitRun.issued_count} / {commitRun.total_eligible_rows}
+                {commitRun.already_issued_count > 0 ? ` · Already issued ${commitRun.already_issued_count}` : ''}
+                {commitRun.no_email_count > 0 ? ` · No email ${commitRun.no_email_count}` : ''}
+                {commitRun.pause_reason && ['paused_stock', 'paused_operator'].includes(commitRun.status)
+                  ? ` · ${commitRun.pause_reason}`
+                  : ''}
+                {commitRun.failure_message && ['failed', 'cancelled', 'expired'].includes(commitRun.status)
+                  ? ` · ${commitRun.failure_message}`
+                  : ''}
+              </div>
+              <div className="flex gap-2">
+                {['queued', 'running'].includes(commitRun.status) && (
+                  <button
+                    type="button"
+                    disabled={controllingRun}
+                    onClick={() => handleToggleRunState('pause')}
+                    className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                  >
+                    <Pause className="h-3 w-3" />
+                    Pause run
+                  </button>
+                )}
+                {['paused_stock', 'paused_operator'].includes(commitRun.status) && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={controllingRun}
+                      onClick={() => handleToggleRunState('resume')}
+                      className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                    >
+                      <Play className="h-3 w-3" />
+                      Resume run
+                    </button>
+                    <button
+                      type="button"
+                      disabled={controllingRun}
+                      onClick={() => handleToggleRunState('cancel')}
+                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Cancel run
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Preview Results Section */}
         {preview && (
           <div className="rounded-xl border border-neutral-200 bg-white p-5 space-y-4">
@@ -1637,7 +1847,7 @@ function RosterImportSession({ eventId, identity }) {
                 {issuanceEnabled && canIssue && preview.counts.ready > 0 && (
                   <button
                     type="button"
-                    disabled={committing || discarding || previewRefreshRequired}
+                    disabled={committing || discarding || previewRefreshRequired || hasActiveCommitRun}
                     onClick={handleCommitPreview}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
@@ -1679,6 +1889,12 @@ function RosterImportSession({ eventId, identity }) {
                   <span className="uppercase">{commitRun.status}</span> · Issued {commitRun.issued_count} / {commitRun.total_eligible_rows}
                   {commitRun.already_issued_count > 0 ? ` · Already issued ${commitRun.already_issued_count}` : ''}
                   {commitRun.no_email_count > 0 ? ` · No email ${commitRun.no_email_count}` : ''}
+                  {commitRun.pause_reason && ['paused_stock', 'paused_operator'].includes(commitRun.status)
+                    ? ` · ${commitRun.pause_reason}`
+                    : ''}
+                  {commitRun.failure_message && ['failed', 'cancelled', 'expired'].includes(commitRun.status)
+                    ? ` · ${commitRun.failure_message}`
+                    : ''}
                 </div>
                 <div className="flex gap-2">
                   {['queued', 'running'].includes(commitRun.status) && (

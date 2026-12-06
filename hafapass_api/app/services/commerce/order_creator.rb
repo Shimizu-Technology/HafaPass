@@ -611,7 +611,16 @@ module Commerce
           associations: { ticket_type_included_events: :included_event }).call
         @sales_snapshot = event
       end
-      @sales_snapshot.sales_open?(at: at)
+      return @sales_snapshot.sales_open?(at: at) unless Order::ROSTER_SOURCES.include?(source.to_s)
+
+      end_anchor = RosterImports::Config.event_end_anchor(@sales_snapshot)
+      @sales_snapshot.published? &&
+        !@sales_snapshot.sales_suspended? &&
+        @sales_snapshot.policy_hold_at.nil? &&
+        !@sales_snapshot.no_eligible_pass_nights? &&
+        end_anchor.present? &&
+        end_anchor > at &&
+        @sales_snapshot.organizer_sales_verified?
     end
 
     # A blank limit means 10 for public checkout. Staff sales (box office,

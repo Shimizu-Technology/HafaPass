@@ -2888,4 +2888,248 @@ describe('RosterImportPage', () => {
     })
     expect(manualCall[2].headers['Idempotency-Key']).toMatch(/^roster-manual-/)
   })
+
+  it('loads an existing paused_stock commit run on initial reload with Resume/Cancel controls and disables duplicate commit (SF-1)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true,
+            issuance_enabled: true,
+            can_issue: true,
+            previews: [{
+              id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+              counts: { total: 2, ready: 2, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+            }],
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_commit_runs') {
+        return Promise.resolve({
+          data: {
+            issuance_enabled: true,
+            commit_runs: [{
+              id: 502,
+              roster_import_preview_id: 77,
+              status: 'paused_stock',
+              total_eligible_rows: 2,
+              issued_count: 1,
+              already_issued_count: 0,
+              no_email_count: 0,
+              pause_reason: 'insufficient_hold_capacity',
+            }],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation(url => {
+      if (url === '/organizer/events/11/roster_commit_runs/502/resume') {
+        return Promise.resolve({
+          data: {
+            commit_run: {
+              id: 502,
+              roster_import_preview_id: 77,
+              status: 'queued',
+              total_eligible_rows: 2,
+              issued_count: 1,
+              already_issued_count: 0,
+              no_email_count: 0,
+            },
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    renderRosterImport()
+
+    expect(await screen.findByText(/Commit run #502:/i)).toBeInTheDocument()
+    expect(screen.getByText(/paused_stock/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Resume run/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Cancel run/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Commit ready rows \(2\)/i })).toBeDisabled()
+
+    const runsGetCall = apiClient.get.mock.calls.find(([u]) => u === '/organizer/events/11/roster_commit_runs')
+    expect(runsGetCall[1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
+
+    await user.click(screen.getByRole('button', { name: /Resume run/i }))
+    expect(await screen.findByRole('button', { name: /Pause run/i })).toBeInTheDocument()
+  })
+
+  it('polls queued/running commit runs until paused_stock or terminal state, stops on hidden/unmount, and rotates Idempotency-Key after failed/cancelled runs (SF-1 + Nit #9)', async () => {
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      let runPollCount = 0
+      let commitRunState = []
+      const baseGet = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation((url, config) => {
+        if (url === '/organizer/events/11/roster_import_previews') {
+          return Promise.resolve({
+            data: {
+              intake_enabled: true,
+              issuance_enabled: true,
+              can_issue: true,
+              previews: [{
+                id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+                counts: { total: 2, ready: 2, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+              }],
+            },
+          })
+        }
+        if (url === '/organizer/events/11/roster_commit_runs') {
+          runPollCount += 1
+          return Promise.resolve({
+            data: {
+              issuance_enabled: true,
+              commit_runs: commitRunState,
+            },
+          })
+        }
+        return baseGet(url, config)
+      })
+
+      let commitAttempt = 0
+      apiClient.post.mockImplementation(url => {
+        if (url === '/organizer/events/11/roster_import_previews/77/commit') {
+          commitAttempt += 1
+          const runId = commitAttempt === 1 ? 601 : 602
+          return Promise.resolve({
+            data: {
+              replayed: false,
+              commit_run: {
+                id: runId,
+                roster_import_preview_id: 77,
+                status: 'queued',
+                total_eligible_rows: 2,
+                issued_count: 0,
+                already_issued_count: 0,
+                no_email_count: 0,
+              },
+            },
+          })
+        }
+        if (url === '/organizer/events/11/roster_commit_runs/601/cancel') {
+          return Promise.resolve({
+            data: {
+              commit_run: {
+                id: 601,
+                roster_import_preview_id: 77,
+                status: 'cancelled',
+                total_eligible_rows: 2,
+                issued_count: 1,
+                already_issued_count: 0,
+                no_email_count: 0,
+                failure_message: 'operator_cancelled',
+              },
+            },
+          })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      renderRosterImport()
+      await waitFor(() => expect(screen.getByText('田中 太郎')).toBeInTheDocument())
+      expect(runPollCount).toBe(1)
+
+      // 1. Start commit -> enters queued state and polls after 3s into worker-driven paused_stock
+      await user.click(screen.getByRole('button', { name: /Commit ready rows \(2\)/i }))
+      expect(await screen.findByText(/Commit run #601:/i)).toBeInTheDocument()
+
+      commitRunState = [{
+        id: 601,
+        roster_import_preview_id: 77,
+        status: 'paused_stock',
+        total_eligible_rows: 2,
+        issued_count: 1,
+        already_issued_count: 0,
+        no_email_count: 0,
+        pause_reason: 'insufficient_hold_capacity',
+      }]
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_100)
+      })
+      expect(runPollCount).toBe(2)
+      expect(screen.getByText(/paused_stock/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Resume run/i })).toBeEnabled()
+      expect(screen.getByRole('button', { name: /Cancel run/i })).toBeEnabled()
+
+      // Once paused_stock, polling stops cleanly (no additional GETs after more time)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(runPollCount).toBe(2)
+
+      // 2. Cancel the paused run -> re-enables Commit and rotates Idempotency-Key for a fresh attempt (Nit #9)
+      await user.click(screen.getByRole('button', { name: /Cancel run/i }))
+      expect(await screen.findByText('Roster issuance run cancelled.')).toBeInTheDocument()
+      expect(screen.getByText('cancelled')).toBeInTheDocument()
+
+      const commitBtn = screen.getByRole('button', { name: /Commit ready rows \(2\)/i })
+      expect(commitBtn).toBeEnabled()
+      await user.click(commitBtn)
+      expect(await screen.findByText(/Commit run #602:/i)).toBeInTheDocument()
+
+      const commitCalls = apiClient.post.mock.calls.filter(([u]) => u.endsWith('/commit'))
+      expect(commitCalls).toHaveLength(2)
+      const firstKey = commitCalls[0][2].headers['Idempotency-Key']
+      const secondKey = commitCalls[1][2].headers['Idempotency-Key']
+      expect(firstKey).toMatch(/^roster-commit-/)
+      expect(secondKey).toMatch(/^roster-commit-/)
+      expect(secondKey).not.toBe(firstKey)
+
+      // 3. Switching tab to hidden stops polling until visible again
+      commitRunState = [{
+        id: 602,
+        roster_import_preview_id: 77,
+        status: 'running',
+        total_eligible_rows: 2,
+        issued_count: 1,
+        already_issued_count: 0,
+        no_email_count: 0,
+      }]
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(runPollCount).toBe(2)
+
+      // Returning to visible polls immediately and stops once completed
+      commitRunState = [{
+        id: 602,
+        roster_import_preview_id: 77,
+        status: 'completed',
+        total_eligible_rows: 2,
+        issued_count: 2,
+        already_issued_count: 0,
+        no_email_count: 0,
+      }]
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+      })
+      expect(runPollCount).toBe(3)
+      expect(await screen.findByText(/completed/i)).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(runPollCount).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+    }
+  })
 })
