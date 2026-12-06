@@ -89,10 +89,126 @@ RSpec.describe "Venue map preview API", :webmock, type: :request do
       expect(response.body.b).to eq(valid_jpeg)
       expect(stub).to have_been_requested.once
 
-      # Matching If-None-Match returns 304 Not Modified.
-      get preview["url"], headers: { "If-None-Match" => etag }
-      expect(response).to have_http_status(:not_modified)
+      # Matching strong, weak (W/), and wildcard (*) If-None-Match return 304 Not Modified.
+      [etag, "W/#{etag}", "*"].each do |header_value|
+        get preview["url"], headers: { "If-None-Match" => header_value }
+        expect(response).to have_http_status(:not_modified)
+      end
       expect(stub).to have_been_requested.once
+    end
+
+    it "does not short-circuit If-None-Match to 304 when no cache row exists (controller guard, not Rack::ConditionalGet)" do
+      with_map_preview_env
+      key = VenueMapPreviewService.cache_key_for(latitude: venue.latitude, longitude: venue.longitude)
+      version = VenueMapPreviewService.version_token(key)
+      etag = %("#{version}")
+
+      # With no cache row and upstream failing, controller returns 503 rather than a bogus 304.
+      stub_request(:get, /maps\.geoapify\.com/).to_return(status: 503, body: "down")
+      get "/api/v1/events/#{event.slug}/map_preview?v=#{version}", headers: { "If-None-Match" => etag }
+      expect(response).to have_http_status(:service_unavailable)
+      expect(VenueMapPreview.count).to eq(0)
+
+      # With no cache row and upstream healthy, controller still fetches and populates the DB cache.
+      WebMock.reset_executed_requests!
+      stub = stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: valid_jpeg, headers: { "Content-Type" => "image/jpeg" })
+      get "/api/v1/events/#{event.slug}/map_preview?v=#{version}", headers: { "If-None-Match" => etag }
+      expect(stub).to have_been_requested.once
+      expect(VenueMapPreview.count).to eq(1)
+    end
+
+    it "supports HEAD requests with image headers and an empty body" do
+      with_map_preview_env
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: valid_jpeg, headers: { "Content-Type" => "image/jpeg" })
+
+      key = VenueMapPreviewService.cache_key_for(latitude: venue.latitude, longitude: venue.longitude)
+      version = VenueMapPreviewService.version_token(key)
+
+      head "/api/v1/events/#{event.slug}/map_preview?v=#{version}"
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("image/jpeg")
+      expect(response.headers["Cache-Control"]).to include("public", "immutable")
+      expect(response.headers["ETag"]).to eq(%("#{version}"))
+      expect(response.body).to be_empty
+    end
+
+    it "returns 404 (never 500) for unknown or malformed slugs" do
+      with_map_preview_env
+
+      get "/api/v1/events/does-not-exist-anywhere/map_preview"
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      get "/api/v1/events/%00/map_preview"
+      expect(response.status).to be_in([400, 404])
+
+      get "/api/v1/events/%FF/map_preview"
+      expect(response.status).to be_in([400, 404])
+
+      expect(WebMock).not_to have_requested(:any, /geoapify/)
+    end
+
+    it "serves map previews for postponed and cancelled events, but withholds policy-hidden events" do
+      with_map_preview_env
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: valid_jpeg, headers: { "Content-Type" => "image/jpeg" })
+
+      postponed = create(:event, status: :postponed, organization: organization, organizer_profile: profile,
+        venue: venue, latitude: nil, longitude: nil)
+      cancelled = create(:event, status: :cancelled, organization: organization, organizer_profile: profile,
+        venue: venue, latitude: nil, longitude: nil)
+      hidden_hold = create(:event, :published, organization: organization, organizer_profile: profile,
+        venue: venue, latitude: nil, longitude: nil, policy_hold_at: Time.current, policy_hold_scope: "hidden")
+
+      [postponed, cancelled].each do |showable|
+        get "/api/v1/events/#{showable.slug}"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["map_preview"]).to be_present
+
+        get response.parsed_body.dig("map_preview", "url")
+        expect(response).to have_http_status(:ok)
+        expect(response.body.b).to eq(valid_jpeg)
+      end
+
+      get "/api/v1/events/#{hidden_hold.slug}"
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/events/#{hidden_hold.slug}/map_preview"
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "refreshes an expired cache row on a fresh request and serves the updated image" do
+      with_map_preview_env
+      key = VenueMapPreviewService.cache_key_for(latitude: venue.latitude, longitude: venue.longitude)
+      version = VenueMapPreviewService.version_token(key)
+      original_created_at = 45.days.ago.change(usec: 0)
+
+      row = VenueMapPreview.create!(
+        lookup_key: key,
+        content_type: "image/jpeg",
+        image_data: valid_jpeg,
+        byte_size: valid_jpeg.bytesize,
+        width: 1200,
+        height: 600,
+        fetched_at: original_created_at,
+        expires_at: 5.days.ago,
+        created_at: original_created_at,
+        updated_at: original_created_at
+      )
+
+      stub = stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: updated_jpeg, headers: { "Content-Type" => "image/jpeg" })
+
+      get "/api/v1/events/#{event.slug}/map_preview?v=#{version}"
+      expect(response).to have_http_status(:ok)
+      expect(response.body.b).to eq(updated_jpeg)
+      expect(stub).to have_been_requested.once
+
+      row.reload
+      expect(row.image_data).to eq(updated_jpeg)
+      expect(row.created_at.to_i).to eq(original_created_at.to_i)
+      expect(row.expires_at).to be > Time.current
     end
 
     it "serves a shorter non-immutable Cache-Control when requested without a matching version token" do
@@ -168,10 +284,11 @@ RSpec.describe "Venue map preview API", :webmock, type: :request do
       expect(response.body).not_to include(api_key)
     end
 
-    it "throttles GET /api/v1/events/:slug/map_preview via Rack::Attack across path variants" do
+    it "throttles GET /api/v1/events/:slug/map_preview via Rack::Attack (ip-1m and ip-1h) across path variants" do
       freeze_time do
         allow(ENV).to receive(:[]).and_call_original
         allow(ENV).to receive(:[]).with("RACK_ATTACK_MAP_PREVIEW_PER_IP_1M").and_return("3")
+        allow(ENV).to receive(:[]).with("RACK_ATTACK_MAP_PREVIEW_PER_IP_1H").and_return("100")
 
         app = Rack::Attack.new(->(_env) { [200, {}, []] })
         paths = [
@@ -186,8 +303,19 @@ RSpec.describe "Venue map preview API", :webmock, type: :request do
           expect(app.call(env).first).to eq(200)
         end
 
-        over = Rack::MockRequest.env_for("/api/v1/events/#{event.slug}/map_preview", method: "GET", "REMOTE_ADDR" => "203.0.113.55")
-        expect(app.call(over).first).to eq(429)
+        over_1m = Rack::MockRequest.env_for("/api/v1/events/#{event.slug}/map_preview", method: "GET", "REMOTE_ADDR" => "203.0.113.55")
+        expect(app.call(over_1m).first).to eq(429)
+
+        # Hourly cap (ip-1h) on a separate IP with high 1m ceiling.
+        allow(ENV).to receive(:[]).with("RACK_ATTACK_MAP_PREVIEW_PER_IP_1M").and_return("100")
+        allow(ENV).to receive(:[]).with("RACK_ATTACK_MAP_PREVIEW_PER_IP_1H").and_return("4")
+
+        4.times do
+          env = Rack::MockRequest.env_for("/api/v1/events/#{event.slug}/map_preview", method: "GET", "REMOTE_ADDR" => "203.0.113.56")
+          expect(app.call(env).first).to eq(200)
+        end
+        over_1h = Rack::MockRequest.env_for("/api/v1/events/#{event.slug}/map_preview", method: "GET", "REMOTE_ADDR" => "203.0.113.56")
+        expect(app.call(over_1h).first).to eq(429)
       end
     end
   end

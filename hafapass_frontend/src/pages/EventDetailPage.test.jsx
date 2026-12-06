@@ -218,7 +218,7 @@ describe('EventDetailPage buyer polish', () => {
     expect(google).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  it('shows a static venue map preview when provided and opens Get directions when tapped', async () => {
+  it('shows a static venue map preview when provided, opens Get directions when tapped, and falls back focus if the preview unmounts', async () => {
     const user = userEvent.setup()
     mount({
       ...baseEvent,
@@ -232,14 +232,25 @@ describe('EventDetailPage buyer polish', () => {
     })
     await screen.findByRole('heading', { name: 'Reef Night' })
     const location = document.querySelector('.event-bento')
-    const mapImage = within(location).getByAltText('Map showing Tumon Bay Pavilion — open directions')
+    const mapImage = within(location).getByAltText('Map of Tumon Bay Pavilion. Get directions')
     expect(mapImage).toHaveAttribute('width', '1200')
     expect(mapImage).toHaveAttribute('height', '600')
     expect(mapImage).toHaveAttribute('loading', 'lazy')
     expect(mapImage.getAttribute('src')).toMatch(/\/api\/v1\/events\/reef-night\/map_preview\?v=0123456789abcdef$/)
+    expect(within(location).getByText('© OpenStreetMap contributors · Powered by Geoapify')).toBeInTheDocument()
 
-    const previewButton = within(location).getByRole('button', { name: /Map showing Tumon Bay Pavilion/ })
+    const previewButton = within(location).getByRole('button', { name: /Map of Tumon Bay Pavilion\. Get directions/ })
+    const directionsButton = within(location).getByRole('button', { name: 'Get directions' })
+
+    // Opening via the Get directions button keeps aria-expanded=false on the map preview button.
+    await user.click(directionsButton)
+    expect(previewButton).toHaveAttribute('aria-expanded', 'false')
+    await user.click(within(screen.getByRole('dialog', { name: 'Get directions' })).getByRole('button', { name: 'Close' }))
+    expect(directionsButton).toHaveFocus()
+
+    // Opening via the map preview button sets aria-expanded=true and restores focus to it on close.
     await user.click(previewButton)
+    expect(previewButton).toHaveAttribute('aria-expanded', 'true')
     const dialog = screen.getByRole('dialog', { name: 'Get directions' })
     expect(within(dialog).getByRole('link', { name: /Google Maps/ })).toHaveAttribute(
       'href',
@@ -250,10 +261,14 @@ describe('EventDetailPage buyer polish', () => {
     expect(screen.queryByRole('dialog', { name: 'Get directions' })).not.toBeInTheDocument()
     expect(previewButton).toHaveFocus()
 
-    // Graceful degradation when the preview image errors: preview disappears while Get directions remains usable.
+    // If the image errors while the dialog is open (unmounting the map button into its reserved placeholder),
+    // closing falls back focus to the Get directions button instead of document.body.
+    await user.click(previewButton)
     fireEvent.error(mapImage)
     expect(within(location).queryByAltText(/Tumon Bay Pavilion/)).not.toBeInTheDocument()
-    expect(within(location).getByRole('button', { name: 'Get directions' })).toBeInTheDocument()
+    expect(within(location).getByTestId('venue-map-preview-placeholder')).toBeInTheDocument()
+    await user.click(within(screen.getByRole('dialog', { name: 'Get directions' })).getByRole('button', { name: 'Close' }))
+    expect(directionsButton).toHaveFocus()
   })
 
   it('links the venue name to its venue page when the venue has one', async () => {

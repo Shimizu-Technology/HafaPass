@@ -140,6 +140,7 @@ function EventDetailContent() {
   const [catalogDraft, setCatalogDraft] = useState({})
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [directionsOpen, setDirectionsOpen] = useState(false)
+  const [directionsTrigger, setDirectionsTrigger] = useState(null)
   const directionsReturnFocusRef = useRef(null)
   const resumedAction = useRef(false)
   const [waitlistOffer, setWaitlistOffer] = useState(null)
@@ -627,9 +628,10 @@ function EventDetailContent() {
                     <dd className="mt-2">
                       <VenueMapPreview
                         event={event}
-                        directionsOpen={directionsOpen}
+                        expanded={directionsOpen && directionsTrigger === 'map'}
                         onOpenDirections={(trigger) => {
                           directionsReturnFocusRef.current = trigger
+                          setDirectionsTrigger('map')
                           setDirectionsOpen(true)
                         }}
                         className="mb-3 mt-1"
@@ -638,7 +640,12 @@ function EventDetailContent() {
                         event={event}
                         open={directionsOpen}
                         onOpenChange={(nextOpen) => {
-                          if (nextOpen) directionsReturnFocusRef.current = null
+                          if (nextOpen) {
+                            directionsReturnFocusRef.current = null
+                            setDirectionsTrigger('button')
+                          } else {
+                            setDirectionsTrigger(null)
+                          }
                           setDirectionsOpen(nextOpen)
                         }}
                         returnFocusRef={directionsReturnFocusRef}

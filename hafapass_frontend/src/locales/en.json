@@ -2735,8 +2735,9 @@
     "gettingThere": "Getting there",
     "savedVenueDirections": "Saved venue directions",
     "savedDirectionsOfflineHint": "Venue directions saved earlier are still available while offline.",
-    "mapPreviewAlt": "Map showing {{venue}} — open directions",
-    "mapPreviewAltGeneric": "Venue location map — open directions",
-    "mapPreviewBadge": "Open directions"
+    "mapPreviewAlt": "Map of {{venue}}. Get directions",
+    "mapPreviewAltGeneric": "Venue location map. Get directions",
+    "mapPreviewBadge": "Open directions",
+    "mapPreviewAttribution": "© OpenStreetMap contributors · Powered by Geoapify"
   }
 }

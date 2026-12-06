@@ -1255,6 +1255,9 @@
     },
     "mapPreviewBadge": {
       "context": "Small pill label in the top-right corner of the static venue map preview showing that tapping it opens directions."
+    },
+    "mapPreviewAttribution": {
+      "context": "Required map data attribution caption shown below the static venue map preview. Keep OpenStreetMap and Geoapify names."
     }
   }
 }

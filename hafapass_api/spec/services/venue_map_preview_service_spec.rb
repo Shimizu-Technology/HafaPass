@@ -28,7 +28,7 @@ RSpec.describe VenueMapPreviewService, :webmock do
     }.merge(overrides)
   end
 
-  describe "feature flag and configuration" do
+  describe "feature flag, configuration, and coordinate rounding" do
     it "is off by default and requires explicit true plus a Geoapify key" do
       expect(described_class.enabled?(env: {})).to be(false)
       expect(described_class.available?(env: {})).to be(false)
@@ -44,10 +44,20 @@ RSpec.describe VenueMapPreviewService, :webmock do
       expect(described_class.fetch_for_event(event, env: { "VENUE_MAP_PREVIEW_ENABLED" => "true" })).to be_nil
       expect(WebMock).not_to have_requested(:any, /geoapify/)
     end
+
+    it "returns nil from round_coord for non-finite or unparseable values" do
+      expect(described_class.round_coord(Float::INFINITY)).to be_nil
+      expect(described_class.round_coord(-Float::INFINITY)).to be_nil
+      expect(described_class.round_coord(Float::NAN)).to be_nil
+      expect(described_class.round_coord("Infinity")).to be_nil
+      expect(described_class.round_coord("NaN")).to be_nil
+      expect(described_class.round_coord("not-a-number")).to be_nil
+      expect(described_class.round_coord("-0.000001")).to eq("0")
+    end
   end
 
   describe "privacy and visibility rules" do
-    it "returns nil for TBA, Online, Secret location, and coordinate-less events even with a pinned venue" do
+    it "returns nil for TBA, Online, Secret location, coordinate-less, and draft events even with a pinned venue" do
       pinned_venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
       tba_event = create(:event, :published, organization: organization, organizer_profile: profile,
         venue: pinned_venue, latitude: 13.514321, longitude: 144.806543)
@@ -100,7 +110,7 @@ RSpec.describe VenueMapPreviewService, :webmock do
       expect(stub).to have_been_requested.once
     end
 
-    it "produces a new cache key, URL version, and Geoapify fetch when coordinates change" do
+    it "produces a new cache key, URL version, and Geoapify fetch when event coordinates change" do
       stub_a = stub_request(:get, "https://maps.geoapify.com/v1/staticmap")
         .with(query: hash_including("center" => "lonlat:144.80012,13.43105"))
         .to_return(status: 200, body: valid_jpeg, headers: { "Content-Type" => "image/jpeg" })
@@ -122,29 +132,172 @@ RSpec.describe VenueMapPreviewService, :webmock do
       expect(stub_b).to have_been_requested.once
       expect(VenueMapPreview.count).to eq(2)
     end
+
+    it "produces a new preview URL and fetches a fresh image when a linked venue's own coordinates change" do
+      venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
+      inheriting_event = create(:event, :published, organization: organization, organizer_profile: profile,
+        venue: venue, latitude: nil, longitude: nil)
+
+      stub_a = stub_request(:get, "https://maps.geoapify.com/v1/staticmap")
+        .with(query: hash_including("center" => "lonlat:144.80654,13.51432"))
+        .to_return(status: 200, body: valid_jpeg, headers: { "Content-Type" => "image/jpeg" })
+      stub_b = stub_request(:get, "https://maps.geoapify.com/v1/staticmap")
+        .with(query: hash_including("center" => "lonlat:144.79123,13.48901"))
+        .to_return(status: 200, body: alternate_jpeg, headers: { "Content-Type" => "image/jpeg" })
+
+      meta_before = described_class.metadata_for(inheriting_event, env: enabled_env)
+      first = described_class.fetch_for_event(inheriting_event, env: enabled_env)
+      expect(first.data).to eq(valid_jpeg)
+
+      venue.update!(latitude: 13.489012, longitude: 144.791234)
+      inheriting_event.reload
+
+      meta_after = described_class.metadata_for(inheriting_event, env: enabled_env)
+      second = described_class.fetch_for_event(inheriting_event, env: enabled_env)
+
+      expect(meta_after[:url]).not_to eq(meta_before[:url])
+      expect(second.version).not_to eq(first.version)
+      expect(second.data).to eq(alternate_jpeg)
+      expect(stub_a).to have_been_requested.once
+      expect(stub_b).to have_been_requested.once
+    end
+
+    it "preserves created_at when refreshing an expired row via upsert" do
+      key = described_class.cache_key_for(latitude: event.latitude, longitude: event.longitude)
+      original_created_at = 45.days.ago.change(usec: 0)
+      row = VenueMapPreview.create!(
+        lookup_key: key,
+        content_type: "image/jpeg",
+        image_data: valid_jpeg,
+        byte_size: valid_jpeg.bytesize,
+        width: 1200,
+        height: 600,
+        fetched_at: original_created_at,
+        expires_at: 10.days.ago,
+        created_at: original_created_at,
+        updated_at: original_created_at
+      )
+
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: alternate_jpeg, headers: { "Content-Type" => "image/jpeg" })
+
+      refreshed = described_class.fetch_for_event(event, env: enabled_env)
+      expect(refreshed.cached).to be(false)
+      expect(refreshed.data).to eq(alternate_jpeg)
+
+      row.reload
+      expect(row.created_at.to_i).to eq(original_created_at.to_i)
+      expect(row.image_data).to eq(alternate_jpeg)
+      expect(row.expires_at).to be > Time.current
+    end
   end
 
-  describe "graceful degradation and secret protection" do
-    it "returns nil on timeouts, HTTP errors, and non-JPEG payloads without leaking the API key in logs" do
-      logged = []
-      allow(Rails.logger).to receive(:warn) { |msg| logged << msg.to_s }
+  describe "non-blocking concurrency" do
+    it "returns nil immediately on cold cache when the stripe lock is already held instead of blocking" do
+      key = described_class.cache_key_for(latitude: event.latitude, longitude: event.longitude)
+      version = described_class.version_token(key)
+      stripe = described_class::FETCH_STRIPES[version.to_i(16) & (described_class::FETCH_STRIPES.length - 1)]
 
+      stripe.lock
+      begin
+        result = described_class.fetch_for_event(event, env: enabled_env)
+        expect(result).to be_nil
+        expect(WebMock).not_to have_requested(:any, /geoapify/)
+      ensure
+        stripe.unlock
+      end
+    end
+
+    it "serves an expired cached image immediately when the stripe lock is already held" do
+      key = described_class.cache_key_for(latitude: event.latitude, longitude: event.longitude)
+      version = described_class.version_token(key)
+      stripe = described_class::FETCH_STRIPES[version.to_i(16) & (described_class::FETCH_STRIPES.length - 1)]
+
+      VenueMapPreview.create!(
+        lookup_key: key,
+        content_type: "image/jpeg",
+        image_data: valid_jpeg,
+        byte_size: valid_jpeg.bytesize,
+        width: 1200,
+        height: 600,
+        fetched_at: 40.days.ago,
+        expires_at: 10.days.ago
+      )
+
+      stripe.lock
+      begin
+        result = described_class.fetch_for_event(event, env: enabled_env)
+        expect(result).not_to be_nil
+        expect(result.cached).to be(true)
+        expect(result.data).to eq(valid_jpeg)
+        expect(WebMock).not_to have_requested(:any, /geoapify/)
+      ensure
+        stripe.unlock
+      end
+    end
+  end
+
+  describe "graceful degradation, payload validation, and secret protection" do
+    let(:logged) { [] }
+
+    before do
+      allow(Rails.logger).to receive(:warn) { |msg| logged << msg.to_s }
+    end
+
+    it "returns nil on request timeout without leaking the API key in logs" do
       stub_request(:get, /maps\.geoapify\.com/).to_timeout
       expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(logged).not_to be_empty
+      expect(logged.join("\n")).not_to include(api_key)
+    end
 
+    it "returns nil on HTTP 429 rate-limit response without leaking the API key in logs" do
       stub_request(:get, /maps\.geoapify\.com/).to_return(status: 429, body: "rate limit #{api_key}")
       expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(logged).not_to be_empty
+      expect(logged.join("\n")).not_to include(api_key)
+    end
 
+    it "returns nil when upstream returns a non-JPEG Content-Type without leaking the API key" do
       stub_request(:get, /maps\.geoapify\.com/)
         .to_return(status: 200, body: "<html>#{api_key}</html>", headers: { "Content-Type" => "text/html" })
       expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(logged).not_to be_empty
+      expect(logged.join("\n")).not_to include(api_key)
+    end
 
+    it "returns nil when upstream returns image/jpeg Content-Type with non-JPEG bytes" do
       stub_request(:get, /maps\.geoapify\.com/)
         .to_return(status: 200, body: "not-a-jpeg", headers: { "Content-Type" => "image/jpeg" })
       expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
-
       expect(logged).not_to be_empty
-      expect(logged.join("\n")).not_to include(api_key)
+    end
+
+    it "rejects an oversized response body while streaming without caching it" do
+      oversized = valid_jpeg + ("0".b * described_class::MAX_RESPONSE_BYTES)
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: oversized, headers: { "Content-Type" => "image/jpeg" })
+
+      expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(VenueMapPreview.count).to eq(0)
+      expect(logged.join("\n")).to include("exceeded byte limit")
+    end
+
+    it "rejects an oversized or malformed Content-Length header before reading the body" do
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: valid_jpeg, headers: {
+          "Content-Type" => "image/jpeg",
+          "Content-Length" => (described_class::MAX_RESPONSE_BYTES + 1).to_s
+        })
+      expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+
+      stub_request(:get, /maps\.geoapify\.com/)
+        .to_return(status: 200, body: valid_jpeg, headers: {
+          "Content-Type" => "image/jpeg",
+          "Content-Length" => "not-a-number"
+        })
+      expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(VenueMapPreview.count).to eq(0)
     end
 
     it "serves an expired cached image as fallback if Geoapify fails during refresh" do
@@ -167,16 +320,52 @@ RSpec.describe VenueMapPreviewService, :webmock do
       expect(result.cached).to be(true)
       expect(result.data).to eq(valid_jpeg)
     end
+  end
 
-    it "backs off after a 429 rate-limit response when Rails.cache is active" do
-      memory_cache = ActiveSupport::Cache::MemoryStore.new
+  describe "global backoff and Sentry alerting with a real memory cache store" do
+    let(:memory_cache) { ActiveSupport::Cache::MemoryStore.new }
+
+    before do
       allow(Rails).to receive(:cache).and_return(memory_cache)
+    end
 
+    it "trips global backoff across different coordinates after a timeout" do
+      stub = stub_request(:get, /maps\.geoapify\.com/).to_timeout
+
+      expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
+      expect(stub).to have_been_requested.once
+    end
+
+    it "trips global backoff across different coordinates after a 5xx response" do
+      stub = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 503, body: "upstream error")
+
+      expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
+      expect(stub).to have_been_requested.once
+    end
+
+    it "trips global backoff across different coordinates after a 429 or 402 response" do
       stub = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 429, body: "Too Many Requests")
 
-      expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
-      expect(described_class.fetch_for_event(event, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
       expect(stub).to have_been_requested.once
+    end
+
+    it "trips global backoff on 401/403 and alerts Sentry once per backoff window without leaking the key" do
+      sentry_messages = []
+      allow(Sentry).to receive(:capture_message) { |msg, **_opts| sentry_messages << msg }
+
+      stub = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 403, body: "invalid key #{api_key}")
+
+      expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
+      expect(stub).to have_been_requested.once
+      expect(sentry_messages.length).to eq(1)
+      expect(sentry_messages.first).to include("status=403")
+      expect(sentry_messages.first).not_to include(api_key)
+      expect(sentry_messages.first).not_to include("https://")
     end
   end
 end

@@ -5,6 +5,7 @@ require "digest"
 require "erb"
 require "net/http"
 require "uri"
+require "zlib"
 
 class VenueMapPreviewService
   ENV_FLAG = "VENUE_MAP_PREVIEW_ENABLED"
@@ -24,18 +25,29 @@ class VenueMapPreviewService
   COORD_PRECISION = 5
 
   CACHE_TTL = 30.days
-  OPEN_TIMEOUT = 2.0
-  READ_TIMEOUT = 3.0
-  WRITE_TIMEOUT = 2.0
+  OPEN_TIMEOUT = 1.5
+  READ_TIMEOUT = 2.0
+  WRITE_TIMEOUT = 1.5
+  STREAM_DEADLINE_SECONDS = 2.5
   MAX_RESPONSE_BYTES = 1.megabyte
+
+  # Backoff state lives in Rails.cache (per-process :memory_store in production),
+  # which is acceptable as a single-dyno / per-worker circuit breaker against Geoapify stalls.
   RATE_LIMIT_BACKOFF_SECONDS = 60
+  AUTH_BACKOFF_SECONDS = 300
+  UPSTREAM_ERROR_BACKOFF_SECONDS = 30
   ERROR_BACKOFF_SECONDS = 15
 
-  GLOBAL_BACKOFF_KEY = "venue_map_preview/geoapify_rate_limited"
+  GLOBAL_BACKOFF_KEY = "venue_map_preview/geoapify_global_backoff"
+  AUTH_ALERT_KEY = "venue_map_preview/geoapify_auth_alert"
   JPEG_SIGNATURE = "\xFF\xD8\xFF".b.freeze
   FETCH_STRIPES = Array.new(16) { Mutex.new }.freeze
 
   Result = Data.define(:data, :content_type, :cache_key, :version, :width, :height, :cached)
+
+  class ResponseTooLargeError < StandardError; end
+  class StreamDeadlineError < StandardError; end
+  private_constant :ResponseTooLargeError, :StreamDeadlineError
 
   class << self
     # Strictly OFF by default in every environment; requires explicit VENUE_MAP_PREVIEW_ENABLED=true.
@@ -54,7 +66,10 @@ class VenueMapPreviewService
     def round_coord(value)
       return nil if value.blank?
 
-      decimal = BigDecimal(value.to_s).round(COORD_PRECISION)
+      decimal = BigDecimal(value.to_s)
+      return nil unless decimal.finite?
+
+      decimal = decimal.round(COORD_PRECISION)
       decimal = BigDecimal("0") if decimal.zero?
       decimal.to_s("F").sub(/\.0+\z/, "").sub(/(\.\d*?[1-9])0+\z/, '\1')
     rescue ArgumentError
@@ -115,17 +130,27 @@ class VenueMapPreviewService
       key = cache_key_for(latitude: lat, longitude: lng)
       version = version_token(key)
 
-      cached = VenueMapPreview.find_by(lookup_key: key)
-      return build_result(cached, version: version, cached: true) if cached&.fresh?
+      # Query lightweight metadata first so cache misses and expired refreshes
+      # do not load the full image_data blob twice.
+      meta = find_cache_meta(key)
+      if meta&.fresh?
+        cached = serve_cached(meta, version: version)
+        return cached if cached
+      end
 
+      # Non-blocking try_lock (matching EventsController#fetch_with_deadline) so
+      # a slow Geoapify call never queues or stalls other Puma threads (RAILS_MAX_THREADS=3).
       stripe = FETCH_STRIPES[version.to_i(16) & (FETCH_STRIPES.length - 1)]
-      stripe.synchronize do
-        cached = VenueMapPreview.find_by(lookup_key: key)
-        return build_result(cached, version: version, cached: true) if cached&.fresh?
+      return serve_cached(meta, version: version) unless stripe.try_lock
 
-        if backed_off?(version)
-          return cached ? build_result(cached, version: version, cached: true) : nil
+      begin
+        meta = find_cache_meta(key)
+        if meta&.fresh?
+          cached = serve_cached(meta, version: version)
+          return cached if cached
         end
+
+        return serve_cached(meta, version: version) if backed_off?(version)
 
         outcome = fetch_from_geoapify(lat: lat, lng: lng, api_key: env[API_KEY_ENV].to_s.strip)
         if outcome[:ok]
@@ -142,12 +167,27 @@ class VenueMapPreviewService
           )
         end
 
-        record_backoff(version, rate_limited: outcome[:rate_limited])
-        cached ? build_result(cached, version: version, cached: true) : nil
+        record_backoff(version, failure_kind: outcome[:failure_kind], status: outcome[:status])
+        serve_cached(meta, version: version)
+      ensure
+        stripe.unlock
       end
     end
 
     private
+
+    def find_cache_meta(key)
+      VenueMapPreview.select(:id, :lookup_key, :expires_at).find_by(lookup_key: key)
+    end
+
+    def serve_cached(meta, version:)
+      return nil unless meta
+
+      record = VenueMapPreview.find_by(id: meta.id)
+      return nil unless record
+
+      build_result(record, version: version, cached: true)
+    end
 
     def build_result(record, version:, cached:)
       Result.new(
@@ -163,21 +203,25 @@ class VenueMapPreviewService
 
     def persist_cache!(key:, data:)
       now = Time.current
-      VenueMapPreview.upsert(
-        {
-          lookup_key: key,
-          content_type: CONTENT_TYPE,
-          image_data: data,
-          byte_size: data.bytesize,
-          width: PIXEL_WIDTH,
-          height: PIXEL_HEIGHT,
-          fetched_at: now,
-          expires_at: now + CACHE_TTL,
-          created_at: now,
-          updated_at: now
-        },
-        unique_by: :lookup_key
-      )
+      VenueMapPreview.transaction(requires_new: true) do
+        VenueMapPreview.upsert(
+          {
+            lookup_key: key,
+            content_type: CONTENT_TYPE,
+            image_data: data,
+            byte_size: data.bytesize,
+            width: PIXEL_WIDTH,
+            height: PIXEL_HEIGHT,
+            fetched_at: now,
+            expires_at: now + CACHE_TTL,
+            created_at: now,
+            updated_at: now
+          },
+          unique_by: :lookup_key,
+          record_timestamps: false,
+          update_only: %i[content_type image_data byte_size width height fetched_at expires_at updated_at]
+        )
+      end
     rescue ActiveRecord::ActiveRecordError => error
       # Serving the fetched image still succeeds even if cache persistence fails transiently.
       Rails.logger.warn("[VenueMapPreview] Cache persistence failed (#{error.class})")
@@ -187,12 +231,31 @@ class VenueMapPreviewService
       Rails.cache.read(GLOBAL_BACKOFF_KEY).present? || Rails.cache.read(key_backoff_key(version)).present?
     end
 
-    def record_backoff(version, rate_limited:)
-      if rate_limited
+    def record_backoff(version, failure_kind:, status: nil)
+      case failure_kind
+      when :auth
+        Rails.cache.write(GLOBAL_BACKOFF_KEY, true, expires_in: AUTH_BACKOFF_SECONDS.seconds)
+        report_auth_failure_once(status: status)
+      when :rate_limited
         Rails.cache.write(GLOBAL_BACKOFF_KEY, true, expires_in: RATE_LIMIT_BACKOFF_SECONDS.seconds)
+      when :upstream_error
+        Rails.cache.write(GLOBAL_BACKOFF_KEY, true, expires_in: UPSTREAM_ERROR_BACKOFF_SECONDS.seconds)
       else
         Rails.cache.write(key_backoff_key(version), true, expires_in: ERROR_BACKOFF_SECONDS.seconds)
       end
+    end
+
+    def report_auth_failure_once(status:)
+      return if Rails.cache.read(AUTH_ALERT_KEY).present?
+
+      Rails.cache.write(AUTH_ALERT_KEY, true, expires_in: AUTH_BACKOFF_SECONDS.seconds)
+      return unless defined?(Sentry)
+
+      # Report without key, URL, or response body so secrets never leave the server.
+      Sentry.capture_message(
+        "VenueMapPreview Geoapify authentication failed (status=#{status})",
+        level: :error
+      )
     end
 
     def key_backoff_key(version)
@@ -223,30 +286,85 @@ class VenueMapPreviewService
       request = Net::HTTP::Get.new(request_path)
       request["Accept"] = CONTENT_TYPE
 
-      response = http.start { |conn| conn.request(request) }
+      outcome = nil
+      http.start do |conn|
+        conn.request(request) do |response|
+          outcome = process_geoapify_response(response)
+        end
+      end
+      outcome || { ok: false, failure_kind: :upstream_error }
+    rescue ResponseTooLargeError
+      Rails.logger.warn("[VenueMapPreview] Upstream response exceeded byte limit")
+      { ok: false, failure_kind: :invalid_response }
+    rescue StreamDeadlineError
+      Rails.logger.warn("[VenueMapPreview] Upstream stream exceeded deadline")
+      { ok: false, failure_kind: :upstream_error }
+    rescue Timeout::Error, Net::ProtocolError, Net::HTTPHeaderSyntaxError,
+      SocketError, IOError, SystemCallError, OpenSSL::SSL::SSLError, Zlib::Error => error
+      # Never log error.message or URI so GEOAPIFY_API_KEY cannot leak into logs.
+      Rails.logger.warn("[VenueMapPreview] Upstream request error (#{error.class})")
+      { ok: false, failure_kind: :upstream_error }
+    end
 
+    def process_geoapify_response(response)
       unless response.is_a?(Net::HTTPSuccess)
         code = response.code.to_i
         Rails.logger.warn("[VenueMapPreview] Upstream returned status=#{code}")
-        return { ok: false, rate_limited: code == 429 }
+        return { ok: false, failure_kind: classify_http_failure(code), status: code }
       end
 
       content_type = response["content-type"].to_s.split(";").first.to_s.strip.downcase
-      body = response.body.to_s.b
+      unless content_type == CONTENT_TYPE
+        Rails.logger.warn("[VenueMapPreview] Upstream returned invalid content_type=#{content_type}")
+        return { ok: false, failure_kind: :invalid_response }
+      end
 
-      if content_type != CONTENT_TYPE || body.bytesize.zero? || body.bytesize > MAX_RESPONSE_BYTES ||
-          !body.start_with?(JPEG_SIGNATURE)
-        Rails.logger.warn("[VenueMapPreview] Upstream returned invalid image payload (content_type=#{content_type}, bytes=#{body.bytesize})")
-        return { ok: false, rate_limited: false }
+      unless valid_content_length?(response["content-length"])
+        Rails.logger.warn("[VenueMapPreview] Upstream returned invalid Content-Length")
+        return { ok: false, failure_kind: :invalid_response }
+      end
+
+      body = read_capped_body(response)
+      if body.bytesize.zero? || !body.start_with?(JPEG_SIGNATURE)
+        Rails.logger.warn("[VenueMapPreview] Upstream returned invalid image payload (bytes=#{body.bytesize})")
+        return { ok: false, failure_kind: :invalid_response }
       end
 
       { ok: true, data: body }
-    rescue Timeout::Error, Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout,
-      Net::HTTPError, Net::HTTPBadResponse, SocketError, IOError, SystemCallError,
-      OpenSSL::SSL::SSLError => error
-      # Never log error.message or URI so GEOAPIFY_API_KEY cannot leak into logs.
-      Rails.logger.warn("[VenueMapPreview] Upstream request error (#{error.class})")
-      { ok: false, rate_limited: false }
+    end
+
+    def classify_http_failure(code)
+      case code
+      when 401, 403 then :auth
+      when 402, 429 then :rate_limited
+      when 500..599 then :upstream_error
+      else :invalid_response
+      end
+    end
+
+    def valid_content_length?(raw)
+      return true if raw.nil?
+
+      text = raw.to_s.strip
+      return false unless text.match?(/\A\d+\z/)
+
+      text.to_i.between?(1, MAX_RESPONSE_BYTES)
+    end
+
+    def read_capped_body(response)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STREAM_DEADLINE_SECONDS
+      buffer = String.new(encoding: Encoding::BINARY)
+
+      response.read_body do |chunk|
+        raise StreamDeadlineError if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        chunk_bytes = chunk.to_s.b
+        raise ResponseTooLargeError if buffer.bytesize + chunk_bytes.bytesize > MAX_RESPONSE_BYTES
+
+        buffer << chunk_bytes
+      end
+
+      buffer
     end
   end
 end

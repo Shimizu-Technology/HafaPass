@@ -6,7 +6,7 @@ import { extractVenueFields, getMapPreview } from '../utils/directions'
 
 export default function VenueMapPreview({
   event,
-  directionsOpen = false,
+  expanded = false,
   onOpenDirections,
   className = '',
 }) {
@@ -15,7 +15,7 @@ export default function VenueMapPreview({
   const buttonRef = useRef(null)
 
   const preview = getMapPreview(event, apiClient?.defaults?.baseURL)
-  if (!preview || failedUrl === preview.url) return null
+  if (!preview) return null
 
   const { name, address } = extractVenueFields(event)
   const venueLabel = name || address
@@ -23,13 +23,25 @@ export default function VenueMapPreview({
     ? t('directions.mapPreviewAlt', { venue: venueLabel })
     : t('directions.mapPreviewAltGeneric')
 
+  if (failedUrl === preview.url) {
+    return (
+      <div className={className}>
+        <div
+          aria-hidden="true"
+          data-testid="venue-map-preview-placeholder"
+          className="aspect-[2/1] w-full rounded-xl border border-neutral-200 bg-neutral-100"
+        />
+      </div>
+    )
+  }
+
   return (
     <div className={className}>
       <button
         ref={buttonRef}
         type="button"
         aria-haspopup="dialog"
-        aria-expanded={Boolean(directionsOpen)}
+        aria-expanded={Boolean(expanded)}
         onClick={() => onOpenDirections?.(buttonRef.current)}
         className="group relative block min-h-11 w-full cursor-pointer overflow-hidden rounded-xl border border-neutral-200 bg-neutral-100 text-left transition-colors hover:border-brand-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
       >
@@ -51,6 +63,9 @@ export default function VenueMapPreview({
           <span>{t('directions.mapPreviewBadge')}</span>
         </span>
       </button>
+      <p className="mt-1 text-right text-xs text-neutral-500">
+        {t('directions.mapPreviewAttribution')}
+      </p>
     </div>
   )
 }

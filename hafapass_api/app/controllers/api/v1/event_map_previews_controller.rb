@@ -14,7 +14,13 @@ module Api
           return head :not_found
         end
 
-        event = Event.find_by_public_slug!(params[:slug], scope: Event.publicly_showable)
+        slug = params[:slug].to_s
+        if slug.blank? || !slug.valid_encoding? || slug.include?("\x00")
+          response.headers["Cache-Control"] = "no-store"
+          return head :not_found
+        end
+
+        event = Event.find_by_public_slug!(slug, scope: Event.publicly_showable)
         location = VenueDirections.public_location(event)
         key = VenueMapPreviewService.cache_key_for_location(location)
 
@@ -24,10 +30,11 @@ module Api
         end
 
         version = VenueMapPreviewService.version_token(key)
-        etag = %("#{version}")
 
-        if request.headers["If-None-Match"].to_s.split(",").map(&:strip).include?(etag) &&
-            VenueMapPreview.exists?(lookup_key: key)
+        # A matching If-None-Match returns 304 without refreshing an expired cache row;
+        # the client already holds the valid image for these coordinates and will fetch
+        # a new versioned URL (?v=...) if coordinates change or revalidate after eviction.
+        if if_none_match_matches?(version) && VenueMapPreview.exists?(lookup_key: key)
           apply_image_headers(version: version)
           return head :not_modified
         end
@@ -46,6 +53,15 @@ module Api
       end
 
       private
+
+      def if_none_match_matches?(version)
+        etags = request.if_none_match_etags
+        return false if etags.empty?
+
+        strong_etag = %("#{version}")
+        weak_etag = %(W/"#{version}")
+        etags.include?("*") || etags.include?(strong_etag) || etags.include?(weak_etag)
+      end
 
       def apply_image_headers(version:)
         response.headers["X-Content-Type-Options"] = "nosniff"

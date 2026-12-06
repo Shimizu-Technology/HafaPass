@@ -1223,9 +1223,10 @@
     },
     "venue_map_previews": {
       "category": "cache",
-      "period": "30_days",
+      "period": "kept_until_refreshed",
       "trigger": "fetched_at",
       "action": "keep",
+      "reason": "Public OSM static map cache with no personal data; rows are overwritten in place on refresh after 30 days rather than purged.",
       "pii_columns": []
     },
     "venues": {

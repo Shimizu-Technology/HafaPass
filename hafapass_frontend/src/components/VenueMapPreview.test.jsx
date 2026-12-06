@@ -21,21 +21,23 @@ const eventWithPreview = {
 }
 
 describe('VenueMapPreview', () => {
-  it('renders a lazy-loaded, aspect-stable first-party map image that opens directions on click', async () => {
+  it('renders a lazy-loaded, aspect-stable first-party map image with visible attribution that opens directions on click', async () => {
     const user = userEvent.setup()
     const onOpenDirections = vi.fn()
 
-    render(<VenueMapPreview event={eventWithPreview} onOpenDirections={onOpenDirections} />)
+    render(<VenueMapPreview event={eventWithPreview} expanded={false} onOpenDirections={onOpenDirections} />)
 
-    const image = screen.getByAltText('Map showing Tumon Bay Pavilion — open directions')
+    const image = screen.getByAltText('Map of Tumon Bay Pavilion. Get directions')
     expect(image).toHaveAttribute('src', 'https://hafapass-api.onrender.com/api/v1/events/reef-night/map_preview?v=0123456789abcdef')
     expect(image).toHaveAttribute('width', '1200')
     expect(image).toHaveAttribute('height', '600')
     expect(image).toHaveAttribute('loading', 'lazy')
     expect(image.getAttribute('src')).not.toContain('geoapify')
+    expect(screen.getByText('© OpenStreetMap contributors · Powered by Geoapify')).toBeInTheDocument()
 
-    const button = screen.getByRole('button', { name: /Map showing Tumon Bay Pavilion/i })
+    const button = screen.getByRole('button', { name: /Map of Tumon Bay Pavilion\. Get directions/i })
     expect(button).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(button).toHaveAttribute('aria-expanded', 'false')
     await user.click(button)
     expect(onOpenDirections).toHaveBeenCalledWith(button)
   })
@@ -51,12 +53,15 @@ describe('VenueMapPreview', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('hides gracefully when the image fails to load and recovers if a new preview URL arrives', () => {
-    const { rerender, container } = render(<VenueMapPreview event={eventWithPreview} />)
-    const image = screen.getByAltText(/Tumon Bay Pavilion/)
+  it('keeps a reserved grey placeholder on image error instead of collapsing layout and recovers on a new URL', () => {
+    const { rerender } = render(<VenueMapPreview event={eventWithPreview} />)
+    const image = screen.getByAltText('Map of Tumon Bay Pavilion. Get directions')
 
     fireEvent.error(image)
-    expect(container).toBeEmptyDOMElement()
+    expect(screen.queryByAltText(/Tumon Bay Pavilion/)).not.toBeInTheDocument()
+    expect(screen.queryByText('© OpenStreetMap contributors · Powered by Geoapify')).not.toBeInTheDocument()
+    const placeholder = screen.getByTestId('venue-map-preview-placeholder')
+    expect(placeholder).toHaveClass('aspect-[2/1]', 'bg-neutral-100')
 
     rerender(
       <VenueMapPreview
@@ -70,7 +75,7 @@ describe('VenueMapPreview', () => {
         }}
       />,
     )
-    expect(screen.getByAltText(/Tumon Bay Pavilion/)).toHaveAttribute(
+    expect(screen.getByAltText('Map of Tumon Bay Pavilion. Get directions')).toHaveAttribute(
       'src',
       'https://hafapass-api.onrender.com/api/v1/events/reef-night/map_preview?v=fedcba9876543210',
     )

@@ -8,23 +8,26 @@ const json = (route, body) => route.fulfill({ contentType: 'application/json', b
 const screenshotDir = process.env.QA_SCREENSHOT_DIR || ''
 
 // Valid 20x10 (2:1) JPEG fallback so CI runs self-contained without external fixture files.
-const FALLBACK_JPEG_BASE64 =
-  '/9j/4AAQSkZJRgABAQAASABIAAD/4QBARXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAFKADAAQAAAABAAAACgAAAAD/' +
-  '7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/+ICKElDQ19QUk9GSUxFAAEBAAACGAAAAAACEAAA' +
-  'bW50clJHQiBYWVogAAAAAAAAAAAAAAAAYWNzcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y0AAAAAAAAAAAAAAAAAAAAAAAAA' +
-  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJZGVzYwAAAPAAAAB0clhZWgAAAWQAAAAUZ1hZWgAAAXgAAAAUYlhZWgAAAYwAAAAUclRSQwAA' +
-  'AaAAAAAoZ1RSQwAAAaAAAAAoYlRSQwAAAaAAAAAod3RwdAAAAcgAAAAUY3BydAAAAdwAAAA8bWx1YwAAAAAAAAABAAAADGVuVVMAAABYAAAAHABzAFIAR' +
-  'wBCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABYWVogA' +
-  'AAAAAAAab6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9wYXJhAAAAAAAEAAAAAmZmAADypwAADVkAABPQAAAKW' +
-  'wAAAAAAAAAAWFlaIAAAAAAAAPbWAAEAAAAA0y1tbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxA' +
-  'Db/wAARCAAKABQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1' +
-  'FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJW' +
-  'Wl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQF' +
-  'BgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNER' +
-  'UZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5e' +
-  'bn6Onq8vP09fb3+Pn6/9sAQwAPDw8PDw8aDw8aJBoaGiQxJCQkJDE+MTExMTE+Sz4+Pj4+PktLS0tLS0tLWlpaWlpaaWlpaWl2dnZ2dnZ2dnZ2/9sAQwE' +
-  'SExMeHB40HBw0e1RFVHt7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7/90ABAAC/9oADAMBAAIRAxEAPwDvCRTO' +
-  'RzR3oepAUkUZHpUWTS5NAH//2Q=='
+const FALLBACK_JPEG_BASE64 = [
+  '/9j/4AAQSkZJRgABAQAASABIAAD/4QBARXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAFKADAAQA',
+  'AAABAAAACgAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/+ICKElD',
+  'Q19QUk9GSUxFAAEBAAACGAAAAAACEAAAbW50clJHQiBYWVogAAAAAAAAAAAAAAAAYWNzcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  'AAAAAAAAAPbWAAEAAAAA0y0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJZGVzYwAA',
+  'APAAAAB0clhZWgAAAWQAAAAUZ1hZWgAAAXgAAAAUYlhZWgAAAYwAAAAUclRSQwAAAaAAAAAoZ1RSQwAAAaAAAAAoYlRSQwAAAaAA',
+  'AAAod3RwdAAAAcgAAAAUY3BydAAAAdwAAAA8bWx1YwAAAAAAAAABAAAADGVuVVMAAABYAAAAHABzAFIARwBCAAAAAAAAAAAAAAAA',
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABYWVogAAAA',
+  'AAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9wYXJhAAAAAAAEAAAAAmZmAADypwAA',
+  'DVkAABPQAAAKWwAAAAAAAAAAWFlaIAAAAAAAAPbWAAEAAAAA0y1tbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcA',
+  'bABlACAASQBuAGMALgAgADIAMAAxADb/wAARCAAKABQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL',
+  '/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3',
+  'ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG',
+  'x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgEC',
+  'BAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZH',
+  'SElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU',
+  '1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAPDw8PDw8aDw8aJBoaGiQxJCQkJDE+MTExMTE+Sz4+Pj4+PktLS0tLS0tLWlpa',
+  'WlpaaWlpaWl2dnZ2dnZ2dnZ2/9sAQwESExMeHB40HBw0e1RFVHt7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7',
+  'e3t7e3t7e3t7e3t7/90ABAAC/9oADAMBAAIRAxEAPwDvCRTORzR3oepAUkUZHpUWTS5NAH//2Q==',
+].join('')
 
 const mapFixtureBytes = process.env.QA_MAP_FIXTURE
   ? readFileSync(process.env.QA_MAP_FIXTURE)
@@ -101,20 +104,21 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
     await page.goto('/events/uog-night-market')
     await expect(page.getByRole('heading', { name: 'UOG Night Market & Island Showcase (Demo)' })).toBeVisible()
 
-    const mapImage = page.getByAltText('Map showing UOG Calvo Field House — open directions')
+    const mapImage = page.getByAltText('Map of UOG Calvo Field House. Get directions')
     await expect(mapImage).toBeVisible()
     await expect(mapImage).toHaveAttribute('width', '1200')
     await expect(mapImage).toHaveAttribute('height', '600')
     await expect(mapImage).toHaveAttribute('loading', 'lazy')
+    await expect(page.getByText('© OpenStreetMap contributors · Powered by Geoapify')).toBeVisible()
 
-    // Ensure the image decoded and renders at an uncropped 2:1 ratio (preserving bottom-right OSM/Geoapify attribution).
+    // Ensure the image decoded and renders at an uncropped 2:1 ratio.
     await expect.poll(async () => mapImage.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const imgBox = await mapImage.boundingBox()
     expect(imgBox.width).toBeGreaterThan(250)
     expect(imgBox.width / imgBox.height).toBeCloseTo(2.0, 1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
 
-    const directionsButton = page.getByRole('button', { name: 'Get directions' })
+    const directionsButton = page.getByRole('button', { name: 'Get directions', exact: true })
     await expect(directionsButton).toBeVisible()
     if (width < 1024) {
       await directionsButton.scrollIntoViewIfNeeded()
@@ -124,7 +128,7 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
       await page.screenshot({ path: join(screenshotDir, `event-map-preview-${width}.png`), fullPage: width >= 1024 })
     }
 
-    const previewButton = page.getByRole('button', { name: /Map showing UOG Calvo Field House/ })
+    const previewButton = page.getByRole('button', { name: /Map of UOG Calvo Field House\. Get directions/ })
     await previewButton.click()
 
     const dialog = page.getByRole('dialog', { name: 'Get directions' })
@@ -146,12 +150,16 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
   })
 }
 
-test('degrades gracefully when the map preview image endpoint fails', async ({ page }) => {
+test('degrades gracefully with a reserved placeholder when the map preview image endpoint fails', async ({ page }) => {
   await stubApi(page, { mapStatus: 503 })
   await page.setViewportSize({ width: 390, height: 844 })
 
   await page.goto('/events/uog-night-market')
   await expect(page.getByRole('heading', { name: 'UOG Night Market & Island Showcase (Demo)' })).toBeVisible()
   await expect(page.getByAltText(/UOG Calvo Field House/)).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Get directions' })).toBeVisible()
+  const placeholder = page.getByTestId('venue-map-preview-placeholder')
+  await expect(placeholder).toBeVisible()
+  const box = await placeholder.boundingBox()
+  expect(box.width / box.height).toBeCloseTo(2.0, 1)
+  await expect(page.getByRole('button', { name: 'Get directions', exact: true })).toBeVisible()
 })
