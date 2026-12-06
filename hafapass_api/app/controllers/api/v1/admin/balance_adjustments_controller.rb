@@ -67,17 +67,21 @@ class Api::V1::Admin::BalanceAdjustmentsController < Api::V1::Admin::BaseControl
     render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
   end
 
+  # Raised under the locks when organizer fees account for the adjustment.
+  class OrganizerFeeCitation < StandardError; end
+
   def destroy
     return render json: { error: BackupWithholding::TIN_WARNING }, status: :unprocessable_entity unless BackupWithholding.safe_text?(params[:reason])
     adjustment = BalanceAdjustment.status_posted.find(params[:id])
-    if adjustment.organizer_fee?
-      return render json: { error: "Organizer fee adjustments are corrected from the event's organizer fees, not reversed here" },
-        status: :unprocessable_entity
-    end
     reversal = nil
     adjustment.organization.with_lock do
       adjustment.lock!
       raise ActiveRecord::RecordNotFound unless adjustment.status_posted?
+      # Organizer fee deductions and credits, and a manual debit cited as a
+      # fee collection, are corrected from the event's organizer fees.
+      # Checked after the adjustment lock, which OrganizerFees::Settler takes
+      # before citing it, so a citation committed meanwhile is seen.
+      raise OrganizerFeeCitation if adjustment.organizer_fee? || OrganizerFeeEntry.exists?(balance_adjustment_id: adjustment.id)
       reversal = adjustment.organization.balance_adjustments.create!(
         event: adjustment.event,
         order: adjustment.order,
@@ -103,6 +107,9 @@ class Api::V1::Admin::BalanceAdjustmentsController < Api::V1::Admin::BaseControl
       request: request
     )
     render json: adjustment_json(reversal), status: :created
+  rescue OrganizerFeeCitation
+    render json: { error: "Organizer fees account for this adjustment; correct it from the event's organizer fees, not reversed here" },
+      status: :unprocessable_entity
   rescue ActiveRecord::RecordNotUnique
     render json: { error: "This adjustment was already reversed" }, status: :conflict
   rescue ActiveRecord::RecordNotFound

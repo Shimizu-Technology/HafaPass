@@ -157,17 +157,21 @@ class PayoutSchedule
     end
   end
 
-  # The base for the chargeback reserve: net proceeds HåfaPass actually holds
-  # (agent-collected online card sales after organizer-borne processing,
-  # disputes and adjustments). The calculator already takes door cash and
+  # Net proceeds HåfaPass actually holds (agent-collected online card sales
+  # after organizer-borne processing, disputes and adjustments, organizer
+  # fees included). The calculator already takes door cash and
   # organizer-direct card sales out of net proceeds as organizer custody, so
   # a reserve is never carved out of money the organizer already has.
-  #
-  # Organizer fee deductions and credits are added back: the reserve is
-  # worked out on card proceeds before those fees (OrganizerFees::Settler
-  # deducts only after the reserve is decided).
   def custodial_net_cents
-    net_before_reserve_cents - organizer_fee_adjustment_cents
+    net_before_reserve_cents
+  end
+
+  # The base for the chargeback reserve: custodial net with organizer fee
+  # deductions and credits added back, because the reserve is worked out on
+  # card proceeds before those fees (OrganizerFees::Settler deducts only
+  # after the reserve is decided).
+  def reserve_base_cents
+    custodial_net_cents - organizer_fee_adjustment_cents
   end
 
   # Organizer fee deductions (negative) and credits (positive) on this event,
@@ -180,7 +184,7 @@ class PayoutSchedule
   end
 
   def suggested_reserve_cents
-    self.class.suggested_reserve_cents(custodial_net_cents)
+    self.class.suggested_reserve_cents(reserve_base_cents)
   end
 
   def reserve_held_cents

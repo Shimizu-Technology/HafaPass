@@ -6,7 +6,8 @@ require_relative "../../lib/organizer_fee_integrity"
 # optional assisted event days. Additive only (three new tables, one new trigger
 # pair on balance_adjustments), so the incumbent build keeps working: it never
 # writes these tables, it reads organizer fee deductions as ordinary posted
-# adjustments, and the database refuses its generic reversal of them.
+# adjustments, and the database refuses its generic reversal of them and of a
+# manual debit a fee collection cites.
 #
 # Every agreement starts as an inactive draft. Nothing is charged until an
 # administrator records written organizer assent, the approved terms revision,
@@ -99,15 +100,21 @@ class CreateOrganizerFeeAgreements < ActiveRecord::Migration[8.1]
     end
 
     # Finance's audited decision for a cash return recorded by amount only:
-    # how many paid ticket units it returned. One per refund, append-only.
+    # how many paid ticket units it returned. Append-only: one original per
+    # refund, and a correction supersedes exactly one earlier decision.
     create_table :organizer_fee_unit_reconciliations do |t|
       t.references :organizer_fee_agreement, null: false, foreign_key: { on_delete: :restrict }, index: false
-      t.references :refund, null: false, foreign_key: { on_delete: :restrict }, index: { unique: true }
+      t.references :refund, null: false, foreign_key: { on_delete: :restrict }, index: false
+      t.references :supersedes, foreign_key: { to_table: :organizer_fee_unit_reconciliations, on_delete: :restrict },
+        index: { unique: true, where: "supersedes_id IS NOT NULL", name: "index_organizer_fee_unit_reconciliations_on_supersedes" }
       t.integer :excluded_units, null: false
       t.text :reason, null: false
       t.references :created_by_user, foreign_key: { to_table: :users, on_delete: :restrict }
       t.datetime :created_at, null: false
       t.index :organizer_fee_agreement_id, name: "index_organizer_fee_unit_reconciliations_on_agreement"
+      t.index :refund_id, unique: true, where: "supersedes_id IS NULL",
+        name: "index_organizer_fee_unit_reconciliations_original_per_refund"
+      t.index :refund_id, name: "index_organizer_fee_unit_reconciliations_on_refund_id"
       t.check_constraint "excluded_units >= 0", name: "organizer_fee_unit_reconciliations_units_nonnegative"
     end
 

@@ -115,19 +115,63 @@ describe('PayoutStatementPage', () => {
     respondWith({ ...reserveHeld, organizer_fees: {
       terms_revision: 'copa-2027-terms-2026-12-04', timezone: 'Pacific/Guam', assessment_current: true,
       lines: [
-        { key: 'cash_ticket_fee', label: 'Cash ticket fee', charged_cents: 40000, units: 800, rate_cents: 50 },
-        { key: 'assisted_day', label: 'Event support package', charged_cents: 45000, units: 1, rate_cents: 45000, dates: ['2027-01-30'] },
+        { key: 'cash_ticket_fee', label: 'Cash ticket fee', charged_cents: 40000, gross_cents: 40000, credited_cents: 0, units: 800, rate_cents: 50 },
+        { key: 'assisted_day', label: 'Event support package', charged_cents: 45000, gross_cents: 45000, credited_cents: 0, units: 1, rate_cents: 45000, dates: ['2027-01-30'] },
       ],
-      totals: { charged_cents: 85000, credited_cents: 0, deducted_cents: 60000, collected_cents: 0, invoiced_cents: 25000, invoice_voided_cents: 0, invoice_open_cents: 25000, due_cents: 25000, uninvoiced_due_cents: 0 },
-      invoice: { reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 25000 },
+      totals: { charged_cents: 85000, credited_cents: 0, net_charged_cents: 85000, deducted_cents: 60000, collected_cents: 0, invoiced_cents: 25000, invoice_voided_cents: 0, invoice_paid_cents: 0, invoice_open_cents: 25000, due_cents: 25000, uninvoiced_due_cents: 0 },
+      invoices: [{ reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 25000, open_cents: 25000 }],
     } })
     mount()
     const fees = within(await screen.findByTestId('statement-organizer-fees'))
     expect(fees.getByText('Cash ticket fee: 800 × $0.50').closest('div')).toHaveTextContent('$400.00')
     expect(fees.getByText('Agreed event days: Jan 30, 2027')).toBeInTheDocument()
+    expect(fees.getByTestId('organizer-fees-charged')).toHaveTextContent('Fees charged$850.00')
     expect(fees.getByText('Taken from your card-sale proceeds').closest('div')).toHaveTextContent('−$600.00')
-    expect(fees.getByText('On invoice INV-2027-001').closest('div')).toHaveTextContent('Due Feb 16, 2027$250.00')
-    expect(fees.getByTestId('organizer-fees-due')).toHaveTextContent('Still due$250.00')
+    expect(fees.getByTestId('organizer-fee-invoice-INV-2027-001')).toHaveTextContent('Open on invoice INV-2027-001Due Feb 16, 2027$250.00')
+    expect(fees.getByTestId('organizer-fees-due')).toHaveTextContent('Still dueIncludes $250.00 on an invoice$250.00')
+  })
+
+  // A routine return after settlement: 4 tickets charged, 1 returned. The
+  // line is already net of the credit, so no separate Credits row subtracts
+  // it again, and every invoice is listed with its own amount and date.
+  it('shows each credit once and every open invoice, so the fee section adds up', async () => {
+    const lines = [
+      { key: 'cash_ticket_fee', label: 'Cash ticket fee', charged_cents: 150, gross_cents: 200, credited_cents: 50, units: 3, rate_cents: 50 },
+      { key: 'assisted_day', label: 'Event support package', charged_cents: 40000, gross_cents: 45000, credited_cents: 5000, units: 1, rate_cents: 45000, dates: ['2027-01-30'] },
+    ]
+    const totals = { charged_cents: 45200, credited_cents: 5050, net_charged_cents: 40150, deducted_cents: 0, collected_cents: 10000, invoiced_cents: 45200, invoice_voided_cents: 5250, invoice_paid_cents: 10000, invoice_open_cents: 29950, due_cents: 30150, uninvoiced_due_cents: 200 }
+    const invoices = [
+      { reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 40000, open_cents: 24950 },
+      { reference: 'INV-2027-002', due_on: '2027-02-20', amount_cents: 5200, open_cents: 5000 },
+    ]
+    respondWith({ ...reserveHeld, organizer_fees: { terms_revision: 'copa-2027-terms-2026-12-04', timezone: 'Pacific/Guam', assessment_current: true, lines, totals, invoices } })
+    mount()
+    const fees = within(await screen.findByTestId('statement-organizer-fees'))
+    expect(fees.queryByText('Credits')).not.toBeInTheDocument()
+    expect(fees.getByTestId('organizer-fee-line-cash_ticket_fee')).toHaveTextContent('Cash ticket fee: 3 × $0.50')
+    expect(fees.getByTestId('organizer-fee-line-cash_ticket_fee')).toHaveTextContent('$2.00 charged, $0.50 credited$1.50')
+    expect(fees.getByTestId('organizer-fees-charged')).toHaveTextContent('Fees charged$452.00 charged, $50.50 credited$401.50')
+    expect(fees.getByTestId('organizer-fees-collected')).toHaveTextContent('−$100.00')
+    expect(fees.getByTestId('organizer-fees-due')).toHaveTextContent('Still dueIncludes $299.50 on invoices$301.50')
+    expect(fees.getByTestId('organizer-fee-invoice-INV-2027-001')).toHaveTextContent('Due Feb 16, 2027$249.50')
+    expect(fees.getByTestId('organizer-fee-invoice-INV-2027-002')).toHaveTextContent('Due Feb 20, 2027$50.00')
+    const invoiceBlock = within(fees.getByTestId('organizer-fee-invoices'))
+    expect(invoiceBlock.getByText('Invoice withdrawn').closest('div')).toHaveTextContent('−$52.50')
+    expect(invoiceBlock.getByText('Paid on invoices').closest('div')).toHaveTextContent('−$100.00')
+    expect(invoiceBlock.getByText('Open on invoices').closest('div')).toHaveTextContent('$299.50')
+    // The figures shown reconcile the same way the API and CSV do.
+    expect(lines.reduce((sum, line) => sum + line.charged_cents, 0)).toBe(totals.net_charged_cents)
+    expect(totals.net_charged_cents - totals.deducted_cents - totals.collected_cents).toBe(totals.due_cents)
+    expect(totals.invoiced_cents - totals.invoice_voided_cents - totals.invoice_paid_cents).toBe(invoices.reduce((sum, invoice) => sum + invoice.open_cents, 0))
+  })
+
+  it('does not say nothing is owed while organizer fees are still due', () => {
+    const closed = { ...finalNegative, status: 'final', totals: { ...finalNegative.totals, still_to_come_cents: 0, transferred_cents: 0 } }
+    expect(statusSummary(closed)).toBe('This event is closed. Nothing is owed.')
+    expect(statusSummary({ ...closed, organizer_fees: { totals: { due_cents: 45000 } } }))
+      .toBe('This event is closed and no payout is due. $450.00 in HåfaPass organizer fees is still due; see below.')
+    expect(statusSummary({ ...closed, totals: { ...closed.totals, transferred_cents: 1000 }, organizer_fees: { totals: { due_cents: 400 } } }))
+      .toBe('Your payouts for this event are complete: $10.00 in total. $4.00 in HåfaPass organizer fees is still due; see below.')
   })
 
   it('shows no organizer fee section without an active agreement', async () => {

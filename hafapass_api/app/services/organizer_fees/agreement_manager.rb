@@ -7,6 +7,12 @@ module OrganizerFees
   # draft. Activation is a separate, audited step that records the activation
   # approval and freezes the agreement for good.
   #
+  # Assent is bound to the terms it was given for: a save that changes a term
+  # without new assent evidence clears the recorded assent, so activation
+  # needs fresh assent. Activation names the draft revision the approver
+  # reviewed and is refused if the draft changed since, and it rechecks the
+  # assisted days against the event's dates as they are now.
+  #
   # Locks (docs/LOCKING.md, "Organizer fees"): organization FOR NO KEY UPDATE
   # → event FOR NO KEY UPDATE → agreement, like the other payout paths.
   class AgreementManager
@@ -15,6 +21,7 @@ module OrganizerFees
     MIN_REFERENCE_LENGTH = 10
     EDITABLE = %i[cash_ticket_fee_cents assisted_day_rate_cents assisted_days invoice_due_days terms_revision
       covered_sales_starts_at covered_sales_ends_at organizer_assent_at organizer_assent_reference].freeze
+    ASSENT = %w[organizer_assent_at organizer_assent_reference].freeze
 
     def self.save_draft!(**)
       new(**).save_draft!
@@ -24,11 +31,12 @@ module OrganizerFees
       new(**).activate!
     end
 
-    def initialize(event:, actor:, attributes: {}, approval_reference: nil, request: nil)
+    def initialize(event:, actor:, attributes: {}, approval_reference: nil, reviewed_revision: nil, request: nil)
       @event = event
       @actor = actor
       @attributes = attributes.to_h.symbolize_keys.slice(*EDITABLE)
       @approval_reference = approval_reference.to_s.strip.presence
+      @reviewed_revision = reviewed_revision.to_s.strip.presence
       @request = request
     end
 
@@ -39,14 +47,18 @@ module OrganizerFees
 
         agreement ||= event.build_organizer_fee_agreement(organization: event.organization, created_by_user: actor)
         before = snapshot(agreement)
-        changes = normalized_attributes
-        if changes.key?(:organizer_assent_reference) || changes.key?(:organizer_assent_at)
-          changes[:assent_recorded_by_user_id] = actor.id
+        agreement.assign_attributes(normalized_attributes)
+        assent_cleared = false
+        if (agreement.changed & ASSENT).any?
+          agreement.assent_recorded_by_user_id = actor.id
+        elsif (agreement.changed & OrganizerFeeAgreement::TERMS).any? && agreement.organizer_assent_at_was.present?
+          agreement.assign_attributes(organizer_assent_at: nil, organizer_assent_reference: nil,
+            assent_recorded_by_user_id: nil)
+          assent_cleared = true
         end
-        agreement.assign_attributes(changes)
         validate_assisted_days!(agreement)
         agreement.save!
-        audit!("organizer_fees.agreement_saved", agreement, before: before)
+        audit!("organizer_fees.agreement_saved", agreement, before: before, metadata: { assent_cleared: assent_cleared })
         agreement
       end
     rescue ActiveRecord::RecordInvalid => e
@@ -63,9 +75,14 @@ module OrganizerFees
       with_locks do |agreement|
         raise AgreementError, "Save the organizer fee agreement before activating it" unless agreement
         raise AgreementError, "This agreement is already active" if agreement.status_active?
+        if reviewed_revision && reviewed_revision != agreement.revision
+          raise AgreementError, "The draft changed after you reviewed it; reload and review it before activating"
+        end
 
         missing = missing_for_activation(agreement)
         raise AgreementError, "Record #{missing.to_sentence} before activating" if missing.any?
+
+        validate_assisted_days!(agreement)
 
         before = snapshot(agreement)
         agreement.update!(status: :active, activation_approved_at: Time.current,
@@ -79,7 +96,7 @@ module OrganizerFees
 
     private
 
-    attr_reader :event, :actor, :attributes, :approval_reference, :request
+    attr_reader :event, :actor, :attributes, :approval_reference, :reviewed_revision, :request
 
     def authorize!
       raise AgreementError, "Administrator access is required" unless actor&.persisted? && actor.admin?
@@ -170,10 +187,10 @@ module OrganizerFees
         .merge("assisted_days" => agreement.assisted_dates.map(&:iso8601))
     end
 
-    def audit!(action, agreement, before:)
+    def audit!(action, agreement, before:, metadata: {})
       AuditLogger.record!(action: action, auditable: agreement, actor: actor, organization: event.organization,
         event: event, before_data: before, after_data: snapshot(agreement),
-        metadata: { agreement_id: agreement.id }, request: request)
+        metadata: metadata.merge(agreement_id: agreement.id, revision: agreement.revision), request: request)
     end
   end
 end

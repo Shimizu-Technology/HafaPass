@@ -58,7 +58,7 @@ class PayoutReserves
         raise ReserveError, "Organizer fees were already deducted from this event; hold the reserve before settling fees"
       end
 
-      net = schedule.custodial_net_cents
+      net = schedule.reserve_base_cents
       suggested = schedule.suggested_reserve_cents
       amount = requested_amount(suggested)
       raise ReserveError, "There are no platform-held proceeds to reserve" unless net.positive?
@@ -123,7 +123,7 @@ class PayoutReserves
       raise ReserveError, "This event already has a payout requested or sent" if schedule.payout_committed?
 
       suggested = schedule.suggested_reserve_cents
-      net = schedule.custodial_net_cents
+      net = schedule.reserve_base_cents
       finalized = Settlements::Finalizer.call(event: event, actor: actor, request: request)
       AuditLogger.record!(action: PayoutSchedule::SKIP_ACTION, auditable: event, actor: actor,
         organization: event.organization, event: event,

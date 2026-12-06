@@ -44,16 +44,26 @@ RSpec.describe OrganizerFees::Settler do
       cash_return: { reference: "Drawer 1 return #{key}", returned_at: Time.current.utc.iso8601(6) })
   end
 
-  def agreement!(assisted_days: ["2027-01-30"], activate: true)
-    OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: {
+  def agreement!(assisted_days: ["2027-01-30"], activate: true, on: event)
+    OrganizerFees::AgreementManager.save_draft!(event: on, actor: admin, attributes: {
       terms_revision: "copa-2027-terms-2026-12-04", covered_sales_starts_at: "2027-01-01T00:00",
       covered_sales_ends_at: "2027-02-01T00:00", organizer_assent_at: "2026-12-10T09:00",
       organizer_assent_reference: "Reply email from Marianas Open, Dec 10 2026", assisted_days: assisted_days
     })
-    return event.reload.organizer_fee_agreement unless activate
+    return on.reload.organizer_fee_agreement unless activate
 
-    OrganizerFees::AgreementManager.activate!(event: event, actor: admin,
+    OrganizerFees::AgreementManager.activate!(event: on, actor: admin,
       approval_reference: "Leon activation approval email, Dec 12 2026")
+  end
+
+  def manual_debit!(amount_cents, effective_at: Time.current)
+    organization.balance_adjustments.create!(event: event, kind: "manual_debit", amount_cents: -amount_cents,
+      currency: "usd", status: :posted, reason: "Copa support package settled by hand", effective_at: effective_at,
+      created_by_user: admin)
+  end
+
+  def fee_rows(csv)
+    csv.select { |row| row.first == "HåfaPass organizer fees" }
   end
 
   def complete_event!
@@ -205,7 +215,7 @@ RSpec.describe OrganizerFees::Settler do
         described_class.reconcile_return!(event: event, actor: admin, refund_id: refund.id, excluded_units: units,
           reason: "Drawer note: one $12 ticket returned, change kept#{key}")
       end
-      expect { reconcile.call(4) }.to raise_error(described_class::SettlementError, "The order sold 3 paid tickets")
+      expect { reconcile.call(4) }.to raise_error(described_class::SettlementError, "The order has 3 paid tickets not already returned")
       expect { reconcile.call("x") }.to raise_error(described_class::SettlementError, /how many tickets/)
       reconcile.call(1)
       expect(AuditLog.where(action: "organizer_fees.return_reconciled").count).to eq(1)
@@ -237,8 +247,11 @@ RSpec.describe OrganizerFees::Settler do
       expect(adjustment.reason).to eq(
         "HåfaPass organizer fees deducted from card proceeds (10 cash tickets × $0.50 + 1 assisted day × $450.00)"
       )
+      # The reserve base adds the fees back; what HåfaPass holds does not.
       schedule = PayoutSchedule.for(event)
-      expect(schedule.custodial_net_cents).to eq(67_940)
+      expect(schedule.reserve_base_cents).to eq(67_940)
+      expect(schedule.custodial_net_cents).to eq(67_940 - 45_500)
+      expect(schedule.suggested_reserve_cents).to eq(6794)
       expect(schedule.owed_cents).to eq(67_940 - 6794 - 45_500)
       expect { PayoutReserves.hold!(event: event, actor: admin) }.to raise_error(PayoutReserves::ReserveError)
 
@@ -266,7 +279,8 @@ RSpec.describe OrganizerFees::Settler do
       csv = PayoutStatement.new(event: event).csv_rows
       expect(csv).to include(["HåfaPass organizer fees", "Cash ticket fee (10 × $0.50)", 500, nil],
         ["HåfaPass organizer fees", "Event support package (1 × $450.00)", 45_000, "2027-01-30"],
-        ["HåfaPass organizer fees", "Deducted from card proceeds", 45_500, nil],
+        ["HåfaPass organizer fees", "Fees charged", 45_500, nil],
+        ["HåfaPass organizer fees", "Taken from card proceeds", -45_500, nil],
         ["HåfaPass organizer fees", "Still due", 0, nil])
     end
 
@@ -286,7 +300,8 @@ RSpec.describe OrganizerFees::Settler do
         .to raise_error(described_class::SettlementError, /Invoice number/)
       invoiced = described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-2027-001")
       expect(invoiced.totals).to include(invoiced_cents: 15_454, invoice_open_cents: 15_454, uninvoiced_due_cents: 0)
-      expect(invoiced.latest_invoice).to have_attributes(invoice_due_on: Date.new(2027, 2, 16), amount_cents: 15_454)
+      expect(invoiced.open_invoices).to contain_exactly(include(reference: "INV-2027-001", due_on: Date.new(2027, 2, 16),
+        amount_cents: 15_454, open_cents: 15_454))
       # The same invoice number again is a replay, not a second invoice.
       expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-2027-001") }
         .not_to change(OrganizerFeeEntry, :count)
@@ -412,6 +427,348 @@ RSpec.describe OrganizerFees::Settler do
       expect { OrganizerFeeEntry.first.update!(reason: "edited") }.to raise_error(ActiveRecord::ReadOnlyRecord)
       expect { in_savepoint { OrganizerFeeEntry.where(id: OrganizerFeeEntry.first.id).update_all(reason: "edited") } }
         .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+  end
+
+  describe "agreement integrity" do
+    it "clears the organizer's assent when a draft term changes without new assent" do
+      agreement = agreement!(activate: false)
+      expect(agreement.organizer_assent_at).to be_present
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: { cash_ticket_fee_cents: 100 })
+      agreement.reload
+      expect(agreement).to have_attributes(cash_ticket_fee_cents: 100, organizer_assent_at: nil,
+        organizer_assent_reference: nil, assent_recorded_by_user_id: nil)
+      expect(AuditLog.where(action: "organizer_fees.agreement_saved").last.metadata).to include("assent_cleared" => true)
+      expect do
+        OrganizerFees::AgreementManager.activate!(event: event, actor: admin,
+          approval_reference: "Leon activation approval email, Dec 12 2026")
+      end.to raise_error(OrganizerFees::AgreementManager::AgreementError, /organizer's written assent/)
+
+      # Saving the same assent again with no term change keeps it.
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: {
+        organizer_assent_at: "2026-12-11T09:00", organizer_assent_reference: "Second reply email agreeing to $1.00"
+      })
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: { cash_ticket_fee_cents: 100 })
+      expect(agreement.reload.organizer_assent_reference).to eq("Second reply email agreeing to $1.00")
+      OrganizerFees::AgreementManager.activate!(event: event, actor: admin,
+        approval_reference: "Leon activation approval email, Dec 12 2026", reviewed_revision: agreement.revision)
+      expect(agreement.reload).to be_status_active
+    end
+
+    it "refuses to activate a draft that changed after review, or whose assisted days left the event's dates" do
+      agreement = agreement!(activate: false)
+      reviewed = agreement.revision
+      OrganizerFees::AgreementManager.save_draft!(event: event, actor: admin, attributes: {
+        assisted_day_rate_cents: 50_000, organizer_assent_at: "2026-12-11T09:00",
+        organizer_assent_reference: "Organizer agreed to $500 per day by email"
+      })
+      expect do
+        OrganizerFees::AgreementManager.activate!(event: event, actor: admin,
+          approval_reference: "Leon activation approval email, Dec 12 2026", reviewed_revision: reviewed)
+      end.to raise_error(OrganizerFees::AgreementManager::AgreementError, /changed after you reviewed it/)
+
+      event.update_columns(starts_at: guam(2027, 2, 6, 9), ends_at: guam(2027, 2, 6, 18))
+      expect do
+        OrganizerFees::AgreementManager.activate!(event: event.reload, actor: admin,
+          approval_reference: "Leon activation approval email, Dec 12 2026", reviewed_revision: agreement.reload.revision)
+      end.to raise_error(OrganizerFees::AgreementManager::AgreementError, /Assisted days must fall on the event's own dates \(2027-02-06/)
+      expect(agreement.reload).to be_status_draft
+    end
+  end
+
+  describe "review fixes" do
+    it "refuses to reverse a manual debit cited as a fee collection, in the database too" do
+      cash_sale!(2)
+      record_card_sale!(event, ticket_type: card_type, quantity: 40)
+      complete_event!
+      PayoutReserves.hold!(event: event, actor: admin)
+      debit = manual_debit!(45_000)
+      agreement!(activate: false)
+      expect do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Later debit",
+          balance_adjustment_id: manual_debit!(100, effective_at: 1.day.from_now).id, idempotency_key: "future-debit-1")
+      end.to raise_error(described_class::SettlementError, /not effective yet/)
+      described_class.record_collection!(event: event, actor: admin, amount_cents: 45_000, reference: "Manual settlement",
+        balance_adjustment_id: debit.id, idempotency_key: "copa-manual-package")
+
+      expect { in_savepoint { BalanceAdjustment.where(id: debit.id).update_all(status: BalanceAdjustment.statuses[:reversed]) } }
+        .to raise_error(ActiveRecord::StatementInvalid, /cited by organizer fees cannot be reversed/)
+      expect do
+        in_savepoint do
+          organization.balance_adjustments.create!(event: event, kind: "manual_credit", amount_cents: 45_000,
+            currency: "usd", status: :posted, reason: "Reverse", effective_at: Time.current, reversal_of: debit)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /cited by organizer fees cannot be reversed/)
+      expect(debit.reload).to be_status_posted
+
+      # A fee entry cannot cite an adjustment that was already reversed.
+      uncited = manual_debit!(300)
+      BalanceAdjustment.where(id: uncited.id).update_all(status: BalanceAdjustment.statuses[:reversed])
+      expect do
+        in_savepoint do
+          OrganizerFeeEntry.insert!({ organization_id: organization.id, event_id: event.id,
+            organizer_fee_agreement_id: event.organizer_fee_agreement.id, sequence: 99, kind: "collection",
+            source: "manual", amount_cents: 300, due_delta_cents: -300, invoice_delta_cents: 0,
+            balance_adjustment_id: uncited.id, idempotency_key: "raw-cite-reversed", created_at: Time.current })
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /posted, unreversed balance adjustment/)
+    end
+
+    it "keeps lines, credits, deductions, invoices and the amount still due adding up after returns, waivers, voids and payments" do
+      agreement!(assisted_days: ["2027-01-30"])
+      order = cash_sale!(4)
+      complete_event!
+      settle!
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-2027-001", amount_cents: 40_000)
+      travel_to(guam(2027, 2, 5, 10))
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-2027-002")
+      cash_return!(order, tickets: [order.tickets.order(:id).last])
+      settle!
+      described_class.correct!(event: event, actor: admin, kind: "credit", line: "assisted_day", amount_cents: 5_000,
+        reason: "Support package discounted by Leon", idempotency_key: "copa-discount-1")
+      described_class.void_invoice!(event: event, actor: admin, invoice_reference: "INV-2027-002", amount_cents: 200,
+        reason: "Organizer disputed a late fee", idempotency_key: "copa-void-0001")
+      paid = described_class.record_collection!(event: event, actor: admin, amount_cents: 10_000, reference: "Check 1042",
+        invoice_reference: "INV-2027-001", received_on: "2027-02-05", idempotency_key: "copa-payment-001")
+
+      expect(paid.totals).to include(charged_cents: 45_200, credited_cents: 5_050, net_charged_cents: 40_150,
+        deducted_cents: 0, collected_cents: 10_000, due_cents: 30_150, invoiced_cents: 45_200,
+        invoice_voided_cents: 5_250, invoice_paid_cents: 10_000, invoice_open_cents: 29_950)
+      expect(paid.open_invoices.map { |invoice| invoice.slice(:reference, :due_on, :open_cents) }).to eq([
+        { reference: "INV-2027-001", due_on: Date.new(2027, 2, 16), open_cents: 24_950 },
+        { reference: "INV-2027-002", due_on: Date.new(2027, 2, 20), open_cents: 5_000 }
+      ])
+      expect(paid.entries.last.metadata).to include("received_on" => "2027-02-05")
+
+      statement = PayoutStatement.call(event: event.reload)
+      expect_statement_to_reconcile(statement, event)
+      fees = statement.fetch(:organizer_fees)
+      totals = fees.fetch(:totals)
+      expect(fees[:lines].sum { |line| line[:charged_cents] }).to eq(totals[:net_charged_cents])
+      expect(fees[:lines].sum { |line| line[:gross_cents] - line[:credited_cents] }).to eq(totals[:net_charged_cents])
+      expect(totals[:net_charged_cents] - totals[:deducted_cents] - totals[:collected_cents]).to eq(totals[:due_cents])
+      expect(totals[:invoiced_cents] - totals[:invoice_voided_cents] - totals[:invoice_paid_cents])
+        .to eq(fees[:invoices].sum { |invoice| invoice[:open_cents] })
+      expect(statement[:notes]).to include(a_string_including("INV-2027-001 ($249.50, due Feb 16, 2027)",
+        "INV-2027-002 ($50.00, due Feb 20, 2027)"))
+
+      section = "HåfaPass organizer fees"
+      expect(fee_rows(PayoutStatement.new(event: event).csv_rows)).to eq([
+        [section, "Cash ticket fee (3 × $0.50)", 150, "$2.00 charged, $0.50 credited"],
+        [section, "Event support package (1 × $450.00)", 40_000, "2027-01-30; $450.00 charged, $50.00 credited"],
+        [section, "Fees charged", 40_150, "$452.00 charged, $50.50 credited"],
+        [section, "Taken from card proceeds", 0, nil],
+        [section, "Paid to HåfaPass directly", -10_000, nil],
+        [section, "Still due", 30_150, nil],
+        [section, "Invoiced", 45_200, nil],
+        [section, "Invoice withdrawn", -5_250, nil],
+        [section, "Paid on invoices", -10_000, nil],
+        [section, "Open on invoice INV-2027-001", 24_950, "Due 2027-02-16"],
+        [section, "Open on invoice INV-2027-002", 5_000, "Due 2027-02-20"],
+        [section, "Open on invoices", 29_950, nil]
+      ])
+    end
+
+    it "never takes a waived line below $0 when a ticket is returned afterwards" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(10)
+      record_card_sale!(event, ticket_type: card_type, quantity: 40)
+      complete_event!
+      PayoutReserves.hold!(event: event, actor: admin)
+      settle!
+      waived = described_class.correct!(event: event, actor: admin, kind: "credit", line: "cash_ticket_fee",
+        amount_cents: 500, reason: "Cash ticket fee waived by Leon", idempotency_key: "copa-waive-cash")
+      expect(waived.totals).to include(due_cents: 0, deducted_cents: 0)
+
+      cash_return!(order, tickets: [order.tickets.order(:id).last])
+      expect(account.count.units).to eq(9)
+      expect(account).to be_assessment_current
+      expect(account.payout_blocker).to be_nil
+      expect { settle! }.not_to change(OrganizerFeeEntry, :count)
+      expect(account.totals).to include(due_cents: 0, net_charged_cents: 0)
+      expect(account.lines).to contain_exactly(include(key: "cash_ticket_fee", units: 9, charged_cents: 0,
+        gross_cents: 500, credited_cents: 500))
+      expect(PayoutStatement.call(event: event.reload).dig(:organizer_fees, :totals, :due_cents)).to eq(0)
+    end
+
+    it "credits a partly waived line only down to $0" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(10)
+      record_card_sale!(event, ticket_type: card_type, quantity: 40)
+      complete_event!
+      PayoutReserves.hold!(event: event, actor: admin)
+      settle!
+      described_class.correct!(event: event, actor: admin, kind: "credit", line: "cash_ticket_fee",
+        amount_cents: 200, reason: "Four cash ticket fees waived", idempotency_key: "copa-waive-four")
+      cash_return!(order, tickets: order.tickets.order(:id).last(8))
+      result = settle!
+      expect(result.entries.last(2).map { |entry| [entry.kind, entry.amount_cents] })
+        .to eq([["credit", 300], ["deduction_reversal", 300]])
+      expect(result.totals).to include(due_cents: 0, deducted_cents: 0, net_charged_cents: 0)
+      expect(result.line_charged_cents("cash_ticket_fee")).to eq(0)
+    end
+
+    it "binds an idempotency key or invoice number to the whole request" do
+      agreement!(assisted_days: [])
+      cash_sale!(8)
+      complete_event!
+      settle!
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: 300)
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: 300) }
+        .not_to change(OrganizerFeeEntry, :count)
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001") }
+        .not_to change(OrganizerFeeEntry, :count)
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: 400) }
+        .to raise_error(described_class::ConflictError, "Invoice INV-A-001 was already recorded for $3.00")
+
+      void = ->(**changes) do
+        described_class.void_invoice!(event: event, actor: admin, amount_cents: 100,
+          reason: "Organizer disputed one ticket", idempotency_key: "void-key-0001", **changes)
+      end
+      void.call
+      expect { void.call }.not_to change(OrganizerFeeEntry, :count)
+      expect { void.call(amount_cents: nil) }.not_to change(OrganizerFeeEntry, :count)
+      expect { void.call(amount_cents: 50) }.to raise_error(described_class::ConflictError, /different amount/)
+      expect { void.call(reason: "A different reason entirely") }.to raise_error(described_class::ConflictError, /different request/)
+      expect { void.call(invoice_reference: "INV-A-001") }.to raise_error(described_class::ConflictError, /different request/)
+      expect do
+        described_class.correct!(event: event, actor: admin, kind: "credit", line: "cash_ticket_fee", amount_cents: 100,
+          reason: "Organizer disputed one ticket", idempotency_key: "void-key-0001")
+      end.to raise_error(described_class::ConflictError, /different request/)
+      expect do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 11",
+          idempotency_key: "void-key-0001")
+      end.to raise_error(described_class::ConflictError, /different request/)
+
+      described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 12",
+        idempotency_key: "payment-key-0001")
+      expect do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 13",
+          idempotency_key: "payment-key-0001")
+      end.to raise_error(described_class::ConflictError, /different request/)
+      expect(account.entries.count { |entry| entry.source == "manual" && entry.kind != "invoice" }).to eq(2)
+    end
+
+    it "answers a key another event took at the same moment with a conflict, not a server error" do
+      other = create(:event, :published, organization: organization, organizer_profile: profile,
+        starts_at: guam(2027, 1, 30, 9), ends_at: guam(2027, 1, 30, 18), timezone: "Pacific/Guam")
+      agreement!(assisted_days: [], activate: false, on: other)
+      described_class.record_collection!(event: other, actor: admin, amount_cents: 100, reference: "Check 77",
+        idempotency_key: "shared-race-key")
+      agreement!(assisted_days: [], activate: false)
+      # The cross-event check before the locks has already passed.
+      allow_any_instance_of(described_class).to receive(:key_option).and_return("manual:shared-race-key")
+      expect do
+        in_savepoint do
+          described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 78",
+            idempotency_key: "shared-race-key")
+        end
+      end.to raise_error(described_class::ConflictError, "Idempotency key was already used for another request")
+
+      other_order = record_door_cash_sale!(other, ticket_type: create(:ticket_type, event: other, price_cents: 1200),
+        user: seller, quantity: 2)
+      Commerce::RefundCreator.call(order: other_order, amount_cents: 500, requested_by: seller,
+        reason: "Cash physically returned at the door", idempotency_key: "cash-return-other",
+        cash_return: { reference: "Drawer 9 return", returned_at: Time.current.utc.iso8601(6) })
+      expect do
+        in_savepoint do
+          OrganizerFeeUnitReconciliation.create!(organizer_fee_agreement: event.organizer_fee_agreement,
+            refund: other_order.refunds.sole, excluded_units: 1, reason: "Wrong event's return")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /return on its agreement's event/)
+    end
+
+    it "invoices only after the reserve is decided while the event has card proceeds" do
+      agreement!(assisted_days: [])
+      record_card_sale!(event, ticket_type: card_type, quantity: 40)
+      complete_event!
+      described_class.correct!(event: event, actor: admin, kind: "charge", line: "cash_ticket_fee", amount_cents: 300,
+        reason: "Six cash tickets found in the drawer log", idempotency_key: "copa-extra-charge")
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-EARLY-1") }
+        .to raise_error(described_class::SettlementError, /Hold the chargeback reserve/)
+      PayoutReserves.hold!(event: event, actor: admin)
+      expect { described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-EARLY-1") }
+        .to raise_error(described_class::SettlementError, /settle organizer fees first/)
+      expect(settle!.totals).to include(deducted_cents: 300, due_cents: 0, invoice_open_cents: 0)
+    end
+
+    it "hands back only what was overpaid outside HåfaPass" do
+      agreement!(assisted_days: [])
+      cash_sale!(8)
+      complete_event!
+      settle!
+      described_class.record_collection!(event: event, actor: admin, amount_cents: 400, reference: "Check 2001",
+        idempotency_key: "copa-full-payment")
+      refund = ->(cents, key) do
+        described_class.correct!(event: event, actor: admin, kind: "collection_refund", amount_cents: cents,
+          reason: "Organizer paid twice by check", idempotency_key: key)
+      end
+      expect { refund.call(100, "copa-refund-001") }
+        .to raise_error(described_class::SettlementError, "Only $0.00 was overpaid outside HåfaPass and can be handed back")
+      described_class.record_collection!(event: event, actor: admin, amount_cents: 150, reference: "Check 2002",
+        idempotency_key: "copa-overpayment")
+      expect { refund.call(200, "copa-refund-002") }.to raise_error(described_class::SettlementError, /Only \$1\.50/)
+      expect(refund.call(150, "copa-refund-003").totals).to include(due_cents: 0, collected_cents: 400)
+    end
+
+    it "keeps reconciled units within the order's paid tickets and corrects a wrong count with a new decision" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(3)
+      cash_return!(order, amount: 1200, key: "first")
+      cash_return!(order, amount: 1200, key: "second")
+      first, second = order.refunds.succeeded.order(:id).to_a
+      reconcile = ->(refund, units, **extra) do
+        described_class.reconcile_return!(event: event, actor: admin, refund_id: refund.id, excluded_units: units,
+          reason: "Drawer note for this return", **extra)
+      end
+      reconcile.call(first, 2)
+      expect { reconcile.call(second, 2) }
+        .to raise_error(described_class::SettlementError, "The order has 1 paid ticket not already returned")
+      reconcile.call(second, 1)
+      expect(account.count.units).to eq(0)
+      expect(account.blockers).to eq([])
+
+      original = OrganizerFeeUnitReconciliation.find_by!(refund: first)
+      corrected = reconcile.call(first, 1, replaces_reconciliation_id: original.id)
+      expect(corrected.count.units).to eq(1)
+      expect(corrected.count.reconciled_returns.find { |item| item[:refund_id] == first.id }).to include(excluded_units: 1)
+      expect(OrganizerFeeUnitReconciliation.where(refund: first).pluck(:excluded_units)).to eq([2, 1])
+      expect(AuditLog.where(action: "organizer_fees.return_reconciled").last.before_data).to eq("excluded_units" => 2)
+      expect { reconcile.call(first, 0, replaces_reconciliation_id: original.id) }
+        .to raise_error(described_class::ConflictError, /already corrected/)
+      expect { reconcile.call(first, 3, replaces_reconciliation_id: OrganizerFeeUnitReconciliation.last.id) }
+        .to raise_error(described_class::SettlementError, "The order has 2 paid tickets not already returned")
+      expect do
+        in_savepoint do
+          OrganizerFeeUnitReconciliation.create!(organizer_fee_agreement: event.organizer_fee_agreement, refund: second,
+            excluded_units: 0, reason: "Supersedes another return", supersedes: original)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /same return/)
+    end
+
+    it "needs no decision for an amount-only return on an order without paid ticket units" do
+      agreement!(assisted_days: [])
+      order = cash_sale!(2)
+      cash_return!(order, amount: 500)
+      # Shaped like an add-on-only cash sale: nothing on it is a paid ticket.
+      order.order_items.update_all("discount_cents = subtotal_cents")
+      count = OrganizerFees::CashTicketCount.call(event.organizer_fee_agreement.reload)
+      expect(count.amount_only_returns).to eq([])
+      expect(count.blockers).to eq([])
+      expect(count.orders.find { |item| item.order_id == order.id }).to have_attributes(units: 0, status: "counted")
+    end
+
+    it "validates when a payment was received" do
+      agreement!(assisted_days: [], activate: false)
+      collect = ->(received_on) do
+        described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 3001",
+          received_on: received_on, idempotency_key: "received-#{received_on.hash.abs}")
+      end
+      expect { collect.call("2027-13-01") }.to raise_error(described_class::SettlementError, /must be a date/)
+      expect { collect.call("next week") }.to raise_error(described_class::SettlementError, /must be a date/)
+      expect { collect.call("2027-01-31") }.to raise_error(described_class::SettlementError, /cannot be in the future/)
+      expect { collect.call("123-45-6789") }.to raise_error(described_class::SettlementError, BackupWithholding::TIN_WARNING)
+      expect(collect.call("2027-01-29").entries.last.metadata).to include("received_on" => "2027-01-29")
     end
   end
 end

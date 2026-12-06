@@ -10,6 +10,10 @@
 # organizer fee entries.
 class OrganizerFeeAgreement < ApplicationRecord
   LINES = %w[cash_ticket_fee assisted_day].freeze
+  # The terms an organizer assents to; changing one on a draft clears the
+  # recorded assent (OrganizerFees::AgreementManager).
+  TERMS = %w[cash_ticket_fee_cents assisted_day_rate_cents assisted_days invoice_due_days terms_revision
+    covered_sales_starts_at covered_sales_ends_at].freeze
 
   belongs_to :organization
   belongs_to :event
@@ -33,6 +37,14 @@ class OrganizerFeeAgreement < ApplicationRecord
   # Agreed event days, unique and in date order.
   def assisted_dates
     Array(assisted_days).compact.uniq.sort
+  end
+
+  # Fingerprint of the terms and the assent on record. Activation names the
+  # revision the approver reviewed, so a draft changed since is not activated.
+  def revision
+    values = TERMS.map { |name| name == "assisted_days" ? assisted_dates.map(&:iso8601) : public_send(name)&.as_json } +
+      [organizer_assent_at&.as_json, organizer_assent_reference]
+    Digest::SHA256.hexdigest(values.to_json).first(16)
   end
 
   def covers?(time)

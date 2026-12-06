@@ -68,8 +68,21 @@ module OrganizerFees
       end
     end
 
+    # Finance's own charges (+) and credits (−) on a line.
+    def manual_cents(line)
+      entries.select { |entry| entry.source == "manual" && entry.line == line }.sum(&:due_delta_cents)
+    end
+
+    # What the assessments on a line should add up to. Normally the target;
+    # after a manual credit (a waiver) it never drops below that credit, so a
+    # later return on a waived line cannot take the line below $0 and invent
+    # money HåfaPass owes the organizer.
+    def assessment_target(line)
+      [targets.fetch(line), -manual_cents(line)].max
+    end
+
     def assessment_deltas
-      targets.to_h { |line, target| [line, target - assessed.fetch(line)] }
+      targets.keys.to_h { |line| [line, assessment_target(line) - assessed.fetch(line)] }
     end
 
     def assessment_current?
@@ -82,10 +95,16 @@ module OrganizerFees
 
     def charged_cents = sum_of("charge")
     def credited_cents = sum_of("credit")
+    def net_charged_cents = charged_cents - credited_cents
     def deducted_cents = sum_of("deduction") - sum_of("deduction_reversal")
     def collected_cents = sum_of("collection") - sum_of("collection_refund")
     def invoiced_cents = sum_of("invoice")
     def invoice_voided_cents = sum_of("invoice_void")
+
+    # Collections applied to invoices (each collection's invoice delta).
+    def invoice_paid_cents
+      -entries.select { |entry| entry.kind == "collection" }.sum(&:invoice_delta_cents)
+    end
 
     # Still owed by the organizer. Negative: HåfaPass holds more than is owed.
     def due_cents
@@ -106,8 +125,42 @@ module OrganizerFees
       entries.select { |entry| entry.line == line }.sum(&:due_delta_cents)
     end
 
-    def latest_invoice
-      entries.reverse.find { |entry| entry.kind == "invoice" }
+    def line_gross_cents(line)
+      entries.select { |entry| entry.line == line && entry.kind == "charge" }.sum(&:amount_cents)
+    end
+
+    def line_credited_cents(line)
+      entries.select { |entry| entry.line == line && entry.kind == "credit" }.sum(&:amount_cents)
+    end
+
+    # Every invoice with what is still open on it. A withdrawal or payment
+    # that names an invoice reduces that invoice; one that names none reduces
+    # the oldest open invoices first. The open amounts add up to
+    # invoice_open_cents.
+    def invoices
+      @invoices ||= entries.each_with_object([]) do |entry, invoices|
+        if entry.kind == "invoice"
+          invoices << { reference: entry.invoice_reference, due_on: entry.invoice_due_on,
+            issued_on: entry.created_at && PayoutCalendar.local_date(entry.created_at, event),
+            amount_cents: entry.amount_cents, voided_cents: 0, paid_cents: 0, open_cents: entry.amount_cents }
+        elsif entry.invoice_delta_cents.negative?
+          field = entry.kind == "invoice_void" ? :voided_cents : :paid_cents
+          named = invoices.select { |invoice| invoice[:reference] == entry.invoice_reference }
+          remaining = -entry.invoice_delta_cents
+          (named + (invoices - named)).each do |invoice|
+            applied = [remaining, invoice[:open_cents]].min
+            next unless applied.positive?
+
+            invoice[field] += applied
+            invoice[:open_cents] -= applied
+            remaining -= applied
+          end
+        end
+      end
+    end
+
+    def open_invoices
+      invoices.select { |invoice| invoice[:open_cents].positive? }
     end
 
     # Lines for statements and the finance view.
@@ -137,10 +190,12 @@ module OrganizerFees
       {
         charged_cents: charged_cents,
         credited_cents: credited_cents,
+        net_charged_cents: net_charged_cents,
         deducted_cents: deducted_cents,
         collected_cents: collected_cents,
         invoiced_cents: invoiced_cents,
         invoice_voided_cents: invoice_voided_cents,
+        invoice_paid_cents: invoice_paid_cents,
         invoice_open_cents: invoice_open_cents,
         due_cents: due_cents,
         uninvoiced_due_cents: uninvoiced_due_cents
@@ -153,13 +208,20 @@ module OrganizerFees
       line == "assisted_day" ? agreement.assisted_dates.any? : agreement.cash_ticket_fee_cents.positive?
     end
 
+    # charged_cents is the line's net (charges less credits), so the lines add
+    # up to net_charged_cents; gross and credited explain it. The count is the
+    # current one once the assessment is current (a capped return on a waived
+    # line posts nothing), else what the last assessment recorded.
     def line_json(line, charged)
       last = entries.reverse.find { |entry| entry.source == "assessment" && entry.line == line }
-      base = { key: line, label: LINE_LABELS.fetch(line), charged_cents: charged }
+      current = chargeable? && assessment_current?
+      base = { key: line, label: LINE_LABELS.fetch(line), charged_cents: charged,
+               gross_cents: line_gross_cents(line), credited_cents: line_credited_cents(line) }
       if line == "cash_ticket_fee"
-        base.merge(units: last&.units || 0, rate_cents: last&.rate_cents || agreement.cash_ticket_fee_cents)
+        units = current ? count.units : last&.units || 0
+        base.merge(units: units, rate_cents: last&.rate_cents || agreement.cash_ticket_fee_cents)
       else
-        dates = last&.assisted_days || agreement.assisted_dates
+        dates = current ? agreement.assisted_dates : last&.assisted_days || agreement.assisted_dates
         base.merge(units: dates.size, rate_cents: last&.rate_cents || agreement.assisted_day_rate_cents,
           dates: dates.map(&:iso8601))
       end

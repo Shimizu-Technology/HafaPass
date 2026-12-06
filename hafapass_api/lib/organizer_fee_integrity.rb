@@ -10,14 +10,19 @@
 #     change cannot restate covered sales or finalized statements;
 #   - an agreement and its entries always belong to the event's organization;
 #   - entries and finance's unit reconciliations are append-only;
-#     corrections are new, audited rows;
+#     corrections are new, audited rows; a reconciliation belongs to a return
+#     on its agreement's event, and a correction supersedes a decision on the
+#     same return;
 #   - a balance adjustment of an organizer fee kind exists only with the fee
-#     entry that accounts for it (checked at commit), and is never reversed
+#     entry that accounts for it (checked at commit);
+#   - no balance adjustment a fee entry cites (an organizer fee deduction or
+#     credit, or a manual debit cited as a fee collection) is ever reversed
 #     through the generic reversal path, which would leave the entry claiming
-#     a deduction that no longer exists.
+#     money that no longer moved.
 module OrganizerFeeIntegrity
   ADJUSTMENT_KINDS = %w[organizer_fee_deduction organizer_fee_credit].freeze
   AGREEMENT_ACTIVE_STATUS = 1
+  ADJUSTMENT_POSTED_STATUS = 1
   SENTINEL_TRIGGER = %w[organizer_fee_entries_append_only organizer_fee_entries].freeze
 
   SQL = <<~SQL.freeze
@@ -55,8 +60,9 @@ module OrganizerFeeIntegrity
       IF NEW.balance_adjustment_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM balance_adjustments
         WHERE id = NEW.balance_adjustment_id AND event_id = NEW.event_id AND organization_id = NEW.organization_id
+          AND status = #{ADJUSTMENT_POSTED_STATUS} AND reversal_of_id IS NULL
       ) THEN
-        RAISE EXCEPTION 'An organizer fee entry may only cite a balance adjustment on its own event'
+        RAISE EXCEPTION 'An organizer fee entry may only cite a posted, unreversed balance adjustment on its own event'
           USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
@@ -75,12 +81,44 @@ module OrganizerFeeIntegrity
       FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
     CREATE OR REPLACE TRIGGER organizer_fee_unit_reconciliations_no_truncate BEFORE TRUNCATE ON organizer_fee_unit_reconciliations
       FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_reconciliation_owner() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM refunds
+        JOIN orders ON orders.id = refunds.order_id
+        JOIN organizer_fee_agreements agreements ON agreements.event_id = orders.event_id
+        WHERE refunds.id = NEW.refund_id AND agreements.id = NEW.organizer_fee_agreement_id
+      ) THEN
+        RAISE EXCEPTION 'An organizer fee unit reconciliation must be for a return on its agreement''s event'
+          USING ERRCODE = '23514';
+      END IF;
+      IF NEW.supersedes_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM organizer_fee_unit_reconciliations
+        WHERE id = NEW.supersedes_id AND refund_id = NEW.refund_id
+          AND organizer_fee_agreement_id = NEW.organizer_fee_agreement_id
+      ) THEN
+        RAISE EXCEPTION 'A corrected organizer fee unit reconciliation must supersede a decision on the same return'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS organizer_fee_unit_reconciliations_owner ON organizer_fee_unit_reconciliations;
+    CREATE TRIGGER organizer_fee_unit_reconciliations_owner BEFORE INSERT ON organizer_fee_unit_reconciliations
+      FOR EACH ROW EXECUTE FUNCTION hafapass_organizer_fee_reconciliation_owner();
     CREATE OR REPLACE FUNCTION hafapass_organizer_fee_adjustment_guard() RETURNS trigger
     LANGUAGE plpgsql AS $$
     BEGIN
       IF TG_OP = 'UPDATE' THEN
-        IF OLD.kind IN (#{ADJUSTMENT_KINDS.map { |kind| "'#{kind}'" }.join(", ")}) AND NEW.status IS DISTINCT FROM OLD.status THEN
+        IF NEW.status IS DISTINCT FROM OLD.status AND OLD.kind IN (#{ADJUSTMENT_KINDS.map { |kind| "'#{kind}'" }.join(", ")}) THEN
           RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.status IS DISTINCT FROM OLD.status AND EXISTS (
+          SELECT 1 FROM organizer_fee_entries WHERE balance_adjustment_id = OLD.id
+        ) THEN
+          RAISE EXCEPTION 'An adjustment cited by organizer fees cannot be reversed; record an organizer fee correction'
             USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
@@ -90,6 +128,12 @@ module OrganizerFeeIntegrity
         WHERE id = NEW.reversal_of_id AND kind IN (#{ADJUSTMENT_KINDS.map { |kind| "'#{kind}'" }.join(", ")})
       ) THEN
         RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+          USING ERRCODE = '23514';
+      END IF;
+      IF NEW.reversal_of_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM organizer_fee_entries WHERE balance_adjustment_id = NEW.reversal_of_id
+      ) THEN
+        RAISE EXCEPTION 'An adjustment cited by organizer fees cannot be reversed; record an organizer fee correction'
           USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
@@ -120,6 +164,7 @@ module OrganizerFeeIntegrity
     DROP TRIGGER IF EXISTS balance_adjustments_organizer_fee_guard ON balance_adjustments;
     DROP FUNCTION IF EXISTS hafapass_organizer_fee_adjustment_entry();
     DROP FUNCTION IF EXISTS hafapass_organizer_fee_adjustment_guard();
+    DROP FUNCTION IF EXISTS hafapass_organizer_fee_reconciliation_owner() CASCADE;
     DROP FUNCTION IF EXISTS hafapass_organizer_fee_entry_owner() CASCADE;
     DROP FUNCTION IF EXISTS hafapass_organizer_fee_agreement_guard() CASCADE;
   SQL

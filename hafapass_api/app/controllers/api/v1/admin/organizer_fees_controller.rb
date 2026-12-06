@@ -20,9 +20,15 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
     render json: { error: e.message }, status: :unprocessable_entity
   end
 
+  # Names the draft revision the approver reviewed, so a draft another
+  # administrator changed meanwhile is not activated.
   def activate
+    if params[:reviewed_revision].blank?
+      return render json: { error: "Reload the agreement and review it before activating" }, status: :unprocessable_entity
+    end
+
     OrganizerFees::AgreementManager.activate!(event: @event, actor: current_user,
-      approval_reference: params[:approval_reference], request: request)
+      approval_reference: params[:approval_reference], reviewed_revision: params[:reviewed_revision], request: request)
     render json: account_json(OrganizerFees::Account.for(@event.reload))
   rescue OrganizerFees::AgreementManager::AgreementError => e
     render json: { error: e.message }, status: :unprocessable_entity
@@ -42,7 +48,8 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
   def void_invoice
     run do
       OrganizerFees::Settler.void_invoice!(event: @event, actor: current_user, request: request,
-        amount_cents: params[:amount_cents], reason: params[:reason], idempotency_key: idempotency_key)
+        amount_cents: params[:amount_cents], reason: params[:reason], invoice_reference: params[:invoice_reference],
+        idempotency_key: idempotency_key)
     end
   end
 
@@ -51,7 +58,7 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
       OrganizerFees::Settler.record_collection!(event: @event, actor: current_user, request: request,
         amount_cents: params[:amount_cents], reference: params[:reference], note: params[:note],
         received_on: params[:received_on], balance_adjustment_id: params[:balance_adjustment_id],
-        idempotency_key: idempotency_key)
+        invoice_reference: params[:invoice_reference], idempotency_key: idempotency_key)
     end
   end
 
@@ -66,7 +73,8 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
   def reconcile_return
     run do
       OrganizerFees::Settler.reconcile_return!(event: @event, actor: current_user, request: request,
-        refund_id: params[:refund_id], excluded_units: params[:excluded_units], reason: params[:reason])
+        refund_id: params[:refund_id], excluded_units: params[:excluded_units], reason: params[:reason],
+        replaces_reconciliation_id: params[:replaces_reconciliation_id])
     end
   end
 
@@ -89,6 +97,8 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
   def run
     account = yield
     render json: account_json(account), status: :created
+  rescue OrganizerFees::Settler::ConflictError => e
+    render json: { error: e.message }, status: :conflict
   rescue OrganizerFees::Settler::SettlementError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
@@ -108,8 +118,9 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
         units: count.units,
         orders: count.orders.map(&:to_h),
         amount_only_returns: count.amount_only_returns,
+        reconciled_returns: count.reconciled_returns,
         unit_reconciliations: agreement.organizer_fee_unit_reconciliations.order(:id).map do |reconciliation|
-          reconciliation.attributes.slice("id", "refund_id", "excluded_units", "reason", "created_at")
+          reconciliation.attributes.slice("id", "refund_id", "supersedes_id", "excluded_units", "reason", "created_at")
         end,
         open_pack_ids: count.open_pack_ids
       },
@@ -118,6 +129,7 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
       assessment_current: account.assessment_current?,
       lines: account.lines,
       totals: account.totals,
+      invoices: account.invoices,
       payout_blocker: account.payout_blocker,
       entries: account.entries.map { |entry| entry_json(entry) }
     }
@@ -127,7 +139,7 @@ class Api::V1::Admin::OrganizerFeesController < Api::V1::Admin::BaseController
     agreement.attributes.slice("id", "status", "cash_ticket_fee_cents", "assisted_day_rate_cents", "invoice_due_days",
       "terms_revision", "covered_sales_starts_at", "covered_sales_ends_at", "organizer_assent_at",
       "organizer_assent_reference", "activation_approved_at", "activation_approval_reference")
-      .merge("assisted_days" => agreement.assisted_dates.map(&:iso8601),
+      .merge("assisted_days" => agreement.assisted_dates.map(&:iso8601), "revision" => agreement.revision,
         "assent_recorded_by" => agreement.assent_recorded_by_user&.email,
         "activation_approved_by" => agreement.activation_approved_by_user&.email)
   end

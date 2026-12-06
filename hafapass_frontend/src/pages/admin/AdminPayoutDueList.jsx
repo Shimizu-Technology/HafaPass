@@ -152,6 +152,8 @@ function ReleaseDialog({ row, beginRequest, onClose, onSaved }) {
   </Dialog>
 }
 
+const FEE_STEPS = ['settle_organizer_fees', 'collect_organizer_fees', 'return_organizer_fees']
+
 function RowActions({ row, busy, run, setDialog }) {
   const actions = row.actions || []
   const buttons = []
@@ -172,8 +174,10 @@ function RowActions({ row, busy, run, setDialog }) {
   }
   const requestable = row.settlement ? row.settlement.requestable_cents ?? row.settlement.available_to_payout_cents : 0
   if (actions.includes('send_transfer') && row.settlement) buttons.push(<button key="send" type="button" disabled={busy || !row.payout_account_ready || requestable <= 0} onClick={() => run(row, 'payout')} className="btn-primary !px-4 !py-2 text-sm">Request payout {money(requestable, row.currency)}</button>)
-  if (row.organizer_fees?.settle_needed) {
-    buttons.unshift(<Link key="fees" to={`/admin/payouts/organizer-fees/${row.event.id}`} className="btn-primary !px-4 !py-2 text-sm">Settle organizer fees</Link>)
+  // Fee steps keep an all-cash or already-paid event listed; the fee page is
+  // the action.
+  if (row.organizer_fees?.settle_needed || FEE_STEPS.includes(row.next_step)) {
+    buttons.unshift(<Link key="fees" to={`/admin/payouts/organizer-fees/${row.event.id}`} className="btn-primary !px-4 !py-2 text-sm">{row.organizer_fees?.settle_needed || row.next_step === 'settle_organizer_fees' ? 'Settle organizer fees' : 'Open organizer fees'}</Link>)
   } else {
     buttons.push(<Link key="fees" to={`/admin/payouts/organizer-fees/${row.event.id}`} className="btn-ghost !px-4 !py-2 text-sm">Organizer fees</Link>)
   }

@@ -23,6 +23,23 @@ const ENTRY_LABELS = {
 const toCents = value => (/^\d+(\.\d{1,2})?$/.test(String(value).trim()) ? Math.round(Number(String(value).trim()) * 100) : null)
 const newKey = () => window.crypto.randomUUID()
 
+// One idempotency key per submission: a retry of the same fields (after a
+// lost response) reuses it, so the API replays instead of posting twice.
+// Changed fields or a confirmed write get a new key.
+function useSubmissionKey() {
+  const [pending, setPending] = useState(null)
+  return {
+    keyFor: body => {
+      const signature = JSON.stringify(body)
+      if (pending?.signature === signature) return pending.key
+      const key = newKey()
+      setPending({ signature, key })
+      return key
+    },
+    done: () => setPending(null),
+  }
+}
+
 export default function AdminOrganizerFeesPage() {
   const { eventId } = useParams()
   return <AdminSessionGate resourcePath={`/admin/payouts/organizer-fees/${eventId}`} Session={OrganizerFeesSession} />
@@ -34,15 +51,22 @@ function OrganizerFeesSession({ identity, resourcePath }) {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const data = account.data
+  // The account a write returned, shown until the reload after it lands, so a
+  // failed reload never leaves the page showing the state before the write.
+  const [written, setWritten] = useState(null)
+  const data = written && written.base === account.data ? written.data : account.data
 
   const send = async (method, path, body, success, headers) => {
     const request = account.beginRequest()
     if (!request) return false
     setBusy(true); setError(''); setNotice('')
     try {
-      await apiClient[method](`/admin/organizer_fees/${eventId}${path}`, body, headers ? { ...request.config, headers } : request.config)
-      if (request.current()) { setNotice(success); account.reload() }
+      const response = await apiClient[method](`/admin/organizer_fees/${eventId}${path}`, body, headers ? { ...request.config, headers } : request.config)
+      if (request.current()) {
+        if (response?.data?.event) setWritten({ data: response.data, base: account.data })
+        setNotice(success)
+        account.reload()
+      }
       return true
     } catch (failure) {
       if (request.current() && !request.handleError(failure)) setError(errorMessage(failure, 'That step did not complete. Check your connection and try again.'))
@@ -64,6 +88,7 @@ function OrganizerFeesSession({ identity, resourcePath }) {
         <p className="text-sm text-content-muted [overflow-wrap:anywhere]">{event.organization_name} · {event.status} · {event.timezone} time</p>
       </header>
       {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+      {account.error && <p role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">The latest organizer fees could not be loaded; this page may be out of date. <button type="button" onClick={account.reload} className="min-h-11 rounded px-2 font-semibold underline">Try again</button></p>}
       {error && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
 
       <section aria-labelledby="fee-status" className={`mb-5 rounded-2xl p-4 ring-1 ${active ? 'bg-brand-50 text-brand-950 ring-brand-200' : 'bg-neutral-100 text-neutral-800 ring-neutral-200'}`}>
@@ -71,7 +96,7 @@ function OrganizerFeesSession({ identity, resourcePath }) {
         <p className="mt-1 text-sm">Card and phone checkout keeps the buyer-paid 5% + $1. Free, roster, comp and guest-list tickets are $0. Cash collected at the door stays with the organizer.</p>
       </section>
 
-      {active ? <AgreementSummary agreement={agreement} currency={currency} /> : <AgreementForm key={agreement?.id || 'new'} agreement={agreement} event={event} busy={busy} send={send} />}
+      {active ? <AgreementSummary agreement={agreement} currency={currency} /> : <AgreementForm key={`${agreement?.id || 'new'}:${agreement?.revision || ''}`} agreement={agreement} event={event} busy={busy} send={send} />}
 
       {data.chargeable && <>
         <CountPanel data={data} currency={currency} busy={busy} send={send} />
@@ -87,6 +112,9 @@ function OrganizerFeesSession({ identity, resourcePath }) {
             <Figure label="Still due" value={money(totals.due_cents, currency)} strong />
             <Figure label="Due and not invoiced" value={money(totals.uninvoiced_due_cents, currency)} />
           </dl>
+          {(data.invoices || []).some(invoice => invoice.open_cents > 0) && <ul className="mt-3 space-y-1 text-sm" aria-label="Open invoices">
+            {data.invoices.filter(invoice => invoice.open_cents > 0).map(invoice => <li key={invoice.reference} className="flex justify-between gap-4"><span className="[overflow-wrap:anywhere]">Invoice {invoice.reference} · due {formatDay(invoice.due_on)}</span><span className="tabular-nums font-medium">{money(invoice.open_cents, currency)} open of {money(invoice.amount_cents, currency)}</span></li>)}
+          </ul>}
           {data.payout_blocker && <p className="mt-3 flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950"><AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />{data.payout_blocker}. Payouts for this event wait until fees are settled.</p>}
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="button" disabled={busy || data.blockers.length > 0} onClick={() => send('post', '/settle', {}, 'Organizer fees settled. Finalize a new statement before requesting the payout.')} className="btn-primary !px-4 !py-2 text-sm">Settle organizer fees</button>
@@ -95,7 +123,7 @@ function OrganizerFeesSession({ identity, resourcePath }) {
         </section>
         <FinanceActions data={data} busy={busy} send={send} currency={currency} />
       </>}
-      {agreement && !data.chargeable && <CollectionForm busy={busy} send={send} hint="Record fees settled by hand before activation, so activation cannot charge them again." />}
+      {agreement && !data.chargeable && <CollectionForm busy={busy} send={send} invoices={[]} hint="Record fees settled by hand before activation, so activation cannot charge them again." />}
       <EntriesTable entries={data.entries} currency={currency} />
     </AdminLayout>
   )
@@ -122,7 +150,7 @@ function AgreementSummary({ agreement, currency }) {
 
 function AgreementForm({ agreement, event, busy, send }) {
   const zone = event.timezone
-  const [form, setForm] = useState({
+  const [saved] = useState(() => ({
     terms_revision: agreement?.terms_revision || '',
     covered_sales_starts_at: toEventLocalInput(agreement?.covered_sales_starts_at, zone),
     covered_sales_ends_at: toEventLocalInput(agreement?.covered_sales_ends_at, zone),
@@ -131,7 +159,11 @@ function AgreementForm({ agreement, event, busy, send }) {
     assisted_days: (agreement?.assisted_days || []).join(', '),
     cash_fee: ((agreement?.cash_ticket_fee_cents ?? 50) / 100).toFixed(2),
     day_rate: ((agreement?.assisted_day_rate_cents ?? 45000) / 100).toFixed(2),
-  })
+  }))
+  const [form, setForm] = useState(saved)
+  // Activation freezes the saved draft, so it waits until what the form shows
+  // is what was saved.
+  const dirty = Object.keys(saved).some(name => (['cash_fee', 'day_rate'].includes(name) ? toCents(form[name]) !== toCents(saved[name]) : form[name] !== saved[name]))
   const [approval, setApproval] = useState('')
   const [localError, setLocalError] = useState('')
   const field = name => ({ value: form[name], onChange: changed => setForm(previous => ({ ...previous, [name]: changed.target.value })) })
@@ -148,7 +180,7 @@ function AgreementForm({ agreement, event, busy, send }) {
       assisted_days: form.assisted_days.split(/[\s,]+/).filter(Boolean),
     } }, 'Draft saved. Nothing is charged until the agreement is activated.')
   }
-  const activate = () => send('post', '/activate', { approval_reference: approval }, 'Agreement activated. It is now frozen.')
+  const activate = () => send('post', '/activate', { approval_reference: approval, reviewed_revision: agreement.revision }, 'Agreement activated. It is now frozen.')
   return <section aria-labelledby="fee-agreement" className="mb-5 card p-5">
     <h2 id="fee-agreement" className="text-base font-semibold text-neutral-950">Agreement</h2>
     <p className="mt-1 text-sm text-content-muted">Record what the organizer agreed to in writing. Dates and times are in {zone} time. Assisted days must be the event's own dates ({event.starts_on}{event.ends_on && event.ends_on !== event.starts_on ? ` to ${event.ends_on}` : ''}).</p>
@@ -157,6 +189,7 @@ function AgreementForm({ agreement, event, busy, send }) {
       <label className="block text-sm font-medium">Assisted days (YYYY-MM-DD, comma separated)<input {...field('assisted_days')} placeholder="2027-01-30" className="input mt-1" /></label>
       <label className="block text-sm font-medium">Covered sales from<input type="datetime-local" {...field('covered_sales_starts_at')} className="input mt-1" /></label>
       <label className="block text-sm font-medium">Covered sales until<input type="datetime-local" {...field('covered_sales_ends_at')} className="input mt-1" /></label>
+      {agreement && !agreement.organizer_assent_at && <p className="text-sm text-amber-900 sm:col-span-2">No organizer assent is on record for these terms. Changing a term clears earlier assent; record the organizer's written assent to the terms as saved.</p>}
       <label className="block text-sm font-medium">Organizer assent received<input type="datetime-local" {...field('organizer_assent_at')} className="input mt-1" /></label>
       <label className="block text-sm font-medium">Where the written assent is<input {...field('organizer_assent_reference')} maxLength={1000} placeholder="Reply email from the organizer, date" className="input mt-1" /></label>
       <label className="block text-sm font-medium">Fee per paid cash ticket ($)<input type="number" inputMode="decimal" min="0" step="0.01" {...field('cash_fee')} className="input mt-1" /></label>
@@ -168,7 +201,8 @@ function AgreementForm({ agreement, event, busy, send }) {
       <h3 className="text-sm font-semibold text-neutral-950">Activate</h3>
       <p className="mt-1 text-sm text-content-muted">Activation needs Leon's separate written approval. Once active, this agreement is frozen and its fees apply to covered cash sales.</p>
       <label className="mt-3 block text-sm font-medium">Where the activation approval is<input value={approval} onChange={changed => setApproval(changed.target.value)} maxLength={1000} placeholder="Approval email, date" className="input mt-1" /></label>
-      <button type="button" disabled={busy || approval.trim().length < 10} onClick={activate} className="btn-primary mt-3 !px-4 !py-2 text-sm">Activate organizer fees</button>
+      {dirty && <p className="mt-2 text-sm text-amber-900">Save the draft before activating. Activation applies the saved terms, not unsaved edits.</p>}
+      <button type="button" disabled={busy || dirty || approval.trim().length < 10} onClick={activate} className="btn-primary mt-3 !px-4 !py-2 text-sm">Activate organizer fees</button>
     </div>}
   </section>
 }
@@ -187,31 +221,44 @@ function CountPanel({ data, currency, busy, send }) {
       {count.amount_only_returns.length > 0 && <p className="mt-2">Amount-only cash returns: {count.amount_only_returns.map(item => `order ${item.order_id} (${money(item.amount_cents, currency)})`).join(', ')}. These name no tickets, so they are neither counted nor excluded until finance reconciles them.</p>}
     </div>}
     {count.amount_only_returns.map(item => <ReturnReconciliation key={item.refund_id} item={item} currency={currency} busy={busy} send={send} />)}
+    {(count.reconciled_returns || []).map(item => <ReturnReconciliation key={`${item.refund_id}:${item.reconciliation_id}`} item={item} currency={currency} busy={busy} send={send} />)}
   </section>
 }
 
 // Finance's audited answer for one amount-only cash return: how many paid
-// tickets it covered. It cannot be changed afterwards.
+// tickets it covered. A recorded answer is never edited; a wrong count is
+// corrected by a new decision that replaces it, and both stay in the record.
 function ReturnReconciliation({ item, currency, busy, send }) {
   const [units, setUnits] = useState('')
   const [reason, setReason] = useState('')
+  const correcting = item.reconciliation_id != null
+  const body = { refund_id: item.refund_id, excluded_units: Number(units.trim()), reason: reason.trim(), ...(correcting ? { replaces_reconciliation_id: item.reconciliation_id } : {}) }
   return <div className="mt-3 rounded-lg border border-neutral-200 p-3" data-testid={`return-${item.refund_id}`}>
     <p className="font-medium">Order {item.order_id}: {money(item.amount_cents, currency)} returned in cash{item.returned_at ? ` on ${formatDateTime(item.returned_at)}` : ''}</p>
+    {correcting && <p className="text-content-muted">Recorded: {item.excluded_units} {item.excluded_units === 1 ? 'ticket' : 'tickets'}. Correct it only with new evidence; the next settlement charges or credits the difference.</p>}
     <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
       <label className="block font-medium">Tickets this return covered<input type="number" inputMode="numeric" min="0" step="1" value={units} onChange={changed => setUnits(changed.target.value)} className="input mt-1" /></label>
       <label className="block font-medium sm:col-span-2">Evidence (drawer note, receipt)<input value={reason} onChange={changed => setReason(changed.target.value)} maxLength={1000} className="input mt-1" /></label>
     </div>
-    <button type="button" disabled={busy || !/^\d+$/.test(units.trim()) || reason.trim().length < 10} onClick={() => send('post', '/return_reconciliations', { refund_id: item.refund_id, excluded_units: Number(units.trim()), reason: reason.trim() }, `Return on order ${item.order_id} reconciled.`)} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record ticket count</button>
+    <button type="button" disabled={busy || !/^\d+$/.test(units.trim()) || reason.trim().length < 10} onClick={() => send('post', '/return_reconciliations', body, correcting ? `Ticket count on order ${item.order_id} corrected.` : `Return on order ${item.order_id} reconciled.`)} className="btn-secondary mt-2 !px-4 !py-2 text-sm">{correcting ? 'Correct ticket count' : 'Record ticket count'}</button>
   </div>
 }
 
 function FinanceActions({ data, busy, send, currency }) {
   const [invoiceNumber, setInvoiceNumber] = useState('')
   const [correction, setCorrection] = useState({ kind: 'credit', line: 'cash_ticket_fee', amount: '', reason: '' })
-  const [voidForm, setVoidForm] = useState({ amount: '', reason: '' })
+  const [voidForm, setVoidForm] = useState({ amount: '', reason: '', invoice: '' })
+  const voidKey = useSubmissionKey()
+  const correctionKey = useSubmissionKey()
   const { totals } = data
+  const openInvoices = (data.invoices || []).filter(invoice => invoice.open_cents > 0)
   const correctionCents = toCents(correction.amount)
   const voidCents = toCents(voidForm.amount)
+  const voidBody = { amount_cents: voidCents, reason: voidForm.reason.trim(), invoice_reference: voidForm.invoice || undefined }
+  const correctionBody = { kind: correction.kind, line: correction.kind === 'collection_refund' ? undefined : correction.line, amount_cents: correctionCents, reason: correction.reason.trim() }
+  const keyed = async (submission, path, body, success) => {
+    if (await send('post', path, body, success, { 'Idempotency-Key': submission.keyFor(body) })) submission.done()
+  }
   return <section aria-labelledby="fee-actions" className="mb-5 card p-5 text-sm">
     <h2 id="fee-actions" className="text-base font-semibold text-neutral-950">Invoices, payments and corrections</h2>
     <div className="mt-3 grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -222,12 +269,13 @@ function FinanceActions({ data, busy, send, currency }) {
         <button type="button" disabled={busy || totals.uninvoiced_due_cents <= 0 || invoiceNumber.trim().length < 3} onClick={() => send('post', '/invoice', { invoice_reference: invoiceNumber.trim() }, `Invoice ${invoiceNumber.trim()} recorded.`)} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record invoice</button>
         {totals.invoice_open_cents > 0 && <div className="mt-4">
           <h3 className="font-semibold">Withdraw part of an invoice</h3>
+          <InvoiceChoice invoices={openInvoices} value={voidForm.invoice} onChange={invoice => setVoidForm(previous => ({ ...previous, invoice }))} currency={currency} />
           <label className="mt-2 block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={voidForm.amount} onChange={changed => setVoidForm(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="mt-2 block font-medium">Reason<input value={voidForm.reason} onChange={changed => setVoidForm(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
-          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => send('post', '/void_invoice', { amount_cents: voidCents, reason: voidForm.reason.trim() }, 'Invoice reduced.', { 'Idempotency-Key': newKey() })} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
+          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => keyed(voidKey, '/void_invoice', voidBody, 'Invoice reduced.')} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
         </div>}
       </div>
-      <CollectionForm busy={busy} send={send} hint="An invoice payment or a manual settlement. Cite the manual debit if one already took it from this event." embedded />
+      <CollectionForm busy={busy} send={send} invoices={openInvoices} currency={currency} hint="An invoice payment or a manual settlement. Cite the manual debit if one already took it from this event." embedded />
       <div className="lg:col-span-2">
         <h3 className="font-semibold">Audited correction</h3>
         <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -240,22 +288,38 @@ function FinanceActions({ data, busy, send, currency }) {
           <label className="block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={correction.amount} onChange={changed => setCorrection(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="block font-medium">Reason<input value={correction.reason} onChange={changed => setCorrection(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
         </div>
-        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => send('post', '/corrections', { kind: correction.kind, line: correction.kind === 'collection_refund' ? undefined : correction.line, amount_cents: correctionCents, reason: correction.reason.trim() }, 'Correction recorded.', { 'Idempotency-Key': newKey() })} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
+        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => keyed(correctionKey, '/corrections', correctionBody, 'Correction recorded.')} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
       </div>
     </div>
   </section>
 }
 
-function CollectionForm({ busy, send, hint, embedded = false }) {
-  const [form, setForm] = useState({ amount: '', reference: '', adjustment: '' })
+// Which open invoice a withdrawal or payment is for. Left on "oldest first",
+// the API applies it to the oldest open invoices.
+function InvoiceChoice({ invoices, value, onChange, currency }) {
+  if (invoices.length === 0) return null
+  return <label className="mt-2 block font-medium">Invoice<select value={value} onChange={changed => onChange(changed.target.value)} className="input mt-1">
+    <option value="">Oldest open invoice first</option>
+    {invoices.map(invoice => <option key={invoice.reference} value={invoice.reference}>{invoice.reference} ({money(invoice.open_cents, currency)} open, due {formatDay(invoice.due_on)})</option>)}
+  </select></label>
+}
+
+function CollectionForm({ busy, send, hint, invoices, currency = 'usd', embedded = false }) {
+  const [form, setForm] = useState({ amount: '', reference: '', adjustment: '', invoice: '' })
+  const submission = useSubmissionKey()
   const cents = toCents(form.amount)
+  const payload = { amount_cents: cents, reference: form.reference.trim(), balance_adjustment_id: form.adjustment.trim() || undefined, invoice_reference: form.invoice || undefined }
+  const record = async () => {
+    if (await send('post', '/collections', payload, 'Payment recorded.', { 'Idempotency-Key': submission.keyFor(payload) })) submission.done()
+  }
   const body = <>
     <h3 className="font-semibold">Record a payment made outside HåfaPass</h3>
     <p className="mt-1 text-content-muted">{hint}</p>
+    <InvoiceChoice invoices={invoices} value={form.invoice} onChange={invoice => setForm(previous => ({ ...previous, invoice }))} currency={currency} />
     <label className="mt-2 block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={form.amount} onChange={changed => setForm(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
     <label className="mt-2 block font-medium">Reference (check number, receipt)<input value={form.reference} onChange={changed => setForm(previous => ({ ...previous, reference: changed.target.value }))} maxLength={200} className="input mt-1" /></label>
     <label className="mt-2 block font-medium">Manual debit adjustment ID (optional)<input inputMode="numeric" value={form.adjustment} onChange={changed => setForm(previous => ({ ...previous, adjustment: changed.target.value }))} className="input mt-1" /></label>
-    <button type="button" disabled={busy || !cents || form.reference.trim().length < 3} onClick={() => send('post', '/collections', { amount_cents: cents, reference: form.reference.trim(), balance_adjustment_id: form.adjustment.trim() || undefined }, 'Payment recorded.', { 'Idempotency-Key': newKey() })} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record payment</button>
+    <button type="button" disabled={busy || !cents || form.reference.trim().length < 3} onClick={record} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record payment</button>
   </>
   return embedded ? <div>{body}</div> : <section className="mb-5 card p-5 text-sm">{body}</section>
 }

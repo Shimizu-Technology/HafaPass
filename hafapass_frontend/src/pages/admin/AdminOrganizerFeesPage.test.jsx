@@ -48,7 +48,7 @@ describe('AdminOrganizerFeesPage', () => {
 
   it('needs an approval reference before activation', async () => {
     const user = userEvent.setup()
-    apiClient.get.mockResolvedValue({ data: { ...off, agreement: { ...agreement, status: 'draft', activation_approved_at: null, activation_approval_reference: null } } })
+    apiClient.get.mockResolvedValue({ data: { ...off, agreement: { ...agreement, status: 'draft', activation_approved_at: null, activation_approval_reference: null, revision: 'rev-a1' } } })
     apiClient.post.mockResolvedValue({ data: active })
     mount()
     const activate = await screen.findByRole('button', { name: 'Activate organizer fees' })
@@ -56,7 +56,40 @@ describe('AdminOrganizerFeesPage', () => {
     expect(activate).toBeDisabled()
     await user.type(screen.getByLabelText('Where the activation approval is'), 'Approval email, Dec 12 2026')
     await user.click(activate)
-    expect(apiClient.post).toHaveBeenCalledWith('/admin/organizer_fees/9/activate', { approval_reference: 'Approval email, Dec 12 2026' }, expect.anything())
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/organizer_fees/9/activate', { approval_reference: 'Approval email, Dec 12 2026', reviewed_revision: 'rev-a1' }, expect.anything())
+  })
+
+  it('waits for a saved draft before activating, so unsaved edits are never frozen', async () => {
+    const user = userEvent.setup()
+    apiClient.get.mockResolvedValue({ data: { ...off, agreement: { ...agreement, status: 'draft', activation_approved_at: null, activation_approval_reference: null, revision: 'rev-a1' } } })
+    mount()
+    const activate = await screen.findByRole('button', { name: 'Activate organizer fees' })
+    await user.type(screen.getByLabelText('Where the activation approval is'), 'Approval email, Dec 12 2026')
+    expect(activate).toBeEnabled()
+    const rate = screen.getByLabelText('Fee per paid cash ticket ($)')
+    await user.clear(rate)
+    await user.type(rate, '1.00')
+    expect(activate).toBeDisabled()
+    expect(screen.getByText(/Save the draft before activating/)).toBeInTheDocument()
+    await user.clear(rate)
+    await user.type(rate, '0.50')
+    expect(activate).toBeEnabled()
+  })
+
+  it('shows the saved draft and a retry when the reload after a save fails', async () => {
+    const user = userEvent.setup()
+    const saved = { ...off, agreement: { ...agreement, status: 'draft', activation_approved_at: null, activation_approval_reference: null, revision: 'rev-b2' } }
+    apiClient.get.mockResolvedValueOnce({ data: off }).mockRejectedValueOnce(new Error('Network down'))
+    apiClient.put.mockResolvedValue({ data: saved })
+    mount()
+    await screen.findByRole('heading', { name: 'Off: nothing is charged' })
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    expect(await screen.findByRole('heading', { name: 'Draft: nothing is charged until activation' })).toBeInTheDocument()
+    expect(await screen.findByText(/could not be loaded; this page may be out of date/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Activate organizer fees' })).toBeInTheDocument()
+    apiClient.get.mockResolvedValue({ data: saved })
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument())
   })
 
   it('shows the frozen agreement, the count and the payout hold, then settles', async () => {
@@ -116,7 +149,51 @@ describe('AdminOrganizerFeesPage', () => {
     await user.type(actions.getAllByLabelText('Amount ($)')[0], '156.00')
     await user.type(actions.getByLabelText('Reference (check number, receipt)'), 'Check 1042')
     await user.click(actions.getByRole('button', { name: 'Record payment' }))
-    expect(apiClient.post).toHaveBeenLastCalledWith('/admin/organizer_fees/9/collections', { amount_cents: 15600, reference: 'Check 1042', balance_adjustment_id: undefined },
+    expect(apiClient.post).toHaveBeenLastCalledWith('/admin/organizer_fees/9/collections', { amount_cents: 15600, reference: 'Check 1042', balance_adjustment_id: undefined, invoice_reference: undefined },
       expect.objectContaining({ headers: { 'Idempotency-Key': expect.any(String) } }))
+  })
+
+  // A write that committed but whose response was lost must replay, not post
+  // twice: the retry of the same payment reuses its key; a changed payment or
+  // one after a confirmed write gets a new key.
+  it('reuses the idempotency key when retrying the same payment and names the invoice it pays', async () => {
+    const user = userEvent.setup()
+    const owed = { ...active, assessment_current: true, payout_blocker: null,
+      totals: { ...zero, charged_cents: 45600, deducted_cents: 30000, due_cents: 15600, invoiced_cents: 15600, invoice_open_cents: 15600 },
+      invoices: [{ reference: 'INV-2027-001', due_on: '2027-02-16', amount_cents: 10000, open_cents: 10000 }, { reference: 'INV-2027-002', due_on: '2027-02-20', amount_cents: 5600, open_cents: 5600 }] }
+    apiClient.get.mockResolvedValue({ data: owed })
+    apiClient.post.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })).mockResolvedValue({ data: owed })
+    mount()
+    const actions = within(await screen.findByRole('region', { name: 'Invoices, payments and corrections' }))
+    expect(screen.getByRole('list', { name: 'Open invoices' })).toHaveTextContent('Invoice INV-2027-002 · due Feb 20, 2027$56.00 open of $56.00')
+    const payment = actions.getByRole('button', { name: 'Record payment' }).parentElement
+    await user.selectOptions(within(payment).getByLabelText('Invoice'), 'INV-2027-002')
+    await user.type(within(payment).getByLabelText('Amount ($)'), '56.00')
+    await user.type(within(payment).getByLabelText('Reference (check number, receipt)'), 'Check 1043')
+    await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
+    await screen.findByRole('alert')
+    await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
+    const [first, second] = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/collections'))
+    expect(first[1]).toEqual({ amount_cents: 5600, reference: 'Check 1043', balance_adjustment_id: undefined, invoice_reference: 'INV-2027-002' })
+    expect(second[2].headers['Idempotency-Key']).toBe(first[2].headers['Idempotency-Key'])
+    await screen.findByText('Payment recorded.')
+    await user.click(within(payment).getByRole('button', { name: 'Record payment' }))
+    const third = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/collections'))[2]
+    expect(third[2].headers['Idempotency-Key']).not.toBe(first[2].headers['Idempotency-Key'])
+  })
+
+  it('corrects a recorded ticket count with a new decision that names the one it replaces', async () => {
+    const user = userEvent.setup()
+    apiClient.get.mockResolvedValue({ data: { ...active,
+      count: { ...active.count, reconciled_returns: [{ order_id: 41, refund_id: 7, amount_cents: 1200, returned_at: null, reconciliation_id: 3, excluded_units: 0 }] } } })
+    apiClient.post.mockResolvedValue({ data: active })
+    mount()
+    const panel = within(await screen.findByTestId('return-7'))
+    expect(panel.getByText(/Recorded: 0 tickets/)).toBeInTheDocument()
+    await user.type(panel.getByLabelText('Tickets this return covered'), '1')
+    await user.type(panel.getByLabelText('Evidence (drawer note, receipt)'), 'Receipt shows one ticket returned')
+    await user.click(panel.getByRole('button', { name: 'Correct ticket count' }))
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/organizer_fees/9/return_reconciliations',
+      { refund_id: 7, excluded_units: 1, reason: 'Receipt shows one ticket returned', replaces_reconciliation_id: 3 }, expect.anything())
   })
 })

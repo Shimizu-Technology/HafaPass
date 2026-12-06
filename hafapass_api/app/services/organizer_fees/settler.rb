@@ -22,6 +22,9 @@ module OrganizerFees
   # versions are never touched.
   class Settler
     class SettlementError < StandardError; end
+    # The same idempotency key or invoice number arrived with a different
+    # request. Nothing is posted; the API answers 409.
+    class ConflictError < SettlementError; end
 
     MIN_REASON_LENGTH = 10
     CORRECTION_KINDS = %w[credit charge collection_refund].freeze
@@ -108,14 +111,24 @@ module OrganizerFees
         raise SettlementError, "Organizer fees are not active for this event" unless account.chargeable?
 
         replay = account.entries.find { |entry| entry.kind == "invoice" && entry.invoice_reference == reference }
-        next account if replay
+        if replay
+          requested = options[:amount_cents].to_s.strip
+          if requested.present? && requested != replay.amount_cents.to_s
+            raise ConflictError, "Invoice #{reference} was already recorded for #{money(replay.amount_cents)}"
+          end
+          next account
+        end
 
         unless account.assessment_current? && account.blockers.empty?
           raise SettlementError, "Settle organizer fees before invoicing the remainder"
         end
+        # Card proceeds come first: while this event has any, an undecided
+        # reserve or another payout hold blocks the invoice too, so settlement
+        # can deduct what they cover once it is resolved.
         schedule = PayoutSchedule.for(event)
-        if account.uninvoiced_due_cents.positive? && schedule.owed_cents.positive? && payout_guard(schedule).nil?
-          raise SettlementError, "This event still has card proceeds to deduct from; settle organizer fees first"
+        if account.uninvoiced_due_cents.positive? && schedule.owed_cents.positive?
+          raise SettlementError, payout_guard(schedule) ||
+            "This event still has card proceeds to deduct from; settle organizer fees first"
         end
         amount = amount_option(default: account.uninvoiced_due_cents)
         raise SettlementError, "There is nothing left to invoice" unless account.uninvoiced_due_cents.positive?
@@ -133,22 +146,26 @@ module OrganizerFees
       end
     end
 
+    # Withdraws part of what is open on invoices: on the named invoice, or
+    # the oldest open invoices first.
     def void_invoice!
       authorize!
       reason = text_option(:reason, "Reason", min: MIN_REASON_LENGTH)
       key = key_option
+      reference = invoice_reference_option
       with_locks do |agreement|
         account = Account.new(event, agreement: agreement)
-        next account if replayed?(account, key)
+        next account if replayed?(account, key, kind: "invoice_void", invoice_reference: reference, reason: reason)
 
-        amount = amount_option(default: account.invoice_open_cents)
-        raise SettlementError, "No invoice is open for this event" unless account.invoice_open_cents.positive?
-        if amount > account.invoice_open_cents
-          raise SettlementError, "Only #{money(account.invoice_open_cents)} is open on invoices"
+        open = open_on(account, reference)
+        amount = amount_option(default: open)
+        raise SettlementError, "No invoice is open for this event" unless open.positive?
+        if amount > open
+          raise SettlementError, "Only #{money(open)} is open on #{reference ? "invoice #{reference}" : "invoices"}"
         end
 
         entry = post_entry!(agreement, kind: "invoice_void", source: "manual", amount_cents: amount,
-          invoice_delta_cents: -amount, reason: reason, key: key)
+          invoice_delta_cents: -amount, invoice_reference: reference, reason: reason, key: key)
         audit!("organizer_fees.invoice_voided", agreement, entry: entry)
         Account.new(event, agreement: agreement)
       end
@@ -157,24 +174,33 @@ module OrganizerFees
     # Money the organizer paid outside HåfaPass: an invoice payment, or fees
     # settled by hand before activation (so a later activation cannot charge
     # them again). It may cite the manual debit that already took it from this
-    # event's proceeds; each adjustment can be cited once.
+    # event's proceeds; each adjustment can be cited once, and a cited debit
+    # can no longer be reversed (OrganizerFeeIntegrity). A payment that names
+    # an invoice applies to that invoice, else to the oldest open ones.
     def record_collection!
       authorize!
       reference = text_option(:reference, "Payment reference", min: 3)
+      note = text_option(:note, "Note", min: 0)
+      received_on = received_on_option
       key = key_option
+      invoice_reference = invoice_reference_option
+      adjustment_id = options[:balance_adjustment_id].to_s.strip.presence
       with_locks do |agreement|
         raise SettlementError, "Save an organizer fee agreement for this event first" unless agreement
 
         account = Account.new(event, agreement: agreement)
-        next account if replayed?(account, key)
+        if replayed?(account, key, kind: "collection", reference: reference, reason: note,
+          invoice_reference: invoice_reference, balance_adjustment_id: adjustment_id&.to_i)
+          next account
+        end
 
         amount = amount_option(default: nil)
-        adjustment = cited_adjustment(amount)
-        applied = [amount, [account.invoice_open_cents, 0].max].min
+        adjustment = cited_adjustment(adjustment_id, amount)
+        applied = [amount, open_on(account, invoice_reference)].min
         entry = post_entry!(agreement, kind: "collection", source: "manual", amount_cents: amount,
-          invoice_delta_cents: -applied, reference: reference, balance_adjustment: adjustment,
-          reason: text_option(:note, "Note", min: 0), key: key,
-          metadata: { applied_to_invoice_cents: applied, received_on: options[:received_on].presence }.compact)
+          invoice_delta_cents: -applied, reference: reference, invoice_reference: invoice_reference,
+          balance_adjustment: adjustment, reason: note, key: key,
+          metadata: { applied_to_invoice_cents: applied, received_on: received_on }.compact)
         rebalanced = rebalance!(agreement, Account.new(event, agreement: agreement))
         audit!("organizer_fees.collection_recorded", agreement, entry: entry,
           metadata: { rebalance_entry_ids: rebalanced.map(&:id) })
@@ -183,8 +209,10 @@ module OrganizerFees
     end
 
     # An audited correction: a credit or extra charge on one fee line, or
-    # handing back an overpaid collection. Credits are rebalanced at once, so
-    # an overcharge already deducted goes back to this event's proceeds.
+    # handing back an overpaid collection (never more than the overpayment, so
+    # a hand-back cannot make a paid fee due again). Credits are rebalanced at
+    # once, so an overcharge already deducted goes back to this event's
+    # proceeds.
     def correct!
       authorize!
       kind = options[:kind].to_s
@@ -200,14 +228,17 @@ module OrganizerFees
       with_locks do |agreement|
         account = Account.new(event, agreement: agreement)
         raise SettlementError, "Organizer fees are not active for this event" unless account.chargeable?
-        next account if replayed?(account, key)
+        next account if replayed?(account, key, kind: kind, line: line, reason: reason)
 
         amount = amount_option(default: nil)
         if kind == "credit" && amount > account.line_charged_cents(line)
           raise SettlementError, "A credit cannot be more than the #{money(account.line_charged_cents(line))} charged on this line"
         end
-        if kind == "collection_refund" && amount > account.collected_cents
-          raise SettlementError, "Only #{money(account.collected_cents)} was collected outside HåfaPass"
+        if kind == "collection_refund"
+          overpaid = [[-account.due_cents, account.collected_cents].min, 0].max
+          if amount > overpaid
+            raise SettlementError, "Only #{money(overpaid)} was overpaid outside HåfaPass and can be handed back"
+          end
         end
 
         delta = kind == "credit" ? -amount : amount
@@ -222,36 +253,55 @@ module OrganizerFees
     # Finance's audited answer for a cash return recorded by amount only: how
     # many paid ticket units it returned (0 when it returned none, for example
     # a price correction). It clears that return's blocker; the next
-    # settlement counts it. One decision per return; it cannot be edited.
+    # settlement counts it. A wrong count is corrected by a new decision that
+    # names the one it replaces (replaces_reconciliation_id); the original
+    # stays on record, and the next settlement assesses the difference.
+    # Together the decisions on an order never exclude more paid tickets than
+    # it has left after its ticket-selected returns.
     def reconcile_return!
       authorize!
       reason = text_option(:reason, "Reason", min: MIN_REASON_LENGTH)
       units = options[:excluded_units].to_s.strip
       raise SettlementError, "Enter how many tickets this return covered (0 or more)" unless units.match?(/\A\d+\z/)
 
+      replaces_id = options[:replaces_reconciliation_id].to_s.strip.presence
       with_locks do |agreement|
         account = Account.new(event, agreement: agreement)
         raise SettlementError, "Organizer fees are not active for this event" unless account.chargeable?
 
-        pending = account.count.amount_only_returns.find { |item| item[:refund_id].to_s == options[:refund_id].to_s }
-        raise SettlementError, "That return is not an unreconciled amount-only cash return on this event" unless pending
+        replaced = replaced_reconciliation(agreement, replaces_id)
+        pending = if replaced
+          account.count.reconciled_returns.find { |item| item[:refund_id] == replaced.refund_id }
+        else
+          account.count.amount_only_returns.find { |item| item[:refund_id].to_s == options[:refund_id].to_s }
+        end
+        unless pending
+          raise SettlementError, replaced ? "That decision is not on an amount-only cash return of this event" :
+            "That return is not an unreconciled amount-only cash return on this event"
+        end
+        if replaced && options[:refund_id].present? && options[:refund_id].to_s != replaced.refund_id.to_s
+          raise SettlementError, "That decision belongs to another return"
+        end
 
         order = account.count.orders.find { |item| item.order_id == pending[:order_id] }
-        if units.to_i > order.sold_units
-          raise SettlementError, "The order sold #{order.sold_units} paid #{"ticket".pluralize(order.sold_units)}"
+        left = order.sold_units - order.excluded_units + replaced&.excluded_units.to_i
+        if units.to_i > left
+          raise SettlementError, "The order has #{left} paid #{"ticket".pluralize(left)} not already returned"
         end
 
         reconciliation = agreement.organizer_fee_unit_reconciliations.create!(refund_id: pending[:refund_id],
-          excluded_units: units.to_i, reason: reason, created_by_user: actor)
+          excluded_units: units.to_i, reason: reason, created_by_user: actor, supersedes: replaced)
         AuditLogger.record!(action: "organizer_fees.return_reconciled", auditable: agreement, actor: actor,
           organization: event.organization, event: event,
+          before_data: replaced ? { "excluded_units" => replaced.excluded_units } : {},
           after_data: { "excluded_units" => reconciliation.excluded_units },
           metadata: { agreement_id: agreement.id, refund_id: pending[:refund_id], order_id: pending[:order_id],
-            amount_cents: pending[:amount_cents], reason: reason }, request: request)
+            amount_cents: pending[:amount_cents], reason: reason, reconciliation_id: reconciliation.id,
+            replaces_reconciliation_id: replaced&.id }.compact, request: request)
         Account.new(event, agreement: agreement)
       end
     rescue ActiveRecord::RecordNotUnique
-      raise SettlementError, "That return was already reconciled"
+      raise ConflictError, "That return was already reconciled; reload and correct the latest decision instead"
     end
 
     private
@@ -359,6 +409,9 @@ module OrganizerFees
       adjustment
     end
 
+    # The unique indexes are the last word under the locks: a key another
+    # event's request took at the same moment, or a citation that raced, is a
+    # conflict for the caller to reload, not a server error.
     def post_entry!(agreement, kind:, source:, amount_cents:, reason:, due_delta_cents: nil, invoice_delta_cents: 0,
       key: nil, **attributes)
       due_delta_cents ||= case kind
@@ -373,17 +426,26 @@ module OrganizerFees
         idempotency_key: key || "organizer_fee:#{agreement.id}:#{sequence}", **attributes)
     rescue ActiveRecord::RecordInvalid => e
       raise SettlementError, e.record.errors.full_messages.to_sentence
+    rescue ActiveRecord::RecordNotUnique => e
+      raise ConflictError, e.message.include?("idempotency_key") ? "Idempotency key was already used for another request" :
+        "Another organizer fee change was recorded at the same time; reload and try again"
     end
 
-    # A retry with the same key returns the account unchanged; the same key
-    # with a different amount is a different request.
-    def replayed?(account, key)
+    # A retry with the same key returns the account unchanged. The key binds
+    # the whole request: the same key with a different action, line, cited
+    # adjustment, invoice, reference, reason or amount is refused, never
+    # answered with the earlier result. An omitted amount matches the amount
+    # first posted (the default it resolved to).
+    def replayed?(account, key, kind:, **expected)
       entry = account.entries.find { |candidate| candidate.idempotency_key == key }
       return false unless entry
 
       requested = options[:amount_cents].to_s.strip
-      if requested.present? && requested != entry.amount_cents.to_s
-        raise SettlementError, "Idempotency key was already used for a different amount"
+      if entry.kind == kind && requested.present? && requested != entry.amount_cents.to_s
+        raise ConflictError, "Idempotency key was already used for a different amount"
+      end
+      if entry.kind != kind || expected.any? { |attribute, value| entry.public_send(attribute) != value }
+        raise ConflictError, "Idempotency key was already used for a different request"
       end
 
       true
@@ -393,10 +455,53 @@ module OrganizerFees
       key = options[:idempotency_key].to_s.strip
       raise SettlementError, "An idempotency key is required" unless key.match?(/\A[A-Za-z0-9:_-]{8,120}\z/)
       if OrganizerFeeEntry.where(idempotency_key: "manual:#{key}").where.not(event_id: event.id).exists?
-        raise SettlementError, "Idempotency key was already used for a different event"
+        raise ConflictError, "Idempotency key was already used for a different event"
       end
 
       "manual:#{key}"
+    end
+
+    def invoice_reference_option
+      reference = options[:invoice_reference].to_s.strip
+      return nil if reference.empty?
+
+      text_option(:invoice_reference, "Invoice number", min: 3)
+    end
+
+    # What is open on the named invoice, or on all invoices.
+    def open_on(account, reference)
+      return [account.invoice_open_cents, 0].max unless reference
+
+      invoice = account.open_invoices.find { |candidate| candidate[:reference] == reference }
+      raise SettlementError, "Invoice #{reference} is not open on this event" unless invoice
+
+      invoice[:open_cents]
+    end
+
+    def received_on_option
+      text = options[:received_on].to_s.strip
+      return nil if text.empty?
+      raise SettlementError, BackupWithholding::TIN_WARNING unless BackupWithholding.safe_text?(text)
+
+      date = Date.iso8601(text) if text.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+      raise SettlementError, "Received on must be a date like 2027-02-10" unless date
+      raise SettlementError, "Received on cannot be in the future" if date > PayoutCalendar.today(event)
+
+      date.iso8601
+    rescue Date::Error
+      raise SettlementError, "Received on must be a date like 2027-02-10"
+    end
+
+    def replaced_reconciliation(agreement, id)
+      return nil unless id
+
+      replaced = agreement.organizer_fee_unit_reconciliations.find_by(id: id)
+      raise SettlementError, "That return decision is not on this agreement" unless replaced
+      if agreement.organizer_fee_unit_reconciliations.exists?(supersedes_id: replaced.id)
+        raise ConflictError, "That decision was already corrected; reload and correct the latest one"
+      end
+
+      replaced
     end
 
     def amount_option(default:)
@@ -419,8 +524,10 @@ module OrganizerFees
       text.presence
     end
 
-    def cited_adjustment(amount)
-      id = options[:balance_adjustment_id].presence
+    # The debit must already be in the event's ledger (the calculator counts
+    # an adjustment only from its effective time), so the collection never
+    # reduces the fee before the debit reduces the proceeds.
+    def cited_adjustment(id, amount)
       return nil unless id
 
       adjustment = event.balance_adjustments.lock.find_by(id: id)
@@ -428,7 +535,12 @@ module OrganizerFees
       unless adjustment.kind == "manual_debit" && adjustment.status_posted? && adjustment.reversal_of_id.nil?
         raise SettlementError, "Only a posted manual debit on this event can be cited as a fee collection"
       end
-      raise SettlementError, "That adjustment is already cited by an organizer fee entry" if adjustment.organizer_fee_entry
+      if adjustment.effective_at > Time.current
+        raise SettlementError, "That manual debit is not effective yet; cite it once it takes effect"
+      end
+      if OrganizerFeeEntry.exists?(balance_adjustment_id: adjustment.id)
+        raise SettlementError, "That adjustment is already cited by an organizer fee entry"
+      end
       if amount > -adjustment.amount_cents
         raise SettlementError, "The collection cannot be more than the #{money(-adjustment.amount_cents)} debited"
       end

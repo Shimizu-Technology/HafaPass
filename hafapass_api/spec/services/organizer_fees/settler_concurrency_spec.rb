@@ -74,7 +74,10 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     expect(outcome.fetch(:worker)).to include(deducted_cents: 45_000)
   end
 
-  it "keeps a payout reservation from slipping between the assessment and the deduction" do
+  # The deduction was already posted before the threads start, so this is a
+  # payout racing an idempotent settlement retry. The pending-deduction
+  # interval is covered by the next example.
+  it "keeps a payout reservation consistent with a settlement retry" do
     approved_bank_account!(organization, actor: profile.user, admin: admin)
     allow(PayoutGateway).to receive(:submit) do |payout|
       PayoutGateway::Result.new(provider_payout_id: "manual_po_#{payout.id}", status: :processing)
@@ -109,5 +112,52 @@ RSpec.describe OrganizerFees::Settler, :non_transactional do
     expect(paid).to eq(59_900 - 45_000)
     expect(OrganizerFeeEntry.where(kind: "deduction").count).to eq(1)
     expect(PayoutSchedule.for(event.reload).owed_cents).to eq(0)
+  end
+
+  it "holds another event's payout on the organization lock while a deduction is pending" do
+    approved_bank_account!(organization, actor: profile.user, admin: admin)
+    allow(PayoutGateway).to receive(:submit) do |payout|
+      PayoutGateway::Result.new(provider_payout_id: "manual_po_#{payout.id}", status: :processing)
+    end
+    other = create(:event, :completed, organization: organization, organizer_profile: profile,
+      starts_at: guam(2027, 1, 31, 9), ends_at: guam(2027, 1, 31, 18))
+    record_card_sale!(other, ticket_type: create(:ticket_type, event: other, price_cents: 1000), quantity: 10,
+      processing_fee_cents: 100)
+    PayoutReserves.skip!(event: other, actor: admin, skip_reason: "Fixture without a reserve")
+    other_settlement = other.settlements.order(:version).last
+    reached = Queue.new
+    release = Queue.new
+    # Checkpoint: the assessment is posted and the deduction is about to be,
+    # with the organization → event → agreement locks held.
+    allow_any_instance_of(described_class).to receive(:deduct!).and_wrap_original do |original, *args|
+      reached << true
+      release.pop
+      original.call(*args)
+    end
+    settle = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+        described_class.settle!(event: Event.find(event.id), actor: User.find(admin.id)).totals
+      end
+    rescue StandardError => error
+      error
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+    expect(reached.pop(timeout: 30)).to be(true)
+    pay = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+        PayoutCreator.call(settlement: Settlement.find(other_settlement.id), actor: User.find(admin.id),
+          idempotency_key: "other-event-payout").amount_cents
+      end
+    rescue StandardError => error
+      error
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+    expect(pay.join(1)).to be_nil
+    release << true
+    expect(settle.join(30)&.value).to include(deducted_cents: 45_000, due_cents: 0)
+    expect(pay.join(30)&.value).to eq(9_900)
+    expect(OrganizerFeeEntry.where(kind: "deduction").count).to eq(1)
   end
 end

@@ -1856,27 +1856,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
     t.index ["idempotency_key"], name: "index_organizer_fee_entries_on_idempotency_key", unique: true
     t.index ["organization_id"], name: "index_organizer_fee_entries_on_organization_id"
     t.index ["organizer_fee_agreement_id", "sequence"], name: "index_organizer_fee_entries_on_agreement_sequence", unique: true
-    t.check_constraint "(kind::text = ANY (ARRAY['charge'::character varying, 'credit'::character varying]::text[])) = (line IS NOT NULL)", name: "organizer_fee_entries_line_for_charges"
-    t.check_constraint "(kind::text = ANY (ARRAY['deduction'::character varying, 'deduction_reversal'::character varying]::text[])) = (balance_adjustment_id IS NOT NULL) OR kind::text = 'collection'::text AND balance_adjustment_id IS NOT NULL", name: "organizer_fee_entries_adjustment_link"
+    t.check_constraint "(kind::text = ANY (ARRAY['charge'::character varying::text, 'credit'::character varying::text])) = (line IS NOT NULL)", name: "organizer_fee_entries_line_for_charges"
+    t.check_constraint "(kind::text = ANY (ARRAY['deduction'::character varying::text, 'deduction_reversal'::character varying::text])) = (balance_adjustment_id IS NOT NULL) OR kind::text = 'collection'::text AND balance_adjustment_id IS NOT NULL", name: "organizer_fee_entries_adjustment_link"
     t.check_constraint "\nCASE kind\n    WHEN 'charge'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'credit'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents = 0\n    WHEN 'deduction'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents = 0\n    WHEN 'deduction_reversal'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'collection'::text THEN due_delta_cents = (- amount_cents) AND invoice_delta_cents >= (- amount_cents) AND invoice_delta_cents <= 0\n    WHEN 'collection_refund'::text THEN due_delta_cents = amount_cents AND invoice_delta_cents = 0\n    WHEN 'invoice'::text THEN due_delta_cents = 0 AND invoice_delta_cents = amount_cents\n    WHEN 'invoice_void'::text THEN due_delta_cents = 0 AND invoice_delta_cents = (- amount_cents)\n    ELSE false\nEND", name: "organizer_fee_entries_deltas_match_kind"
     t.check_constraint "amount_cents > 0", name: "organizer_fee_entries_amount_positive"
     t.check_constraint "kind::text <> 'invoice'::text OR invoice_reference IS NOT NULL AND invoice_due_on IS NOT NULL", name: "organizer_fee_entries_invoice_details"
-    t.check_constraint "kind::text = ANY (ARRAY['charge'::character varying, 'credit'::character varying, 'deduction'::character varying, 'deduction_reversal'::character varying, 'collection'::character varying, 'collection_refund'::character varying, 'invoice'::character varying, 'invoice_void'::character varying]::text[])", name: "organizer_fee_entries_kind_valid"
-    t.check_constraint "line IS NULL OR (line::text = ANY (ARRAY['cash_ticket_fee'::character varying, 'assisted_day'::character varying]::text[]))", name: "organizer_fee_entries_line_valid"
+    t.check_constraint "kind::text = ANY (ARRAY['charge'::character varying::text, 'credit'::character varying::text, 'deduction'::character varying::text, 'deduction_reversal'::character varying::text, 'collection'::character varying::text, 'collection_refund'::character varying::text, 'invoice'::character varying::text, 'invoice_void'::character varying::text])", name: "organizer_fee_entries_kind_valid"
+    t.check_constraint "line IS NULL OR (line::text = ANY (ARRAY['cash_ticket_fee'::character varying::text, 'assisted_day'::character varying::text]))", name: "organizer_fee_entries_line_valid"
     t.check_constraint "sequence > 0", name: "organizer_fee_entries_sequence_positive"
-    t.check_constraint "source::text = ANY (ARRAY['assessment'::character varying, 'manual'::character varying, 'settlement'::character varying]::text[])", name: "organizer_fee_entries_source_valid"
+    t.check_constraint "source::text = ANY (ARRAY['assessment'::character varying::text, 'manual'::character varying::text, 'settlement'::character varying::text])", name: "organizer_fee_entries_source_valid"
   end
 
   create_table "organizer_fee_unit_reconciliations", force: :cascade do |t|
     t.bigint "organizer_fee_agreement_id", null: false
     t.bigint "refund_id", null: false
+    t.bigint "supersedes_id"
     t.integer "excluded_units", null: false
     t.text "reason", null: false
     t.bigint "created_by_user_id"
     t.datetime "created_at", null: false
     t.index ["created_by_user_id"], name: "index_organizer_fee_unit_reconciliations_on_created_by_user_id"
     t.index ["organizer_fee_agreement_id"], name: "index_organizer_fee_unit_reconciliations_on_agreement"
-    t.index ["refund_id"], name: "index_organizer_fee_unit_reconciliations_on_refund_id", unique: true
+    t.index ["refund_id"], name: "index_organizer_fee_unit_reconciliations_on_refund_id"
+    t.index ["refund_id"], name: "index_organizer_fee_unit_reconciliations_original_per_refund", unique: true, where: "(supersedes_id IS NULL)"
+    t.index ["supersedes_id"], name: "index_organizer_fee_unit_reconciliations_on_supersedes", unique: true, where: "(supersedes_id IS NOT NULL)"
     t.check_constraint "excluded_units >= 0", name: "organizer_fee_unit_reconciliations_units_nonnegative"
   end
 
@@ -3723,6 +3726,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
   add_foreign_key "organizer_fee_entries", "organizer_fee_agreements", on_delete: :restrict
   add_foreign_key "organizer_fee_entries", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "organizer_fee_unit_reconciliations", "organizer_fee_agreements", on_delete: :restrict
+  add_foreign_key "organizer_fee_unit_reconciliations", "organizer_fee_unit_reconciliations", column: "supersedes_id", on_delete: :restrict
   add_foreign_key "organizer_fee_unit_reconciliations", "refunds", on_delete: :restrict
   add_foreign_key "organizer_fee_unit_reconciliations", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "organizer_follows", "organizations", on_delete: :cascade
@@ -5067,8 +5071,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
       IF NEW.balance_adjustment_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM balance_adjustments
         WHERE id = NEW.balance_adjustment_id AND event_id = NEW.event_id AND organization_id = NEW.organization_id
+          AND status = 1 AND reversal_of_id IS NULL
       ) THEN
-        RAISE EXCEPTION 'An organizer fee entry may only cite a balance adjustment on its own event'
+        RAISE EXCEPTION 'An organizer fee entry may only cite a posted, unreversed balance adjustment on its own event'
           USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
@@ -5087,12 +5092,44 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
       FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
     CREATE OR REPLACE TRIGGER organizer_fee_unit_reconciliations_no_truncate BEFORE TRUNCATE ON organizer_fee_unit_reconciliations
       FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    CREATE OR REPLACE FUNCTION hafapass_organizer_fee_reconciliation_owner() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM refunds
+        JOIN orders ON orders.id = refunds.order_id
+        JOIN organizer_fee_agreements agreements ON agreements.event_id = orders.event_id
+        WHERE refunds.id = NEW.refund_id AND agreements.id = NEW.organizer_fee_agreement_id
+      ) THEN
+        RAISE EXCEPTION 'An organizer fee unit reconciliation must be for a return on its agreement''s event'
+          USING ERRCODE = '23514';
+      END IF;
+      IF NEW.supersedes_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM organizer_fee_unit_reconciliations
+        WHERE id = NEW.supersedes_id AND refund_id = NEW.refund_id
+          AND organizer_fee_agreement_id = NEW.organizer_fee_agreement_id
+      ) THEN
+        RAISE EXCEPTION 'A corrected organizer fee unit reconciliation must supersede a decision on the same return'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS organizer_fee_unit_reconciliations_owner ON organizer_fee_unit_reconciliations;
+    CREATE TRIGGER organizer_fee_unit_reconciliations_owner BEFORE INSERT ON organizer_fee_unit_reconciliations
+      FOR EACH ROW EXECUTE FUNCTION hafapass_organizer_fee_reconciliation_owner();
     CREATE OR REPLACE FUNCTION hafapass_organizer_fee_adjustment_guard() RETURNS trigger
     LANGUAGE plpgsql AS $$
     BEGIN
       IF TG_OP = 'UPDATE' THEN
-        IF OLD.kind IN ('organizer_fee_deduction', 'organizer_fee_credit') AND NEW.status IS DISTINCT FROM OLD.status THEN
+        IF NEW.status IS DISTINCT FROM OLD.status AND OLD.kind IN ('organizer_fee_deduction', 'organizer_fee_credit') THEN
           RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.status IS DISTINCT FROM OLD.status AND EXISTS (
+          SELECT 1 FROM organizer_fee_entries WHERE balance_adjustment_id = OLD.id
+        ) THEN
+          RAISE EXCEPTION 'An adjustment cited by organizer fees cannot be reversed; record an organizer fee correction'
             USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
@@ -5102,6 +5139,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_010000) do
         WHERE id = NEW.reversal_of_id AND kind IN ('organizer_fee_deduction', 'organizer_fee_credit')
       ) THEN
         RAISE EXCEPTION 'Organizer fee adjustments cannot be reversed; record an organizer fee correction'
+          USING ERRCODE = '23514';
+      END IF;
+      IF NEW.reversal_of_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM organizer_fee_entries WHERE balance_adjustment_id = NEW.reversal_of_id
+      ) THEN
+        RAISE EXCEPTION 'An adjustment cited by organizer fees cannot be reversed; record an organizer fee correction'
           USING ERRCODE = '23514';
       END IF;
       RETURN NEW;

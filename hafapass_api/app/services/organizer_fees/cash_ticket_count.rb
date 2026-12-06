@@ -22,7 +22,7 @@ module OrganizerFees
     SETTLED_STATUSES = %w[completed partially_refunded refunded].freeze
 
     OrderCount = Data.define(:order_id, :sold_at, :sold_units, :excluded_units, :units, :status, :offline)
-    Result = Data.define(:units, :orders, :blockers, :amount_only_returns, :open_pack_ids)
+    Result = Data.define(:units, :orders, :blockers, :amount_only_returns, :reconciled_returns, :open_pack_ids)
 
     def self.call(agreement)
       new(agreement).call
@@ -45,7 +45,7 @@ module OrganizerFees
           "before issuing organizer fees"
       end
       Result.new(units: counts.sum(&:units), orders: counts, blockers: blockers,
-        amount_only_returns: amount_only_returns, open_pack_ids: open_pack_ids)
+        amount_only_returns: amount_only_returns, reconciled_returns: reconciled_returns, open_pack_ids: open_pack_ids)
     end
 
     private
@@ -80,8 +80,14 @@ module OrganizerFees
         .includes(:ticket).order(:id).to_a.group_by(&:refund_id)
     end
 
+    # Finance's current decision per refund: the one no later decision
+    # replaced.
     def reconciliations_by_refund
-      @reconciliations_by_refund ||= agreement.organizer_fee_unit_reconciliations.to_a.index_by(&:refund_id)
+      @reconciliations_by_refund ||= begin
+        all = agreement.organizer_fee_unit_reconciliations.order(:id).to_a
+        replaced = all.filter_map(&:supersedes_id).to_set
+        all.reject { |reconciliation| replaced.include?(reconciliation.id) }.index_by(&:refund_id)
+      end
     end
 
     def open_pack_ids
@@ -89,11 +95,28 @@ module OrganizerFees
     end
 
     def amount_only_returns
-      @amount_only_returns ||= cash_orders.flat_map do |order|
+      @amount_only_returns ||= partial_amount_returns.reject { |item| reconciliations_by_refund.key?(item[:refund_id]) }
+    end
+
+    # Amount-only returns finance already reconciled, with the current
+    # decision, so a wrong count can be corrected.
+    def reconciled_returns
+      @reconciled_returns ||= partial_amount_returns.filter_map do |item|
+        reconciliation = reconciliations_by_refund[item[:refund_id]]
+        reconciliation && item.merge(reconciliation_id: reconciliation.id, excluded_units: reconciliation.excluded_units)
+      end
+    end
+
+    # Partial cash returns that name no tickets, on covered orders with paid
+    # ticket units. An order with none (an add-on-only cash sale) has nothing
+    # to count, so its returns need no decision.
+    def partial_amount_returns
+      @partial_amount_returns ||= cash_orders.flat_map do |order|
         refunds = refunds_by_order.fetch(order.id, [])
         next [] if refunds.empty? || full_return?(order, refunds) || !agreement.covers?(sold_at(order))
+        next [] unless items_by_order.fetch(order.id, []).any? { |item| paid_ticket_item?(item) }
 
-        refunds.reject { |refund| selections_by_refund.key?(refund.id) || reconciliations_by_refund.key?(refund.id) }.map do |refund|
+        refunds.reject { |refund| selections_by_refund.key?(refund.id) }.map do |refund|
           { order_id: order.id, refund_id: refund.id, amount_cents: refund.amount_cents,
             returned_at: refund.succeeded_at }
         end
@@ -132,7 +155,7 @@ module OrganizerFees
       end
 
       returned = [selected_units(refunds, eligible) + reconciled_units(refunds), sold].min
-      unresolved = refunds.any? do |refund|
+      unresolved = sold.positive? && refunds.any? do |refund|
         !selections_by_refund.key?(refund.id) && !reconciliations_by_refund.key?(refund.id)
       end
       status = if unresolved
