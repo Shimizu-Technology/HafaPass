@@ -161,6 +161,8 @@ class Event < ApplicationRecord
   validate :valid_iana_timezone
   validate :chronological_event_times
   validate :live_money_candidate_flag_immutable_after_orders
+  validate :online_door_card_incompatible_with_live_money_proof_candidate,
+    if: -> { will_save_change_to_online_door_card_enabled? || will_save_change_to_live_money_proof_candidate? }
   validate :page_customization_is_valid, if: :will_save_change_to_page_customization?
   validate :cover_image_is_approved
   validate :box_office_locations_are_valid
@@ -626,6 +628,11 @@ class Event < ApplicationRecord
       policy_hold_scope != "hidden" && organizer_sales_verified?
   end
 
+  def publicly_showable?
+    !live_money_proof_candidate? && %w[published completed postponed cancelled].include?(status) &&
+      policy_hold_scope != "hidden" && organizer_sales_verified?
+  end
+
   def private_preview_eligible?
     published? && !organizer_profile.verification_status_suspended? &&
       policy_hold_scope != "hidden" && !live_money_proof_candidate?
@@ -765,21 +772,24 @@ class Event < ApplicationRecord
   # Returns :queued or the reason it was refused (see Translatable#retranslate!).
   def self.retranslate_with_ticket_types(event)
     outcome = event.retranslate!
-    event.ticket_types.find_each { |ticket_type| ticket_type.queue_translation!(nil, force: true) } if outcome == :queued
+    event.ticket_types.publicly_listed.find_each { |ticket_type| ticket_type.queue_translation!(nil, force: true) } if outcome == :queued
     outcome
   end
 
   # Only text buyers can already see is sent for machine translation.
-  def machine_translation_eligible?(status_value = status, hold = policy_hold_scope, proof = live_money_proof_candidate)
-    %w[published completed].include?(status_value.to_s) && !proof && hold != "hidden"
+  def machine_translation_eligible?
+    publicly_visible? && !policy_hold?
+  end
+
+  def machine_translation_event_id
+    id
   end
 
   # Public text in a buyer's language: the organizer's own translation first,
   # then a current machine translation, then the English original. Languages
   # not enabled on the server (HAFAPASS_ENABLED_LOCALES) read as English.
   def content_for(locale)
-    code = AppLocale.normalize(locale)
-    code = AppLocale::DEFAULT unless code && AppLocale.enabled?(code)
+    code = AppLocale.content_locale(locale, record: self)
     provided = supported_locales.include?(code) ? localized_content.fetch(code, {}) : {}
     machine_translated = false
     content = CONTENT_FIELDS.to_h do |field|
@@ -1106,6 +1116,10 @@ class Event < ApplicationRecord
     publish_checklist(at: at).all? { |item| item[:complete] || !item[:required_to_publish] }
   end
 
+  def online_door_card_available?
+    online_door_card_enabled? && !live_money_proof_candidate?
+  end
+
   def live_money_proof_candidate_configured?
     types = ticket_types.to_a
     type = types.one? ? types.first : nil
@@ -1237,6 +1251,16 @@ class Event < ApplicationRecord
     end
   end
 
+  def online_door_card_incompatible_with_live_money_proof_candidate
+    return unless online_door_card_enabled? && live_money_proof_candidate?
+
+    if will_save_change_to_live_money_proof_candidate? && !will_save_change_to_online_door_card_enabled?
+      errors.add(:live_money_proof_candidate, "cannot be enabled while online door card sales are enabled")
+    else
+      errors.add(:online_door_card_enabled, "cannot be enabled on a live-money proof candidate")
+    end
+  end
+
   def wallet_visible_change?
     %w[status title starts_at ends_at venue_id venue_name venue_address latitude longitude getting_there_notes].any? do |attribute|
       saved_change_to_attribute?(attribute)
@@ -1268,13 +1292,18 @@ class Event < ApplicationRecord
   end
 
   def translation_became_eligible?
-    machine_translation_eligible? &&
-      !machine_translation_eligible?(status_in_database, policy_hold_scope_in_database, live_money_proof_candidate_in_database)
+    return false unless machine_translation_eligible?
+    return true if new_record?
+    return false unless %w[status policy_hold_at policy_hold_scope live_money_proof_candidate organizer_profile_id].any? do |attribute|
+      will_save_change_to_attribute?(attribute)
+    end
+
+    !self.class.find(id).machine_translation_eligible?
   end
 
   # Ticket types were not sent while the event was private.
   def translation_cascade
-    ticket_types.find_each { |ticket_type| ticket_type.queue_translation!(nil) }
+    ticket_types.publicly_listed.find_each { |ticket_type| ticket_type.queue_translation!(nil) }
   end
 
   # Remembers which English each piece of organizer wording was written for.

@@ -1246,6 +1246,18 @@
     },
     "savedDirectionsOfflineHint": {
       "context": "Short hint explaining that saved public venue directions remain available while offline."
+    },
+    "mapPreviewAlt": {
+      "context": "Alt text for the static venue map preview image on the event page; tapping it opens the directions chooser. Keep {{venue}}."
+    },
+    "mapPreviewAltGeneric": {
+      "context": "Fallback alt text for the static venue map preview image on the event page when no venue name or address is shown."
+    },
+    "mapPreviewBadge": {
+      "context": "Small pill label in the top-right corner of the static venue map preview showing that tapping it opens directions."
+    },
+    "mapPreviewAttribution": {
+      "context": "Required map data attribution caption shown below the static venue map preview. Keep OpenStreetMap and Geoapify names."
     }
   }
 }

@@ -11,9 +11,11 @@ class EmailRateSlot < ApplicationRecord
   # ratelimit-reset timing is honored as given up to MAX_PROVIDER_BACKOFF_SECONDS.
   # A longer provider wait is clamped to that ceiling so a malformed header
   # cannot park the bulk lane for hours; if the provider is still limiting when
-  # the cooldown ends, the next 429 starts a new cooldown. Workers never sleep
-  # through a cooldown inline: paced jobs defer (MessageDeliveryJob
-  # MAX_INLINE_PACE_WAIT / MAX_INLINE_MARKETING_WAIT).
+  # the cooldown ends, the next 429 starts a new cooldown. Solid Queue workers
+  # defer instead of sleeping through a long cooldown inline (MessageDeliveryJob
+  # MAX_INLINE_PACE_WAIT / MAX_INLINE_MARKETING_WAIT); non-Solid-Queue adapters
+  # still defer bulk marketing waits past MAX_INLINE_MARKETING_WAIT, dispatch-gap
+  # waits near the send lease, and repeatedly moving cooldowns.
   MAX_BACKOFF_SECONDS = 300.0
   MAX_PROVIDER_BACKOFF_SECONDS = 3600.0
   MIN_BACKOFF_SECONDS = 1.0
