@@ -1221,6 +1221,14 @@
       "action": "keep",
       "pii_columns": []
     },
+    "venue_map_previews": {
+      "category": "cache",
+      "period": "kept_until_refreshed",
+      "trigger": "fetched_at",
+      "action": "keep",
+      "reason": "Public OSM static map cache with no personal data; rows are overwritten in place on refresh after 30 days rather than purged. Rows for coordinates no longer in use stay in the table, small and non-personal.",
+      "pii_columns": []
+    },
     "venues": {
       "category": "organizer PII",
       "period": "account_lifetime",
@@ -3687,6 +3695,19 @@
       "view_note": "pii",
       "x": "non-personal",
       "y": "non-personal"
+    },
+    "venue_map_previews": {
+      "id": "system",
+      "byte_size": "non-personal",
+      "lookup_key": "non-personal",
+      "content_type": "non-personal",
+      "created_at": "system",
+      "expires_at": "system",
+      "fetched_at": "system",
+      "height": "non-personal",
+      "image_data": "non-personal",
+      "updated_at": "system",
+      "width": "non-personal"
     },
     "venue_slug_redirects": {
       "id": "system",

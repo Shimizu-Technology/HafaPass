@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -3515,6 +3515,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.check_constraint "renderer = ANY (ARRAY[0, 1])", name: "venue_layouts_renderer_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "venue_layouts_status_valid"
     t.check_constraint "version > 0", name: "venue_layouts_version_positive"
+  end
+
+  create_table "venue_map_previews", force: :cascade do |t|
+    t.string "lookup_key", null: false
+    t.string "content_type", default: "image/jpeg", null: false
+    t.binary "image_data", null: false
+    t.integer "byte_size", null: false
+    t.integer "width", null: false
+    t.integer "height", null: false
+    t.datetime "fetched_at", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["lookup_key"], name: "index_venue_map_previews_on_lookup_key", unique: true
+    t.check_constraint "byte_size > 0", name: "venue_map_previews_byte_size_positive"
+    t.check_constraint "width > 0 AND height > 0", name: "venue_map_previews_dimensions_positive"
   end
 
   create_table "venue_seats", force: :cascade do |t|
