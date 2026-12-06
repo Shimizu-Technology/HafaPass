@@ -4,6 +4,8 @@
 # without exposing credentials, event IDs (in public payloads), or malformed
 # raw environment values.
 module TranslationRolloutStatus
+  SUPPORTED_LOCALES = %w[en ko ja zh-Hant zh tl pt].freeze
+  TARGET_LOCALES = (SUPPORTED_LOCALES - ["en"]).freeze
   ROLLOUT_ID_PATTERN = /\A[A-Za-z0-9._:@\/-]{1,128}\z/
   POSITIVE_INTEGER_PATTERN = /\A[1-9]\d*\z/
 
@@ -14,21 +16,21 @@ module TranslationRolloutStatus
   end
 
   def enabled_locales(env: ENV)
-    return AppLocale.enabled if env.equal?(ENV)
+    return SUPPORTED_LOCALES & AppLocale.enabled if env.equal?(ENV)
 
     configured = env.fetch("HAFAPASS_ENABLED_LOCALES", AppLocale::DEFAULT)
       .to_s
       .split(",")
       .filter_map { |code| AppLocale.normalize(code) }
-    AppLocale::SUPPORTED & ([AppLocale::DEFAULT] + configured)
+    SUPPORTED_LOCALES & ([AppLocale::DEFAULT] + configured)
   end
 
   def preview_locales(env: ENV)
-    configured = env.fetch("HAFAPASS_PREVIEW_LOCALES", "")
+    configured = env.fetch("HAFAPASS_LOCALE_PREVIEW_LOCALES", "")
       .to_s
       .split(",")
       .filter_map { |code| AppLocale.normalize(code) }
-    AppLocale::TRANSLATION_TARGETS & configured
+    TARGET_LOCALES & configured
   end
 
   def machine_translation?(env: ENV)
@@ -37,15 +39,29 @@ module TranslationRolloutStatus
     ActiveModel::Type::Boolean.new.cast(env.fetch("HAFAPASS_MACHINE_TRANSLATION", "false")) == true
   end
 
-  def machine_translation_allowlist_event_ids(env: ENV)
+  # Matches GtTranslationService.event_allowed? token parsing:
+  # blank env allows all eligible events ("all"); non-blank env restricts to the
+  # exact stripped non-blank tokens ("allowlist").
+  def machine_translation_allowlist_tokens(env: ENV)
     env.fetch("HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS", "")
       .to_s
       .split(",")
       .map(&:strip)
-      .select { |value| POSITIVE_INTEGER_PATTERN.match?(value) }
-      .map(&:to_i)
+      .reject(&:empty?)
       .uniq
-      .sort
+      .sort_by { |token| POSITIVE_INTEGER_PATTERN.match?(token) ? [0, token.to_i, token] : [1, 0, token] }
+  end
+
+  def machine_translation_allowlist_scope(env: ENV)
+    machine_translation_allowlist_tokens(env: env).empty? ? "all" : "allowlist"
+  end
+
+  def machine_translation_allowlist_event_ids(env: ENV)
+    machine_translation_allowlist_tokens(env: env)
+  end
+
+  def machine_translation_allowlist_invalid_count(env: ENV)
+    machine_translation_allowlist_tokens(env: env).count { |token| !POSITIVE_INTEGER_PATTERN.match?(token) }
   end
 
   def rollout_id(env: ENV)
@@ -55,26 +71,29 @@ module TranslationRolloutStatus
 
   # Public health posture: never exposes event IDs, credentials, or raw env text.
   def public_payload(env: ENV)
-    ids = machine_translation_allowlist_event_ids(env: env)
+    tokens = machine_translation_allowlist_tokens(env: env)
     {
       enabled_locales: enabled_locales(env: env),
       preview_locales: preview_locales(env: env),
       machine_translation: machine_translation?(env: env),
-      machine_translation_allowlist_count: ids.length,
+      machine_translation_allowlist_count: tokens.length,
       rollout_id: rollout_id(env: env)
     }
   end
 
   # Operator-only posture for authenticated platform admins.
   def operator_payload(env: ENV)
-    ids = machine_translation_allowlist_event_ids(env: env)
+    tokens = machine_translation_allowlist_tokens(env: env)
+    invalid_count = tokens.count { |token| !POSITIVE_INTEGER_PATTERN.match?(token) }
     {
       revision: revision,
       enabled_locales: enabled_locales(env: env),
       preview_locales: preview_locales(env: env),
       machine_translation: machine_translation?(env: env),
-      machine_translation_allowlist_event_ids: ids,
-      machine_translation_allowlist_count: ids.length,
+      machine_translation_allowlist_scope: tokens.empty? ? "all" : "allowlist",
+      machine_translation_allowlist_event_ids: tokens,
+      machine_translation_allowlist_count: tokens.length,
+      machine_translation_allowlist_invalid_count: invalid_count,
       rollout_id: rollout_id(env: env)
     }
   end

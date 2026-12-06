@@ -121,6 +121,33 @@ RSpec.describe TranslationCatalogParity do
     end
   end
 
+  it "reports a clean parity error instead of raising when YAML contains aliases" do
+    Dir.mktmpdir("hafapass-rails-parity-alias") do |dir|
+      write_fixture_repo(dir, overrides: {
+        email_ja: <<~YAML,
+          emails:
+            greeting: &g "こんにちは %{name}"
+            footer: *g
+        YAML
+        doc_ja: <<~YAML
+          ja:
+            ticket_documents:
+              pdf:
+                seller_line: &s "販売者: %{seller}"
+              wallet:
+                status_change: *s
+        YAML
+      })
+
+      result = described_class.verify(api_root: dir, env: { "HAFAPASS_ENABLED_LOCALES" => "en,ja" })
+      expect(result[:ok]).to be(false)
+      expect(result[:problems]).to include(
+        match(/email_locales\/ja\.yml: not valid YAML/),
+        match(/ticket_documents\.ja\.yml: not valid YAML/)
+      )
+    end
+  end
+
   it "blocks bin/release-migrate before running db:migrate when an enabled release locale fails catalog parity" do
     Dir.mktmpdir("hafapass-release-migrate-parity") do |stub_dir|
       File.write(File.join(stub_dir, "bundle"), <<~RUBY)

@@ -49,8 +49,10 @@ function makeFakeFetch(overrides = {}) {
         enabled_locales: ['en'],
         preview_locales: ['ja'],
         machine_translation: true,
-        machine_translation_allowlist_event_ids: [101, 202],
+        machine_translation_allowlist_scope: 'allowlist',
+        machine_translation_allowlist_event_ids: ['101', '202'],
         machine_translation_allowlist_count: 2,
+        machine_translation_allowlist_invalid_count: 0,
         rollout_id: 'rollout-render-step1',
       })
     },
@@ -95,7 +97,38 @@ test('passes when Render health, Render operator status, Netlify release.json, a
   assert.deepEqual(result.failures, [])
 })
 
-test('stays closed when either host is failed, unreachable, or returns invalid JSON', async () => {
+test('passes for blank allowlist with scope "all" when both endpoints report zero allowlist entries', async () => {
+  const result = await verifyReleaseRevisions(
+    baseOptions({ expectedAllowlistEventIds: '' }),
+    {
+      fetchImpl: makeFakeFetch({
+        'https://api.example.test/api/v1/health': () => jsonResponse({
+          status: 'ok',
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          preview_locales: ['ja'],
+          machine_translation: true,
+          machine_translation_allowlist_count: 0,
+          rollout_id: 'rollout-render-step1',
+        }),
+        'https://api.example.test/api/v1/admin/translations/rollout_status': () => jsonResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          preview_locales: ['ja'],
+          machine_translation: true,
+          machine_translation_allowlist_scope: 'all',
+          machine_translation_allowlist_event_ids: [],
+          machine_translation_allowlist_count: 0,
+          machine_translation_allowlist_invalid_count: 0,
+          rollout_id: 'rollout-render-step1',
+        }),
+      }),
+    },
+  )
+  assert.equal(result.ok, true, result.failures.join('\n'))
+})
+
+test('stays closed when either host is failed, unreachable, times out, or returns invalid JSON', async () => {
   const unreachableRender = await verifyReleaseRevisions(baseOptions(), {
     fetchImpl: makeFakeFetch({
       'https://api.example.test/api/v1/health': () => {
@@ -105,6 +138,28 @@ test('stays closed when either host is failed, unreachable, or returns invalid J
   })
   assert.equal(unreachableRender.ok, false)
   assert.ok(unreachableRender.failures.some(msg => msg.includes('Render public health') && msg.includes('unreachable')))
+
+  const non200RenderHealth = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://api.example.test/api/v1/health': () => jsonResponse({ status: 'degraded' }, 503),
+    }),
+  })
+  assert.equal(non200RenderHealth.ok, false)
+  assert.ok(non200RenderHealth.failures.some(msg => msg.includes('Render public health') && msg.includes('HTTP 200, got 503')))
+
+  const unreachableNetlify = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://web.example.test/release.json': () => {
+        throw new Error('ENOTFOUND')
+      },
+      'https://web.example.test/': () => {
+        throw new Error('ECONNRESET')
+      },
+    }),
+  })
+  assert.equal(unreachableNetlify.ok, false)
+  assert.ok(unreachableNetlify.failures.some(msg => msg.includes('Netlify release.json') && msg.includes('unreachable')))
+  assert.ok(unreachableNetlify.failures.some(msg => msg.includes('Netlify HTML shell') && msg.includes('unreachable')))
 
   const failedNetlify = await verifyReleaseRevisions(baseOptions(), {
     fetchImpl: makeFakeFetch({
@@ -121,9 +176,23 @@ test('stays closed when either host is failed, unreachable, or returns invalid J
   })
   assert.equal(badJson.ok, false)
   assert.ok(badJson.failures.some(msg => msg.includes('not valid JSON')))
+
+  const timedOut = await verifyReleaseRevisions(baseOptions({ timeoutMs: 20 }), {
+    fetchImpl: makeFakeFetch({
+      'https://api.example.test/api/v1/health': (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        })
+      }),
+    }),
+  })
+  assert.equal(timedOut.ok, false)
+  assert.ok(timedOut.failures.some(msg => msg.includes('Render public health') && msg.includes('timed out after 20ms')))
 })
 
-test('stays closed when either host is lagging with an older commit SHA', async () => {
+test('stays closed when either host is lagging with an older commit SHA or missing HTML meta tag', async () => {
   const laggingRender = await verifyReleaseRevisions(baseOptions(), {
     fetchImpl: makeFakeFetch({
       'https://api.example.test/api/v1/health': () => jsonResponse({
@@ -147,19 +216,38 @@ test('stays closed when either host is lagging with an older commit SHA', async 
   })
   assert.equal(laggingNetlifyMeta.ok, false)
   assert.ok(laggingNetlifyMeta.failures.some(msg => msg.includes('Netlify HTML shell')))
+
+  const missingNetlifyMeta = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://web.example.test/': () => ({
+        status: 200,
+        async text() {
+          return '<!doctype html><html><head><title>HafaPass</title></head><body></body></html>'
+        },
+      }),
+    }),
+  })
+  assert.equal(missingNetlifyMeta.ok, false)
+  assert.ok(missingNetlifyMeta.failures.some(msg => msg.includes('Netlify HTML shell') && msg.includes('got null')))
 })
 
-test('stays closed when live deployment has the expected SHA but previous configuration or locales', async () => {
+test('stays closed on enabled_locales, preview_locales, and machine_translation mismatches', async () => {
   const staleConfig = await verifyReleaseRevisions(
     baseOptions({
       expectedRenderLocales: 'en,ja',
+      expectedRenderPreviewLocales: 'ko',
       expectedNetlifyLocales: 'en,ja',
+      expectedMachineTranslation: 'false',
     }),
     { fetchImpl: makeFakeFetch() },
   )
   assert.equal(staleConfig.ok, false)
   assert.ok(staleConfig.failures.some(msg => msg.includes('Render public health enabled_locales')))
   assert.ok(staleConfig.failures.some(msg => msg.includes('Render operator status enabled_locales')))
+  assert.ok(staleConfig.failures.some(msg => msg.includes('Render public health preview_locales')))
+  assert.ok(staleConfig.failures.some(msg => msg.includes('Render operator status preview_locales')))
+  assert.ok(staleConfig.failures.some(msg => msg.includes('Render public health: machine_translation expected false, got true')))
+  assert.ok(staleConfig.failures.some(msg => msg.includes('Render operator status: machine_translation expected false, got true')))
   assert.ok(staleConfig.failures.some(msg => msg.includes('Netlify release.json enabled_locales')))
 })
 
@@ -186,7 +274,7 @@ test('stays closed when an old Render deployment restarts with a fresh boot time
   assert.ok(restartedOldRender.failures.some(msg => msg.includes('Render operator status: rollout_id expected')))
 })
 
-test('stays closed when allowlist has the expected count but a different event ID', async () => {
+test('stays closed on allowlist event ID swaps, scope mismatches ("all" vs "allowlist"), and junk tokens', async () => {
   const swappedEventId = await verifyReleaseRevisions(baseOptions(), {
     fetchImpl: makeFakeFetch({
       'https://api.example.test/api/v1/admin/translations/rollout_status': () => jsonResponse({
@@ -194,8 +282,10 @@ test('stays closed when allowlist has the expected count but a different event I
         enabled_locales: ['en'],
         preview_locales: ['ja'],
         machine_translation: true,
-        machine_translation_allowlist_event_ids: [101, 999],
+        machine_translation_allowlist_scope: 'allowlist',
+        machine_translation_allowlist_event_ids: ['101', '999'],
         machine_translation_allowlist_count: 2,
+        machine_translation_allowlist_invalid_count: 0,
         rollout_id: 'rollout-render-step1',
       }),
     }),
@@ -204,6 +294,94 @@ test('stays closed when allowlist has the expected count but a different event I
   assert.ok(
     swappedEventId.failures.some(msg => msg.includes('machine_translation_allowlist_event_ids: expected [101, 202], got [101, 999]')),
   )
+
+  // Junk token ("abc") on Render produces scope="allowlist" and invalid_count=1; fails closed when operator expects "all".
+  const junkTokensWhenExpectingAll = await verifyReleaseRevisions(
+    baseOptions({ expectedAllowlistEventIds: '' }),
+    {
+      fetchImpl: makeFakeFetch({
+        'https://api.example.test/api/v1/health': () => jsonResponse({
+          status: 'ok',
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          preview_locales: ['ja'],
+          machine_translation: true,
+          machine_translation_allowlist_count: 1,
+          rollout_id: 'rollout-render-step1',
+        }),
+        'https://api.example.test/api/v1/admin/translations/rollout_status': () => jsonResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          preview_locales: ['ja'],
+          machine_translation: true,
+          machine_translation_allowlist_scope: 'allowlist',
+          machine_translation_allowlist_event_ids: ['abc'],
+          machine_translation_allowlist_count: 1,
+          machine_translation_allowlist_invalid_count: 1,
+          rollout_id: 'rollout-render-step1',
+        }),
+      }),
+    },
+  )
+  assert.equal(junkTokensWhenExpectingAll.ok, false)
+  assert.ok(
+    junkTokensWhenExpectingAll.failures.some(msg => msg.includes('machine_translation_allowlist_scope expected "all", got "allowlist"')),
+  )
+  assert.ok(
+    junkTokensWhenExpectingAll.failures.some(msg => msg.includes('machine_translation_allowlist_invalid_count expected 0, got 1')),
+  )
+
+  // Blank Render allowlist ("all") when operator expects a bounded allowlist fails closed.
+  const openAllWhenExpectingAllowlist = await verifyReleaseRevisions(baseOptions(), {
+    fetchImpl: makeFakeFetch({
+      'https://api.example.test/api/v1/admin/translations/rollout_status': () => jsonResponse({
+        revision: CANDIDATE_SHA,
+        enabled_locales: ['en'],
+        preview_locales: ['ja'],
+        machine_translation: true,
+        machine_translation_allowlist_scope: 'all',
+        machine_translation_allowlist_event_ids: [],
+        machine_translation_allowlist_count: 0,
+        machine_translation_allowlist_invalid_count: 0,
+        rollout_id: 'rollout-render-step1',
+      }),
+    }),
+  })
+  assert.equal(openAllWhenExpectingAllowlist.ok, false)
+  assert.ok(
+    openAllWhenExpectingAllowlist.failures.some(msg => msg.includes('machine_translation_allowlist_scope expected "allowlist", got "all"')),
+  )
+})
+
+test('requires expectedNetlifyDeployId by default and warns when explicitly opted out', async () => {
+  for (const missingValue of [undefined, '', '   ', null, 'null']) {
+    await assert.rejects(
+      () => verifyReleaseRevisions(baseOptions({ expectedNetlifyDeployId: missingValue }), { fetchImpl: makeFakeFetch() }),
+      /expectedNetlifyDeployId is required/,
+    )
+  }
+
+  const warnings = []
+  const optedOut = await verifyReleaseRevisions(
+    baseOptions({
+      expectedNetlifyDeployId: '',
+      allowUnpinnedNetlifyDeploy: true,
+    }),
+    {
+      fetchImpl: makeFakeFetch({
+        'https://web.example.test/release.json': () => jsonResponse({
+          revision: CANDIDATE_SHA,
+          enabled_locales: ['en'],
+          rollout_id: 'rollout-netlify-step0',
+          deploy_id: 'deploy-any-unpinned-value',
+        }),
+      }),
+      warn: msg => warnings.push(msg),
+    },
+  )
+  assert.equal(optedOut.ok, true, optedOut.failures.join('\n'))
+  assert.equal(warnings.length, 1)
+  assert.ok(warnings[0].includes('WARNING') && warnings[0].includes('--allow-unpinned-netlify-deploy'))
 })
 
 test('stays closed when Netlify deploy_id does not match the pinned reviewed deploy ID on a Render-only step', async () => {
@@ -221,7 +399,26 @@ test('stays closed when Netlify deploy_id does not match the pinned reviewed dep
   assert.ok(unexpectedPromotion.failures.some(msg => msg.includes('deploy_id expected pinned "deploy-pinned-english-001"')))
 })
 
-test('stays closed when admin token is rejected or public health leaks allowlist event IDs', async () => {
+test('rejects invalid timeoutMs values before making network calls', async () => {
+  for (const invalidTimeout of [Number.NaN, 0, -50, 1.5, 'abc', '', null, true]) {
+    await assert.rejects(
+      () => verifyReleaseRevisions(baseOptions({ timeoutMs: invalidTimeout }), {
+        fetchImpl: () => {
+          throw new Error('fetch should not be called for invalid timeoutMs')
+        },
+      }),
+      /timeoutMs must be a finite positive integer/,
+    )
+  }
+})
+
+test('stays closed when admin token is missing, rejected, or public health leaks private allowlist fields', async () => {
+  const missingToken = await verifyReleaseRevisions(baseOptions({ adminToken: '' }), {
+    fetchImpl: makeFakeFetch(),
+  })
+  assert.equal(missingToken.ok, false)
+  assert.ok(missingToken.failures.some(msg => msg.includes('missing admin bearer token') && msg.includes('HAFAPASS_ADMIN_TOKEN')))
+
   const badAuth = await verifyReleaseRevisions(baseOptions({ adminToken: 'wrong-token' }), {
     fetchImpl: makeFakeFetch(),
   })
@@ -237,7 +434,7 @@ test('stays closed when admin token is rejected or public health leaks allowlist
         preview_locales: ['ja'],
         machine_translation: true,
         machine_translation_allowlist_count: 2,
-        machine_translation_allowlist_event_ids: [101, 202],
+        machine_translation_allowlist_event_ids: ['101', '202'],
         rollout_id: 'rollout-render-step1',
       }),
     }),
@@ -246,7 +443,7 @@ test('stays closed when admin token is rejected or public health leaks allowlist
   assert.ok(leakedIds.failures.some(msg => msg.includes('leaked machine_translation_allowlist_event_ids')))
 })
 
-test('parses CLI arguments and HTML meta tags regardless of attribute order', () => {
+test('parses CLI arguments securely, reads HAFAPASS_ADMIN_TOKEN from env only, and rejects invalid CLI usage', () => {
   const parsed = parseCliArgs([
     '--expected-sha', CANDIDATE_SHA,
     '--expected-render-rollout-id=r1',
@@ -254,13 +451,35 @@ test('parses CLI arguments and HTML meta tags regardless of attribute order', ()
     '--expected-render-locales=en,ja',
     '--expected-netlify-locales=en',
     '--expected-netlify-deploy-id=dep-1',
+    '--allow-unpinned-netlify-deploy',
     '--no-check-index-meta',
-  ], {})
+    '--timeout-ms=5000',
+  ], { HAFAPASS_ADMIN_TOKEN: 'env-only-token' })
   assert.equal(parsed.expectedSha, CANDIDATE_SHA)
   assert.equal(parsed.expectedRenderRolloutId, 'r1')
   assert.equal(parsed.expectedNetlifyRolloutId, 'null')
   assert.equal(parsed.expectedNetlifyDeployId, 'dep-1')
+  assert.equal(parsed.allowUnpinnedNetlifyDeploy, true)
+  assert.equal(parsed.adminToken, 'env-only-token')
   assert.equal(parsed.checkIndexMeta, false)
+  assert.equal(parsed.timeoutMs, '5000')
+
+  assert.throws(
+    () => parseCliArgs(['--admin-token=secret-in-argv'], {}),
+    /--admin-token is not supported.*HAFAPASS_ADMIN_TOKEN/,
+  )
+  assert.throws(
+    () => parseCliArgs(['--admin-token', 'secret-in-argv'], {}),
+    /--admin-token is not supported.*HAFAPASS_ADMIN_TOKEN/,
+  )
+  assert.throws(
+    () => parseCliArgs(['--unknown-flag=1'], {}),
+    /Unknown argument: --unknown-flag=1/,
+  )
+  assert.throws(
+    () => parseCliArgs(['--expected-sha'], {}),
+    /Missing value for argument: --expected-sha/,
+  )
 
   assert.equal(
     extractHtmlMetaRevision(`<meta content="${CANDIDATE_SHA.toUpperCase()}" name="hafapass-revision" />`),

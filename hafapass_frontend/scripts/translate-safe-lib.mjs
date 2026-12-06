@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 export const TRANSLATE_TIMEOUT_MS = 120_000
+const YAML_PARSE_OPTIONS = { uniqueKeys: true, version: '1.1', maxAliasCount: 0 }
 
 const JSON_PLACEHOLDER = /\{\{\s*([^}]+?)\s*\}\}/g
 const YAML_PLACEHOLDER_OR_ESCAPE = /%%|%\{(\w+)\}/g
@@ -718,7 +719,7 @@ export function yamlProblems(englishSource, translatedSource, file, options = {}
   let englishObj = englishSource
   if (typeof englishSource === 'string') {
     try {
-      englishObj = parseYaml(englishSource, { uniqueKeys: true, version: '1.1' })
+      englishObj = parseYaml(englishSource, YAML_PARSE_OPTIONS)
     } catch (error) {
       return [`${file}: English source is not valid YAML (${error.message.split('\n')[0]})`]
     }
@@ -727,7 +728,7 @@ export function yamlProblems(englishSource, translatedSource, file, options = {}
 
   let translated
   try {
-    translated = parseYaml(translatedSource, { uniqueKeys: true, version: '1.1' })
+    translated = parseYaml(translatedSource, YAML_PARSE_OPTIONS)
   } catch (error) {
     return [`${file}: not valid YAML (${error.message.split('\n')[0]})`]
   }
@@ -759,7 +760,7 @@ export function documentYamlProblems(englishSource, translatedSource, file, opti
   let englishObj = englishSource
   if (typeof englishSource === 'string') {
     try {
-      englishObj = parseYaml(englishSource, { uniqueKeys: true, version: '1.1' })
+      englishObj = parseYaml(englishSource, YAML_PARSE_OPTIONS)
     } catch (error) {
       return [`${file}: English document source is not valid YAML (${error.message.split('\n')[0]})`]
     }
@@ -773,7 +774,7 @@ export function documentYamlProblems(englishSource, translatedSource, file, opti
 
   let translated
   try {
-    translated = parseYaml(translatedSource, { uniqueKeys: true, version: '1.1' })
+    translated = parseYaml(translatedSource, YAML_PARSE_OPTIONS)
   } catch (error) {
     return [`${file}: not valid YAML (${error.message.split('\n')[0]})`]
   }
@@ -900,15 +901,31 @@ export function verifyCommittedCatalogParity({
     const combinedTranslated = {}
 
     for (const target of localeTargets) {
+      if (!existsSync(target.sourcePath)) {
+        problems.push(`${target.sourcePath}: missing English source catalog`)
+        continue
+      }
       if (!existsSync(target.path)) {
         problems.push(`${target.path}: missing required release locale catalog`)
         continue
       }
       const englishRaw = readFileSync(target.sourcePath, 'utf-8')
       const translatedRaw = readFileSync(target.path, 'utf-8')
-      const englishParsed = target.kind === 'json'
-        ? JSON.parse(englishRaw)
-        : parseYaml(englishRaw, { uniqueKeys: true, version: '1.1' })
+      let englishParsed
+      try {
+        englishParsed = target.kind === 'json'
+          ? JSON.parse(englishRaw)
+          : parseYaml(englishRaw, YAML_PARSE_OPTIONS)
+      } catch (error) {
+        const format = target.kind === 'json' ? 'JSON' : 'YAML'
+        problems.push(`${target.sourcePath}: English source is not valid ${format} (${error.message.split('\n')[0]})`)
+        continue
+      }
+      if (!isPlainObject(englishParsed)) {
+        const rootType = target.kind === 'json' ? 'JSON object' : 'YAML mapping'
+        problems.push(`${target.sourcePath}: English source root must be a ${rootType}`)
+        continue
+      }
       const fileProblems = target.kind === 'json'
         ? jsonProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
         : yamlProblems(englishParsed, translatedRaw, target.path, { locale, strictKeys: true, intentionalIdentical: allowlist })
@@ -918,7 +935,7 @@ export function verifyCommittedCatalogParity({
       try {
         const translatedParsed = target.kind === 'json'
           ? JSON.parse(translatedRaw)
-          : parseYaml(translatedRaw, { uniqueKeys: true, version: '1.1' })
+          : parseYaml(translatedRaw, YAML_PARSE_OPTIONS)
         Object.assign(combinedTranslated, flattenLeafStrings(translatedParsed))
       } catch {
         // Parse errors are already reported above.
@@ -947,6 +964,10 @@ export function verifyCommittedCatalogParity({
   for (const locale of targets.locales.filter(code => !releaseLocales.includes(code))) {
     const localeTargets = targets.files.filter(file => file.kind !== 'lock' && file.locale === locale)
     for (const target of localeTargets) {
+      if (!existsSync(target.sourcePath)) {
+        problems.push(`${target.sourcePath}: missing English source catalog`)
+        continue
+      }
       if (!existsSync(target.path)) {
         problems.push(`${target.path}: missing committed locale catalog`)
         continue
@@ -954,7 +975,7 @@ export function verifyCommittedCatalogParity({
       const englishRaw = readFileSync(target.sourcePath, 'utf-8')
       const translatedRaw = readFileSync(target.path, 'utf-8')
       const fileProblems = target.kind === 'json'
-        ? jsonProblems(JSON.parse(englishRaw), translatedRaw, target.path, { locale, strictKeys: false })
+        ? jsonProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false })
         : yamlProblems(englishRaw, translatedRaw, target.path, { locale, strictKeys: false, requiredRoot: 'emails' })
       problems.push(...fileProblems)
     }
@@ -1183,7 +1204,7 @@ export function validate(targets) {
     }
     const raw = readFileSync(sourcePath, 'utf-8')
     try {
-      const parsed = kind === 'json' ? JSON.parse(raw) : parseYaml(raw, { uniqueKeys: true, version: '1.1' })
+      const parsed = kind === 'json' ? JSON.parse(raw) : parseYaml(raw, YAML_PARSE_OPTIONS)
       const entry = isPlainObject(parsed)
         ? { data: parsed }
         : { error: `${sourcePath}: English source root must be an object` }

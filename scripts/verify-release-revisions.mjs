@@ -2,14 +2,15 @@
 // Cross-deployment revision and translation rollout-identity gate.
 // Verifies Render public health, Render operator-only rollout status, and
 // Netlify /release.json (+ HTML shell meta revision) against the exact
-// expected commit SHA, per-host rollout IDs, locale posture, allowlist event
-// IDs, and (optionally) pinned Netlify deploy ID before any rollout flip.
+// expected commit SHA, per-host rollout IDs, locale posture, allowlist scope
+// and exact event IDs/tokens, and pinned Netlify deploy ID before any rollout flip.
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 const SUPPORTED_LOCALES = new Set(['en', 'ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt'])
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/
+const ALLOWLIST_SCOPES = new Set(['all', 'allowlist'])
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -33,6 +34,19 @@ export function parseBooleanFlag(value, name) {
   if (raw === 'true') return true
   if (raw === 'false') return false
   throw new Error(`${name} must be "true" or "false" (got "${value}")`)
+}
+
+export function parseTimeoutMs(value) {
+  const raw = value === undefined ? 15_000 : value
+  const parsed = (typeof raw === 'string' && raw.trim() === '')
+    || typeof raw === 'boolean'
+    || raw === null
+    ? Number.NaN
+    : Number(raw)
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`timeoutMs must be a finite positive integer (got "${value}")`)
+  }
+  return parsed
 }
 
 export function parseLocaleList(value, { name, allowEmpty = false } = {}) {
@@ -69,13 +83,30 @@ export function parseEventIdList(value, name = 'expectedAllowlistEventIds') {
     if (!POSITIVE_INTEGER_PATTERN.test(item)) {
       throw new Error(`${name} contains invalid event ID "${item}" (must be a positive integer)`)
     }
-    const id = Number(item)
-    if (!seen.has(id)) {
-      seen.add(id)
-      parsed.push(id)
+    if (!seen.has(item)) {
+      seen.add(item)
+      parsed.push(item)
     }
   }
-  return parsed.sort((a, b) => a - b)
+  return parsed.sort((a, b) => Number(a) - Number(b))
+}
+
+export function resolveExpectedAllowlistScope(rawScope, expectedTokens) {
+  const inferred = expectedTokens.length === 0 ? 'all' : 'allowlist'
+  if (rawScope === undefined || rawScope === null || String(rawScope).trim() === '') {
+    return inferred
+  }
+  const normalized = String(rawScope).trim().toLowerCase()
+  if (!ALLOWLIST_SCOPES.has(normalized)) {
+    throw new Error(`expectedAllowlistScope must be "all" or "allowlist" (got "${rawScope}")`)
+  }
+  if (normalized === 'all' && expectedTokens.length > 0) {
+    throw new Error('expectedAllowlistScope cannot be "all" when expectedAllowlistEventIds is non-empty')
+  }
+  if (normalized === 'allowlist' && expectedTokens.length === 0) {
+    throw new Error('expectedAllowlistScope "allowlist" requires non-empty expectedAllowlistEventIds')
+  }
+  return normalized
 }
 
 function compareStringArrayExact(actual, expectedSorted, label, failures) {
@@ -98,21 +129,21 @@ function compareStringArrayExact(actual, expectedSorted, label, failures) {
   }
 }
 
-function compareIntArrayExact(actual, expectedSorted, label, failures) {
+function compareAllowlistTokenArrayExact(actual, expectedSorted, label, failures) {
   if (!Array.isArray(actual)) {
-    failures.push(`${label}: expected integer array [${expectedSorted.join(', ')}], got ${typeof actual}`)
+    failures.push(`${label}: expected token array [${expectedSorted.join(', ')}], got ${typeof actual}`)
     return
   }
-  if (!actual.every(item => Number.isInteger(item) && item > 0)) {
-    failures.push(`${label}: expected positive integer IDs, got ${JSON.stringify(actual)}`)
+  if (!actual.every(item => typeof item === 'string' && POSITIVE_INTEGER_PATTERN.test(item))) {
+    failures.push(`${label}: expected positive integer string tokens, got ${JSON.stringify(actual)}`)
     return
   }
   const actualSet = new Set(actual)
   if (actualSet.size !== actual.length) {
-    failures.push(`${label}: contains duplicate event IDs ${JSON.stringify(actual)}`)
+    failures.push(`${label}: contains duplicate event ID tokens ${JSON.stringify(actual)}`)
     return
   }
-  const actualSorted = [...actual].sort((a, b) => a - b)
+  const actualSorted = [...actual].sort((a, b) => Number(a) - Number(b))
   if (actualSorted.length !== expectedSorted.length || actualSorted.some((val, idx) => val !== expectedSorted[idx])) {
     failures.push(`${label}: expected [${expectedSorted.join(', ')}], got [${actualSorted.join(', ')}]`)
   }
@@ -190,13 +221,17 @@ async function fetchTextEndpoint({ url, label, timeoutMs, fetchImpl, failures })
   }
 }
 
-export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.fetch } = {}) {
+export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.fetch, warn = console.warn } = {}) {
   const failures = []
 
   const apiUrl = String(options.apiUrl || 'https://hafapass-api.onrender.com').replace(/\/+$/, '')
   const siteUrl = String(options.siteUrl || 'https://hafapass.shimizu-technology.com').replace(/\/+$/, '')
-  const timeoutMs = Number(options.timeoutMs ?? 15_000)
+  const timeoutMs = parseTimeoutMs(options.timeoutMs)
   const checkIndexMeta = options.checkIndexMeta ?? true
+  const allowUnpinnedNetlifyDeploy = parseBooleanFlag(
+    options.allowUnpinnedNetlifyDeploy ?? false,
+    'allowUnpinnedNetlifyDeploy',
+  )
 
   const expectedSha = normalizeSha(options.expectedSha)
   if (!expectedSha) {
@@ -223,13 +258,25 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
     'expectedMachineTranslation',
   )
   const expectedAllowlistEventIds = parseEventIdList(options.expectedAllowlistEventIds ?? [])
-  const expectedNetlifyDeployId = options.expectedNetlifyDeployId === undefined
-    ? undefined
-    : parseNullableToken(options.expectedNetlifyDeployId)
+  const expectedAllowlistScope = resolveExpectedAllowlistScope(
+    options.expectedAllowlistScope,
+    expectedAllowlistEventIds,
+  )
+
+  const expectedNetlifyDeployId = parseNullableToken(options.expectedNetlifyDeployId)
+  if (!expectedNetlifyDeployId) {
+    if (!allowUnpinnedNetlifyDeploy) {
+      throw new Error(
+        'expectedNetlifyDeployId is required (pass --expected-netlify-deploy-id / EXPECTED_NETLIFY_DEPLOY_ID, '
+        + 'or pass --allow-unpinned-netlify-deploy to explicitly opt out)',
+      )
+    }
+    warn('WARNING: Netlify deploy_id pinning disabled via --allow-unpinned-netlify-deploy; serving deploy_id is not verified.')
+  }
 
   const adminToken = String(options.adminToken || '').trim()
   if (!adminToken) {
-    failures.push('Render operator rollout status: missing admin bearer token (--admin-token or HAFAPASS_ADMIN_BEARER_TOKEN)')
+    failures.push('Render operator rollout status: missing admin bearer token (set HAFAPASS_ADMIN_TOKEN env var)')
   }
 
   const [renderHealth, renderOperator, netlifyRelease, netlifyIndexHtml] = await Promise.all([
@@ -294,8 +341,14 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
         `Render public health: rollout_id expected ${JSON.stringify(expectedRenderRolloutId)}, got ${JSON.stringify(actualRolloutId)}`,
       )
     }
-    if ('machine_translation_allowlist_event_ids' in renderHealth) {
-      failures.push('Render public health: leaked machine_translation_allowlist_event_ids in public payload')
+    for (const privateField of [
+      'machine_translation_allowlist_event_ids',
+      'machine_translation_allowlist_scope',
+      'machine_translation_allowlist_invalid_count',
+    ]) {
+      if (privateField in renderHealth) {
+        failures.push(`Render public health: leaked ${privateField} in public payload`)
+      }
     }
   }
 
@@ -311,7 +364,17 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
         `Render operator status: machine_translation expected ${expectedMachineTranslation}, got ${JSON.stringify(renderOperator.machine_translation)}`,
       )
     }
-    compareIntArrayExact(
+    if (renderOperator.machine_translation_allowlist_scope !== expectedAllowlistScope) {
+      failures.push(
+        `Render operator status: machine_translation_allowlist_scope expected ${JSON.stringify(expectedAllowlistScope)}, got ${JSON.stringify(renderOperator.machine_translation_allowlist_scope ?? null)}`,
+      )
+    }
+    if (renderOperator.machine_translation_allowlist_invalid_count !== 0) {
+      failures.push(
+        `Render operator status: machine_translation_allowlist_invalid_count expected 0, got ${JSON.stringify(renderOperator.machine_translation_allowlist_invalid_count ?? null)}`,
+      )
+    }
+    compareAllowlistTokenArrayExact(
       renderOperator.machine_translation_allowlist_event_ids,
       expectedAllowlistEventIds,
       'Render operator status machine_translation_allowlist_event_ids',
@@ -342,7 +405,7 @@ export async function verifyReleaseRevisions(options, { fetchImpl = globalThis.f
         `Netlify release.json: rollout_id expected ${JSON.stringify(expectedNetlifyRolloutId)}, got ${JSON.stringify(actualRolloutId)}`,
       )
     }
-    if (expectedNetlifyDeployId !== undefined) {
+    if (expectedNetlifyDeployId !== null) {
       const actualDeployId = netlifyRelease.deploy_id ?? null
       if (actualDeployId !== expectedNetlifyDeployId) {
         failures.push(
@@ -383,10 +446,12 @@ export function parseCliArgs(argv, env = process.env) {
     expectedNetlifyLocales: env.EXPECTED_NETLIFY_LOCALES,
     expectedMachineTranslation: env.EXPECTED_MACHINE_TRANSLATION || 'false',
     expectedAllowlistEventIds: env.EXPECTED_ALLOWLIST_EVENT_IDS || '',
+    expectedAllowlistScope: env.EXPECTED_ALLOWLIST_SCOPE,
     expectedNetlifyDeployId: env.EXPECTED_NETLIFY_DEPLOY_ID,
-    adminToken: env.HAFAPASS_ADMIN_BEARER_TOKEN,
+    allowUnpinnedNetlifyDeploy: false,
+    adminToken: env.HAFAPASS_ADMIN_TOKEN,
     checkIndexMeta: true,
-    timeoutMs: Number(env.VERIFY_TIMEOUT_MS || 15_000),
+    timeoutMs: env.VERIFY_TIMEOUT_MS !== undefined ? env.VERIFY_TIMEOUT_MS : 15_000,
   }
 
   const valueFlags = new Map([
@@ -400,8 +465,8 @@ export function parseCliArgs(argv, env = process.env) {
     ['--expected-netlify-locales', 'expectedNetlifyLocales'],
     ['--expected-machine-translation', 'expectedMachineTranslation'],
     ['--expected-allowlist-event-ids', 'expectedAllowlistEventIds'],
+    ['--expected-allowlist-scope', 'expectedAllowlistScope'],
     ['--expected-netlify-deploy-id', 'expectedNetlifyDeployId'],
-    ['--admin-token', 'adminToken'],
     ['--timeout-ms', 'timeoutMs'],
   ])
 
@@ -415,8 +480,15 @@ export function parseCliArgs(argv, env = process.env) {
       options.checkIndexMeta = true
       continue
     }
+    if (arg === '--allow-unpinned-netlify-deploy') {
+      options.allowUnpinnedNetlifyDeploy = true
+      continue
+    }
     const eqIndex = arg.indexOf('=')
     const flag = eqIndex === -1 ? arg : arg.slice(0, eqIndex)
+    if (flag === '--admin-token') {
+      throw new Error('--admin-token is not supported; pass the bearer token via the HAFAPASS_ADMIN_TOKEN environment variable')
+    }
     const key = valueFlags.get(flag)
     if (!key) {
       throw new Error(`Unknown argument: ${arg}`)
@@ -425,7 +497,7 @@ export function parseCliArgs(argv, env = process.env) {
     if (value === undefined) {
       throw new Error(`Missing value for argument: ${flag}`)
     }
-    options[key] = key === 'timeoutMs' ? Number(value) : value
+    options[key] = value
   }
 
   return options

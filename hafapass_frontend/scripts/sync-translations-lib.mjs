@@ -1,24 +1,23 @@
 // Trusted catalog sync and offline-testable gt-lock.json rebind orchestrator.
 // Runs explicit payload hygiene checks before any General Translation CLI
-// invocation, snapshots all target files + gt-lock.json + gt.config.json,
+// invocation, snapshots all target files + English source files + gt-lock.json
+// + gt.config.json, verifies English source immutability via SHA-256 hashes,
 // validates generated JSON/YAML/lockfile output with T3's strict parser,
 // enforces release-locale completeness (including ticket_documents.*.yml), and
 // restores every snapshotted file atomically on any failure.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { parse as parseYaml } from 'yaml'
 import {
   TRANSLATE_TIMEOUT_MS,
   flattenLeafStrings,
-  jsonProblems,
   normalizeLocaleCode,
   restore,
   snapshot,
   translationTargets,
   validate,
   verifyCommittedCatalogParity,
-  yamlProblems,
 } from './translate-safe-lib.mjs'
 
 export const DEFAULT_RETRY_OWNER = '@leonshimizu (release lead)'
@@ -41,6 +40,29 @@ const ALLOWED_EMAIL_DOMAINS = new Set([
   'hafapass.com',
 ])
 const REQUIRED_CONFIG_LOCALES = ['ko', 'ja', 'zh-Hant', 'zh', 'tl', 'pt']
+
+function sha256File(filePath) {
+  if (!existsSync(filePath)) return null
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+function collectEnglishSourcePaths({ root, apiRoot, targets }) {
+  const candidates = new Set([
+    resolve(root, 'src/locales/en.json'),
+    resolve(root, 'src/locales/en.metadata.json'),
+    resolve(apiRoot, 'config/email_locales/en.yml'),
+    resolve(apiRoot, 'config/email_locales/en.metadata.yml'),
+    resolve(apiRoot, 'config/locales/ticket_documents.en.yml'),
+    ...targets.files
+      .filter(file => file.kind !== 'lock' && file.sourcePath)
+      .map(file => resolve(file.sourcePath)),
+  ])
+  const receiptDatesPath = resolve(apiRoot, 'config/locales/receipt_dates.yml')
+  if (existsSync(receiptDatesPath)) {
+    candidates.add(receiptDatesPath)
+  }
+  return [...candidates]
+}
 
 function flattenMetadataContexts(value, prefix = '', out = {}) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -68,7 +90,7 @@ function readLockBranchId(lockPath) {
 
 function sanitizeErrorText(text, env = {}) {
   let output = String(text || '')
-  for (const key of ['GT_API_KEY', 'GT_PROJECT_ID', 'GITHUB_TOKEN', 'GH_TOKEN']) {
+  for (const key of ['GT_API_KEY', 'GT_PROJECT_ID', 'GITHUB_TOKEN', 'GH_TOKEN', 'TRANSLATIONS_SYNC_TOKEN']) {
     const secret = env[key]
     if (typeof secret === 'string' && secret.trim().length >= 4) {
       output = output.split(secret).join(`[REDACTED:${key}]`)
@@ -192,9 +214,35 @@ export function resolveSyncLocales(rawLocales, configuredLocales) {
   return requested
 }
 
+export function resolveReleaseLocales(rawReleaseLocales, configuredLocales) {
+  const tokens = (Array.isArray(rawReleaseLocales)
+    ? rawReleaseLocales
+    : String(rawReleaseLocales ?? '').split(',')
+  ).map(item => String(item ?? '').trim()).filter(Boolean)
+
+  const resolved = []
+  const seen = new Set()
+  for (const token of tokens) {
+    const normalized = normalizeLocaleCode(token)
+    if (!normalized || (normalized !== 'en' && !configuredLocales.includes(normalized))) {
+      throw new Error(`Unsupported release locale "${token}". Allowed: ${configuredLocales.join(', ')}.`)
+    }
+    if (normalized === 'en' || seen.has(normalized)) continue
+    seen.add(normalized)
+    resolved.push(normalized)
+  }
+  return resolved
+}
+
 export function buildGtArgs({ requestedLocales, configuredLocales, rebindLock = false, force = false }) {
+  const isSubset = configuredLocales.some(locale => !requestedLocales.includes(locale))
+  if (rebindLock && isSubset) {
+    throw new Error(
+      `rebind_lock requires all configured locales (${configuredLocales.join(', ')}); `
+      + `cannot rebind gt-lock.json with a partial subset (${requestedLocales.join(', ')}).`,
+    )
+  }
   const args = ['gt', 'translate', '--omit-config-ids']
-  const isSubset = requestedLocales.length < configuredLocales.length
   if (isSubset) {
     args.push('--locales', ...requestedLocales)
   }
@@ -225,7 +273,7 @@ export function formatSyncMarkdownSummary(report) {
     `- **Requested locales:** ${report.requestedLocales.join(', ')}`,
     `- **Release-gated locales:** ${report.releaseLocales.length > 0 ? report.releaseLocales.join(', ') : 'none (bootstrap)'}`,
     `- **Mode:** dry_run=${report.dryRun}, rebind_lock=${report.rebindLock}, force=${report.force}`,
-    `- **GT command:** \`npx ${report.gtArgs.join(' ')}\``,
+    `- **GT command:** \`${report.gtArgs.length > 0 ? `npx ${report.gtArgs.join(' ')}` : 'not executed'}\``,
   ]
 
   if (report.rebindLock) {
@@ -233,7 +281,7 @@ export function formatSyncMarkdownSummary(report) {
   }
 
   if (report.restored) {
-    lines.push('- **Rollback:** All snapshotted catalog files and `gt-lock.json` were restored atomically.')
+    lines.push('- **Rollback:** All snapshotted catalog files, English sources, and `gt-lock.json` were restored atomically.')
   }
 
   if (report.status === 'failed') {
@@ -276,18 +324,19 @@ export function runCatalogSync({
 } = {}) {
   const targets = translationTargets(root)
   const requestedLocales = resolveSyncLocales(locales, targets.locales)
-  const effectiveReleaseLocales = Array.isArray(releaseLocales)
-    ? releaseLocales.map(item => normalizeLocaleCode(item)).filter(code => code && code !== 'en')
-    : String(releaseLocales || '').split(',').map(item => normalizeLocaleCode(item)).filter(code => code && code !== 'en')
+  const effectiveReleaseLocales = resolveReleaseLocales(releaseLocales, targets.locales)
 
-  const gtArgs = buildGtArgs({
-    requestedLocales,
-    configuredLocales: targets.locales,
-    rebindLock,
-    force,
-  })
   const lockPath = resolve(root, 'gt-lock.json')
   const previousBranchId = readLockBranchId(lockPath)
+  const isPartialSubset = targets.locales.some(locale => !requestedLocales.includes(locale))
+  const gtArgs = rebindLock && isPartialSubset
+    ? []
+    : buildGtArgs({
+        requestedLocales,
+        configuredLocales: targets.locales,
+        rebindLock,
+        force,
+      })
 
   const makeFailure = ({ failedStep, errors, restored = false, newBranchId = null }) => {
     const retryAction = failedStep === 'hygiene'
@@ -295,7 +344,7 @@ export function runCatalogSync({
       : failedStep === 'credentials'
         ? 'Confirm GT_API_KEY and GT_PROJECT_ID repository secrets are provisioned for the dedicated HåfaPass GT project, then re-run.'
         : failedStep === 'rebind_check'
-          ? 'Verify GT_PROJECT_ID points to the dedicated HåfaPass GT project (new branchId) and re-run with rebind_lock=true.'
+          ? 'Run rebind_lock=true with locales=all and verify GT_PROJECT_ID targets the dedicated HåfaPass GT project (new branchId).'
           : 'Inspect GT quota/errors or strict parity diagnostics above, resolve root cause, and re-run Sync Translations from main.'
     return {
       ok: false,
@@ -315,6 +364,17 @@ export function runCatalogSync({
       retryOwner,
       retryAction,
     }
+  }
+
+  // Reject partial locale subsets on lock rebind so gt-lock.json is never rewritten with partial targets.
+  if (rebindLock && isPartialSubset) {
+    return makeFailure({
+      failedStep: 'rebind_check',
+      errors: [
+        `rebind_lock requires all configured locales (${targets.locales.join(', ')}); `
+        + `cannot rebind gt-lock.json with a partial subset (${requestedLocales.join(', ')}).`,
+      ],
+    })
   }
 
   // Step 1: Payload hygiene gate ALWAYS runs before any GT invocation.
@@ -361,7 +421,15 @@ export function runCatalogSync({
     })
   }
 
-  const snapshotPaths = [resolve(root, 'gt.config.json'), ...targets.files.map(file => file.path)]
+  const englishSourcePaths = collectEnglishSourcePaths({ root, apiRoot, targets })
+  const englishHashesBefore = new Map(englishSourcePaths.map(filePath => [filePath, sha256File(filePath)]))
+  const snapshotPaths = [
+    ...new Set([
+      resolve(root, 'gt.config.json'),
+      ...englishSourcePaths,
+      ...targets.files.map(file => file.path),
+    ]),
+  ]
   const saved = snapshot(snapshotPaths)
 
   try {
@@ -370,6 +438,23 @@ export function runCatalogSync({
     }
 
     runGt(gtArgs, { cwd: root, env, timeout })
+
+    // Verify GT did not mutate or delete any English source file.
+    const mutatedEnglish = []
+    for (const [filePath, beforeHash] of englishHashesBefore) {
+      if (sha256File(filePath) !== beforeHash) {
+        mutatedEnglish.push(`English source file was unexpectedly mutated by GT: ${filePath}`)
+      }
+    }
+    if (mutatedEnglish.length > 0) {
+      restore(saved)
+      return makeFailure({
+        failedStep: 'validation',
+        errors: mutatedEnglish,
+        restored: true,
+        newBranchId: readLockBranchId(lockPath),
+      })
+    }
 
     const newBranchId = readLockBranchId(lockPath)
     if (rebindLock) {
@@ -393,7 +478,9 @@ export function runCatalogSync({
       }
     }
 
-    const generatedProblems = validateGeneratedTargets({ targets, requestedLocales })
+    const generatedProblems = rebindLock
+      ? validate(targets)
+      : validateGeneratedTargets({ targets, requestedLocales })
     if (generatedProblems.length > 0) {
       restore(saved)
       return makeFailure({
@@ -419,24 +506,6 @@ export function runCatalogSync({
         restored: true,
         newBranchId,
       })
-    }
-
-    // Guard against GT unexpectedly mutating English source files.
-    for (const target of targets.files.filter(file => file.kind !== 'lock' && requestedLocales.includes(file.locale))) {
-      const englishRaw = readFileSync(target.sourcePath, 'utf-8')
-      const translatedRaw = readFileSync(target.path, 'utf-8')
-      const problems = target.kind === 'json'
-        ? jsonProblems(JSON.parse(englishRaw), translatedRaw, target.path, { locale: target.locale, strictKeys: true })
-        : yamlProblems(parseYaml(englishRaw, { uniqueKeys: true, version: '1.1' }), translatedRaw, target.path, { locale: target.locale, strictKeys: true })
-      if (problems.length > 0) {
-        restore(saved)
-        return makeFailure({
-          failedStep: 'validation',
-          errors: problems,
-          restored: true,
-          newBranchId,
-        })
-      }
     }
 
     return {

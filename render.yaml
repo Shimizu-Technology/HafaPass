@@ -141,9 +141,12 @@ envVarGroups:
     value: embedded
   # Translation rollout flags stay OFF by default until post-Copa T8/T9 activation.
   # Shared via this envVarGroup across Puma, embedded Solid Queue worker, and bin/rails tasks.
+  # Blueprint sync policy: commit T9 rollout flag and HAFAPASS_ROLLOUT_ID changes to render.yaml
+  # (or ensure Blueprint auto-sync cannot overwrite dashboard flips) so a Blueprint sync never
+  # unexpectedly reverts an active rollout.
   - key: HAFAPASS_ENABLED_LOCALES
     value: en
-  - key: HAFAPASS_PREVIEW_LOCALES
+  - key: HAFAPASS_LOCALE_PREVIEW_LOCALES
     value: ''
   - key: HAFAPASS_MACHINE_TRANSLATION
     value: 'false'

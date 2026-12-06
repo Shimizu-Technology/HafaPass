@@ -33,11 +33,13 @@ three places, all following the pattern used by Marianas Open:
 | `GT_PROJECT_ID` | Same places as `GT_API_KEY` | Dedicated HåfaPass General Translation project ID. Provisioned post-Copa (T8). |
 | `VITE_ENABLED_LOCALES` | Netlify build env | Comma list of buyer languages offered in the app (default `en`). Also drives Netlify's offline parity gate and `/release.json` `enabled_locales`. |
 | `HAFAPASS_ENABLED_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `en`) | Comma list of languages the API serves and validates on deploy (`bin/release-migrate`). Shared across Puma, embedded Solid Queue worker, and `bin/rails` tasks. |
-| `HAFAPASS_PREVIEW_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma list of operator-only rehearsal/preview locales while ordinary buyer ingress stays English. |
+| `HAFAPASS_LOCALE_PREVIEW_LOCALES` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma list of operator-only rehearsal/preview locales while ordinary buyer ingress stays English. |
 | `HAFAPASS_MACHINE_TRANSLATION` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default `false`) | `true` to send allowlisted/public organizer event text to GT and serve machine translations. Stays `false` pre-Copa. |
-| `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma-separated positive integer event IDs allowed for bounded machine-translation rehearsal. Never exposed in public health; readable only via admin `rollout_status`. |
+| `HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) | Comma-separated positive integer event IDs allowed for bounded machine-translation rehearsal. Blank means all eligible events (`scope: "all"`); non-blank restricts to exact stripped tokens (`scope: "allowlist"`). Never exposed in public health; readable only via admin `rollout_status`. |
 | `HAFAPASS_ROLLOUT_ID` | Render `hafapass-staging-runtime` envVarGroup (`render.yaml`, default blank) and Netlify build env (`HAFAPASS_ROLLOUT_ID` or `VITE_HAFAPASS_ROLLOUT_ID`) | Fresh opaque rollout step identifier set on each approved rollout change so restarted old deployments cannot masquerade as the new step. |
 | `HAFAPASS_PARITY_ROLLOUT_LOCALES` | Optional CI / local parity verification env | Extra comma-separated locales to enforce under strict catalog parity before promoting them into `RELEASE_GATE_LOCALES`. |
+
+> **Render Blueprint sync policy:** `render.yaml` declares the flags-off defaults in the `hafapass-staging-runtime` `envVarGroup` and keeps `GT_API_KEY`/`GT_PROJECT_ID` as `sync: false`. During T9 activation and subsequent rollout steps, commit rollout flag and `HAFAPASS_ROLLOUT_ID` changes to `render.yaml` (or ensure Render Blueprint auto-sync cannot overwrite dashboard edits) so a Blueprint sync never unexpectedly reverts an active rollout.
 
 ## Rollout gates (current state)
 
@@ -121,30 +123,51 @@ Catalog generation runs through one trusted workflow,
 `hafapass_frontend/scripts/sync-translations.mjs` and
 `hafapass_frontend/scripts/sync-translations-lib.mjs`:
 
-- **Trigger restriction:** `workflow_dispatch` only on trusted repository
-  branches (`Shimizu-Technology/HafaPass`) — never `pull_request` or
-  `pull_request_target`, so `GT_API_KEY` and `GT_PROJECT_ID` are never exposed
-  to fork PRs.
+- **Trigger and branch restriction:** `workflow_dispatch` only on
+  `refs/heads/main` in `Shimizu-Technology/HafaPass` — never `pull_request`,
+  `pull_request_target`, or feature branches, so `GT_API_KEY` and
+  `GT_PROJECT_ID` are never exposed to fork PRs or unreviewed branches.
+- **Least-privilege isolation:** Workflow-level permissions are `contents: read`
+  and checkout uses `persist-credentials: false`. Dry runs (`dry_run=true`)
+  never receive `GT_API_KEY` or `GT_PROJECT_ID` in the step environment. Live
+  sync runs `npm ci` and `gt` inside the read-only `sync-catalogs` job, uploads
+  the validated catalog diff patch, and delegates git push and PR creation to a
+  separate `publish-pr` job (`contents: write`, `pull-requests: write`) that
+  never sees GT credentials.
+- **PR CI trigger behavior:** `publish-pr` uses optional secret
+  `TRANSLATIONS_SYNC_TOKEN` (a fine-grained PAT or GitHub App token) when
+  configured, falling back to `GITHUB_TOKEN`. Because PRs opened or updated
+  with the default `GITHUB_TOKEN` do not automatically trigger GitHub Actions
+  PR CI checks, an operator must close and reopen the PR (or push a commit) to
+  run required PR checks whenever `TRANSLATIONS_SYNC_TOKEN` is unset.
 - **Safe defaults:** `dry_run` defaults to `true` (runs payload hygiene +
-  offline parity checks with zero GT calls and zero writes) and `rebind_lock`
-  defaults to `false`.
+  offline parity checks with zero GT calls, zero writes, and no GT secrets) and
+  `rebind_lock` defaults to `false`.
 - **Execution flow (`dry_run=false`):**
-  1. Runs `checkPayloadHygiene` across `en.json`, `en.metadata.json`,
+  1. Validates every token in `locales` and `release_locales` upfront (unknown
+     locale codes fail fast before invoking GT) and rejects `rebind_lock=true`
+     on partial locale subsets.
+  2. Runs `checkPayloadHygiene` across `en.json`, `en.metadata.json`,
      `en.yml`, `en.metadata.yml`, `ticket_documents.en.yml`, and `gt.config.json`
      (`tl` → `fil` mapping and all six target locales). Any secret, personal
      email, or metadata hygiene failure aborts before invoking GT.
-  2. Snapshots `gt.config.json`, `gt-lock.json`, and all target catalogs.
-  3. Runs `npx gt translate --omit-config-ids` (plus `--locales <subset>` for
-     metered single-locale runs such as `ja` or `ko`).
-  4. Validates every generated frontend JSON file, Rails email YAML file, and
-     `gt-lock.json` v2 schema with T3's strict parser, plus `ticket_documents.*.yml`
-     for any requested `release_locales`.
-  5. On any GT failure, timeout, rebind mismatch, or parity error, restores all
-     snapshotted files atomically, redacts credentials from logs, records retry
-     ownership (`@leonshimizu` / release lead) in `$GITHUB_STEP_SUMMARY`, and
-     exits non-zero.
-  6. On success, opens or updates one PR containing frontend JSON,
-     `gt-lock.json`, and Rails email YAML from the exact same source revision.
+  3. Snapshots `gt.config.json`, `gt-lock.json`, all target catalogs, and all
+     English source files (`en.json`, `en.metadata.json`, `en.yml`,
+     `en.metadata.yml`, `ticket_documents.en.yml`, and `receipt_dates.yml`),
+     recording SHA-256 hashes of every English source file.
+  4. Runs `npx gt translate --omit-config-ids` (plus `--locales <subset>` for
+     non-rebind metered single-locale runs such as `ja` or `ko`).
+  5. Verifies no English source file was mutated or deleted, then validates
+     every generated frontend JSON file, Rails email YAML file, and
+     `gt-lock.json` v2 schema with T3's strict parser (rejecting YAML aliases),
+     plus `ticket_documents.*.yml` for any requested `release_locales`.
+  6. On any GT failure, timeout, English source mutation, rebind mismatch, or
+     parity error, restores all snapshotted files atomically, redacts
+     credentials from logs, records retry ownership (`@leonshimizu` / release
+     lead) in `$GITHUB_STEP_SUMMARY`, and exits non-zero.
+  7. On success, passes the validated catalog patch to `publish-pr`, which opens
+     or updates one PR containing frontend JSON, `gt-lock.json`, and Rails email
+     YAML from the exact same `main` revision.
 
 ### Post-Copa `gt-lock.json` rebind procedure (T8 only)
 
@@ -156,16 +179,21 @@ Catalog generation runs through one trusted workflow,
 Once Leon confirms funding, provisions scoped `GT_API_KEY` and `GT_PROJECT_ID`
 for the dedicated HåfaPass GT project, and verifies payload hygiene:
 
-1. Run `Sync Translations` with `dry_run=true`, `rebind_lock=true`,
-   `locales=ja` to confirm payload hygiene and command plan without touching GT.
-2. Run `Sync Translations` with `dry_run=false`, `rebind_lock=true`,
-   `locales=ja` first to meter token/credit use on Japanese alone. The script
-   removes the old Marianas Open `gt-lock.json`, runs
-   `npx gt translate --omit-config-ids --locales ja --no-save-local --force`,
-   and refuses the result unless the new `gt-lock.json` passes v2 schema
+1. Run `Sync Translations` from `main` with `dry_run=true`, `rebind_lock=true`,
+   `locales=all` to confirm payload hygiene and command plan without touching
+   GT. (`rebind_lock=true` requires `locales=all` — all six configured target
+   locales — so `gt-lock.json` is never rewritten with a partial locale subset
+   that fails full `validate()`.)
+2. Run `Sync Translations` from `main` with `dry_run=false`, `rebind_lock=true`,
+   `locales=all` to cleanly rebind `gt-lock.json` to the dedicated HåfaPass GT
+   project. The script removes the old Marianas Open `gt-lock.json`, runs
+   `npx gt translate --omit-config-ids --no-save-local --force`, and refuses the
+   result unless the new `gt-lock.json` passes full six-locale v2 schema
    validation with a **new `branchId`** different from the prior lockfile.
-3. Repeat metered generation for `ko`, then expand to `zh`, `zh-Hant`, `tl`,
-   and `pt` once credit usage is verified.
+3. For targeted follow-up or metered per-locale refreshes after the lockfile is
+   bound (e.g. `ja`, then `ko`, then `zh`, `zh-Hant`, `tl`, `pt`), run with
+   `rebind_lock=false` and `locales=<subset>` so the existing six-locale
+   `gt-lock.json` stays intact.
 4. Confirm incremental caching and override preservation with a second normal
    run (`rebind_lock=false`, `force=false`) after making a reviewed override;
    `gt translate` uses `--save-local` by default so hand-reviewed edits survive.
@@ -212,9 +240,12 @@ event IDs, and (on Render-only steps) pinned Netlify deploy ID:
   platform-admin authenticated (`401`/`403` otherwise,
   `Cache-Control: private, no-store`), returning `revision`, `enabled_locales`,
   `preview_locales`, `machine_translation`,
-  `machine_translation_allowlist_event_ids`,
-  `machine_translation_allowlist_count`, and `rollout_id` from the serving
-  process.
+  `machine_translation_allowlist_scope` (`"all"` when blank, `"allowlist"` when
+  non-blank), `machine_translation_allowlist_event_ids` (exact stripped
+  non-blank tokens matching `GtTranslationService.event_allowed?`),
+  `machine_translation_allowlist_count`,
+  `machine_translation_allowlist_invalid_count`, and `rollout_id` from the
+  serving process.
 - **Netlify `/release.json` (and `<meta name="hafapass-revision">`):** emits
   build-time `revision`, `enabled_locales`, `rollout_id`, and `deploy_id` (from
   Netlify's `DEPLOY_ID`).
@@ -222,7 +253,7 @@ event IDs, and (on Render-only steps) pinned Netlify deploy ID:
 Example verification command:
 
 ```bash
-HAFAPASS_ADMIN_BEARER_TOKEN="<admin-jwt>" \
+HAFAPASS_ADMIN_TOKEN="<admin-jwt>" \
 node scripts/verify-release-revisions.mjs \
   --expected-sha="<candidate-git-sha>" \
   --expected-render-rollout-id="rollout-2027-02-01-step1" \
@@ -235,13 +266,27 @@ node scripts/verify-release-revisions.mjs \
   --expected-netlify-deploy-id="<pinned-reviewed-netlify-deploy-id>"
 ```
 
+- **Bearer token handling:** `verify-release-revisions.mjs` reads the admin
+  bearer token ONLY from `HAFAPASS_ADMIN_TOKEN` (no `--admin-token` CLI flag, so
+  tokens never appear in argv or shell history). Clerk session tokens are
+  short-lived (typically ~60 seconds); mint a fresh admin token immediately
+  before running the command.
+- **Pinned Netlify deploy ID:** `--expected-netlify-deploy-id` (or
+  `EXPECTED_NETLIFY_DEPLOY_ID`) is required by default so Render-only rollout
+  steps cannot miss an unapproved Netlify promotion. Pass
+  `--allow-unpinned-netlify-deploy` only when deliberately skipping deploy-ID
+  pinning (emits a visible warning).
+
 Each approved rollout step assigns a fresh opaque `HAFAPASS_ROLLOUT_ID` in the
-same Render env change (and Netlify build env when Netlify changes). The gate
-fails non-zero if either host is unreachable/failing, either host lags on an
-older SHA, a live deployment has the expected SHA but stale locale/flag config,
-a restarted old Render deployment keeps an old `rollout_id`, the allowlist has
-the expected count but a different event ID, or Netlify serves a different
-`deploy_id` than the pinned reviewed deploy on a Render-only step.
+same Render env change (and Netlify build env when Netlify changes; remember to
+commit `render.yaml` updates or prevent Blueprint auto-sync from overwriting
+dashboard flips). The gate fails non-zero if either host is unreachable/failing,
+either host lags on an older SHA, a live deployment has the expected SHA but
+stale locale/flag config, a restarted old Render deployment keeps an old
+`rollout_id`, the allowlist scope mismatches (`"all"` vs `"allowlist"`), invalid
+allowlist tokens are present, the allowlist has the expected count but a
+different event ID, or Netlify serves a different `deploy_id` than the pinned
+reviewed deploy.
 
 ## Interface text (frontend)
 

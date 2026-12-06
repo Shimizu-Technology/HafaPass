@@ -117,7 +117,7 @@ RSpec.describe "Initial single-service deployment contract" do
     env = blueprint.fetch("envVarGroups").first.fetch("envVars").to_h { |entry| [entry["key"], entry["value"]] }
     expect(env).to include("RAILS_ENV" => "production", "HAFAPASS_PROVIDER_REHEARSAL" => "false",
       "HAFAPASS_RUNTIME" => "embedded", "DB_POOL" => "10",
-      "HAFAPASS_ENABLED_LOCALES" => "en", "HAFAPASS_PREVIEW_LOCALES" => "",
+      "HAFAPASS_ENABLED_LOCALES" => "en", "HAFAPASS_LOCALE_PREVIEW_LOCALES" => "",
       "HAFAPASS_MACHINE_TRANSLATION" => "false", "HAFAPASS_MACHINE_TRANSLATION_EVENT_IDS" => "",
       "HAFAPASS_ROLLOUT_ID" => "")
     expect(service.fetch("envVars").none? { |entry| entry["key"] == "REDIS_URL" }).to be(true)

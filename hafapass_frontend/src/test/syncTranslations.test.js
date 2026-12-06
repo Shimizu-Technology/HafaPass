@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse as parseYaml } from 'yaml'
 import {
+  buildGtArgs,
   checkPayloadHygiene,
   formatSyncMarkdownSummary,
   runCatalogSync,
@@ -172,13 +173,41 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
     expect(parity.releaseLocales).toEqual([])
   })
 
-  it('triggers .github/workflows/sync-translations.yml ONLY on workflow_dispatch with safe defaults', () => {
+  it('triggers .github/workflows/sync-translations.yml ONLY on workflow_dispatch on main with least-privilege secret isolation', () => {
     const workflowRaw = readFileSync(resolve(realRepoRoot, '.github/workflows/sync-translations.yml'), 'utf-8')
     const workflow = parseYaml(workflowRaw)
     expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch'])
     expect(workflow.on.workflow_dispatch.inputs.dry_run.default).toBe(true)
     expect(workflow.on.workflow_dispatch.inputs.rebind_lock.default).toBe(false)
     expect(workflowRaw).not.toMatch(/\bpull_request(?:_target)?\s*:/)
+
+    // Least-privilege workflow permissions & strict refs/heads/main guard
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    expect(workflow.jobs['sync-catalogs'].if).toContain("github.ref == 'refs/heads/main'")
+    expect(workflow.jobs['sync-catalogs'].permissions).toEqual({ contents: 'read' })
+
+    // Checkout steps must disable persisted credentials
+    const syncCheckout = workflow.jobs['sync-catalogs'].steps.find(step => step.uses?.startsWith('actions/checkout@'))
+    expect(syncCheckout.with['persist-credentials']).toBe(false)
+
+    // Dry-run step must NOT receive GT secrets; live step is guarded by !inputs.dry_run
+    const dryRunStep = workflow.jobs['sync-catalogs'].steps.find(step => step.name.includes('dry-run'))
+    expect(dryRunStep.env?.GT_API_KEY).toBeUndefined()
+    expect(dryRunStep.env?.GT_PROJECT_ID).toBeUndefined()
+    const liveStep = workflow.jobs['sync-catalogs'].steps.find(step => step.name.includes('GT sync'))
+    expect(liveStep.if).toContain('!inputs.dry_run')
+    expect(liveStep.env.GT_API_KEY).toContain('secrets.GT_API_KEY')
+    expect(liveStep.env.GT_PROJECT_ID).toContain('secrets.GT_PROJECT_ID')
+
+    // PR publication runs in an isolated job with write permissions and optional TRANSLATIONS_SYNC_TOKEN
+    const publishJob = workflow.jobs['publish-pr']
+    expect(publishJob.needs).toContain('sync-catalogs')
+    expect(publishJob.if).toContain("github.ref == 'refs/heads/main'")
+    expect(publishJob.permissions).toEqual({ contents: 'write', 'pull-requests': 'write' })
+    const publishCheckout = publishJob.steps.find(step => step.uses?.startsWith('actions/checkout@'))
+    expect(publishCheckout.with['persist-credentials']).toBe(false)
+    const publishPrStep = publishJob.steps.find(step => step.env?.GH_TOKEN)
+    expect(publishPrStep.env.GH_TOKEN).toContain('secrets.TRANSLATIONS_SYNC_TOKEN || secrets.GITHUB_TOKEN')
   })
 
   it('blocks GT invocation if payload hygiene detects a secret, personal email, or orphan metadata key', () => {
@@ -218,7 +247,7 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
     const report = runCatalogSync({
       root: frontend,
       apiRoot: api,
-      locales: 'ja',
+      locales: 'all',
       releaseLocales: ['ja'],
       dryRun: true,
       rebindLock: true,
@@ -228,9 +257,126 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
 
     expect(report.ok, report.errors.join('\n')).toBe(true)
     expect(report.status).toBe('dry-run')
-    expect(report.gtArgs).toEqual(['gt', 'translate', '--omit-config-ids', '--locales', 'ja', '--no-save-local', '--force'])
+    expect(report.gtArgs).toEqual(['gt', 'translate', '--omit-config-ids', '--no-save-local', '--force'])
     expect(runGt).not.toHaveBeenCalled()
     expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(beforeLock)
+  })
+
+  it('rejects rebindLock when a partial locale subset is requested without calling GT', () => {
+    const { frontend, api, locales } = createFixtureWorkspace()
+    const beforeLock = readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')
+    const runGt = vi.fn()
+
+    expect(() => buildGtArgs({
+      requestedLocales: ['ja'],
+      configuredLocales: locales,
+      rebindLock: true,
+    })).toThrow(/rebind_lock requires all configured locales/)
+
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      rebindLock: true,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt,
+    })
+
+    expect(report.ok).toBe(false)
+    expect(report.failedStep).toBe('rebind_check')
+    expect(report.errors.some(err => err.includes('rebind_lock requires all configured locales'))).toBe(true)
+    expect(runGt).not.toHaveBeenCalled()
+    expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(beforeLock)
+  })
+
+  it('detects and restores any English source file mutation caused by GT', () => {
+    const { frontend, api, locales } = createFixtureWorkspace()
+    writeFileSync(join(api, 'config/locales/receipt_dates.yml'), 'en:\n  date:\n    formats:\n      short: "%b %d"\n')
+
+    const originalEnJson = readFileSync(join(frontend, 'src/locales/en.json'), 'utf-8')
+    const originalEnMetadata = readFileSync(join(frontend, 'src/locales/en.metadata.json'), 'utf-8')
+    const originalEnEmail = readFileSync(join(api, 'config/email_locales/en.yml'), 'utf-8')
+    const originalReceiptDates = readFileSync(join(api, 'config/locales/receipt_dates.yml'), 'utf-8')
+    const originalJaJson = readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')
+    const originalLock = readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')
+
+    const mutatingGt = vi.fn(() => {
+      // GT writes valid target files AND unexpectedly mutates English source files!
+      writeFileSync(join(frontend, 'src/locales/en.json'), JSON.stringify({
+        greeting: 'Mutated {{name}}',
+        buyButton: 'Buy tickets',
+      }, null, 2))
+      writeFileSync(join(frontend, 'src/locales/en.metadata.json'), '{}')
+      writeFileSync(join(api, 'config/email_locales/en.yml'), 'emails:\n  subject: "Mutated %{event}"\n  footer: "Thank you"\n')
+      writeFileSync(join(api, 'config/locales/receipt_dates.yml'), 'en:\n  date:\n    formats:\n      short: "MUTATED"\n')
+      writeFileSync(join(frontend, 'src/locales/ja.json'), JSON.stringify({
+        greeting: 'ようこそ {{name}}',
+        buyButton: 'チケット購入',
+      }, null, 2))
+      writeValidLock(frontend, 'brc_mutated_run', locales)
+    })
+
+    const report = runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt: mutatingGt,
+    })
+
+    expect(report.ok).toBe(false)
+    expect(report.failedStep).toBe('validation')
+    expect(report.restored).toBe(true)
+    expect(report.errors.some(err => err.includes('en.json') && err.includes('mutated by GT'))).toBe(true)
+    expect(report.errors.some(err => err.includes('en.metadata.json') && err.includes('mutated by GT'))).toBe(true)
+    expect(report.errors.some(err => err.includes('en.yml') && err.includes('mutated by GT'))).toBe(true)
+    expect(report.errors.some(err => err.includes('receipt_dates.yml') && err.includes('mutated by GT'))).toBe(true)
+
+    // All English source files, target files, and lockfile are restored atomically.
+    expect(readFileSync(join(frontend, 'src/locales/en.json'), 'utf-8')).toBe(originalEnJson)
+    expect(readFileSync(join(frontend, 'src/locales/en.metadata.json'), 'utf-8')).toBe(originalEnMetadata)
+    expect(readFileSync(join(api, 'config/email_locales/en.yml'), 'utf-8')).toBe(originalEnEmail)
+    expect(readFileSync(join(api, 'config/locales/receipt_dates.yml'), 'utf-8')).toBe(originalReceiptDates)
+    expect(readFileSync(join(frontend, 'src/locales/ja.json'), 'utf-8')).toBe(originalJaJson)
+    expect(readFileSync(join(frontend, 'gt-lock.json'), 'utf-8')).toBe(originalLock)
+  })
+
+  it('rejects unknown locale tokens in locales and releaseLocales before invoking GT', () => {
+    const { frontend, api } = createFixtureWorkspace()
+    const runGt = vi.fn()
+
+    expect(() => runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja,jpx',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt,
+    })).toThrow(/Unsupported sync locale "jpx"/)
+
+    expect(() => runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      releaseLocales: 'ja,jpx',
+      dryRun: false,
+      env: { GT_API_KEY: 'gt_key', GT_PROJECT_ID: 'prj_hafapass' },
+      runGt,
+    })).toThrow(/Unsupported release locale "jpx"/)
+
+    expect(() => runCatalogSync({
+      root: frontend,
+      apiRoot: api,
+      locales: 'ja',
+      releaseLocales: ['jpx'],
+      dryRun: true,
+      env: {},
+      runGt,
+    })).toThrow(/Unsupported release locale "jpx"/)
+
+    expect(runGt).not.toHaveBeenCalled()
   })
 
   it('restores all snapshotted files atomically and records retry ownership on GT error or invalid output', () => {
@@ -430,5 +576,29 @@ describe('trusted catalog sync workflow and offline parity gate', () => {
     })
     expect(parity.ok).toBe(false)
     expect(parity.problems.some(err => err.includes('ticket_documents.ja.yml') && err.includes('status_change'))).toBe(true)
+  })
+
+  it('reports clean parity errors instead of throwing when English source files are malformed or contain YAML aliases', () => {
+    const { frontend, api } = createFixtureWorkspace({ includeJaDoc: true })
+    writeFileSync(join(frontend, 'src/locales/en.json'), '{not-valid-json')
+    writeFileSync(join(api, 'config/email_locales/en.yml'), 'emails:\n  subject: &s "Tickets for %{event}"\n  footer: *s\n')
+
+    const strictParity = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en,ja' },
+    })
+    expect(strictParity.ok).toBe(false)
+    expect(strictParity.problems.some(err => err.includes('en.json') && err.includes('English source is not valid JSON'))).toBe(true)
+    expect(strictParity.problems.some(err => err.includes('en.yml') && err.includes('English source is not valid YAML'))).toBe(true)
+
+    const bootstrapParity = verifyCommittedCatalogParity({
+      root: frontend,
+      apiRoot: api,
+      env: { VITE_ENABLED_LOCALES: 'en' },
+    })
+    expect(bootstrapParity.ok).toBe(false)
+    expect(bootstrapParity.problems.some(err => err.includes('English source is not valid JSON'))).toBe(true)
+    expect(bootstrapParity.problems.some(err => err.includes('English source is not valid YAML'))).toBe(true)
   })
 })

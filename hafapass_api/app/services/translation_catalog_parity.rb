@@ -273,7 +273,7 @@ module TranslationCatalogParity
     return { error: "#{file}: root must be a YAML mapping" } unless parsed.is_a?(Hash)
 
     { data: parsed }
-  rescue Psych::SyntaxError, Psych::DisallowedClass => e
+  rescue Psych::Exception => e
     { error: "#{file}: not valid YAML (#{e.message.lines.first&.strip})" }
   end
 
