@@ -1,4 +1,26 @@
+import i18next from 'i18next'
 import { DEFAULT_EVENT_TIME_ZONE } from './eventTime'
+import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
+
+const NIGHT_STATUS_STYLES = {
+  cancelled: 'bg-red-100 text-red-800',
+  refund_pending: 'bg-amber-100 text-amber-900',
+  postponed: 'bg-amber-100 text-amber-900',
+  checked_in: 'bg-emerald-100 text-emerald-800',
+  transferred: 'bg-amber-100 text-amber-900',
+  access_paused: 'bg-amber-100 text-amber-900',
+  tonight: 'bg-brand-100 text-brand-900',
+  upcoming: 'bg-brand-50 text-brand-800',
+  past: 'bg-neutral-100 text-neutral-700',
+}
+
+function nightStatus(code, locale) {
+  return {
+    code,
+    label: i18next.t(`passTicket.nightStatus.${code}`, { lng: normalizeLanguage(locale) || DEFAULT_LANGUAGE }),
+    className: NIGHT_STATUS_STYLES[code],
+  }
+}
 
 function localDateKey(value, timeZone = DEFAULT_EVENT_TIME_ZONE) {
   if (!value) return null
@@ -23,28 +45,28 @@ export function sortedChildTickets(childTickets = []) {
   })
 }
 
-export function getChildNightStatus(child, now = new Date()) {
+export function getChildNightStatus(child, now = new Date(), { locale = activeIntlLocale() } = {}) {
   const tz = child.event?.timezone || DEFAULT_EVENT_TIME_ZONE
   const eventStatus = child.event?.status
   const blockReason = (child.admission_block_reason || '').toLowerCase()
 
   if (child.status === 'cancelled' || eventStatus === 'cancelled') {
-    return { code: 'cancelled', label: 'Cancelled', className: 'bg-red-100 text-red-800' }
+    return nightStatus('cancelled', locale)
   }
   if (child.refund_pending || blockReason.includes('refund')) {
-    return { code: 'refund_pending', label: 'Refund Pending', className: 'bg-amber-100 text-amber-900' }
+    return nightStatus('refund_pending', locale)
   }
   if (eventStatus === 'postponed') {
-    return { code: 'postponed', label: 'Postponed', className: 'bg-amber-100 text-amber-900' }
+    return nightStatus('postponed', locale)
   }
   if (child.status === 'checked_in') {
-    return { code: 'checked_in', label: 'Checked In', className: 'bg-emerald-100 text-emerald-800' }
+    return nightStatus('checked_in', locale)
   }
   if (child.status === 'transferred') {
-    return { code: 'transferred', label: 'Transferred', className: 'bg-amber-100 text-amber-900' }
+    return nightStatus('transferred', locale)
   }
   if (child.status === 'issued' && child.admission_allowed === false) {
-    return { code: 'access_paused', label: 'Access Paused', className: 'bg-amber-100 text-amber-900' }
+    return nightStatus('access_paused', locale)
   }
 
   const startKey = localDateKey(child.event?.starts_at, tz)
@@ -57,12 +79,12 @@ export function getChildNightStatus(child, now = new Date()) {
     (startKey && nowKey && startKey === nowKey) ||
     (startMs !== null && endMs !== null && startMs <= nowMs && endMs >= nowMs)
   )) {
-    return { code: 'tonight', label: 'Tonight', className: 'bg-brand-100 text-brand-900' }
+    return nightStatus('tonight', locale)
   }
   if (child.status === 'issued' && ((startKey && nowKey && startKey > nowKey) || (startMs !== null && startMs > nowMs))) {
-    return { code: 'upcoming', label: 'Upcoming', className: 'bg-brand-50 text-brand-800' }
+    return nightStatus('upcoming', locale)
   }
-  return { code: 'past', label: 'Past', className: 'bg-neutral-100 text-neutral-700' }
+  return nightStatus('past', locale)
 }
 
 export function selectSpotlightNight(childTickets = [], now = new Date()) {
