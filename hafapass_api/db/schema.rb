@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -2560,6 +2560,100 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.check_constraint "submission_count >= 0", name: "repayment_operations_submission_count_nonnegative"
   end
 
+  create_table "roster_commit_run_items", force: :cascade do |t|
+    t.bigint "roster_commit_run_id", null: false
+    t.bigint "roster_import_row_id"
+    t.bigint "event_id", null: false
+    t.bigint "roster_participant_id"
+    t.bigint "order_id"
+    t.bigint "ticket_id"
+    t.integer "row_number", null: false
+    t.string "status", default: "pending", null: false
+    t.string "reason_code"
+    t.datetime "processed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_roster_commit_run_items_on_event_id"
+    t.index ["order_id"], name: "index_roster_commit_run_items_on_order_id"
+    t.index ["roster_commit_run_id", "row_number"], name: "index_roster_commit_run_items_on_run_and_row", unique: true
+    t.index ["roster_commit_run_id", "status", "row_number"], name: "index_roster_commit_run_items_on_run_status_row"
+    t.index ["roster_import_row_id"], name: "index_roster_commit_run_items_on_roster_import_row_id"
+    t.index ["roster_participant_id"], name: "index_roster_commit_run_items_on_roster_participant_id"
+    t.index ["ticket_id"], name: "index_roster_commit_run_items_on_ticket_id"
+    t.check_constraint "row_number >= 1", name: "roster_commit_run_items_row_positive"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'issued'::character varying::text, 'already_issued'::character varying::text, 'skipped'::character varying::text, 'conflict'::character varying::text, 'failed'::character varying::text])", name: "roster_commit_run_items_status_valid"
+  end
+
+  create_table "roster_commit_runs", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "roster_import_preview_id"
+    t.bigint "roster_event_configuration_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.bigint "initiated_by_id", null: false
+    t.string "idempotency_key_digest", limit: 64, null: false
+    t.string "request_digest", limit: 64, null: false
+    t.integer "preview_revision", null: false
+    t.string "status", default: "queued", null: false
+    t.string "lease_token", limit: 64
+    t.bigint "lease_epoch", default: 0, null: false
+    t.datetime "lease_expires_at"
+    t.datetime "last_heartbeat_at"
+    t.integer "total_eligible_rows", default: 0, null: false
+    t.integer "processed_count", default: 0, null: false
+    t.integer "issued_count", default: 0, null: false
+    t.integer "already_issued_count", default: 0, null: false
+    t.integer "skipped_count", default: 0, null: false
+    t.integer "failed_count", default: 0, null: false
+    t.integer "held_confirmation_count", default: 0, null: false
+    t.integer "no_email_count", default: 0, null: false
+    t.integer "last_processed_row_number", default: 0, null: false
+    t.string "pause_reason"
+    t.string "failure_code"
+    t.string "failure_message"
+    t.datetime "started_at"
+    t.datetime "paused_at"
+    t.datetime "completed_at"
+    t.jsonb "metrics", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id", "idempotency_key_digest"], name: "index_roster_commit_runs_on_event_and_key", unique: true
+    t.index ["event_id"], name: "index_roster_commit_runs_one_active_per_event", unique: true, where: "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('paused_stock'::character varying)::text, ('paused_operator'::character varying)::text]))"
+    t.index ["initiated_by_id"], name: "index_roster_commit_runs_on_initiated_by_id"
+    t.index ["inventory_allocation_id"], name: "index_roster_commit_runs_on_inventory_allocation_id"
+    t.index ["organization_id"], name: "index_roster_commit_runs_on_organization_id"
+    t.index ["roster_event_configuration_id"], name: "index_roster_commit_runs_on_roster_event_configuration_id"
+    t.index ["roster_import_preview_id"], name: "index_roster_commit_runs_on_roster_import_preview_id"
+    t.index ["status", "lease_expires_at"], name: "index_roster_commit_runs_recoverable", where: "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text]))"
+    t.check_constraint "char_length(idempotency_key_digest::text) = 64", name: "roster_commit_runs_key_digest_length"
+    t.check_constraint "char_length(request_digest::text) = 64", name: "roster_commit_runs_request_digest_length"
+    t.check_constraint "lease_epoch >= 0", name: "roster_commit_runs_lease_epoch_nonnegative"
+    t.check_constraint "preview_revision >= 1", name: "roster_commit_runs_preview_revision_positive"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying::text, 'running'::character varying::text, 'paused_stock'::character varying::text, 'paused_operator'::character varying::text, 'completed'::character varying::text, 'failed'::character varying::text, 'cancelled'::character varying::text, 'expired'::character varying::text])", name: "roster_commit_runs_status_valid"
+    t.check_constraint "total_eligible_rows >= 0 AND processed_count >= 0 AND issued_count >= 0 AND already_issued_count >= 0 AND skipped_count >= 0 AND failed_count >= 0 AND held_confirmation_count >= 0 AND no_email_count >= 0 AND last_processed_row_number >= 0", name: "roster_commit_runs_counts_nonnegative"
+  end
+
+  create_table "roster_event_configurations", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "ticket_type_id", null: false
+    t.bigint "bulk_inventory_allocation_id", null: false
+    t.bigint "late_inventory_allocation_id", null: false
+    t.bigint "configured_by_id", null: false
+    t.datetime "issuance_cutoff_at"
+    t.datetime "paused_at"
+    t.string "pause_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["bulk_inventory_allocation_id"], name: "index_roster_event_configs_on_bulk_allocation", unique: true
+    t.index ["configured_by_id"], name: "index_roster_event_configurations_on_configured_by_id"
+    t.index ["event_id"], name: "index_roster_event_configurations_on_event_id", unique: true
+    t.index ["late_inventory_allocation_id"], name: "index_roster_event_configs_on_late_allocation", unique: true
+    t.index ["organization_id"], name: "index_roster_event_configurations_on_organization_id"
+    t.index ["ticket_type_id"], name: "index_roster_event_configurations_on_ticket_type_id", unique: true
+    t.check_constraint "bulk_inventory_allocation_id <> late_inventory_allocation_id", name: "roster_event_configs_distinct_holds"
+  end
+
   create_table "roster_import_previews", force: :cascade do |t|
     t.bigint "created_by_id", null: false
     t.bigint "organization_id", null: false
@@ -2586,6 +2680,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.string "invalidation_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "already_issued_count", default: 0, null: false
     t.index ["created_by_id"], name: "index_roster_import_previews_on_created_by_id"
     t.index ["event_id", "created_at"], name: "index_roster_import_previews_on_event_id_and_created_at"
     t.index ["event_id"], name: "index_roster_import_previews_on_event_id"
@@ -2593,6 +2688,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.index ["organization_id"], name: "index_roster_import_previews_on_organization_id"
     t.index ["roster_deadline_at"], name: "index_roster_import_previews_on_roster_deadline_at"
     t.check_constraint "accepted_status_count >= 0", name: "roster_import_previews_accepted_status_count_nonnegative"
+    t.check_constraint "already_issued_count >= 0", name: "roster_import_previews_already_issued_count_nonnegative"
     t.check_constraint "excluded_count >= 0", name: "roster_import_previews_excluded_count_nonnegative"
     t.check_constraint "expires_at > created_at", name: "roster_import_previews_expires_after_creation"
     t.check_constraint "invalid_count >= 0", name: "roster_import_previews_invalid_count_nonnegative"
@@ -2626,6 +2722,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.integer "duplicate_of_row_number"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.text "academy"
+    t.text "division"
+    t.text "member_id_value"
+    t.text "registration_number_value"
+    t.bigint "matched_participant_id"
     t.index ["event_id", "member_id_digest"], name: "index_roster_import_rows_on_event_and_member_digest", where: "(member_id_digest IS NOT NULL)"
     t.index ["event_id", "source_scope", "registration_number_digest"], name: "index_roster_import_rows_on_event_source_and_reg_digest", where: "(registration_number_digest IS NOT NULL)"
     t.index ["roster_import_preview_id", "outcome"], name: "index_roster_import_rows_on_preview_and_outcome"
@@ -2636,10 +2737,131 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
     t.check_constraint "duplicate_of_row_number IS NULL OR duplicate_of_row_number >= 1", name: "roster_import_rows_duplicate_row_positive"
     t.check_constraint "email_choice::text = ANY (ARRAY['use_email'::character varying::text, 'issue_without_email'::character varying::text, 'needs_resolution'::character varying::text, 'none'::character varying::text])", name: "roster_import_rows_email_choice_valid"
     t.check_constraint "member_id_digest IS NULL OR char_length(member_id_digest::text) = 64", name: "roster_import_rows_member_digest_length"
-    t.check_constraint "outcome::text = ANY (ARRAY['ready'::character varying::text, 'repeated'::character varying::text, 'excluded'::character varying::text, 'review'::character varying::text, 'invalid'::character varying::text])", name: "roster_import_rows_outcome_valid"
+    t.check_constraint "outcome::text = ANY (ARRAY['ready'::character varying::text, 'repeated'::character varying::text, 'already_issued'::character varying::text, 'excluded'::character varying::text, 'review'::character varying::text, 'invalid'::character varying::text])", name: "roster_import_rows_outcome_valid_v2"
     t.check_constraint "registration_number_digest IS NULL OR char_length(registration_number_digest::text) = 64", name: "roster_import_rows_reg_digest_length"
     t.check_constraint "row_number >= 1", name: "roster_import_rows_row_number_positive"
     t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_rows_source_scope_valid"
+  end
+
+  create_table "roster_manual_requests", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "roster_event_configuration_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.bigint "requested_by_id", null: false
+    t.bigint "roster_participant_id"
+    t.bigint "order_id"
+    t.bigint "ticket_id"
+    t.string "channel", null: false
+    t.string "idempotency_key_digest", limit: 64, null: false
+    t.string "request_digest", limit: 64, null: false
+    t.string "status", default: "pending", null: false
+    t.string "lease_token", limit: 64
+    t.datetime "lease_expires_at"
+    t.string "failure_code"
+    t.string "failure_message"
+    t.datetime "erased_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id", "idempotency_key_digest"], name: "index_roster_manual_requests_on_event_and_key", unique: true
+    t.index ["inventory_allocation_id"], name: "index_roster_manual_requests_on_inventory_allocation_id"
+    t.index ["order_id"], name: "index_roster_manual_requests_on_order_id"
+    t.index ["organization_id"], name: "index_roster_manual_requests_on_organization_id"
+    t.index ["requested_by_id"], name: "index_roster_manual_requests_on_requested_by_id"
+    t.index ["roster_event_configuration_id"], name: "index_roster_manual_requests_on_roster_event_configuration_id"
+    t.index ["roster_participant_id"], name: "index_roster_manual_requests_on_roster_participant_id"
+    t.index ["ticket_id"], name: "index_roster_manual_requests_on_ticket_id"
+    t.check_constraint "channel::text = ANY (ARRAY['pre_event'::character varying::text, 'door'::character varying::text])", name: "roster_manual_requests_channel_valid"
+    t.check_constraint "char_length(idempotency_key_digest::text) = 64", name: "roster_manual_requests_key_digest_length"
+    t.check_constraint "char_length(request_digest::text) = 64", name: "roster_manual_requests_request_digest_length"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'issued'::character varying::text, 'already_issued'::character varying::text, 'failed'::character varying::text, 'erased'::character varying::text])", name: "roster_manual_requests_status_valid"
+  end
+
+  create_table "roster_participant_aliases", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "roster_participant_id", null: false
+    t.string "alias_kind", null: false
+    t.string "source_scope"
+    t.string "alias_digest", limit: 64, null: false
+    t.boolean "active", default: true, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id", "alias_digest"], name: "index_roster_aliases_unique_member_id", unique: true, where: "(((alias_kind)::text = 'member_id'::text) AND (active = true))"
+    t.index ["event_id", "source_scope", "alias_digest"], name: "index_roster_aliases_unique_reg_number", unique: true, where: "(((alias_kind)::text = 'registration_number'::text) AND (active = true))"
+    t.index ["organization_id"], name: "index_roster_participant_aliases_on_organization_id"
+    t.index ["roster_participant_id", "source_scope"], name: "index_roster_aliases_one_reg_per_participant_scope", unique: true, where: "(((alias_kind)::text = 'registration_number'::text) AND (active = true))"
+    t.index ["roster_participant_id"], name: "index_roster_aliases_one_member_per_participant", unique: true, where: "(((alias_kind)::text = 'member_id'::text) AND (active = true))"
+    t.check_constraint "alias_kind::text = 'member_id'::text AND source_scope IS NULL OR alias_kind::text = 'registration_number'::text AND (source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text]))", name: "roster_participant_aliases_scope_consistent"
+    t.check_constraint "alias_kind::text = ANY (ARRAY['member_id'::character varying::text, 'registration_number'::character varying::text])", name: "roster_participant_aliases_kind_valid"
+    t.check_constraint "char_length(alias_digest::text) = 64", name: "roster_participant_aliases_digest_length"
+  end
+
+  create_table "roster_participant_tickets", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "roster_participant_id"
+    t.bigint "order_id", null: false
+    t.bigint "ticket_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.bigint "roster_commit_run_id"
+    t.bigint "roster_manual_request_id"
+    t.string "issuance_kind", null: false
+    t.string "email_intent", null: false
+    t.string "confirmation_state", default: "held", null: false
+    t.string "status", default: "active", null: false
+    t.datetime "voided_at"
+    t.datetime "erased_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_roster_participant_tickets_on_event_id"
+    t.index ["inventory_allocation_id"], name: "index_roster_participant_tickets_on_inventory_allocation_id"
+    t.index ["order_id"], name: "index_roster_participant_tickets_on_order_id", unique: true
+    t.index ["organization_id"], name: "index_roster_participant_tickets_on_organization_id"
+    t.index ["roster_commit_run_id"], name: "index_roster_participant_tickets_on_roster_commit_run_id"
+    t.index ["roster_manual_request_id"], name: "index_roster_participant_tickets_on_roster_manual_request_id"
+    t.index ["roster_participant_id"], name: "index_roster_participant_tickets_one_active_per_participant", unique: true, where: "((roster_participant_id IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["ticket_id"], name: "index_roster_participant_tickets_on_ticket_id", unique: true
+    t.check_constraint "confirmation_state::text = ANY (ARRAY['held'::character varying::text, 'no_email'::character varying::text, 'released'::character varying::text, 'erased'::character varying::text])", name: "roster_participant_tickets_confirmation_state_valid"
+    t.check_constraint "email_intent::text = ANY (ARRAY['held'::character varying::text, 'no_email'::character varying::text])", name: "roster_participant_tickets_email_intent_valid"
+    t.check_constraint "issuance_kind::text = ANY (ARRAY['bulk_import'::character varying::text, 'manual_pre_event'::character varying::text, 'manual_door'::character varying::text])", name: "roster_participant_tickets_issuance_kind_valid"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'voided'::character varying::text, 'erased'::character varying::text])", name: "roster_participant_tickets_status_valid"
+  end
+
+  create_table "roster_participants", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "active_order_id"
+    t.bigint "active_ticket_id"
+    t.bigint "erased_by_privacy_request_id"
+    t.text "display_name"
+    t.text "academy"
+    t.text "division"
+    t.text "asjjf_member_id"
+    t.text "asjjf_gi_registration_number"
+    t.text "asjjf_no_gi_registration_number"
+    t.text "contact_email"
+    t.string "contact_hold_state", default: "absent", null: false
+    t.string "contact_hold_digest", limit: 64
+    t.string "email_delivery_intent", default: "held", null: false
+    t.string "issuance_status", default: "issued", null: false
+    t.string "source_channel", null: false
+    t.datetime "admitted_at"
+    t.datetime "erased_at"
+    t.datetime "retention_anonymized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["active_order_id"], name: "index_roster_participants_on_active_order_unique", unique: true, where: "(active_order_id IS NOT NULL)"
+    t.index ["active_ticket_id"], name: "index_roster_participants_on_active_ticket_unique", unique: true, where: "(active_ticket_id IS NOT NULL)"
+    t.index ["created_at"], name: "index_roster_participants_on_retention_unarchived", where: "(retention_anonymized_at IS NULL)"
+    t.index ["event_id", "issuance_status"], name: "index_roster_participants_on_event_and_status"
+    t.index ["event_id"], name: "index_roster_participants_on_event_id"
+    t.index ["organization_id"], name: "index_roster_participants_on_organization_id"
+    t.check_constraint "contact_hold_digest IS NULL OR char_length(contact_hold_digest::text) = 64", name: "roster_participants_contact_hold_digest_length"
+    t.check_constraint "contact_hold_state::text = ANY (ARRAY['unknown'::character varying::text, 'absent'::character varying::text, 'present'::character varying::text, 'suppressed'::character varying::text])", name: "roster_participants_contact_hold_state_valid"
+    t.check_constraint "email_delivery_intent::text = ANY (ARRAY['held'::character varying::text, 'no_email'::character varying::text, 'erased'::character varying::text])", name: "roster_participants_email_delivery_intent_valid"
+    t.check_constraint "issuance_status::text = ANY (ARRAY['issued'::character varying::text, 'voided'::character varying::text, 'erased'::character varying::text])", name: "roster_participants_issuance_status_valid"
+    t.check_constraint "source_channel::text = ANY (ARRAY['bulk_import'::character varying::text, 'manual_pre_event'::character varying::text, 'manual_door'::character varying::text])", name: "roster_participants_source_channel_valid"
   end
 
   create_table "runtime_alert_states", primary_key: "signal", id: :string, force: :cascade do |t|
@@ -3786,11 +4008,53 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
   add_foreign_key "repayment_operations", "never_fulfilled_captures"
   add_foreign_key "repayment_operations", "payments"
   add_foreign_key "repayment_operations", "refunds"
+  add_foreign_key "roster_commit_run_items", "events", on_delete: :restrict
+  add_foreign_key "roster_commit_run_items", "orders", on_delete: :restrict
+  add_foreign_key "roster_commit_run_items", "roster_commit_runs", on_delete: :cascade
+  add_foreign_key "roster_commit_run_items", "roster_import_rows", on_delete: :nullify
+  add_foreign_key "roster_commit_run_items", "roster_participants", on_delete: :nullify
+  add_foreign_key "roster_commit_run_items", "tickets", on_delete: :restrict
+  add_foreign_key "roster_commit_runs", "events", on_delete: :restrict
+  add_foreign_key "roster_commit_runs", "inventory_allocations", on_delete: :restrict
+  add_foreign_key "roster_commit_runs", "organizations", on_delete: :restrict
+  add_foreign_key "roster_commit_runs", "roster_event_configurations", on_delete: :restrict
+  add_foreign_key "roster_commit_runs", "roster_import_previews", on_delete: :nullify
+  add_foreign_key "roster_commit_runs", "users", column: "initiated_by_id", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "events", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "inventory_allocations", column: "bulk_inventory_allocation_id", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "inventory_allocations", column: "late_inventory_allocation_id", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "organizations", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "ticket_types", on_delete: :restrict
+  add_foreign_key "roster_event_configurations", "users", column: "configured_by_id", on_delete: :restrict
   add_foreign_key "roster_import_previews", "events", on_delete: :restrict
   add_foreign_key "roster_import_previews", "organizations", on_delete: :restrict
   add_foreign_key "roster_import_previews", "users", column: "created_by_id", on_delete: :restrict
   add_foreign_key "roster_import_rows", "events", on_delete: :restrict
   add_foreign_key "roster_import_rows", "roster_import_previews", on_delete: :cascade
+  add_foreign_key "roster_manual_requests", "events", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "inventory_allocations", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "orders", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "organizations", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "roster_event_configurations", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "roster_participants", on_delete: :nullify
+  add_foreign_key "roster_manual_requests", "tickets", on_delete: :restrict
+  add_foreign_key "roster_manual_requests", "users", column: "requested_by_id", on_delete: :restrict
+  add_foreign_key "roster_participant_aliases", "events", on_delete: :restrict
+  add_foreign_key "roster_participant_aliases", "organizations", on_delete: :restrict
+  add_foreign_key "roster_participant_aliases", "roster_participants", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "events", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "inventory_allocations", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "orders", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "organizations", on_delete: :restrict
+  add_foreign_key "roster_participant_tickets", "roster_commit_runs", on_delete: :nullify
+  add_foreign_key "roster_participant_tickets", "roster_manual_requests", on_delete: :nullify
+  add_foreign_key "roster_participant_tickets", "roster_participants", on_delete: :nullify
+  add_foreign_key "roster_participant_tickets", "tickets", on_delete: :restrict
+  add_foreign_key "roster_participants", "events", on_delete: :restrict
+  add_foreign_key "roster_participants", "orders", column: "active_order_id", on_delete: :restrict
+  add_foreign_key "roster_participants", "organizations", on_delete: :restrict
+  add_foreign_key "roster_participants", "privacy_requests", column: "erased_by_privacy_request_id", on_delete: :restrict
+  add_foreign_key "roster_participants", "tickets", column: "active_ticket_id", on_delete: :restrict
   add_foreign_key "scanner_devices", "events", on_delete: :restrict
   add_foreign_key "scanner_devices", "organizations", on_delete: :restrict
   add_foreign_key "scanner_devices", "users", on_delete: :restrict

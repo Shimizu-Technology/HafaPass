@@ -55,6 +55,7 @@ class PromoCode < ApplicationRecord
   validates :max_per_buyer, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validate :chronological_redemption_window
   validate :ticket_types_belong_to_event
+  validate :ticket_types_not_roster_reserved
   validate :access_code_unlocks_ticket_types
   validate :usage_unit_fixed_after_redemption
 
@@ -282,6 +283,15 @@ class PromoCode < ApplicationRecord
     return if promo_code_ticket_types.all? { |link| link.ticket_type.nil? || link.ticket_type.event_id == event_id }
 
     errors.add(:ticket_types, "must belong to this event")
+  end
+
+  def ticket_types_not_roster_reserved
+    active_links = promo_code_ticket_types.reject(&:marked_for_destruction?)
+    type_ids = active_links.filter_map(&:ticket_type_id)
+    return if type_ids.empty?
+    return unless RosterEventConfiguration.where(ticket_type_id: type_ids).exists?
+
+    errors.add(:ticket_types, "cannot include a reserved participant roster ticket type")
   end
 
   def access_code_unlocks_ticket_types

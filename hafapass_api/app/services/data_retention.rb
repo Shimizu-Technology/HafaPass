@@ -535,6 +535,21 @@ class DataRetention
       return LegalHold.active.where(scope_type: "event", scope_value: record.id.to_s)
         .or(LegalHold.active.where(scope_type: "organization", scope_value: record.organization_id.to_s)).exists?
     end
+    if record.is_a?(RosterParticipant)
+      hold_subject = RosterImports::IndividualEraser::ParticipantHoldSubject.new(
+        event_id: record.event_id,
+        email: record.contact_email,
+        contact_hold_state: record.contact_hold_state,
+        contact_hold_digest: record.contact_hold_digest
+      )
+      return RosterImports::LegalHoldGuard.subject_scope_held?(
+        organization_id: record.organization_id,
+        event_id: record.event_id,
+        order_id: record.active_order_id,
+        emails: [record.contact_email].compact,
+        rows: [hold_subject]
+      )
+    end
 
     scopes = []
     scopes << ["organization", record.organization_id.to_s] if record.respond_to?(:organization_id) && record.organization_id
@@ -618,6 +633,21 @@ class DataRetention
       WaiverSigningLink.where(id: record.id).update_all(
         recipient_email: "deleted+waiver-link-#{record.id}@privacy.invalid",
         participant_name: nil,
+        retention_anonymized_at: Time.current,
+        updated_at: Time.current
+      )
+    when RosterParticipant
+      RosterParticipantAlias.where(roster_participant_id: record.id).delete_all
+      RosterParticipant.where(id: record.id).update_all(
+        display_name: nil,
+        academy: nil,
+        division: nil,
+        asjjf_member_id: nil,
+        asjjf_gi_registration_number: nil,
+        asjjf_no_gi_registration_number: nil,
+        contact_email: nil,
+        contact_hold_state: "absent",
+        contact_hold_digest: nil,
         retention_anonymized_at: Time.current,
         updated_at: Time.current
       )

@@ -296,11 +296,25 @@ Rails.application.routes.draw do
               post :redeem
             end
           end
+          resource :roster_configuration, only: [:show, :update], controller: "roster_configurations", format: false do
+            post :pause
+            post :resume
+          end
           resources :roster_import_previews, only: [:index, :show, :create, :destroy], format: false do
             member do
               patch :resolve_no_email
+              post :commit, to: "roster_commit_runs#create"
             end
           end
+          resources :roster_commit_runs, only: [:index, :show, :create], format: false do
+            member do
+              post :pause
+              post :resume
+              post :cancel
+            end
+          end
+          resources :roster_manual_issues, only: [:create], format: false
+          resources :roster_participants, only: [:index], format: false
           # Waitlist management
           resources :waitlist, only: [:index, :destroy], controller: "waitlist" do
             get :export, on: :collection

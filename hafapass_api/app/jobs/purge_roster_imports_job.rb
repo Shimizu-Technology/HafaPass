@@ -6,9 +6,15 @@ class PurgeRosterImportsJob < ApplicationJob
   retry_on ActiveJob::EnqueueError, SolidQueue::Job::EnqueueError, wait: 30.seconds, attempts: 3
 
   def perform(at: nil, event_id: nil, max_previews: nil, cursor: nil)
+    effective_at = at || Time.current
+    # Non-destructive terminal expiry of stale/paused commit runs runs even when
+    # ROSTER_IMPORT_PURGE_ENABLED is off (dry-run default) so expired paused runs
+    # never permanently block future commits.
+    RosterImports::RunControl.expire_stale_runs!(at: effective_at, event_id: event_id)
+
     dry_run = !RosterImports::Config.purge_enabled?
     result = RosterImports::Purger.call(
-      at: at || Time.current, dry_run: dry_run, event_id: event_id, cursor: cursor,
+      at: effective_at, dry_run: dry_run, event_id: event_id, cursor: cursor,
       max_previews: max_previews || RosterImports::Purger::MAX_PREVIEWS_PER_RUN
     )
     Rails.logger.info(

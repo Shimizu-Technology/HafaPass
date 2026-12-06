@@ -71,7 +71,7 @@ module RosterImports
           raise Error.new("Preview not found for this event.", code: "not_found", status: :not_found)
         end
 
-        unless OrganizationAuthorization.allowed?(user: actor, organization: locked_org, permission: :manage_attendees, event: locked_event)
+        unless Authorization.can_preview?(user: actor, organization: locked_org, event: locked_event)
           raise Error.new("You do not have permission to update this preview.", code: "forbidden", status: :forbidden)
         end
 
