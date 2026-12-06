@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1510,6 +1510,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.datetime "replay_requested_at"
     t.bigint "audience_mailing_id"
     t.bigint "platform_subscriber_id"
+    t.text "encrypted_outbound_payload"
+    t.text "encrypted_outbound_wire_body"
+    t.datetime "content_replay_blocked_at"
+    t.string "content_replay_block_reason", limit: 32
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
@@ -1527,9 +1531,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.index ["retention_anonymized_at"], name: "index_message_deliveries_on_retention_anonymized_at"
     t.index ["status", "updated_at"], name: "index_message_deliveries_on_status_and_updated_at"
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
+    t.check_constraint "NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_payload IS NOT NULL) AND NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_wire_body IS NOT NULL) AND NOT (encrypted_outbound_payload IS NOT NULL AND outbound_wire_body IS NOT NULL)", name: "message_deliveries_single_content_format"
     t.check_constraint "attempts >= 0", name: "message_deliveries_attempts_nonnegative"
+    t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
-    t.check_constraint "outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text)", name: "message_deliveries_wire_digest_matches"
+    t.check_constraint "outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text) OR outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body <> ''::text AND wire_body_digest IS NOT NULL AND wire_body_digest::text ~ '^[0-9a-f]{64}$'::text", name: "message_deliveries_dual_wire_digest_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4, 5, 6, 7, 8])", name: "message_deliveries_status_valid"
   end
 
@@ -2552,6 +2558,88 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.check_constraint "source::text = ANY (ARRAY['automatic'::character varying::text, 'admin_late_capture'::character varying::text, 'admin_order_refund'::character varying::text, 'fraud_warning'::character varying::text, 'evaluator'::character varying::text, 'queue_retry'::character varying::text, 'adoption'::character varying::text])", name: "repayment_operations_source_valid"
     t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying::text, 'submitting'::character varying::text, 'unknown'::character varying::text, 'succeeded'::character varying::text, 'failed_terminal'::character varying::text])", name: "repayment_operations_state_valid"
     t.check_constraint "submission_count >= 0", name: "repayment_operations_submission_count_nonnegative"
+  end
+
+  create_table "roster_import_previews", force: :cascade do |t|
+    t.bigint "created_by_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "event_id", null: false
+    t.string "source_scope", null: false
+    t.string "status", default: "previewed", null: false
+    t.integer "revision", default: 1, null: false
+    t.boolean "eligible_only_confirmed", default: false, null: false
+    t.boolean "has_status_column", default: false, null: false
+    t.string "name_mode", null: false
+    t.string "name_order", default: "given_first", null: false
+    t.integer "accepted_status_count", default: 0, null: false
+    t.integer "total_rows", default: 0, null: false
+    t.integer "ready_count", default: 0, null: false
+    t.integer "repeated_count", default: 0, null: false
+    t.integer "excluded_count", default: 0, null: false
+    t.integer "review_count", default: 0, null: false
+    t.integer "invalid_count", default: 0, null: false
+    t.integer "no_email_count", default: 0, null: false
+    t.datetime "expires_at", null: false
+    t.datetime "roster_deadline_at", null: false
+    t.datetime "staging_purged_at"
+    t.datetime "invalidated_at"
+    t.string "invalidation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_id"], name: "index_roster_import_previews_on_created_by_id"
+    t.index ["event_id", "created_at"], name: "index_roster_import_previews_on_event_id_and_created_at"
+    t.index ["event_id"], name: "index_roster_import_previews_on_event_id"
+    t.index ["expires_at"], name: "index_roster_import_previews_on_unpurged_expires_at", where: "(staging_purged_at IS NULL)"
+    t.index ["organization_id"], name: "index_roster_import_previews_on_organization_id"
+    t.index ["roster_deadline_at"], name: "index_roster_import_previews_on_roster_deadline_at"
+    t.check_constraint "accepted_status_count >= 0", name: "roster_import_previews_accepted_status_count_nonnegative"
+    t.check_constraint "excluded_count >= 0", name: "roster_import_previews_excluded_count_nonnegative"
+    t.check_constraint "expires_at > created_at", name: "roster_import_previews_expires_after_creation"
+    t.check_constraint "invalid_count >= 0", name: "roster_import_previews_invalid_count_nonnegative"
+    t.check_constraint "name_mode::text = ANY (ARRAY['full'::character varying::text, 'split'::character varying::text])", name: "roster_import_previews_name_mode_valid"
+    t.check_constraint "name_order::text = ANY (ARRAY['given_first'::character varying::text, 'family_first'::character varying::text])", name: "roster_import_previews_name_order_valid"
+    t.check_constraint "no_email_count >= 0", name: "roster_import_previews_no_email_count_nonnegative"
+    t.check_constraint "ready_count >= 0", name: "roster_import_previews_ready_count_nonnegative"
+    t.check_constraint "repeated_count >= 0", name: "roster_import_previews_repeated_count_nonnegative"
+    t.check_constraint "review_count >= 0", name: "roster_import_previews_review_count_nonnegative"
+    t.check_constraint "revision >= 1", name: "roster_import_previews_revision_positive"
+    t.check_constraint "roster_deadline_at >= expires_at", name: "roster_import_previews_deadline_not_before_expiry"
+    t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_previews_source_scope_valid"
+    t.check_constraint "status::text = ANY (ARRAY['previewed'::character varying::text, 'expired'::character varying::text, 'purged'::character varying::text, 'invalidated'::character varying::text])", name: "roster_import_previews_status_valid"
+    t.check_constraint "total_rows >= 0", name: "roster_import_previews_total_rows_nonnegative"
+  end
+
+  create_table "roster_import_rows", force: :cascade do |t|
+    t.bigint "roster_import_preview_id", null: false
+    t.bigint "event_id", null: false
+    t.integer "row_number", null: false
+    t.string "outcome", null: false
+    t.string "reason_code"
+    t.text "display_name"
+    t.text "email"
+    t.string "email_choice", default: "none", null: false
+    t.string "contact_hold_state", default: "unknown", null: false
+    t.string "contact_hold_digest", limit: 64
+    t.string "source_scope", null: false
+    t.string "member_id_digest", limit: 64
+    t.string "registration_number_digest", limit: 64
+    t.integer "duplicate_of_row_number"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id", "member_id_digest"], name: "index_roster_import_rows_on_event_and_member_digest", where: "(member_id_digest IS NOT NULL)"
+    t.index ["event_id", "source_scope", "registration_number_digest"], name: "index_roster_import_rows_on_event_source_and_reg_digest", where: "(registration_number_digest IS NOT NULL)"
+    t.index ["roster_import_preview_id", "outcome"], name: "index_roster_import_rows_on_preview_and_outcome"
+    t.index ["roster_import_preview_id", "row_number"], name: "index_roster_import_rows_on_preview_and_row_number", unique: true
+    t.check_constraint "contact_hold_digest IS NULL OR char_length(contact_hold_digest::text) = 64", name: "roster_import_rows_contact_hold_digest_length"
+    t.check_constraint "contact_hold_state::text = 'suppressed'::text AND contact_hold_digest IS NOT NULL AND email IS NULL OR contact_hold_state::text = 'absent'::text AND contact_hold_digest IS NULL AND email IS NULL OR contact_hold_state::text = 'present'::text AND contact_hold_digest IS NULL AND email IS NOT NULL OR contact_hold_state::text = 'unknown'::text AND contact_hold_digest IS NULL", name: "roster_import_rows_contact_hold_consistency"
+    t.check_constraint "contact_hold_state::text = ANY (ARRAY['unknown'::character varying::text, 'absent'::character varying::text, 'present'::character varying::text, 'suppressed'::character varying::text])", name: "roster_import_rows_contact_hold_state_valid"
+    t.check_constraint "duplicate_of_row_number IS NULL OR duplicate_of_row_number >= 1", name: "roster_import_rows_duplicate_row_positive"
+    t.check_constraint "email_choice::text = ANY (ARRAY['use_email'::character varying::text, 'issue_without_email'::character varying::text, 'needs_resolution'::character varying::text, 'none'::character varying::text])", name: "roster_import_rows_email_choice_valid"
+    t.check_constraint "member_id_digest IS NULL OR char_length(member_id_digest::text) = 64", name: "roster_import_rows_member_digest_length"
+    t.check_constraint "outcome::text = ANY (ARRAY['ready'::character varying::text, 'repeated'::character varying::text, 'excluded'::character varying::text, 'review'::character varying::text, 'invalid'::character varying::text])", name: "roster_import_rows_outcome_valid"
+    t.check_constraint "registration_number_digest IS NULL OR char_length(registration_number_digest::text) = 64", name: "roster_import_rows_reg_digest_length"
+    t.check_constraint "row_number >= 1", name: "roster_import_rows_row_number_positive"
+    t.check_constraint "source_scope::text = ANY (ARRAY['gi'::character varying::text, 'no_gi'::character varying::text])", name: "roster_import_rows_source_scope_valid"
   end
 
   create_table "runtime_alert_states", primary_key: "signal", id: :string, force: :cascade do |t|
@@ -3698,6 +3786,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
   add_foreign_key "repayment_operations", "never_fulfilled_captures"
   add_foreign_key "repayment_operations", "payments"
   add_foreign_key "repayment_operations", "refunds"
+  add_foreign_key "roster_import_previews", "events", on_delete: :restrict
+  add_foreign_key "roster_import_previews", "organizations", on_delete: :restrict
+  add_foreign_key "roster_import_previews", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "roster_import_rows", "events", on_delete: :restrict
+  add_foreign_key "roster_import_rows", "roster_import_previews", on_delete: :cascade
   add_foreign_key "scanner_devices", "events", on_delete: :restrict
   add_foreign_key "scanner_devices", "organizations", on_delete: :restrict
   add_foreign_key "scanner_devices", "users", on_delete: :restrict

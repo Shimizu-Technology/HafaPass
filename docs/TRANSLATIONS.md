@@ -29,7 +29,7 @@ three places, all following the pattern used by Marianas Open:
 
 | Name | Where | Used for |
 | --- | --- | --- |
-| `GT_API_KEY` | Netlify (frontend build), Render API service, and any Render worker that runs jobs | Interface/email translation at build time; event text translation jobs. |
+| `GT_API_KEY` | Local `npm run translate` runs, Render API service, and any Render worker that runs jobs | Generating interface/email translations to review and commit; event text translation jobs. Netlify builds don't use it (they run `build:no-translate`). |
 | `GT_PROJECT_ID` | Same places as `GT_API_KEY` | Same. |
 | `VITE_ENABLED_LOCALES` | Netlify | Comma list of buyer languages offered in the app (default `en`). With only English the language switcher is hidden. |
 | `HAFAPASS_ENABLED_LOCALES` | Render API and worker | Comma list of languages the API answers in (event text, the language saved on orders). Default `en`; keep it in step with `VITE_ENABLED_LOCALES`. |
@@ -116,10 +116,13 @@ npm run build              # runs translate:safe first, then vite build
 npm run build:no-translate # vite build only
 ```
 
-Netlify runs `npm run build`, so with the variables set every deploy
-translates new or changed keys before bundling. Still commit the generated
-files (and `gt-lock.json`) so local builds, CI and the API's email copy match
-what was deployed.
+Netlify runs `npm run build:no-translate`, so deploys never call General
+Translation, even with the variables set on the site. Translations are
+generated deliberately (`npm run translate`), reviewed and committed; the
+build only bundles the committed files. Switching Netlify back to
+`npm run build` is a spending decision for Leon. Commit `gt-lock.json` with
+the reviewed locale files so later translate runs, local builds, CI and the
+API's email copy all start from the same text.
 
 Runtime (`src/i18n.js`): react-i18next with English bundled and the other
 languages as separate chunks loaded on demand. Detection order is the saved
