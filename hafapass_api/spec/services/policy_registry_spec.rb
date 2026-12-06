@@ -26,6 +26,35 @@ RSpec.describe PolicyRegistry do
     expect(described_class.organizer_agreement[:digest]).to eq(Digest::SHA256.hexdigest(canonical))
   end
 
+  it "preserves the existing register digest when switch metadata is absent" do
+    canonical = JSON.generate({
+      "version" => described_class.version,
+      "effective_date" => described_class.effective_date.to_s,
+      "status" => described_class.status,
+      "documents" => templates,
+      "material_terms_digest" => described_class.material_terms_digest
+    })
+
+    expect(described_class.registry_digest).to eq(Digest::SHA256.hexdigest(canonical))
+  end
+
+  it "requires fresh register approval when only switch metadata is added or changed" do
+    baseline = described_class.send(:registry)
+    actor = create(:user, :admin)
+    manager = PlatformCapabilityReviews::Manager
+    manager.quick_approve!(capability: "policy_register", actor: actor)
+    expect(described_class).to be_production_approved
+
+    %w[fixture-age-1 fixture-age-2].each do |revision|
+      updated = baseline.merge("policy_switch_revisions" => { "age_no_refund_disclosure" => revision })
+      allow(described_class).to receive(:registry).and_return(updated)
+
+      expect(described_class).not_to be_production_approved
+      manager.quick_approve!(capability: "policy_register", actor: actor)
+      expect(described_class).to be_production_approved
+    end
+  end
+
   it "keeps the Copa draft out of the served policies and both approval digests" do
     catalog = described_class.send(:registry)
     draft = catalog.fetch("draft")

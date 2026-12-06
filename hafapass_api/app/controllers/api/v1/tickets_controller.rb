@@ -55,9 +55,9 @@ class Api::V1::TicketsController < ApplicationController
   def find_ticket
     ticket = TicketCredential.find_display(params[:credential] || params[:qr_code])
     Ticket.includes(
-      :order, :ticket_type, :event, :inventory_retention, :pending_refund_tickets,
+      :order, :ticket_type, { event: :venue }, :inventory_retention, :pending_refund_tickets,
       { parent_ticket: [:event, :child_tickets, :pending_refund_tickets, :inventory_retention] },
-      { child_tickets: [:event, :order, :ticket_type, :inventory_retention, :pending_refund_tickets,
+      { child_tickets: [{ event: :venue }, :order, :ticket_type, :inventory_retention, :pending_refund_tickets,
         { parent_ticket: [:pending_refund_tickets, :inventory_retention] }] },
       event_seat: { venue_seat: { seating_row: :seating_section } }
     ).find_by(id: ticket&.id)
@@ -101,6 +101,14 @@ class Api::V1::TicketsController < ApplicationController
         status: ticket.event.status,
         venue_name: ticket.event.venue_name,
         venue_address: ticket.event.venue_address,
+        venue_city: ticket.event.venue_city,
+        **(VenueDirections.public_location(ticket.event).then do |loc|
+          {
+            latitude: loc&.latitude,
+            longitude: loc&.longitude,
+            getting_there_notes: loc&.getting_there_notes
+          }
+        end),
         starts_at: ticket.event.starts_at,
         ends_at: ticket.event.ends_at,
         doors_open_at: ticket.event.doors_open_at,

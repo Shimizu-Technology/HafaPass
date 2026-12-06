@@ -5,6 +5,7 @@ import apiClient from '../../api/client'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import { BackLink, PageHeader, WorkspacePage } from '../../components/WorkspacePage'
 import CoverImageUpload from '../../components/CoverImageUpload'
+import MapLocationField from '../../components/MapLocationField'
 import { ClipboardList } from 'lucide-react'
 import useEventCategories from '../../hooks/useEventCategories'
 import { compareLocalDateTimes } from '../../utils/eventTime'
@@ -135,6 +136,8 @@ function CreateEventSession({ identity }) {
     venue_name: form.venue_name.trim(),
     venue_address: form.venue_address.trim() || undefined,
     venue_city: form.venue_city.trim(),
+    ...(form.latitude != null && form.longitude != null ? { latitude: form.latitude, longitude: form.longitude } : {}),
+    getting_there_notes: form.getting_there_notes.trim() || undefined,
     timezone: 'Pacific/Guam',
     starts_at: form.starts_at || undefined,
     ends_at: form.ends_at || undefined,
@@ -312,22 +315,51 @@ function CreateEventSession({ identity }) {
        />
       </div>
 
-      <div>
-       <label htmlFor="venue_city" className="block text-sm font-medium text-neutral-700 mb-1">
-        Village or city
-       </label>
-       <input
-        id="venue_city"
-        type="text"
-        value={form.venue_city}
-        onChange={(e) => updateField('venue_city', e.target.value)}
-        className="input"
-        placeholder="e.g. Tamuning"
+       <div>
+        <label htmlFor="venue_city" className="block text-sm font-medium text-neutral-700 mb-1">
+         Village or city
+        </label>
+        <input
+         id="venue_city"
+         type="text"
+         value={form.venue_city}
+         onChange={(e) => updateField('venue_city', e.target.value)}
+         className="input"
+         placeholder="e.g. Tamuning"
+         disabled={submitting}
+        />
+       </div>
+
+       <MapLocationField
+        latitude={form.latitude}
+        longitude={form.longitude}
+        onChange={({ latitude, longitude }) => {
+         updateField('latitude', latitude)
+         updateField('longitude', longitude)
+        }}
         disabled={submitting}
        />
+
+       <div>
+        <label htmlFor="getting_there_notes" className="block text-sm font-medium text-neutral-700 mb-1">
+         Getting there notes
+        </label>
+        <textarea
+         id="getting_there_notes"
+         value={form.getting_there_notes}
+         onChange={(e) => updateField('getting_there_notes', e.target.value)}
+         rows={3}
+         maxLength={500}
+         className="input"
+         placeholder="e.g. Free parking in the north lot. Enter through Gate B next to the pavilion."
+         disabled={submitting}
+        />
+        <p className="mt-1 text-xs text-neutral-500">
+         Optional parking, entrance, or landmark notes shown under the address on the event page, tickets, and emails ({form.getting_there_notes.length}/500).
+        </p>
+       </div>
       </div>
-     </div>
-    </section>
+     </section>
 
     {/* Date/Time Section */}
     <section>

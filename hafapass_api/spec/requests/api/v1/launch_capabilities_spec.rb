@@ -174,14 +174,16 @@ RSpec.describe "Per-capability launch control", type: :request do
     ENV.delete("HAFAPASS_LAUNCH_CAPABILITIES")
     expect(LaunchCapabilities.public_configuration.values).to all(eq(false))
     ENV["HAFAPASS_LAUNCH_SCOPE"] = "full"
-    expect(LaunchCapabilities.public_configuration.values).to all(eq(true))
+    expect(LaunchCapabilities.public_configuration.values_at(*LaunchCapabilities::FEATURES)).to all(eq(true))
+    expect(LaunchCapabilities.public_configuration.values_at(*LaunchCapabilities::POLICY_SWITCHES)).to all(eq(false))
   end
 
   it "enables only the listed capability on top of general admission" do
     get "/api/v1/config"
     expect(response.parsed_body.fetch("launch_capabilities")).to eq(
       "assigned_seating" => false, "recurring_events" => false, "advanced_sales_tools" => false,
-      "ticket_transfers" => true, "door_card" => false
+      "ticket_transfers" => true, "door_card" => false, "age_no_refund_disclosure" => false,
+      "sponsor_public_claims" => false, "captain_entered_player_lists" => false
     )
     expect(LaunchCapabilities).to be_configured
   end

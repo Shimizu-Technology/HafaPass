@@ -18,6 +18,7 @@ import useEventCategories from '../../hooks/useEventCategories'
 import Dialog from '../../components/Dialog'
 import CancellationRefundProgress from '../../components/CancellationRefundProgress'
 import FormErrorSummary from '../../components/FormErrorSummary'
+import MapLocationField from '../../components/MapLocationField'
 import { blocksPublishing, organizerChecklist } from '../../utils/organizerChecklist'
 import VerificationNotice from '../../components/VerificationNotice'
 import useLaunchCapabilities from '../../hooks/useLaunchCapabilities'
@@ -42,6 +43,9 @@ const eventForm = e => ({
   venue_name: e.venue_name || '',
   venue_address: e.venue_address || '',
   venue_city: e.venue_city || '',
+  latitude: e.latitude != null ? Number(e.latitude) : null,
+  longitude: e.longitude != null ? Number(e.longitude) : null,
+  getting_there_notes: e.getting_there_notes || '',
   starts_at: toEventLocalInput(e.starts_at, e.timezone),
   ends_at: toEventLocalInput(e.ends_at, e.timezone),
   doors_open_at: toEventLocalInput(e.doors_open_at, e.timezone),
@@ -142,6 +146,9 @@ function EditEventSession({ id, identity }) {
     venue_name: '',
     venue_address: '',
     venue_city: '',
+    latitude: null,
+    longitude: null,
+    getting_there_notes: '',
     starts_at: '',
     ends_at: '',
     doors_open_at: '',
@@ -279,9 +286,18 @@ function EditEventSession({ id, identity }) {
   )
   const scheduleChanged = Object.keys(scheduleChanges).length > 0
   // Ticket holders are told about schedule and venue edits to a live event.
-  // Only a new start time offers them a refund.
-  const venueChanged = Boolean(event) && ['venue_name', 'venue_address', 'venue_city']
-    .some(field => form[field].trim() !== (event[field] || '').trim())
+  // Adding a first pin or first getting-there notes is not treated as a venue change.
+  const hadCoordinates = event?.effective_latitude != null && event?.effective_longitude != null
+  const ownPinChanged = (form.latitude ?? null) !== (event?.latitude != null ? Number(event.latitude) : null)
+    || (form.longitude ?? null) !== (event?.longitude != null ? Number(event.longitude) : null)
+  const hadNotes = Boolean((event?.getting_there_notes || '').trim())
+  const notesChanged = form.getting_there_notes.trim() !== (event?.getting_there_notes || '').trim()
+  const venueChanged = Boolean(event) && (
+    ['venue_name', 'venue_address', 'venue_city']
+      .some(field => form[field].trim() !== (event[field] || '').trim())
+    || (hadNotes && notesChanged)
+    || (hadCoordinates && ownPinChanged)
+  )
   const buyerVisibleChange = (scheduleChanged || venueChanged) && ['published', 'postponed'].includes(event?.status)
   const changeReasonLabel = scheduleChanged && venueChanged ? 'Reason for schedule and venue change'
     : scheduleChanged ? 'Reason for schedule change' : 'Reason for venue change'
@@ -355,6 +371,9 @@ function EditEventSession({ id, identity }) {
         venue_name: form.venue_name.trim(),
         venue_address: form.venue_address.trim() || null,
         venue_city: form.venue_city.trim(),
+        latitude: form.latitude,
+        longitude: form.longitude,
+        getting_there_notes: form.getting_there_notes.trim() || null,
         timezone: event?.timezone || 'Pacific/Guam',
         ...scheduleChanges,
         max_capacity: form.max_capacity ? Number(form.max_capacity) : null,
@@ -793,6 +812,22 @@ function EditEventSession({ id, identity }) {
             <div>
               <label htmlFor="venue_city" className="block text-sm font-medium text-neutral-700 mb-1">Village or city</label>
               <input id="venue_city" type="text" value={form.venue_city} onChange={(e) => updateField('venue_city', e.target.value)} className="input" placeholder="Tamuning" disabled={submitting} />
+            </div>
+            <MapLocationField
+              latitude={form.latitude}
+              longitude={form.longitude}
+              inheritedLatitude={event?.effective_latitude}
+              inheritedLongitude={event?.effective_longitude}
+              onChange={({ latitude, longitude }) => {
+                updateField('latitude', latitude)
+                updateField('longitude', longitude)
+              }}
+              disabled={submitting}
+            />
+            <div>
+              <label htmlFor="getting_there_notes" className="block text-sm font-medium text-neutral-700 mb-1">Getting there notes</label>
+              <textarea id="getting_there_notes" value={form.getting_there_notes} onChange={(e) => updateField('getting_there_notes', e.target.value)} rows={3} maxLength={500} className="input" placeholder="e.g. Free parking in the north lot. Enter through Gate B." disabled={submitting} />
+              <p className="mt-1 text-xs text-neutral-500">Optional parking, entrance, or landmark notes shown under the address on the event page, tickets, and emails ({form.getting_there_notes.length}/500).</p>
             </div>
           </div>
         </section>

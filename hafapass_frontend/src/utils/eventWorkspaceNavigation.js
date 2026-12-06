@@ -16,6 +16,7 @@ export function navigationFor(event, capabilities) {
     { label: 'Attendees', icon: Users, links: [
       { label: 'Attendee list', to: `${base}/attendees`, allowed: has('view_attendees') },
       { label: 'Guest list', to: `${base}/guest-list`, allowed: has('manage_attendees') },
+      { label: 'Participant import', to: `${base}/roster-import`, allowed: has('manage_attendees') },
       { label: 'Waitlist', to: `${base}/waitlist`, allowed: has('manage_attendees') },
     ] },
     { label: 'Event day', icon: ScanLine, links: [

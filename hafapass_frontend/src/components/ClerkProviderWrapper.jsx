@@ -7,6 +7,7 @@ import { setAuthTokenGetter } from '../api/client'
 import { clerkAppearance, clerkLocalization } from '../config/clerkAppearance'
 import { clearAllAdmissionData } from '../utils/admissionStore'
 import { clearUploadRecovery } from '../utils/uploadRecovery'
+import { clearAllVenueDirections } from '../utils/venueDirectionsCache'
 import { bindOrderAccessOwner } from '../utils/orderAccess'
 import { captureScannerBindingContext, completeScannerBinding, currentScannerOwner, hasPendingScannerBinding, scannerBindingContextCurrent, scannerBindingRevision, scannerWithdrawalRevision, subscribeScannerBinding, withdrawScannerBinding } from '../utils/scannerAccountBinding'
 import { clerkPublishableKey } from '../utils/demoMode'
@@ -60,6 +61,7 @@ function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
           await clearAllAdmissionData({ isCurrent: current })
           if (!current()) return
           clearUploadRecovery(previous)
+          clearAllVenueDirections()
         }
         // A session-storage failure must not prevent the attendee-cache purge.
         // Both privacy boundaries must succeed before any routes reopen.

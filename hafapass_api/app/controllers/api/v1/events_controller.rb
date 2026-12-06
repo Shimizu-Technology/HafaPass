@@ -888,6 +888,13 @@ module Api
           venue_name: event.venue_name,
           venue_address: event.venue_address,
           venue_city: event.venue_city,
+          **(VenueDirections.public_location(event).then do |loc|
+            {
+              latitude: loc&.latitude,
+              longitude: loc&.longitude,
+              getting_there_notes: loc&.getting_there_notes
+            }
+          end),
           starts_at: event.starts_at,
           ends_at: event.ends_at,
           doors_open_at: event.doors_open_at,
