@@ -62,6 +62,23 @@ RSpec.describe "Event change notices" do
     expect(html).not_to include("request a refund")
   end
 
+  it "notifies holders when only map coordinates or getting-there notes change" do
+    event.update!(latitude: 13.52, longitude: 144.81, getting_there_notes: "Enter via <South Gate>.")
+    before = snapshot(latitude: 13.514321, longitude: 144.806543, getting_there_notes: "Enter via North Gate.")
+    after = snapshot(latitude: 13.52, longitude: 144.81, getting_there_notes: "Enter via <South Gate>.")
+    change = change!(type: "venue_changed", reason: "Updated parking entrance", before: before, after: after)
+
+    EmailService.send_event_change_notifications_async(change)
+    payload = payload_for(deliveries_for(change).sole)
+
+    expect(payload.fetch("subject")).to eq("Venue change for Sunset Fiesta")
+    html = payload.fetch("html")
+    expect(html).to include("Map pin", "Was: 13.514321,144.806543", "Now: 13.52,144.81")
+    expect(html).to include("Getting there", "Was: Enter via North Gate.", "Now: Enter via &lt;South Gate&gt;.")
+    expect(html).not_to include("<South Gate>")
+    expect(html).to include("https://www.google.com/maps/dir/?api=1&amp;destination=13.52,144.81")
+  end
+
   it "says a postponed event's tickets stay valid and names the original date" do
     event.update!(status: :postponed)
     change = change!(type: "postponed", after: snapshot(status: "postponed"))

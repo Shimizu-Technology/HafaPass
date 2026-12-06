@@ -211,7 +211,10 @@ class EventLifecycle
       doors_open_at: event.doors_open_at&.iso8601,
       venue_name: event.venue_name,
       venue_address: event.venue_address,
-      venue_city: event.venue_city
+      venue_city: event.venue_city,
+      latitude: event.effective_latitude&.to_f,
+      longitude: event.effective_longitude&.to_f,
+      getting_there_notes: event.getting_there_notes
     }
   end
 end

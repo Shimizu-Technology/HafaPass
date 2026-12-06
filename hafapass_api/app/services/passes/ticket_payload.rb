@@ -43,7 +43,12 @@ module Passes
           ends_at: event.ends_at,
           timezone: event.timezone,
           status: event.status,
-          venue_name: event.venue_name
+          venue_name: event.venue_name,
+          venue_address: event.venue_address,
+          venue_city: event.venue_city,
+          latitude: VenueDirections.coordinates_available?(event) ? event.effective_latitude&.to_f : nil,
+          longitude: VenueDirections.coordinates_available?(event) ? event.effective_longitude&.to_f : nil,
+          getting_there_notes: VenueDirections.available?(event) ? event.getting_there_notes : nil
         }
       }
     end

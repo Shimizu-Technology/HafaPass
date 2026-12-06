@@ -19,6 +19,7 @@ import InstallAppHelp from '../components/InstallAppHelp'
 import TicketSwitcher from '../components/TicketSwitcher'
 import { isPassParent, pinnableTonight } from '../utils/tonightTickets'
 import { isClerkEnabled } from '../utils/demoMode'
+import { buyerCacheAccountKey, clearCachedTickets, readCachedTickets, saveCachedTickets } from '../utils/buyerTicketCache'
 
 // Tonight's tickets sit above everything else, one at a time with a switcher
 // for a group, so a buyer at the door never scrolls past the right QR.
@@ -48,17 +49,17 @@ const MAX_TICKET_PAGES = 20
 // API no longer accepts. Refresh the token once; if that fails, end the stale Clerk
 // session so the sign-in page does not bounce the visitor straight back here.
 function ClerkMyTicketsPage() {
-  const { getToken } = useAuth()
+  const { getToken, userId } = useAuth()
   const { signOut } = useClerk()
   const refreshSession = useCallback(() => getToken({ skipCache: true }), [getToken])
-  return <MyTicketsContent refreshSession={refreshSession} signOut={signOut} />
+  return <MyTicketsContent refreshSession={refreshSession} signOut={signOut} accountKey={buyerCacheAccountKey(userId)} />
 }
 
 export default function MyTicketsPage() {
-  return isClerkEnabled() ? <ClerkMyTicketsPage /> : <MyTicketsContent />
+  return isClerkEnabled() ? <ClerkMyTicketsPage /> : <MyTicketsContent accountKey={buyerCacheAccountKey(null)} />
 }
 
-function MyTicketsContent({ refreshSession, signOut }) {
+function MyTicketsContent({ refreshSession, signOut, accountKey }) {
   const { t } = useTranslation()
   const location = useLocation()
   const navigate = useNavigate()
@@ -70,6 +71,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
   const [recoveryError, setRecoveryError] = useState(null)
   const [transferTarget, setTransferTarget] = useState(null)
   const [ticketNotice, setTicketNotice] = useState(null)
+  const [usingOfflineCache, setUsingOfflineCache] = useState(false)
   const [ticketsCapped, setTicketsCapped] = useState(false)
   const tab = new URLSearchParams(location.search).get('tab') === 'orders' ? 'orders' : 'tickets'
   const activeTab = useRef(tab)
@@ -113,9 +115,13 @@ function MyTicketsContent({ refreshSession, signOut }) {
       const next = Number(response.data.meta?.next_page)
       page = Number.isInteger(next) && next > page && !seen.has(next) ? next : null
     }
-    if (current() && page && seen.size === MAX_TICKET_PAGES) setTicketsCapped(true)
+    if (current()) {
+      saveCachedTickets(accountKey, all)
+      setUsingOfflineCache(false)
+      if (page && seen.size === MAX_TICKET_PAGES) setTicketsCapped(true)
+    }
     return all
-  }, [refreshSession])
+  }, [refreshSession, accountKey])
 
   const showTickets = useCallback(tickets => {
     firstPageLoaded.current = true
@@ -172,15 +178,24 @@ function MyTicketsContent({ refreshSession, signOut }) {
     } catch (err) {
       if (err.response?.status === 401) {
         // An expired session is not a failure; invite the visitor to sign in again.
+        clearCachedTickets(accountKey)
         setSignedOut(true)
       } else {
-        if (!firstPageLoaded.current) setError(t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'))
-        else setTicketNotice(t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'))
+        const cached = !firstPageLoaded.current && (!err.response || err.response.status >= 500)
+          ? readCachedTickets(accountKey) : null
+        if (cached) {
+          showTickets(cached.tickets)
+          setUsingOfflineCache(true)
+        } else if (!firstPageLoaded.current) {
+          setError(t('buyerAccount.myTicketsPage.weCouldnTLoadYourTicketsTryAgain'))
+        } else {
+          setTicketNotice(t('buyerAccount.myTicketsPage.weCouldnTRefreshYourTicketsReloadThe'))
+        }
       }
     } finally {
       setLoading(false)
     }
-  }, [loadAllTickets, recoverGuestPurchases, showTickets, t])
+  }, [accountKey, loadAllTickets, recoverGuestPurchases, showTickets, t])
 
   useEffect(() => {
     fetchOrders()
@@ -202,6 +217,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
 
   const recoveryNotice = (
     <div className="mb-5 text-sm" role="status">
+      {usingOfflineCache && <p className="mb-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">{t('directions.offlineSavedCopy')}</p>}
       {ticketNotice && <p className="rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-900">{ticketNotice}</p>}
       {ticketsCapped && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">{t('buyerAccount.myTicketsPage.ticketLimitNotice', { count: orders.length })}</p>}
       {recovering && <p className="sr-only">{t('buyerAccount.myTicketsPage.checkingForPurchasesMadeBeforeYouSignedIn')}</p>}

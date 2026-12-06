@@ -3104,5 +3104,19 @@
       "minorAgeModeAge": { "context": "Option to collect minor age (0-17) in addition to guardian details." },
       "minorAgeModeDob": { "context": "Option to collect minor date of birth in addition to guardian details." }
     }
+  },
+  "directions": {
+    "getDirections": { "context": "Button label that opens a chooser of map apps for venue directions." },
+    "chooseMapApp": { "context": "Section label inside the directions chooser listing Google Maps, Apple Maps, and Waze." },
+    "googleMaps": { "context": "Brand name for Google Maps in the directions chooser." },
+    "appleMaps": { "context": "Brand name for Apple Maps in the directions chooser." },
+    "waze": { "context": "Brand name for Waze in the directions chooser." },
+    "copyAddress": { "context": "Action button to copy the venue address to the clipboard." },
+    "addressCopied": { "context": "Confirmation label shown after copying the venue address." },
+    "copyFailed": { "context": "Error message when copying the venue address fails." },
+    "close": { "context": "Close button label for the directions dialog." },
+    "opensInNewTab": { "context": "Screen-reader notice appended to external map links." },
+    "gettingThere": { "context": "Label for organizer-written parking or entrance instructions under a venue address." },
+    "offlineSavedCopy": { "context": "Notice shown on My Tickets or the single ticket view when rendering from the local offline cache." }
   }
 }

@@ -819,6 +819,7 @@ module Api
           permitted = params.permit(
             :title, :slug, :description, :short_description, :cover_image_url,
             :venue_id, :venue_name, :venue_address, :venue_city,
+            :latitude, :longitude, :getting_there_notes, :map_location,
             :starts_at, :ends_at, :doors_open_at, :timezone,
             :category, :age_restriction, :max_capacity,
             :recurrence_rule, :recurrence_end_date, :show_attendees,
@@ -862,6 +863,17 @@ module Api
           if attributes.key?("re_entry_cutoff_time") && attributes["re_entry_cutoff_time"].present?
             attributes["re_entry_cutoff_time"] = attributes["re_entry_cutoff_time"].to_s.strip
           end
+          map_location = attributes.delete("map_location")
+          if map_location.present?
+            parsed = MapLocationParser.call(map_location)
+            raise ActionController::BadRequest, parsed.error unless parsed.success?
+
+            attributes["latitude"] = parsed.latitude
+            attributes["longitude"] = parsed.longitude
+          end
+          %w[latitude longitude getting_there_notes].each do |key|
+            attributes[key] = nil if attributes.key?(key) && attributes[key].is_a?(String) && attributes[key].strip.empty?
+          end
           attributes
         rescue EventTimeParser::ParseError => e
           raise ActionController::BadRequest, e.message
@@ -886,17 +898,37 @@ module Api
         # Compare what buyers see. Choosing a saved venue copies its details
         # (Event#copy_venue_details), so a venue ID alone is not a change.
         def venue_change?(attributes)
-          return false unless (attributes.keys & %w[venue_id venue_name venue_address venue_city]).any?
+          venue_keys = %w[venue_id venue_name venue_address venue_city latitude longitude getting_there_notes]
+          return false unless (attributes.keys & venue_keys).any?
 
           venue = Venue.find_by(id: attributes["venue_id"]) if attributes["venue_id"].present? &&
             attributes["venue_id"].to_s != @event.venue_id.to_s
+          proposed_lat = attributes.key?("latitude") ? attributes["latitude"] : @event.latitude
+          proposed_lng = attributes.key?("longitude") ? attributes["longitude"] : @event.longitude
+          effective_venue = venue || @event.venue
+          proposed_eff_lat = proposed_lat.present? ? proposed_lat : effective_venue&.latitude
+          proposed_eff_lng = proposed_lng.present? ? proposed_lng : effective_venue&.longitude
+          proposed_notes = attributes.key?("getting_there_notes") ? attributes["getting_there_notes"] : @event.getting_there_notes
+
           proposed = if venue
-            [venue.name, venue.address, venue.village]
+            [venue.name, venue.address, venue.village, proposed_eff_lat, proposed_eff_lng, proposed_notes]
           else
-            %w[venue_name venue_address venue_city].map { |key| attributes.fetch(key, @event.public_send(key)) }
+            [
+              attributes.fetch("venue_name", @event.venue_name),
+              attributes.fetch("venue_address", @event.venue_address),
+              attributes.fetch("venue_city", @event.venue_city),
+              proposed_eff_lat,
+              proposed_eff_lng,
+              proposed_notes
+            ]
           end
-          current = [@event.venue_name, @event.venue_address, @event.venue_city]
-          proposed.map { |value| value.to_s.strip } != current.map { |value| value.to_s.strip }
+          current = [
+            @event.venue_name, @event.venue_address, @event.venue_city,
+            @event.effective_latitude, @event.effective_longitude, @event.getting_there_notes
+          ]
+          keys = %w[venue_name venue_address venue_city latitude longitude getting_there_notes]
+          proposed.zip(keys).map { |value, key| EventChange.normalize_venue_value(key, value) } !=
+            current.zip(keys).map { |value, key| EventChange.normalize_venue_value(key, value) }
         end
 
         def event_change_snapshot(event)
@@ -908,7 +940,10 @@ module Api
             doors_open_at: event.doors_open_at&.iso8601,
             venue_name: event.venue_name,
             venue_address: event.venue_address,
-            venue_city: event.venue_city
+            venue_city: event.venue_city,
+            latitude: event.effective_latitude&.to_f,
+            longitude: event.effective_longitude&.to_f,
+            getting_there_notes: event.getting_there_notes
           }
         end
 
@@ -949,6 +984,11 @@ module Api
             venue_address: event.venue_address,
             venue_city: event.venue_city,
             venue_id: event.venue_id,
+            latitude: event.latitude&.to_f,
+            longitude: event.longitude&.to_f,
+            effective_latitude: event.effective_latitude&.to_f,
+            effective_longitude: event.effective_longitude&.to_f,
+            getting_there_notes: event.getting_there_notes,
             starts_at: event.starts_at,
             ends_at: event.ends_at,
             doors_open_at: event.doors_open_at,

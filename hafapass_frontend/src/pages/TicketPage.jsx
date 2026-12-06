@@ -24,6 +24,9 @@ import { visibleWallets } from '../utils/walletPlatform'
 import { useSupportContact } from '../utils/supportContact'
 import { revokeObjectUrlLater } from '../utils/download'
 import { isClerkEnabled } from '../utils/demoMode'
+import GetDirections from '../components/GetDirections'
+import { hasDirections } from '../utils/directions'
+import { buyerCacheAccountKey, clearCachedTicket, readCachedTicket, saveCachedTicket } from '../utils/buyerTicketCache'
 
 // Mounted only with an authorized, scannable QR, so the lock follows the QR.
 function ScreenWakeLock() {
@@ -229,6 +232,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const eventContent = useTranslatedContent(ticket?.event)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [usingOfflineCache, setUsingOfflineCache] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState(null)
@@ -260,6 +264,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
     const current = () => active && lifecycle.current.active && lifecycle.current.generation === generation
       && checkoutBuyerIdentity() === access.current.buyerId && getApiAuthContext() === access.current.auth
       && getOrderAccess(orderId) === access.current.token
+    const cacheAccountKey = buyerCacheAccountKey(authContext?.userId || access.current.buyerId)
     async function fetchTicket() {
       try {
         setLoading(true)
@@ -269,12 +274,24 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         })
         if (!current()) return
         setTicket(response.data)
+        setUsingOfflineCache(false)
+        saveCachedTicket(cacheAccountKey, credential, response.data)
       } catch (err) {
         if (!current()) return
         if (err.response?.status === 404) {
+          clearCachedTicket(cacheAccountKey, credential)
           setError(t('buyerAccount.ticketPage.ticketNotFound'))
-        } else {
+        } else if (err.response?.status === 401 || err.response?.status === 403) {
+          clearCachedTicket(cacheAccountKey, credential)
           setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
+        } else {
+          const cached = readCachedTicket(cacheAccountKey, credential)
+          if (cached?.ticket) {
+            setTicket(cached.ticket)
+            setUsingOfflineCache(true)
+          } else {
+            setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
+          }
         }
       } finally {
         if (current()) setLoading(false)
@@ -439,6 +456,11 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
       <SEO title={t('pageTitles.ticket')} noIndex />
       <div className={`w-full max-w-[380px] sm:max-w-sm${enter && !reducedMotion ? ' ticket-card-enter' : ''}`}>
+        {usingOfflineCache && (
+          <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950">
+            {t('directions.offlineSavedCopy')}
+          </div>
+        )}
         <LatestEventUpdate update={ticket.latest_event_update} />
         {['postponed', 'cancelled'].includes(event.status) && (
           <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
@@ -539,15 +561,28 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 </div>
               </div>
 
-              <div className="flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
-                <div>
-                  <p className="text-sm text-neutral-700 font-sans">{event.venue_name}</p>
-                  {event.venue_address && (
-                    <p className="text-sm text-neutral-500 font-sans">{event.venue_address}</p>
-                  )}
+              {(event.venue_name || event.venue_address) && (
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    {event.venue_name && <p className="text-sm text-neutral-700 font-sans [overflow-wrap:anywhere]">{event.venue_name}</p>}
+                    {event.venue_address && (
+                      <p className="text-sm text-neutral-500 font-sans [overflow-wrap:anywhere]">{event.venue_address}</p>
+                    )}
+                    {hasDirections(event) && event.getting_there_notes && (
+                      <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        {event.getting_there_notes}
+                      </p>
+                    )}
+                    {hasDirections(event) && (
+                      <div className="mt-1.5 -ml-2">
+                        <GetDirections event={event} compact />
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {event.doors_open_at && (
                 <div className="flex items-center gap-2.5">

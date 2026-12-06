@@ -112,4 +112,28 @@ RSpec.describe TicketPdfGenerator do
       "For testing only - no real event admission", "Sold by #{event.organizer_profile.business_name} · Tickets by HåfaPass")
     expect(last.xobjects.values.any? { |object| object.hash[:Subtype] == :Image }).to be(true)
   end
+
+  it "includes a clickable Google Maps directions link and getting-there notes" do
+    event.update!(latitude: 13.514321, longitude: 144.806543,
+      getting_there_notes: "Park behind the north lot; enter at Gate B.")
+    reader = read_pdf
+    text = reader.pages.map(&:text).join("\n")
+    uris = reader.pages.flat_map do |page|
+      Array(reader.objects.deref(page.attributes[:Annots])).filter_map do |annot_ref|
+        annot = reader.objects.deref(annot_ref)
+        action = reader.objects.deref(annot[:A])
+        action[:URI] if action.is_a?(Hash)
+      end
+    end
+
+    expect(text).to include("Get directions", "Park behind the north lot; enter at Gate B.")
+    expect(uris).to include("https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543")
+  end
+
+  it "omits the directions link for online-only events" do
+    event.update!(venue: nil, venue_name: "Online", venue_address: nil, venue_city: nil,
+      latitude: nil, longitude: nil, getting_there_notes: nil)
+    text = read_pdf.pages.map(&:text).join("\n")
+    expect(text).not_to include("Get directions")
+  end
 end

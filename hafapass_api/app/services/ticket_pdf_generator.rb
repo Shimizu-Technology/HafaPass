@@ -28,8 +28,8 @@ class TicketPdfGenerator
     Prawn::Document.new(page_size: "A5", margin: [110, 30, 30, 30]) do |pdf|
       # Picks fonts for every character before the QR is made; text no bundled
       # font can draw raises instead of printing missing-glyph boxes.
-      @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, @ticket_type.name,
-        @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
+      @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, @event.getting_there_notes,
+        @ticket_type.name, @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
       # Reserve the header in the page margin so flowing text cannot overlap
       # repeated branding or rehearsal labels on continuation pages.
       pdf.repeat(:all, dynamic: true) do
@@ -92,6 +92,20 @@ class TicketPdfGenerator
 
     pdf.text safe_text(@event.venue_name) if @event.venue_name.present?
     pdf.text safe_text(@event.venue_address) if @event.venue_address.present?
+    if VenueDirections.available?(@event)
+      if @event.getting_there_notes.present?
+        pdf.move_down 3
+        pdf.font "TicketSans", size: 9
+        pdf.text safe_text(@event.getting_there_notes)
+        pdf.font "TicketSans", size: 10
+      end
+      if (directions_url = VenueDirections.google_maps_url(@event))
+        pdf.move_down 4
+        pdf.formatted_text([
+          { text: safe_text(@labels.fetch(:get_directions)), link: directions_url, color: BRAND_TEAL, styles: [:underline] }
+        ])
+      end
+    end
     pdf.move_down 12
   end
 

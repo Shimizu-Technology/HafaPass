@@ -2,6 +2,7 @@
 
 class Venue < ApplicationRecord
   include PublicSlug
+  include MappableCoordinates
 
   has_many :events, dependent: :restrict_with_error
   has_many :venue_layouts, dependent: :restrict_with_error

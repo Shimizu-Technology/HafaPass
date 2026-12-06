@@ -1022,10 +1022,12 @@ class EmailService
       elsif order
         order_access_url(order)
       end
+      venue_line = [event.venue_name, format_event_date(event)].compact_blank.join(" · ")
       html = email_wrapper("Event reminder") do
         <<~HTML
           <h2 style="color:#1f2937">#{h(event.title)} is coming up</h2>
-          <p style="color:#6b7280">#{h(event.venue_name)} · #{h(format_event_date(event))}</p>
+          <p style="color:#6b7280">#{h(venue_line)}</p>
+          #{event_venue_directions_html(event, include_address: true)}
           #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{order && !event.publicly_visible? ? 'View your order' : 'View event'}</a></p>) : '<p>Contact the organizer for event details.</p>'}
         HTML
       end
@@ -1345,8 +1347,9 @@ class EmailService
           <div style="background: #f3f4f6; border-radius: 10px; padding: 20px; margin-bottom: 28px;">
             <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
             <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-            <p style="color: #6b7280; margin: 0 0 8px;">#{h(event.venue_name)}</p>
-            <p style="color: #6b7280; margin: 0; font-size: 13px;">#{h(seller.line)}</p>
+            <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
+            #{event_venue_directions_html(event, include_address: true)}
+            <p style="color: #6b7280; margin: 8px 0 0; font-size: 13px;">#{h(seller.line)}</p>
           </div>
 
           <div style="margin-bottom: 28px;">
@@ -1379,7 +1382,8 @@ class EmailService
               <p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{h(ticket_type_name(ticket_type))}</p>
               #{ticket.seat_label ? "<p style=\"color: #1f2937; margin: 0 0 4px;\">#{h(ticket.seat_label)}</p>" : ""}
               <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-              <p style="color: #6b7280; margin: 0;">#{h(event.venue_name)}</p>
+              <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
+              #{event_venue_directions_html(event, include_address: true)}
             </div>
 
             <p style="margin: 0 0 20px;">
@@ -1422,7 +1426,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1440,6 +1444,7 @@ class EmailService
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
           <p style="color: #6b7280; margin: 0 0 20px;">#{ht(holder ? 'event_change.holder_intro' : 'event_change.intro')}</p>
           #{event_change_table_html(rows)}
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
@@ -1476,7 +1481,7 @@ class EmailService
       start_moved = rows.any? { |row| row[:key] == "starts_at" }
       kind = if change.change_type == "postponed" then "postponed"
       elsif start_moved then "new_date"
-      elsif rows.any? { |row| row[:key] == "venue" } then "venue"
+      elsif rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } then "venue"
       else "updated"
       end
       heading = t("event_change.heading.#{kind}", event: title)
@@ -1494,12 +1499,30 @@ class EmailService
           <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
           <p style="color: #6b7280; margin: 0 0 20px;">#{ht('pass_event_change.intro', pass_event: pass_title)}</p>
           #{event_change_table_html(rows)}
+          #{rows.any? { |row| %w[venue map_pin getting_there].include?(row[:key]) } ? event_venue_directions_html(event, include_address: false, include_notes: false) : ""}
           #{event_change_reasons_html(burst)}
           #{notes.map { |note| %(<p style="color: #374151; margin: 0 0 16px;">#{note}</p>) }.join}
           <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
         HTML
       end
       [body, safe_subject(t("event_change.subject.#{kind}", event: title))]
+    end
+
+    def event_venue_directions_html(event, include_address: true, include_notes: true)
+      return "" unless VenueDirections.available?(event)
+
+      parts = []
+      if include_address && event.venue_address.present?
+        parts << %(<p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_address)}</p>)
+      end
+      if include_notes && event.getting_there_notes.present?
+        notes = h(event.getting_there_notes).gsub("\n", "<br>")
+        parts << %(<p style="color: #4b5563; margin: 6px 0 6px; font-size: 13px;"><strong>#{ht('getting_there')}</strong> #{notes}</p>)
+      end
+      if (directions_url = VenueDirections.google_maps_url(event))
+        parts << %(<p style="margin: 6px 0 8px;"><a href="#{h(directions_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('get_directions')}</a></p>)
+      end
+      parts.join
     end
 
     def event_change_rows(before, after, zone)
@@ -1509,10 +1532,31 @@ class EmailService
           was: format_local_datetime(parse_change_time(before[key]), zone) || t("event_change.not_set"),
           now: format_local_datetime(parse_change_time(after[key]), zone) || t("event_change.not_set") }
       end
-      venue = ->(data) { EventChange::NOTICE_VENUE_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
       if changed.include?("venue")
-        rows << { key: "venue", label: t("event_change.labels.venue"),
-          was: venue.call(before).presence || t("event_change.not_set"), now: venue.call(after).presence || t("event_change.not_set") }
+        venue_text = ->(data) { EventChange::NOTICE_VENUE_ADDRESS_KEYS.map { |key| data[key].to_s.strip }.compact_blank.join(", ") }
+        address_keys = EventChange::NOTICE_VENUE_ADDRESS_KEYS.select { |key| before.key?(key) && after.key?(key) }
+        if address_keys.any? { |key| before[key].to_s.strip != after[key].to_s.strip }
+          rows << { key: "venue", label: t("event_change.labels.venue"),
+            was: venue_text.call(before).presence || t("event_change.not_set"),
+            now: venue_text.call(after).presence || t("event_change.not_set") }
+        end
+
+        if before.key?("latitude") && after.key?("latitude") && before.key?("longitude") && after.key?("longitude")
+          before_coords = VenueDirections.formatted_coordinates(before["latitude"], before["longitude"])
+          after_coords = VenueDirections.formatted_coordinates(after["latitude"], after["longitude"])
+          if before_coords != after_coords
+            rows << { key: "map_pin", label: t("event_change.labels.map_pin"),
+              was: before_coords.presence || t("event_change.not_set"),
+              now: after_coords.presence || t("event_change.not_set") }
+          end
+        end
+
+        if before.key?("getting_there_notes") && after.key?("getting_there_notes") &&
+            before["getting_there_notes"].to_s.strip != after["getting_there_notes"].to_s.strip
+          rows << { key: "getting_there", label: t("event_change.labels.getting_there"),
+            was: before["getting_there_notes"].to_s.strip.presence || t("event_change.not_set"),
+            now: after["getting_there_notes"].to_s.strip.presence || t("event_change.not_set") }
+        end
       end
       rows
     end
@@ -1727,7 +1771,8 @@ class EmailService
             <div style="background: #f3f4f6; border-radius: 10px; padding: 28px; margin-bottom: 28px;">
               <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
               <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
-              <p style="color: #6b7280; margin: 0;">#{h(event.venue_name)}</p>
+              <p style="color: #6b7280; margin: 0 0 4px;">#{h(event.venue_name)}</p>
+              #{event_venue_directions_html(event, include_address: true)}
             </div>
 
             <p style="color: #6b7280; margin: 0 0 24px;">#{ht('waitlist.deadline')}</p>

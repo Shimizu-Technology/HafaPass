@@ -16,7 +16,7 @@ module Wallet
     end
 
     def self.event_class(event)
-      {
+      payload = {
         id: GoogleSaveLink.class_id_for(event),
         issuerName: "HåfaPass",
         reviewStatus: ENV.fetch("GOOGLE_WALLET_CLASS_REVIEW_STATUS", "UNDER_REVIEW"),
@@ -24,6 +24,13 @@ module Wallet
         venue: { name: localized(event.venue_name.to_s), address: localized(event.venue_address.to_s) },
         dateTime: { start: event.starts_at&.iso8601, end: (event.ends_at || event.starts_at)&.iso8601 }
       }
+      if VenueDirections.coordinates_available?(event)
+        payload[:locations] = [{
+          latitude: event.effective_latitude.to_f,
+          longitude: event.effective_longitude.to_f
+        }]
+      end
+      payload
     end
 
     def self.localized(value)

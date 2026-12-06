@@ -148,6 +148,7 @@ Rails.application.routes.draw do
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
       resources :marketplace_funnel_events, only: [:create]
+      post "map_locations/parse", to: "map_locations#parse"
 
       # Organizer events (protected)
       namespace :organizer do
