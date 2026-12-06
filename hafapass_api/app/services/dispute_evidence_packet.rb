@@ -42,7 +42,7 @@ class DisputeEvidencePacket
       "refund_policy" => refund_policy_section,
       "message_deliveries" => message_deliveries_section(ticket_ids),
       "admission_actions" => admission_actions_section(ticket_ids),
-      "waiver_acceptances" => waiver_acceptances_section,
+      "waiver_acceptances" => waiver_acceptances_section(ticket_ids),
       "checkout_ip_digest" => order.checkout_ip_digest
     }
   end
@@ -197,15 +197,15 @@ class DisputeEvidencePacket
 
   # Deliberately omits qr_code, scan_credential, display_credential, and credential versions.
   def serialize_ticket(ticket)
-    transferred_away = ticket.transferred_away_from?(order)
+    transferred = ticket.transferred? || ticket.transferred_away_from?(order)
     {
       "id" => ticket.id,
       "reference" => "HP-T#{ticket.id}",
       "ticket_type_name" => ticket.ticket_type&.name,
       "seat_label" => ticket.seat_label,
       "status" => ticket.status,
-      "attendee_name" => transferred_away ? nil : ticket.attendee_name,
-      "attendee_email" => transferred_away ? nil : mask_email_if_other_person(ticket.attendee_email),
+      "attendee_name" => transferred ? nil : ticket.attendee_name,
+      "attendee_email" => transferred ? nil : mask_email_if_other_person(ticket.attendee_email),
       "checked_in_at" => iso8601(ticket.checked_in_at),
       "first_admitted_at" => iso8601(ticket.first_admitted_at),
       "cancelled_at" => iso8601(ticket.cancelled_at),
@@ -213,7 +213,7 @@ class DisputeEvidencePacket
       "occupancy_state" => ticket.occupancy_state,
       "re_entry_count" => ticket.re_entry_count,
       "pass_child" => ticket.pass_child?,
-      "transferred" => ticket.transferred? || transferred_away
+      "transferred" => transferred
     }
   end
 
@@ -286,6 +286,8 @@ class DisputeEvidencePacket
 
   # Deliberately omits outbound_payload, encrypted_outbound_payload, outbound_wire_body,
   # encrypted_outbound_wire_body, send_lease_token, metadata, and raw provider event payloads.
+  # Third-party recipient addresses (e.g. transfer recipients) are redacted to nil so neither
+  # local-part prefixes nor email domains leak into the original buyer's dispute packet.
   def message_deliveries_section(ticket_ids)
     scope = MessageDelivery.where(order_id: order.id)
     scope = scope.or(MessageDelivery.where(ticket_id: ticket_ids)) if ticket_ids.any?
@@ -293,6 +295,7 @@ class DisputeEvidencePacket
     buyer_email_norm = order.buyer_email.to_s.strip.downcase
     scope.includes(:message_provider_events).order(:created_at, :id).map do |delivery|
       recipient_norm = delivery.recipient.to_s.strip.downcase
+      recipient_matches_buyer = buyer_email_norm.present? && recipient_norm == buyer_email_norm
       {
         "id" => delivery.id,
         "channel" => delivery.channel,
@@ -300,8 +303,8 @@ class DisputeEvidencePacket
         "provider" => delivery.provider,
         "provider_message_id" => delivery.provider_id,
         "status" => delivery.status,
-        "recipient_masked" => mask_email(delivery.recipient),
-        "recipient_matches_buyer" => buyer_email_norm.present? && recipient_norm == buyer_email_norm,
+        "recipient_masked" => recipient_matches_buyer ? mask_email(delivery.recipient) : nil,
+        "recipient_matches_buyer" => recipient_matches_buyer,
         "attempts" => delivery.attempts,
         "wire_body_digest" => delivery.wire_body_digest,
         "sent_at" => iso8601(delivery.sent_at),
@@ -355,11 +358,26 @@ class DisputeEvidencePacket
   end
 
   # Deliberately omits raw ip_address, user_agent, minor_date_of_birth, and signing link tokens.
-  def waiver_acceptances_section
+  # Excludes post-transfer waiver acceptances (holder_generation > 0 or signed after an accepted
+  # transfer) so transfer recipients' participant and guardian PII never leaks into the original
+  # buyer's dispute evidence packet — even if the ticket is later transferred back.
+  def waiver_acceptances_section(ticket_ids)
+    earliest_transfer_by_ticket = if ticket_ids.any?
+      TicketTransfer.accepted.where(ticket_id: ticket_ids).group(:ticket_id).minimum(:accepted_at)
+    else
+      {}
+    end
+
     order.waiver_acceptances
+      .where(holder_generation: 0)
       .includes(:event_waiver)
       .order(:accepted_at, :id)
-      .map do |acceptance|
+      .filter_map do |acceptance|
+        if acceptance.ticket_id.present?
+          transferred_at = earliest_transfer_by_ticket[acceptance.ticket_id]
+          next if transferred_at.present? && acceptance.accepted_at > transferred_at
+        end
+
         {
           "id" => acceptance.id,
           "event_waiver_id" => acceptance.event_waiver_id,

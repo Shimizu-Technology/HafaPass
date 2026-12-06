@@ -432,6 +432,143 @@ RSpec.describe DisputeEvidencePacket do
       expect(ticket_json["attendee_email"]).to be_nil
       expect(JSON.generate(packet)).not_to include("New Holder Private", "new.holder@example.com")
     end
+
+    it "excludes transfer-recipient waiver acceptances (including minor guardian PII) in JSON and PDF while preserving the buyer's pre-transfer waiver" do
+      buyer_user = create(:user, first_name: "Ana", last_name: "Cruz", email: "ana.cruz@example.com")
+      order.update!(user: buyer_user)
+      ticket.update!(status: :issued, checked_in_at: nil, holder_user: buyer_user, holder_email: "ana.cruz@example.com")
+
+      recipient_user = create(:user, first_name: "Carlos", last_name: "Mendez", email: "carlos.recipient@thirdparty.example")
+      transfer = TicketTransfer.create!(
+        ticket: ticket,
+        initiated_by_user: buyer_user,
+        accepted_by_user: recipient_user,
+        recipient_email: "carlos.recipient@thirdparty.example",
+        recipient_name: "Carlos Mendez",
+        status: :accepted,
+        expires_at: 2.days.from_now,
+        accepted_at: Time.utc(2026, 10, 5, 10, 0, 0)
+      )
+      ticket.update!(
+        holder_user: recipient_user,
+        holder_email: transfer.recipient_email,
+        attendee_name: "Carlos Mendez",
+        attendee_email: transfer.recipient_email,
+        waiver_generation: ticket.waiver_generation + 1
+      )
+
+      issued = Waivers::SigningLinks.issue!(
+        ticket: ticket,
+        recipient_email: transfer.recipient_email,
+        participant_name: "Minor Recipient Child",
+        send_email: false
+      )
+      Waivers::SignViaLink.sign!(
+        token: issued[:link].raw_token,
+        waivers_payload: [
+          {
+            event_waiver_id: event_waiver.id,
+            version: event_waiver.version,
+            participant_name: "Minor Recipient Child",
+            is_minor: true,
+            guardian_name: "Elena Guardian Secret",
+            guardian_relationship: "Legal Custodian",
+            guardian_signed_name: "Elena Guardian Signed"
+          }
+        ]
+      )
+
+      recipient_acceptance = order.waiver_acceptances.find_by!(holder_generation: 1)
+      expect(recipient_acceptance.participant_name).to eq("Minor Recipient Child")
+      expect(recipient_acceptance.guardian_name).to eq("Elena Guardian Secret")
+
+      # Even if the ticket is later transferred back to the original buyer (generation 2),
+      # the intermediate recipient's generation-1 waiver must remain excluded.
+      ticket.update!(
+        holder_user: buyer_user,
+        holder_email: buyer_user.email,
+        attendee_name: "Ana Cruz",
+        attendee_email: buyer_user.email,
+        waiver_generation: ticket.waiver_generation + 1
+      )
+
+      packet_service = described_class.new(dispute, generated_at: Time.utc(2026, 10, 21, 12, 0, 0))
+      packet = packet_service.to_h
+      rendered_text = pdf_text(packet_service.to_pdf)
+      serialized_json = JSON.generate(packet)
+
+      expect(packet["waiver_acceptances"].size).to eq(1)
+      expect(packet["waiver_acceptances"].sole).to include(
+        "id" => waiver_acceptance.id,
+        "participant_name" => "Ana Cruz",
+        "signed_name" => "Ana Cruz"
+      )
+      expect(rendered_text).to include("Ana Cruz", "Event Liability Release")
+
+      recipient_pii = [
+        "Minor Recipient Child",
+        "Elena Guardian Secret",
+        "Legal Custodian",
+        "Elena Guardian Signed",
+        "Carlos Mendez",
+        "carlos.recipient@thirdparty.example"
+      ]
+      recipient_pii.each do |pii|
+        expect(serialized_json).not_to include(pii), "JSON leaked transfer recipient waiver PII: #{pii}"
+        expect(rendered_text).not_to include(pii), "PDF leaked transfer recipient waiver PII: #{pii}"
+      end
+    end
+
+    it "redacts recipient_masked on third-party message deliveries so transfer recipients' email prefixes and domains never leak" do
+      transfer_delivery = MessageDelivery.create!(
+        order: order,
+        ticket: ticket,
+        event: event,
+        channel: "email",
+        template: "ticket_transfer",
+        recipient: "bob.recipient@secret-thirdparty.org",
+        provider: "resend",
+        provider_id: "re_transfer_msg_001",
+        status: :delivered,
+        sent_at: Time.utc(2026, 10, 5, 9, 0, 0),
+        delivered_at: Time.utc(2026, 10, 5, 9, 0, 12)
+      )
+      waiver_link_delivery = MessageDelivery.create!(
+        order: order,
+        ticket: ticket,
+        event: event,
+        channel: "email",
+        template: "waiver_sign_link",
+        recipient: "bob.recipient@secret-thirdparty.org",
+        provider: "resend",
+        provider_id: "re_transfer_waiver_link_001",
+        status: :delivered,
+        sent_at: Time.utc(2026, 10, 5, 10, 0, 5),
+        delivered_at: Time.utc(2026, 10, 5, 10, 0, 15)
+      )
+
+      packet_service = described_class.new(dispute, generated_at: Time.utc(2026, 10, 21, 12, 0, 0))
+      packet = packet_service.to_h
+      rendered_text = pdf_text(packet_service.to_pdf)
+      serialized_json = JSON.generate(packet)
+
+      deliveries_by_id = packet["message_deliveries"].index_by { |d| d["id"] }
+      expect(deliveries_by_id.fetch(delivery.id)).to include(
+        "recipient_masked" => "an***@example.com",
+        "recipient_matches_buyer" => true
+      )
+      [transfer_delivery, waiver_link_delivery].each do |third_party|
+        expect(deliveries_by_id.fetch(third_party.id)).to include(
+          "recipient_masked" => nil,
+          "recipient_matches_buyer" => false
+        )
+      end
+
+      ["bob.recipient@secret-thirdparty.org", "bo***@secret-thirdparty.org", "secret-thirdparty.org"].each do |leaked|
+        expect(serialized_json).not_to include(leaked), "JSON leaked third-party email fragment: #{leaked}"
+        expect(rendered_text).not_to include(leaked), "PDF leaked third-party email fragment: #{leaked}"
+      end
+    end
   end
 
   describe "graceful handling when optional records are absent" do

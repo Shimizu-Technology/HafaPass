@@ -161,5 +161,33 @@ RSpec.describe "Admin dispute evidence packet export", type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect(AuditLog.where(action: "dispute.evidence_packet_exported")).not_to exist
     end
+
+    it "fails closed with 500 and returns no packet bytes when audit logging raises" do
+      allow(AuditLogger).to receive(:record!).and_raise(AuditLogger::WriteError, "Audit record could not be saved")
+
+      env_config = Rails.application.env_config
+      prev_show_exceptions = env_config["action_dispatch.show_exceptions"]
+      prev_show_detailed = env_config["action_dispatch.show_detailed_exceptions"]
+      env_config["action_dispatch.show_exceptions"] = :all
+      env_config["action_dispatch.show_detailed_exceptions"] = false
+
+      begin
+        %w[json pdf].each do |fmt|
+          get "/api/v1/admin/disputes/#{dispute.id}/evidence_packet",
+            params: { format: fmt },
+            headers: auth_headers(admin)
+
+          expect(response).to have_http_status(:internal_server_error)
+          expect(response.headers["Content-Disposition"]).to be_nil
+          expect(response.body).not_to start_with("%PDF")
+          expect(response.body).not_to include("dp_req_test_42", order.reference, "Kiana Torres", order.checkout_ip_digest)
+        end
+      ensure
+        env_config["action_dispatch.show_exceptions"] = prev_show_exceptions
+        env_config["action_dispatch.show_detailed_exceptions"] = prev_show_detailed
+      end
+
+      expect(AuditLog.where(action: "dispute.evidence_packet_exported")).not_to exist
+    end
   end
 end
