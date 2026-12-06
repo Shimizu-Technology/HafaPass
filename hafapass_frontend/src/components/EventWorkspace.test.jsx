@@ -111,7 +111,7 @@ describe('connected event workspace', () => {
   it.each([
     ['marketer', { edit_event_content: true, manage_marketing: true }, ['Edit event', 'Promo codes', 'Promoters & Messages']],
     ['finance', { view_finance: true, refund: true }, ['Reports', 'End-of-night summary', 'Reports & Sales', 'Refunds']],
-    ['box office', { view_attendees: true, manage_attendees: true, scan: true, box_office: true }, ['Attendee list', 'Guest list', 'Waitlist', 'Door Scanner', 'Box office', 'Door kit', 'Reports', 'End-of-night summary']],
+    ['box office', { view_attendees: true, manage_attendees: true, scan: true, box_office: true }, ['Attendee list', 'Guest list', 'Participant import', 'Waitlist', 'Door Scanner', 'Box office', 'Door kit', 'Reports', 'End-of-night summary']],
     ['scanner', { scan: true }, ['Door Scanner']],
     ['reader', { view_finance: true }, ['Reports', 'End-of-night summary', 'Reports & Sales']],
   ])('only offers the tools granted to %s', (_role, scope, expected) => {

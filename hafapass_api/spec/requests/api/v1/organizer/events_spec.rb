@@ -499,6 +499,7 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
     it "preserves a draft's scanner history and explains how to archive it instead" do
       event = create(:event, organizer_profile: organizer_profile)
       device = create(:scanner_device, event: event, user: user)
+      ticket_type = create(:ticket_type, event: event)
       expect(event.orders).to be_empty
       expect(event.tickets).to be_empty
 
@@ -512,6 +513,7 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       )
       expect(event.reload).to be_draft
       expect(device.reload.event_id).to eq(event.id)
+      expect(ticket_type.reload.event_id).to eq(event.id)
 
       post "/api/v1/organizer/events/#{event.id}/archive", headers: headers
 
@@ -693,6 +695,88 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       expect(attendees.first).to have_key("attendee_name")
       expect(attendees.first).not_to have_key("qr_code")
       expect(attendees.first).to have_key("ticket_type")
+    end
+  end
+
+  describe "online_door_card_enabled and door_card launch capability" do
+    around do |example|
+      original_scope = ENV["HAFAPASS_LAUNCH_SCOPE"]
+      original_caps = ENV["HAFAPASS_LAUNCH_CAPABILITIES"]
+      example.run
+    ensure
+      original_scope ? ENV["HAFAPASS_LAUNCH_SCOPE"] = original_scope : ENV.delete("HAFAPASS_LAUNCH_SCOPE")
+      original_caps ? ENV["HAFAPASS_LAUNCH_CAPABILITIES"] = original_caps : ENV.delete("HAFAPASS_LAUNCH_CAPABILITIES")
+    end
+
+    it "returns online_door_card_enabled: true for a published live event even when the Clover door_card capability is off" do
+      ENV["HAFAPASS_LAUNCH_SCOPE"] = "general_admission"
+      ENV.delete("HAFAPASS_LAUNCH_CAPABILITIES")
+      event = create(:event, :published, organizer_profile: organizer_profile, online_door_card_enabled: true)
+
+      get "/api/v1/config"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("launch_capabilities", "door_card")).to be(false)
+
+      get "/api/v1/organizer/events/#{event.id}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "online_door_card_enabled" => true,
+        "live_money_proof_candidate" => false
+      )
+
+      get "/api/v1/organizer/events", headers: headers
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body.fetch("events").find { |item| item["id"] == event.id }
+      expect(row).to include("online_door_card_enabled" => true, "live_money_proof_candidate" => false)
+    end
+
+    it "returns online_door_card_enabled: false when live_money_proof_candidate is true" do
+      admin = create(:user, :admin)
+      proof_event = create(:event, :published, organizer_profile: organizer_profile,
+        title: "[LIVE MONEY TEST] Door Card Guard", max_capacity: 1, live_money_proof_candidate: true)
+
+      patch "/api/v1/admin/events/#{proof_event.id}",
+        params: { online_door_card_enabled: true },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(
+        "Online door card enabled cannot be enabled on a live-money proof candidate"
+      )
+
+      # Even if the raw column were forced true in the database, both organizer and admin APIs report false.
+      proof_event.update_columns(online_door_card_enabled: true)
+
+      get "/api/v1/organizer/events/#{proof_event.id}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "online_door_card_enabled" => false,
+        "live_money_proof_candidate" => true
+      )
+
+      get "/api/v1/admin/events", params: { search: "Door Card Guard" }, headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      admin_row = response.parsed_body.fetch("events").find { |item| item["id"] == proof_event.id }
+      expect(admin_row).to include(
+        "online_door_card_enabled" => false,
+        "live_money_proof_candidate" => true
+      )
+    end
+
+    it "keeps door_card (Clover capability) independent when door_card is enabled on an event with online_door_card_enabled off" do
+      ENV["HAFAPASS_LAUNCH_SCOPE"] = "general_admission"
+      ENV["HAFAPASS_LAUNCH_CAPABILITIES"] = "door_card"
+      event = create(:event, :published, organizer_profile: organizer_profile, online_door_card_enabled: false)
+
+      get "/api/v1/config"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("launch_capabilities", "door_card")).to be(true)
+
+      get "/api/v1/organizer/events/#{event.id}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "online_door_card_enabled" => false,
+        "live_money_proof_candidate" => false
+      )
     end
   end
 end

@@ -6,6 +6,7 @@ require "openssl"
 require_relative "provider_rehearsal"
 require_relative "policy_registry"
 require_relative "launch_capabilities"
+require_relative "../../config/encryption_configuration"
 
 # Staging runs the production runtime against separate data, with real test
 # identity and simulated commerce. It never supplies production approvals.
@@ -23,6 +24,7 @@ class StageSafety
         public_urls: public_urls?,
         application_secret: application_secret?,
         admission_signing: admission_signing?,
+        active_record_encryption: active_record_encryption?(runtime: runtime),
         admin_bootstrap_disabled: !ActiveModel::Type::Boolean.new.cast(ENV["ENABLE_FIRST_USER_ADMIN_BOOTSTRAP"]),
         no_live_stripe_credentials: no_live_stripe_credentials?,
         provider_rehearsal: ProviderRehearsal.configuration_valid?,
@@ -52,6 +54,13 @@ class StageSafety
     def application_secret?
       secret = ENV["SECRET_KEY_BASE"].to_s
       secret.length > 64 && secret == secret.strip
+    end
+
+    def active_record_encryption?(runtime: false)
+      return false unless EncryptionConfiguration.configured_in_env?(env: ENV)
+      return true unless runtime
+
+      EncryptionConfiguration.usable?(env: ENV, environment: "staging")
     end
 
     private

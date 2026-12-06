@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EventDetailPage from './EventDetailPage'
@@ -263,23 +264,31 @@ describe('EventDetailPage buyer polish', () => {
     expect(screen.queryByTestId('mobile-buy-bar')).not.toBeInTheDocument()
   })
 
-  it('shows the venue as an address row with a Directions link instead of a map placeholder', async () => {
-    mount(baseEvent)
+  it('shows the venue as an address row with a Get directions chooser and getting-there notes instead of a map placeholder', async () => {
+    const user = userEvent.setup()
+    mount({ ...baseEvent, latitude: 13.514321, longitude: 144.806543, getting_there_notes: 'Park free in the north lot.' })
     await screen.findByRole('heading', { name: 'Reef Night' })
     const location = document.querySelector('.event-bento')
     expect(within(location).getByText('Tumon Bay Pavilion')).toBeInTheDocument()
     expect(within(location).getByText('123 Pale San Vitores Rd, Tumon')).toBeInTheDocument()
-    const directions = within(location).getByRole('link', { name: /Directions/ })
-    expect(directions).toHaveAttribute('href', `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent('Tumon Bay Pavilion, 123 Pale San Vitores Rd, Tumon')}`)
-    expect(directions).toHaveAttribute('target', '_blank')
+    expect(within(location).getByText(/Park free in the north lot\./)).toBeInTheDocument()
+    await user.click(within(location).getByRole('button', { name: 'Get directions' }))
+    const dialog = screen.getByRole('dialog', { name: 'Get directions' })
+    const google = within(dialog).getByRole('link', { name: /Google Maps/ })
+    expect(google).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en')
+    expect(google).toHaveAttribute('target', '_blank')
+    expect(google).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
   it('links the venue name to its venue page when the venue has one', async () => {
+    const user = userEvent.setup()
     mount({ ...baseEvent, venue: { slug: 'tumon-bay-pavilion' } })
     await screen.findByRole('heading', { name: 'Reef Night' })
     const location = document.querySelector('.event-bento')
     expect(within(location).getByRole('link', { name: 'Tumon Bay Pavilion' })).toHaveAttribute('href', '/venues/tumon-bay-pavilion')
-    expect(within(location).getByRole('link', { name: /Directions/ })).toHaveAttribute('href', expect.stringContaining('google.com/maps'))
+    await user.click(within(location).getByRole('button', { name: 'Get directions' }))
+    const dialog = screen.getByRole('dialog', { name: 'Get directions' })
+    expect(within(dialog).getByRole('link', { name: /Google Maps/ })).toHaveAttribute('href', expect.stringContaining('google.com/maps/dir/'))
   })
   it('renders design around the fixed ticket box and includes lineup in structured data', async () => {
     const cover = 'https://storage.invalid/uploads/cover.webp'

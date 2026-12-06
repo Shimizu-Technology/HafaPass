@@ -34,7 +34,7 @@ module Commerce
     end
     class AttendeeGroupingChanged < CheckoutError; end
     class AgeConfirmationRefreshRequired < CheckoutError; end
-    EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp].freeze
+    EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp roster_import roster_manual].freeze
 
     class PricingConflict < CheckoutError
       attr_reader :details
@@ -78,7 +78,8 @@ module Commerce
       waiver_acceptances: nil, age_acknowledgement: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
-      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, locale: AppLocale::DEFAULT, sales_location: nil,
+      checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, roster_issuance_context_locked: false,
+      locale: AppLocale::DEFAULT, sales_location: nil,
       inventory_allocation_id: nil, guest_list_entry: nil, request_ip: nil, request_user_agent: nil)
       @event = event
       @line_items = line_items
@@ -135,10 +136,13 @@ module Commerce
       @cash_sale_key = cash_sale_key
       @cash_sale_request_digest = cash_sale_request_digest
       @cash_sale_context_locked = cash_sale_context_locked
+      @roster_issuance_context_locked = roster_issuance_context_locked
       @sales_location = sales_location
       @inventory_allocation_id = inventory_allocation_id
       @guest_list_entry = guest_list_entry
-      if (@inventory_allocation_id || @guest_list_entry) && !(source == "guest_list" && complimentary && !enforce_buyer_limits)
+      roster_comp = Order::ROSTER_SOURCES.include?(source.to_s) && complimentary && !enforce_buyer_limits
+      guest_comp = source == "guest_list" && complimentary && !enforce_buyer_limits
+      if (@inventory_allocation_id || @guest_list_entry) && !(guest_comp || (roster_comp && @guest_list_entry.nil?))
         raise ArgumentError, "Only staff complimentary orders may specify an inventory hold or guest entry"
       end
       # The buyer's language for receipts and ticket emails; staff-created orders stay English.
@@ -175,6 +179,7 @@ module Commerce
         @inventory_exhausted = false
         @sales_snapshot = nil
         @locked_events_by_id = nil
+        @roster_reserved_by_ticket_type_id = {}
         Order.transaction do
         lock_checkout_context!
         if (previous = @checkout_attempt&.order)
@@ -359,7 +364,12 @@ module Commerce
           OrderLifecycle.complete!(order, payment: payment, provider_amount_cents: payment.amount_cents,
             provider_currency: payment.currency, event_context_locked: true, fresh_ticket_holds: fresh_holds)
         else
-          OrderLifecycle.complete!(order, event_context_locked: true, fresh_ticket_holds: fresh_holds)
+          OrderLifecycle.complete!(
+            order,
+            event_context_locked: true,
+            fresh_ticket_holds: fresh_holds,
+            suppress_confirmation_email: Order::ROSTER_SOURCES.include?(source.to_s)
+          )
         end
         @guest_list_entry&.redeem!(order)
         @checkout_attempt&.reserve!(order)
@@ -377,7 +387,7 @@ module Commerce
         end
       end
       order.reload
-      guest_access_token = GuestOrderAccess.issue!(order) if order.user_id.nil? && !order.online_door_card?
+      guest_access_token = GuestOrderAccess.issue!(order) if order.user_id.nil? && !order.online_door_card? && !order.roster_order?
       Result.new(order: order, payment: payment&.reload, payment_intent: intent, guest_access_token: guest_access_token)
     rescue CheckoutLock::Busy
       @checkout_attempt&.release!(@checkout_lease_token)
@@ -400,6 +410,14 @@ module Commerce
       if @cash_sale_context_locked
         unless source == "box_office" && payment_method == "door_cash" && Order.connection.transaction_open?
           raise ArgumentError, "Cash sale context requires the caller's open transaction"
+        end
+
+        return
+      end
+
+      if @roster_issuance_context_locked
+        unless Order::ROSTER_SOURCES.include?(source.to_s) && complimentary && !@enforce_buyer_limits && Order.connection.transaction_open?
+          raise ArgumentError, "Roster issuance context requires the caller's open transaction"
         end
 
         return
@@ -602,7 +620,16 @@ module Commerce
           associations: { ticket_type_included_events: :included_event }).call
         @sales_snapshot = event
       end
-      @sales_snapshot.sales_open?(at: at)
+      return @sales_snapshot.sales_open?(at: at) unless Order::ROSTER_SOURCES.include?(source.to_s)
+
+      end_anchor = RosterImports::Config.event_end_anchor(@sales_snapshot)
+      @sales_snapshot.published? &&
+        !@sales_snapshot.sales_suspended? &&
+        @sales_snapshot.policy_hold_at.nil? &&
+        !@sales_snapshot.no_eligible_pass_nights? &&
+        end_anchor.present? &&
+        end_anchor > at &&
+        @sales_snapshot.organizer_sales_verified?
     end
 
     # A blank limit means 10 for public checkout. Staff sales (box office,
@@ -746,6 +773,13 @@ module Commerce
     def allocation_draws_for(allocations, quantity)
       if @inventory_allocation_id
         allocation = allocations.find { |row| row.id == @inventory_allocation_id.to_i }
+        roster_source = Order::ROSTER_SOURCES.include?(source.to_s)
+        if allocation&.roster_reserved? && !roster_source
+          raise CheckoutError, "This hold is reserved for participant roster issuance."
+        end
+        if roster_source && (!allocation&.roster_reserved? || allocation.unassigned_quantity < quantity)
+          raise StockUnavailable, "There are not enough tickets remaining in this roster hold."
+        end
         unless allocation && (@guest_list_entry || allocation.unassigned_quantity >= quantity)
           raise CheckoutError, "There are not enough tickets remaining in this hold."
         end
@@ -784,10 +818,17 @@ module Commerce
       end
       # docs/LOCKING.md: acquire every ticket type before any tier or seat
       # session, including checkouts with several ticket types.
+      roster_source = Order::ROSTER_SOURCES.include?(source.to_s)
       ticket_types = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = event.ticket_types.lock.find_by(id: ticket_type_id)
         unless ticket_type && buyer_may_see?(ticket_type, offer)
           raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
+        end
+        if roster_reserved_ticket_type?(ticket_type) && !roster_source
+          raise CheckoutError, "Ticket type #{ticket_type.name} is reserved for participant roster issuance"
+        end
+        if roster_source && !roster_reserved_ticket_type?(ticket_type)
+          raise CheckoutError, "Roster issuance must target the event's reserved participant roster ticket type"
         end
 
         [ticket_type_id, ticket_type]
@@ -837,8 +878,15 @@ module Commerce
         end
         reserved_seat_quantity = seat_holds.length
         allocation_draws = allocation_draws_for(allocations.fetch(ticket_type.id, []), quantity)
-        available = ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity + allocation_draws.values.sum +
-          (offer&.ticket_type_id == ticket_type.id ? offer.quantity : 0)
+        if roster_source && (@inventory_allocation_id.blank? || allocation_draws.values.sum != quantity)
+          raise StockUnavailable, "Roster issuance must draw exclusively from its reserved inventory hold"
+        end
+        available = if roster_source
+          allocation_draws.values.sum
+        else
+          ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity + allocation_draws.values.sum +
+            (offer&.ticket_type_id == ticket_type.id ? offer.quantity : 0)
+        end
         if quantity > available
           raise StockUnavailable, "Only #{available} tickets available for #{ticket_type.name}"
         end
@@ -1236,10 +1284,20 @@ module Commerce
       end
     end
 
+    def roster_reserved_ticket_type?(ticket_type)
+      @roster_reserved_by_ticket_type_id ||= {}
+      return @roster_reserved_by_ticket_type_id[ticket_type.id] if @roster_reserved_by_ticket_type_id.key?(ticket_type.id)
+
+      @roster_reserved_by_ticket_type_id[ticket_type.id] = ticket_type.roster_reserved?
+    end
+
     # Public buyers never see a switched-off type, nor a hidden type unless
     # their code unlocks it (or a staff-issued waitlist offer names it). Staff
     # sales see every type and get the on-sale answer for a switched-off one.
     def buyer_may_see?(ticket_type, offer)
+      if @enforce_buyer_limits
+        return false if roster_reserved_ticket_type?(ticket_type)
+      end
       return true unless @enforce_buyer_limits
       return false if ticket_type.switched_off?
       return true unless ticket_type.hidden?
@@ -1475,6 +1533,13 @@ module Commerce
         ticket_type = selection[:ticket_type]
         applicable = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
         next if applicable.empty?
+
+        if Order::ROSTER_SOURCES.include?(source.to_s)
+          if applicable.any?(&:required?)
+            raise CheckoutError, "Required waivers cannot apply to the reserved participant roster ticket type"
+          end
+          next
+        end
 
         admissions = ticket_type.admissions_for_pass
         plans[ticket_type.id] = Array.new(selection[:quantity] * admissions) do |index|
@@ -1721,7 +1786,7 @@ module Commerce
     end
 
     def record_acquisition!(order)
-      return if order.source == "box_office"
+      return if order.source == "box_office" || order.roster_order?
 
       # A blank code matches nothing, so it is not looked up.
       referral_code = attribution_value(:event_referral_code).to_s.upcase

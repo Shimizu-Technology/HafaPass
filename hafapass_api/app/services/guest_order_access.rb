@@ -4,6 +4,14 @@ class GuestOrderAccess
   PURPOSE = "guest_order_access"
   LIFETIME = 30.days
   AFTER_EVENT = 7.days
+  INITIAL_VERSION = 1
+
+  ChallengeCredential = Data.define(:order_id, :version, :expires_at) do
+    def valid_for?(order)
+      order && order.id == order_id && order.retention_anonymized_at.nil? && expires_at.future? &&
+        order.guest_access_valid?(version: version)
+    end
+  end
 
   class << self
     # Links from confirmation and event emails must still open on event day,
@@ -47,15 +55,23 @@ class GuestOrderAccess
       )
     end
 
-    def find(token)
+    def find(token, lock: nil)
       payload = SignedCredential.verify(namespace: PURPOSE, token: token)
       return if payload.blank?
 
-      order = Order.find_by(id: payload["order_id"] || payload[:order_id])
+      scope = lock ? Order.lock(lock) : Order
+      order = scope.find_by(id: payload["order_id"] || payload[:order_id])
       version = payload["version"] || payload[:version]
       return unless order&.guest_access_valid?(version: version)
 
       order
+    end
+
+    def challenge_credential(token)
+      payload, expires_at = SignedCredential.verify_with_expiry(namespace: PURPOSE, token: token)
+      return unless payload.is_a?(Hash) && payload["order_id"].is_a?(Integer) && payload["version"].is_a?(Integer)
+
+      ChallengeCredential.new(order_id: payload.fetch("order_id"), version: payload.fetch("version"), expires_at: expires_at)
     end
 
     def revoke!(order)

@@ -12,6 +12,7 @@ en:
       time_format: "%-I:%M %p"
       seller_line: "Sold by %{seller} · Tickets by %{service}"
       age_badge: "%{age}+ · photo ID required"
+      get_directions: "Get directions"
     wallet:
       description: "Ticket for %{event}"
       status: "STATUS"
@@ -22,6 +23,7 @@ en:
       seat: "SEAT"
       holder: "TICKET HOLDER"
       address: "VENUE ADDRESS"
+      getting_there: "GETTING THERE"
       status_header: "Status"
       status_change: "Ticket status: %@"
       date_change: "Event time changed to %@"

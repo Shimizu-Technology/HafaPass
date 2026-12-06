@@ -16,6 +16,8 @@ import SEO from '../components/SEO'
 import TransferTicketDialog from '../components/TransferTicketDialog'
 import PendingTransfer from '../components/PendingTransfer'
 import PassTicketCard from '../components/PassTicketCard'
+import GetDirections from '../components/GetDirections'
+import { hasDirections } from '../utils/directions'
 import { formatEventDate, formatEventDateTime, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { checkoutBuyerIdentity, clearActiveCheckout, getBuyerRefundAttempt, getOrderAccess, orderAccessHeaders, prepareBuyerRefundAttempt, recordBuyerRefundOutcome, saveOrderAccess } from '../utils/orderAccess'
 import { SellerLine } from '../components/PriceDisclosure'
@@ -704,6 +706,13 @@ function OrderConfirmationContent() {
             <MachineTranslationNotice {...eventContent.notice} />
             <p className="mt-2 text-sm text-neutral-600">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long' })} · {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</p>
             <p className="text-sm text-neutral-600">{event.venue_name}{event.venue_address ? ` · ${event.venue_address}` : ''}</p>
+            {hasDirections(event) && event.getting_there_notes && (
+              <p className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                {event.getting_there_notes}
+              </p>
+            )}
+            {hasDirections(event) && <div className="mt-2.5"><GetDirections event={event} /></div>}
             <SellerLine seller={order.seller} className="mt-2" />
           </div>
           <div className="space-y-3 p-5 text-sm sm:p-6">

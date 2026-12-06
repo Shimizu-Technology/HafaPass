@@ -4,7 +4,9 @@ import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
 import { useState, useEffect, useLayoutEffect, useRef, version as reactVersion } from 'react'
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom'
-import { Calendar, Clock, MapPin, Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, Navigation, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
+import { Calendar, Clock, MapPin, Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
+import GetDirections from '../components/GetDirections'
+import { hasDirections } from '../utils/directions'
 import apiClient from '../api/client'
 import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
 import { isTimeoutError, slowConnectionMessage } from '../api/errors'
@@ -467,11 +469,6 @@ function EventDetailContent() {
     }
   }
 
-  const buildMapsUrl = (evt) => {
-    const q = encodeURIComponent([evt.venue_name, evt.venue_address].filter(Boolean).join(', '))
-    return `https://www.google.com/maps/search/?api=1&query=${q}`
-  }
-
   if (loading) return <RouteLoading />
   if (error && !error.retryable) return <div className="route-loading"><NotFound kind="event" backTo={browseFrom} /></div>
   if (error) return (
@@ -621,8 +618,18 @@ function EventDetailContent() {
                   <dd className="text-base font-semibold text-neutral-950 [overflow-wrap:anywhere]">{event.venue?.slug
                     ? <Link to={`/venues/${event.venue.slug}`} className="inline-flex min-h-11 items-center text-brand-800 hover:underline">{event.venue_name}</Link>
                     : event.venue_name}</dd>
-                  <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</dd>
-                  <dd><a href={buildMapsUrl(event)} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-brand-800"><Navigation aria-hidden="true" className="h-4 w-4" />{t('buyer.EventDetail.directions')}<span className="sr-only">{t('buyer.EventDetail.opensGoogleMapsInANewTab')}</span></a></dd>
+                  {(event.venue_address || event.venue_city) && (
+                    <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</dd>
+                  )}
+                  {hasDirections(event) && event.getting_there_notes && (
+                    <dd className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                      <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                      {event.getting_there_notes}
+                    </dd>
+                  )}
+                  {hasDirections(event) && (
+                    <dd className="mt-2"><GetDirections event={event} /></dd>
+                  )}
                 </div>}
               </dl>
               {primaryAction.actionable && <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={openPrimaryAction} className="btn-primary event-buy mt-5 min-h-12 w-full sm:w-auto lg:hidden">{t(primaryAction.labelKey)}</a>}
