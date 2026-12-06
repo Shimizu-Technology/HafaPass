@@ -91,7 +91,8 @@ module Commerce
       # receiving a signed webhook. Together with the exact amount and
       # currency it is the evidence a never-fulfilled classification needs.
       def complete!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil,
+        suppress_confirmation_email: false)
         if event_context_locked && !Order.connection.transaction_open?
           raise ArgumentError, "event_context_locked requires the caller's open transaction"
         end
@@ -108,12 +109,14 @@ module Commerce
           complete_with_audit!(order, payment: payment, webhook_event: webhook_event,
             provider_amount_cents: provider_amount_cents, provider_currency: provider_currency, wallet_type: wallet_type,
             late_completion: late_completion, event_context_locked: event_context_locked, provider_lookup: provider_lookup,
-            fresh_ticket_holds: fresh_ticket_holds, offline_cash_at: offline_cash_at)
+            fresh_ticket_holds: fresh_ticket_holds, offline_cash_at: offline_cash_at,
+            suppress_confirmation_email: suppress_confirmation_email)
         end
       end
 
       def complete_with_audit!(order, payment: nil, webhook_event: nil, provider_amount_cents: nil, provider_currency: nil, wallet_type: nil,
-        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil)
+        late_completion: false, event_context_locked: false, provider_lookup: nil, fresh_ticket_holds: nil, offline_cash_at: nil,
+        suppress_confirmation_email: false)
         evidence = capture_evidence(webhook_event, provider_lookup, provider_amount_cents, provider_currency)
         completed_now = false
         completed_late = false
@@ -271,7 +274,12 @@ module Commerce
             after_data: { status: order.status }, metadata: { payment_id: payment&.id, late_completion: completed_late || nil }.compact,
             **(webhook_event ? { source: "provider" } : {}))
           record_marketplace_purchase!(order, new_order: fresh_ticket_holds.present?)
-          EmailService.send_order_confirmation_async(order) unless offline_cash_at
+          if order.roster_order?
+            Event.where(id: order.event_id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+          end
+          unless offline_cash_at || suppress_confirmation_email || order.roster_order?
+            EmailService.send_order_confirmation_async(order)
+          end
           completed_now = true
           end
         end
@@ -816,6 +824,9 @@ module Commerce
         details = attendee.to_h
         name = details["attendee_name"].presence
         email = details["attendee_email"].presence
+        if order.roster_order? && order.roster_placeholder_email?
+          return { attendee_name: name || order.buyer_name, attendee_email: nil, holder_email: nil }
+        end
         return {} unless name || email
 
         { attendee_name: name || order.buyer_name, attendee_email: email || order.buyer_email,

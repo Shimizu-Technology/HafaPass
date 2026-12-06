@@ -538,7 +538,7 @@ module Api
             {
               id: order.id,
               buyer_name: order.buyer_name,
-              buyer_email: order.buyer_email,
+              buyer_email: order.public_buyer_email,
               ticket_count: order.tickets.where(parent_ticket_id: nil).count,
               total_cents: order.total_cents,
               status: order.status,
@@ -760,7 +760,7 @@ module Api
             purchase_date: order.completed_at || order.created_at, channel: FinanceExports.channel(order),
             ticket_count: order.tickets.size, checked_in_count: order.tickets.count(&:checked_in?) }
           if @can_view_attendees
-            row.merge!(attendee_name: order.buyer_name, attendee_email: order.buyer_email,
+            row.merge!(attendee_name: order.buyer_name, attendee_email: order.public_buyer_email,
               checked_in_at: order.tickets.filter_map(&:checked_in_at).max,
               registration_answers: answers.for_order(order))
           end
@@ -780,7 +780,8 @@ module Api
               required_waivers_by_event: required_waivers_by_event,
               include_active_link: true
             )
-            row.merge!(attendee_name: ticket.attendee_name, attendee_email: ticket.holder_email.presence || ticket.attendee_email,
+            row.merge!(attendee_name: ticket.attendee_name,
+              attendee_email: [ticket.holder_email, ticket.attendee_email].find { |email| email.present? && !MessageDelivery.roster_placeholder_email?(email) },
               buyer_name: order.buyer_name, checked_in_at: ticket.checked_in_at,
               pricing_tier: ticket.order_item&.tier_name.presence || ticket.pricing_tier&.name,
               order_status_label: OrganizerTicketSalesStatus.label(order.status),
@@ -788,7 +789,9 @@ module Api
               waiver_status: waiver_info.status,
               waiver_acceptance_ids: can_export_waivers ? waiver_info.acceptances.map(&:id) : [],
               waiver_signed_at: waiver_info.acceptances.filter_map(&:accepted_at).max,
-              waiver_link_recipient: waiver_info.active_link&.recipient_email || ticket.attendee_email.presence || order.buyer_email)
+              waiver_link_recipient: waiver_info.active_link&.recipient_email ||
+                ticket.attendee_email.presence ||
+                order.public_buyer_email)
           end
           row
         end

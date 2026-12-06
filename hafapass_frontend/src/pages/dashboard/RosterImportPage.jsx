@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams } from 'react-router-dom'
-import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Trash2, Loader2, ShieldAlert, MailX } from 'lucide-react'
+import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Trash2, Loader2, ShieldAlert, MailX, UserPlus, Search, Play, Pause } from 'lucide-react'
 import EventWorkspace from '../../components/EventWorkspace'
 import apiClient from '../../api/client'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
@@ -23,6 +23,8 @@ const REASON_LABELS = {
   invalid_email: 'Invalid email (discarded)',
   duplicate_member_id: 'Repeated Member ID',
   duplicate_registration_number: 'Repeated Reg #',
+  already_issued: 'Already issued',
+  previously_voided: 'Previously voided',
   conflicting_aliases: 'Conflicting IDs',
   possible_duplicate_name_email: 'Possible duplicate (name + email)',
   status_excluded: 'Excluded status',
@@ -35,9 +37,29 @@ const REASON_LABELS = {
 const OUTCOME_BADGES = {
   ready: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   repeated: 'bg-amber-50 text-amber-800 border-amber-200',
+  already_issued: 'bg-sky-50 text-sky-700 border-sky-200',
   excluded: 'bg-neutral-100 text-neutral-700 border-neutral-200',
   review: 'bg-orange-50 text-orange-800 border-orange-200',
   invalid: 'bg-rose-50 text-rose-700 border-rose-200',
+}
+
+const generateIdempotencyKey = prefix => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+const EMPTY_MANUAL_FORM = {
+  channel: 'door',
+  display_name: '',
+  email: '',
+  issue_without_email: false,
+  member_id: '',
+  source_scope: '',
+  registration_number: '',
+  academy: '',
+  division: '',
 }
 
 const MAX_EXPIRY_TIMER_MS = 2_147_483_647
@@ -161,10 +183,27 @@ function RosterImportSession({ eventId, identity }) {
 
   const [event, setEvent] = useState(null)
   const [intakeEnabled, setIntakeEnabled] = useState(true)
+  const [issuanceEnabled, setIssuanceEnabled] = useState(false)
+  const [canIssue, setCanIssue] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+
+  // Bulk commit & door manual-add state (active only when issuanceEnabled && canIssue)
+  const commitKeyRef = useRef({ signature: null, key: null })
+  const manualKeyRef = useRef({ signature: null, key: null })
+  const [commitRun, setCommitRun] = useState(null)
+  const [committing, setCommitting] = useState(false)
+  const [controllingRun, setControllingRun] = useState(false)
+  const [manualForm, setManualForm] = useState(EMPTY_MANUAL_FORM)
+  const [manualSubmitting, setManualSubmitting] = useState(false)
+  const [manualResult, setManualResult] = useState(null)
+  const [manualError, setManualError] = useState('')
+  const [participantQuery, setParticipantQuery] = useState('')
+  const [participantResults, setParticipantResults] = useState([])
+  const [searchingParticipants, setSearchingParticipants] = useState(false)
+  const [participantSearchDone, setParticipantSearchDone] = useState(false)
 
   // Local-only file & mapping state (cleared on file change/close/discard/unmount)
   const [selectedFile, setSelectedFile] = useState(null)
@@ -273,6 +312,15 @@ function RosterImportSession({ eventId, identity }) {
     abortAllPendingRequests()
     clearLocalFileState()
     clearPreviewState()
+    commitKeyRef.current = { signature: null, key: null }
+    manualKeyRef.current = { signature: null, key: null }
+    setCommitRun(null)
+    setManualForm(EMPTY_MANUAL_FORM)
+    setManualResult(null)
+    setManualError('')
+    setParticipantQuery('')
+    setParticipantResults([])
+    setParticipantSearchDone(false)
   }, [abortAllPendingRequests, clearLocalFileState, clearPreviewState])
 
   const reconcileLoadedView = useCallback(previewId => {
@@ -407,6 +455,9 @@ function RosterImportSession({ eventId, identity }) {
         }
         return 'failed'
       }
+      if (loadedViewRef.current.previewId !== previewId) {
+        setPreviewRefreshRequired(true)
+      }
       reconcileLoadedView(previewId)
       if (!suppressGenericError) {
         setActionError(errorMessage(error, 'Could not load preview rows.'))
@@ -439,7 +490,10 @@ function RosterImportSession({ eventId, identity }) {
       if (!mountedRef.current || !request.current() || loadSeq !== initialLoadSeqRef.current) return
       setEvent(eventRes.data)
       setIntakeEnabled(previewsRes.data.intake_enabled !== false)
-      const activePreview = (previewsRes.data.previews || []).find(p => p.active)
+      setIssuanceEnabled(Boolean(previewsRes.data.issuance_enabled))
+      setCanIssue(Boolean(previewsRes.data.can_issue))
+      const latestPreview = (previewsRes.data.previews || [])[0]
+      const activePreview = latestPreview?.active ? latestPreview : null
       const activeDeadline = computeExpiryDeadline(activePreview, requestSentAt)
       const nextEpoch = ++previewEpochRef.current
       if (activePreview && !isExpiryDeadlinePassed(activeDeadline)) {
@@ -1035,6 +1089,145 @@ function RosterImportSession({ eventId, identity }) {
     loadPreviewRows(preview.id, outcomeFilterRef.current, pageRef.current)
   }
 
+  const handleCommitPreview = async () => {
+    if (!preview || !issuanceEnabled || !canIssue || committing || previewRefreshRequired || !current()) return
+    const request = beginRequest()
+    if (!request) return
+    setCommitting(true)
+    setActionError('')
+    setNotice('')
+    try {
+      const signature = `${preview.id}:${preview.revision}`
+      if (commitKeyRef.current.signature !== signature) {
+        commitKeyRef.current = { signature, key: generateIdempotencyKey('roster-commit') }
+      }
+      const response = await apiClient.post(
+        `/organizer/events/${eventId}/roster_import_previews/${preview.id}/commit`,
+        { expected_revision: preview.revision },
+        {
+          ...request.config,
+          headers: { ...(request.config.headers || {}), 'Idempotency-Key': commitKeyRef.current.key },
+        }
+      )
+      if (!mountedRef.current || !request.current()) return
+      setCommitRun(response.data.commit_run)
+      setNotice(
+        response.data.replayed
+          ? 'Replayed existing roster commit run.'
+          : 'Bulk participant issuance queued. Confirmations remain held until explicitly released.'
+      )
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      setActionError(errorMessage(error, 'Could not start roster issuance run.'))
+    } finally {
+      if (mountedRef.current) setCommitting(false)
+      request.release()
+    }
+  }
+
+  const handleToggleRunState = async action => {
+    if (!commitRun || controllingRun || !current()) return
+    const request = beginRequest()
+    if (!request) return
+    setControllingRun(true)
+    setActionError('')
+    try {
+      const response = await apiClient.post(
+        `/organizer/events/${eventId}/roster_commit_runs/${commitRun.id}/${action}`,
+        {},
+        request.config
+      )
+      if (!mountedRef.current || !request.current()) return
+      setCommitRun(response.data.commit_run)
+      setNotice(action === 'pause' ? 'Roster issuance run paused.' : 'Roster issuance run resumed.')
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      setActionError(errorMessage(error, `Could not ${action} roster issuance run.`))
+    } finally {
+      if (mountedRef.current) setControllingRun(false)
+      request.release()
+    }
+  }
+
+  const handleSearchParticipants = async e => {
+    e.preventDefault()
+    if (!issuanceEnabled || !canIssue || searchingParticipants || !current()) return
+    const request = beginRequest()
+    if (!request) return
+    setSearchingParticipants(true)
+    setManualError('')
+    try {
+      const response = await apiClient.get(
+        `/organizer/events/${eventId}/roster_participants`,
+        { ...request.config, params: { q: participantQuery.trim(), per_page: 25 } }
+      )
+      if (!mountedRef.current || !request.current()) return
+      setParticipantResults(response.data.participants || [])
+      setParticipantSearchDone(true)
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      setManualError(errorMessage(error, 'Could not search issued participants.'))
+    } finally {
+      if (mountedRef.current) setSearchingParticipants(false)
+      request.release()
+    }
+  }
+
+  const handleManualFieldChange = (field, value) => {
+    manualKeyRef.current = { signature: null, key: null }
+    setManualForm(prev => {
+      if (field === 'issue_without_email') {
+        return { ...prev, issue_without_email: Boolean(value), email: value ? '' : prev.email }
+      }
+      return { ...prev, [field]: value }
+    })
+  }
+
+  const handleSubmitManualIssue = async e => {
+    e.preventDefault()
+    if (!issuanceEnabled || !canIssue || manualSubmitting || !current()) return
+    const request = beginRequest()
+    if (!request) return
+    setManualSubmitting(true)
+    setManualError('')
+    setManualResult(null)
+    try {
+      const payload = {
+        channel: manualForm.channel,
+        display_name: manualForm.display_name.trim(),
+        email: manualForm.issue_without_email ? null : (manualForm.email.trim() || null),
+        issue_without_email: manualForm.issue_without_email,
+        member_id: manualForm.member_id.trim() || null,
+        source_scope: manualForm.registration_number.trim() ? (manualForm.source_scope || null) : null,
+        registration_number: manualForm.registration_number.trim() || null,
+        academy: manualForm.academy.trim() || null,
+        division: manualForm.division.trim() || null,
+      }
+      const signature = JSON.stringify(payload)
+      if (manualKeyRef.current.signature !== signature) {
+        manualKeyRef.current = { signature, key: generateIdempotencyKey('roster-manual') }
+      }
+      const response = await apiClient.post(
+        `/organizer/events/${eventId}/roster_manual_issues`,
+        payload,
+        {
+          ...request.config,
+          headers: { ...(request.config.headers || {}), 'Idempotency-Key': manualKeyRef.current.key },
+        }
+      )
+      if (!mountedRef.current || !request.current()) return
+      setManualResult(response.data)
+      manualKeyRef.current = { signature: null, key: null }
+      setManualForm(prev => ({ ...EMPTY_MANUAL_FORM, channel: prev.channel }))
+    } catch (error) {
+      if (!mountedRef.current || !request.current()) return
+      setManualError(errorMessage(error, 'Could not issue manual participant ticket.'))
+    } finally {
+      if (mountedRef.current) setManualSubmitting(false)
+      request.release()
+    }
+  }
+
   const handleToggleRowSelection = (rowId, checked) => {
     if (!preview || preview.active === false || (previewRefreshRequired && !loadingRowsRef.current) || discarding || !current()) return
     if (isExpiryDeadlinePassed(previewExpiryDeadline)) {
@@ -1435,36 +1628,85 @@ function RosterImportSession({ eventId, identity }) {
                   To fix an invalid or missing email address, correct the source CSV and upload a fresh preview, or explicitly mark rows as Issue without email.
                 </p>
               </div>
-              {resolvableInView.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {selectedRowIds.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {issuanceEnabled && canIssue && preview.counts.ready > 0 && (
+                  <button
+                    type="button"
+                    disabled={committing || discarding || previewRefreshRequired}
+                    onClick={handleCommitPreview}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {committing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                    Commit ready rows ({preview.counts.ready})
+                  </button>
+                )}
+                {resolvableInView.length > 0 && (
+                  <>
+                    {selectedRowIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={rowActionsDisabled}
+                        onClick={() => handleResolveNoEmail(selectedRowIds, 'issue_without_email')}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                      >
+                        <MailX className="h-3.5 w-3.5" />
+                        Issue selected without email ({selectedRowIds.length})
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={rowActionsDisabled}
-                      onClick={() => handleResolveNoEmail(selectedRowIds, 'issue_without_email')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                      onClick={() => handleResolveNoEmail(resolvableInView.map(r => r.id), 'issue_without_email')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
                     >
                       <MailX className="h-3.5 w-3.5" />
-                      Issue selected without email ({selectedRowIds.length})
+                      Issue all missing/invalid in view without email ({resolvableInView.length})
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={rowActionsDisabled}
-                    onClick={() => handleResolveNoEmail(resolvableInView.map(r => r.id), 'issue_without_email')}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
-                  >
-                    <MailX className="h-3.5 w-3.5" />
-                    Issue all missing/invalid in view without email ({resolvableInView.length})
-                  </button>
-                </div>
-              )}
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+            {commitRun && (
+              <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
+                <div>
+                  <span className="font-semibold">Commit run #{commitRun.id}:</span>{' '}
+                  <span className="uppercase">{commitRun.status}</span> · Issued {commitRun.issued_count} / {commitRun.total_eligible_rows}
+                  {commitRun.already_issued_count > 0 ? ` · Already issued ${commitRun.already_issued_count}` : ''}
+                  {commitRun.no_email_count > 0 ? ` · No email ${commitRun.no_email_count}` : ''}
+                </div>
+                <div className="flex gap-2">
+                  {['queued', 'running'].includes(commitRun.status) && (
+                    <button
+                      type="button"
+                      disabled={controllingRun}
+                      onClick={() => handleToggleRunState('pause')}
+                      className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                    >
+                      <Pause className="h-3 w-3" />
+                      Pause run
+                    </button>
+                  )}
+                  {['paused_stock', 'paused_operator'].includes(commitRun.status) && (
+                    <button
+                      type="button"
+                      disabled={controllingRun}
+                      onClick={() => handleToggleRunState('resume')}
+                      className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                    >
+                      <Play className="h-3 w-3" />
+                      Resume run
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-7">
               {[
                 { key: 'ready', label: 'Ready', value: preview.counts.ready },
                 { key: 'repeated', label: 'Repeated', value: preview.counts.repeated },
+                { key: 'already_issued', label: 'Already issued', value: preview.counts.already_issued ?? 0 },
                 { key: 'excluded', label: 'Excluded', value: preview.counts.excluded },
                 { key: 'review', label: 'Needs review', value: preview.counts.review },
                 { key: 'invalid', label: 'Invalid', value: preview.counts.invalid },
@@ -1479,7 +1721,7 @@ function RosterImportSession({ eventId, identity }) {
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div role="group" aria-label="Filter preview rows by outcome" className="flex flex-wrap gap-1.5">
-                {['all', 'ready', 'repeated', 'excluded', 'review', 'invalid'].map(tab => (
+                {['all', 'ready', 'repeated', 'already_issued', 'excluded', 'review', 'invalid'].map(tab => (
                   <button
                     key={tab}
                     type="button"
@@ -1492,7 +1734,7 @@ function RosterImportSession({ eventId, identity }) {
                         : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
                     }`}
                   >
-                    {tab === 'all' ? `All (${preview.counts.total})` : tab}
+                    {tab === 'all' ? `All (${preview.counts.total})` : tab === 'already_issued' ? 'Already issued' : tab}
                   </button>
                 ))}
               </div>
@@ -1595,6 +1837,201 @@ function RosterImportSession({ eventId, identity }) {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Door Lookup & Unlisted Participant Manual Add (G5) */}
+        {issuanceEnabled && canIssue && (
+          <div className="rounded-xl border border-neutral-200 bg-white p-5 space-y-5">
+            <div>
+              <h2 className="text-base font-semibold text-neutral-950">3. Door lookup & unlisted participant add</h2>
+              <p className="mt-1 text-sm text-neutral-600">
+                Search issued participants or issue one complimentary ticket for an unlisted athlete from the dedicated late/walk-up hold.
+              </p>
+            </div>
+
+            <form onSubmit={handleSearchParticipants} className="flex flex-wrap gap-2">
+              <label htmlFor="roster-participant-search" className="sr-only">Search issued participants</label>
+              <input
+                id="roster-participant-search"
+                type="search"
+                value={participantQuery}
+                onChange={e => setParticipantQuery(e.target.value)}
+                placeholder="Search participant name, academy, or division…"
+                className="flex-1 min-w-[220px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
+              />
+              <button
+                type="submit"
+                disabled={searchingParticipants}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
+              >
+                {searchingParticipants ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                Lookup participant
+              </button>
+            </form>
+
+            {participantSearchDone && (
+              <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-xs">
+                {participantResults.length === 0 ? (
+                  <p className="text-neutral-600">No issued participants matched this lookup. Use the manual-add form below if eligible.</p>
+                ) : (
+                  <ul className="divide-y divide-neutral-200">
+                    {participantResults.map(p => (
+                      <li key={p.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-neutral-900">
+                          {p.display_name}
+                          {p.academy ? ` · ${p.academy}` : ''}
+                          {p.division ? ` · ${p.division}` : ''}
+                        </span>
+                        <span className="text-neutral-600">
+                          {p.issuance_status} · {p.email_delivery_intent === 'no_email' ? 'No email' : 'Held confirmation'}
+                          {p.active_order_reference ? ` · ${p.active_order_reference}` : ''}
+                          {p.admitted_at ? ' · Admitted' : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {manualError && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{manualError}</span>
+              </div>
+            )}
+
+            {manualResult && (
+              <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  {manualResult.outcome === 'already_issued'
+                    ? `Already issued for ${manualResult.participant?.display_name || 'this participant'} (${manualResult.order?.reference || 'existing ticket'}). No new ticket was drawn.`
+                    : `Issued complimentary ticket for ${manualResult.participant?.display_name || 'participant'} (${manualResult.order?.reference || 'order created'}) · ${manualResult.participant?.email_delivery_intent === 'no_email' ? 'No email' : 'Confirmation held'}.`}
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitManualIssue} className="space-y-4 border-t border-neutral-200 pt-4">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label htmlFor="manual-channel" className="block text-xs font-medium text-neutral-700">Issuance channel</label>
+                  <select
+                    id="manual-channel"
+                    value={manualForm.channel}
+                    onChange={e => handleManualFieldChange('channel', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  >
+                    <option value="door">Door / walk-up add</option>
+                    <option value="pre_event">Pre-event manual add</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="manual-display-name" className="block text-xs font-medium text-neutral-700">Participant full name (required)</label>
+                  <input
+                    id="manual-display-name"
+                    type="text"
+                    required
+                    value={manualForm.display_name}
+                    onChange={e => handleManualFieldChange('display_name', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="manual-email" className="block text-xs font-medium text-neutral-700">Participant contact email</label>
+                  <input
+                    id="manual-email"
+                    type="email"
+                    disabled={manualForm.issue_without_email}
+                    value={manualForm.email}
+                    onChange={e => handleManualFieldChange('email', e.target.value)}
+                    placeholder={manualForm.issue_without_email ? 'Issuing without email' : 'name@example.com'}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm disabled:bg-neutral-100"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="manual-member-id" className="block text-xs font-medium text-neutral-700">ASJJF Member ID (optional)</label>
+                  <input
+                    id="manual-member-id"
+                    type="text"
+                    value={manualForm.member_id}
+                    onChange={e => handleManualFieldChange('member_id', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="manual-source-scope" className="block text-xs font-medium text-neutral-700">Registration # source (optional)</label>
+                  <select
+                    id="manual-source-scope"
+                    value={manualForm.source_scope}
+                    onChange={e => handleManualFieldChange('source_scope', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  >
+                    <option value="">None</option>
+                    <option value="gi">Gi</option>
+                    <option value="no_gi">No-Gi</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="manual-reg-num" className="block text-xs font-medium text-neutral-700">Registration # (optional)</label>
+                  <input
+                    id="manual-reg-num"
+                    type="text"
+                    value={manualForm.registration_number}
+                    onChange={e => handleManualFieldChange('registration_number', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="manual-academy" className="block text-xs font-medium text-neutral-700">Academy (optional)</label>
+                  <input
+                    id="manual-academy"
+                    type="text"
+                    value={manualForm.academy}
+                    onChange={e => handleManualFieldChange('academy', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="manual-division" className="block text-xs font-medium text-neutral-700">Division (optional)</label>
+                  <input
+                    id="manual-division"
+                    type="text"
+                    value={manualForm.division}
+                    onChange={e => handleManualFieldChange('division', e.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-sm text-neutral-800">
+                  <input
+                    type="checkbox"
+                    checked={manualForm.issue_without_email}
+                    onChange={e => handleManualFieldChange('issue_without_email', e.target.checked)}
+                  />
+                  <span>Issue without email (door admission only; no email will ever be sent)</span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={manualSubmitting || !manualForm.display_name.trim() || (!manualForm.issue_without_email && !manualForm.email.trim())}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  {manualSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+                  Issue manual participant ticket
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>

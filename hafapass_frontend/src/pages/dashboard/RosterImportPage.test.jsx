@@ -2675,4 +2675,186 @@ describe('RosterImportPage', () => {
     expect(screen.getByText('Issue without email')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
   })
+
+  it('does not resurface an older active preview when the newest preview is inactive (SF #1)', async () => {
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true,
+            previews: [
+              {
+                id: 88, source_scope: 'gi', status: 'invalidated', active: false, revision: 2,
+                counts: { total: 0, ready: 0, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+              },
+              {
+                id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 1,
+                counts: { total: 2, ready: 2, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 0 },
+              },
+            ],
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByLabelText(/UTF-8 CSV file/i)).toBeInTheDocument()
+    expect(screen.queryByText('田中 太郎')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Discard preview/i })).not.toBeInTheDocument()
+  })
+
+  it('shows Refresh preview button on a failed initial detail load and retries cleanly (SF #2)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    let detailCalls = 0
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true,
+            previews: [{
+              id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+              counts: { total: 2, ready: 2, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+            }],
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_import_previews/77') {
+        detailCalls += 1
+        if (detailCalls === 1) {
+          return Promise.reject({ response: { status: 500, data: { error: 'Transient preview detail error' } } })
+        }
+        return baseGet(url, config)
+      }
+      return baseGet(url, config)
+    })
+
+    renderRosterImport()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Transient preview detail error')
+    expect(screen.getByText('Preview rows are hidden until refreshed.')).toBeInTheDocument()
+    expect(screen.queryByText('No rows match this filter.')).not.toBeInTheDocument()
+
+    const refreshBtn = screen.getByRole('button', { name: /Refresh preview/i })
+    expect(refreshBtn).toBeEnabled()
+    await user.click(refreshBtn)
+
+    expect(await screen.findByText('田中 太郎')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh preview/i })).not.toBeInTheDocument()
+  })
+
+  it('supports bulk commit, door lookup, and unlisted manual add with and without email (a1.02 + G5)', async () => {
+    const user = userEvent.setup()
+    const baseGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, config) => {
+      if (url === '/organizer/events/11/roster_import_previews') {
+        return Promise.resolve({
+          data: {
+            intake_enabled: true,
+            issuance_enabled: true,
+            can_issue: true,
+            previews: [{
+              id: 77, source_scope: 'gi', status: 'previewed', active: true, revision: 2,
+              counts: { total: 2, ready: 2, repeated: 0, already_issued: 0, excluded: 0, review: 0, invalid: 0, no_email: 1 },
+            }],
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_participants') {
+        return Promise.resolve({
+          data: {
+            participants: [],
+            pagination: { page: 1, per_page: 25, total_count: 0, total_pages: 0 },
+          },
+        })
+      }
+      return baseGet(url, config)
+    })
+
+    apiClient.post.mockImplementation((url, body, config) => {
+      if (url === '/organizer/events/11/roster_import_previews/77/commit') {
+        return Promise.resolve({
+          data: {
+            replayed: false,
+            commit_run: {
+              id: 501,
+              status: 'queued',
+              total_eligible_rows: 2,
+              issued_count: 0,
+              already_issued_count: 0,
+              no_email_count: 0,
+            },
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_commit_runs/501/pause') {
+        return Promise.resolve({
+          data: {
+            commit_run: {
+              id: 501,
+              status: 'paused_operator',
+              total_eligible_rows: 2,
+              issued_count: 1,
+              already_issued_count: 0,
+              no_email_count: 0,
+            },
+          },
+        })
+      }
+      if (url === '/organizer/events/11/roster_manual_issues') {
+        return Promise.resolve({
+          data: {
+            outcome: 'issued',
+            replayed: false,
+            manual_request_id: 901,
+            channel: body.channel,
+            participant: {
+              id: 301,
+              display_name: body.display_name,
+              email_delivery_intent: body.issue_without_email ? 'no_email' : 'held',
+            },
+            order: { id: 401, reference: 'HP-DOOR-001', status: 'completed', buyer_email: body.email },
+            ticket: { id: 601, status: 'valid', attendee_name: body.display_name, attendee_email: body.email },
+          },
+        })
+      }
+      return Promise.resolve({ data: {}, config })
+    })
+
+    renderRosterImport()
+    expect(await screen.findByText('田中 太郎')).toBeInTheDocument()
+
+    // 1. Bulk commit & pause control
+    await user.click(screen.getByRole('button', { name: /Commit ready rows \(2\)/i }))
+    expect(await screen.findByText(/Commit run #501:/i)).toBeInTheDocument()
+    const commitCall = apiClient.post.mock.calls.find(([u]) => u.endsWith('/commit'))
+    expect(commitCall[1]).toEqual({ expected_revision: 2 })
+    expect(commitCall[2].headers['Idempotency-Key']).toMatch(/^roster-commit-/)
+
+    await user.click(screen.getByRole('button', { name: /Pause run/i }))
+    expect(await screen.findByRole('button', { name: /Resume run/i })).toBeInTheDocument()
+
+    // 2. Door lookup for unlisted athlete
+    await user.type(screen.getByLabelText(/Search issued participants/i), 'Walkup Athlete')
+    await user.click(screen.getByRole('button', { name: /Lookup participant/i }))
+    expect(await screen.findByText(/No issued participants matched this lookup/i)).toBeInTheDocument()
+
+    // 3. Door manual add with explicit Issue without email (G5)
+    await user.type(screen.getByLabelText(/Participant full name/i), 'Walkup Athlete')
+    const noEmailCheckbox = screen.getByRole('checkbox', { name: /Issue without email/i })
+    await user.click(noEmailCheckbox)
+    expect(screen.getByLabelText(/Participant contact email/i)).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /Issue manual participant ticket/i }))
+
+    expect(await screen.findByText(/Issued complimentary ticket for Walkup Athlete \(HP-DOOR-001\) · No email\./i)).toBeInTheDocument()
+    const manualCall = apiClient.post.mock.calls.find(([u]) => u.endsWith('/roster_manual_issues'))
+    expect(manualCall[1]).toMatchObject({
+      channel: 'door',
+      display_name: 'Walkup Athlete',
+      email: null,
+      issue_without_email: true,
+    })
+    expect(manualCall[2].headers['Idempotency-Key']).toMatch(/^roster-manual-/)
+  })
 })

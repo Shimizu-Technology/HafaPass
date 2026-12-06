@@ -26,7 +26,7 @@ class OrderPresenter
       total_cents: order.total_cents,
       refunded_cents: order.refunded_cents,
       refundable_cents: order.refundable_cents,
-      buyer_email: order.buyer_email,
+      buyer_email: order.public_buyer_email,
       buyer_name: order.buyer_name,
       buyer_phone: order.buyer_phone,
       completed_at: order.completed_at,

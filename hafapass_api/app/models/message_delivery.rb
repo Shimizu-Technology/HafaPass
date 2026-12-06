@@ -133,13 +133,22 @@ class MessageDelivery < ApplicationRecord
     unknown && (provider_attempted_at || created_at) <= PROVIDER_REPLAY_WINDOW.ago
   end
 
-  # HåfaPass's own reserved placeholder addresses (e.g. guest-list entries without
-  # an email) can never be delivered, so they are never handed to a provider.
+  # HåfaPass's own reserved placeholder addresses (e.g. guest-list entries or
+  # no-email roster tickets) can never be delivered, so they are never handed to a provider.
   PLACEHOLDER_EMAIL_DOMAIN = "@hafapass.invalid"
+  PLACEHOLDER_EMAIL_DOMAINS = [PLACEHOLDER_EMAIL_DOMAIN, "@privacy.invalid", "@boxoffice.local"].freeze
+
+  def self.roster_placeholder_email?(email)
+    email.to_s.strip.downcase.end_with?(PLACEHOLDER_EMAIL_DOMAIN)
+  end
+
+  def self.placeholder_email?(email)
+    email.to_s.strip.downcase.end_with?(*PLACEHOLDER_EMAIL_DOMAINS)
+  end
 
   def undeliverable_recipient?
     # Box-office walk-ins without an email get a @boxoffice.local placeholder.
-    recipient.to_s.strip.downcase.end_with?(PLACEHOLDER_EMAIL_DOMAIN, "@privacy.invalid", "@boxoffice.local")
+    self.class.placeholder_email?(recipient)
   end
 
   def suppressed_recipient?

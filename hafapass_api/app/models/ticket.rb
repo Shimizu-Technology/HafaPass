@@ -35,6 +35,7 @@ class Ticket < ApplicationRecord
   has_many :waiver_acceptances, dependent: :restrict_with_error
   has_many :waiver_signing_links, dependent: :restrict_with_error
   has_one :inventory_retention, class_name: "TicketInventoryRetention", dependent: :restrict_with_error
+  has_one :roster_participant_ticket, dependent: :restrict_with_error
 
   enum :status, { issued: 0, checked_in: 1, cancelled: 2, transferred: 3 }
   OCCUPANCY_STATES = %w[outside inside].freeze
@@ -397,6 +398,15 @@ class Ticket < ApplicationRecord
   end
 
   def set_attendee_info
+    roster_no_email = order&.roster_order? && MessageDelivery.roster_placeholder_email?(order.buyer_email)
+    if roster_no_email
+      self.attendee_name ||= order&.buyer_name
+      self.attendee_email = nil
+      self.holder_user ||= order&.user
+      self.holder_email = nil
+      return
+    end
+
     unless attendee_name.present? || attendee_email.present?
       self.attendee_name ||= order&.buyer_name
       self.attendee_email ||= order&.buyer_email
@@ -425,6 +435,8 @@ class Ticket < ApplicationRecord
       re_entry_count: 0,
       re_entry_conflict_flagged: false
     )
+    RosterParticipant.where(active_ticket_id: id, admitted_at: nil)
+      .update_all(admitted_at: first_admitted_at || at, updated_at: at)
   ensure
     @skip_wallet_sync = previous_skip
   end

@@ -12,6 +12,12 @@ class FulfillmentResender
     unless order.completed? || order.partially_refunded?
       raise NotAvailable, "Tickets are not available for this order"
     end
+    if order.roster_no_email? || MessageDelivery.roster_placeholder_email?(order.buyer_email)
+      raise NotAvailable, "This order has no deliverable email address"
+    end
+    if order.roster_confirmation_held?
+      raise NotAvailable, "Confirmation emails for this participant order are currently held"
+    end
 
     order.with_lock do
       if order.message_deliveries.ticket_email.unconfirmed_provider_result.exists?

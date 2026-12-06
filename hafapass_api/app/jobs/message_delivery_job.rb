@@ -99,6 +99,11 @@ class MessageDeliveryJob < ApplicationJob
         delivery.update!(status: :cancelled, last_error: "Recipient address is a reserved placeholder")
         next :done
       end
+      if %w[order_confirmation fulfillment_resend ticket_delivery order_recovery].include?(delivery.template) &&
+          delivery.order&.roster_confirmation_held?
+        delivery.update!(status: :cancelled, last_error: "Roster order confirmation is currently held")
+        next :done
+      end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
         if delivery.provider == "resend" && delivery.outbound_wire_body.blank?
           raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"

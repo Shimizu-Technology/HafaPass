@@ -93,13 +93,15 @@ module Commerce
           remaining = quantities.fetch(type.id)
           # A fixed-price pack owns general admission inventory. Quantity-priced
           # tiers need their own reservations, and verification cannot run here.
-          unless !type.pass? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
+          unless !type.pass? && !type.roster_reserved? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
               !type.event_seats.exists? && !type.pricing_tiers.exists? &&
               (type.door_allocation.nil? || remaining <= type.door_cap_remaining)
             raise Invalid
           end
 
           lines = holds.fetch(type.id, []).filter_map do |hold|
+            next if hold.roster_reserved?
+
             draw = [hold.remaining_quantity, remaining].min
             next if draw.zero?
 
