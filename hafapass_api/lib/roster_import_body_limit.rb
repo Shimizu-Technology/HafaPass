@@ -23,6 +23,21 @@ class RosterImportBodyLimit
   # Backwards-compatible alias
   PATH_PATTERN = UPLOAD_PATH_PATTERN
 
+  # Outside ShowExceptions so Rails-generated error responses are private too.
+  # The upload limiter itself must catch streaming and parser exceptions inside it.
+  class NoStore
+    def initialize(app)
+      @app = app
+    end
+
+    def call(env)
+      roster_route = RosterImportBodyLimit.roster_route?(env)
+      status, headers, body = @app.call(env)
+      headers = RosterImportBodyLimit.no_store_headers(headers) if roster_route
+      [status, headers, body]
+    end
+  end
+
   # Streaming rack.input wrapper that bounds total bytes read even when
   # CONTENT_LENGTH is omitted (e.g. Transfer-Encoding: chunked) or smaller
   # than the actual body stream.
@@ -100,6 +115,15 @@ class RosterImportBodyLimit
     path.match?(ROSTER_ROUTE_PATTERN)
   end
 
+  def self.no_store_headers(headers)
+    normalized = headers ? headers.dup : {}
+    normalized.delete("Cache-Control")
+    normalized.delete("Pragma")
+    normalized["cache-control"] = "no-store, private"
+    normalized["pragma"] = "no-cache"
+    normalized
+  end
+
   def self.content_length_too_large?(env, max_bytes: MAX_BODY_BYTES)
     return false unless env.is_a?(Hash)
 
@@ -121,7 +145,7 @@ class RosterImportBodyLimit
 
     unless self.class.match?(env)
       status, headers, body = @app.call(env)
-      return [status, apply_no_store_headers(headers), body]
+      return [status, self.class.no_store_headers(headers), body]
     end
 
     handle_upload_request(env)
@@ -172,7 +196,7 @@ class RosterImportBodyLimit
         malformed_upload_response
       else
         outcome_code = "malformed_upload" if status == 400
-        [status, apply_no_store_headers(headers), body]
+        [status, self.class.no_store_headers(headers), body]
       end
     rescue BodyTooLargeError
       status_for_metrics = 413
@@ -195,15 +219,14 @@ class RosterImportBodyLimit
       end
 
       cleaned_count = cleanup_tempfiles(created_tempfiles, env[Rack::RACK_TEMPFILES])
-      dir_existed = request_dir.present?
-      RosterImports::TempSpool.release_request_dir(request_dir, lock_file) if dir_existed
+      dir_cleaned = request_dir.present? && RosterImports::TempSpool.release_request_dir(request_dir, lock_file)
 
       emit_instrumentation(
         status: status_for_metrics || 500,
         bytes_read: bounded_input ? bounded_input.bytes_read : 0,
         tempfiles_created: created_tempfiles.size,
         tempfiles_cleaned: cleaned_count,
-        request_dir_cleaned: dir_existed,
+        request_dir_cleaned: dir_cleaned,
         outcome_code: outcome_code
       )
     end
@@ -222,15 +245,6 @@ class RosterImportBodyLimit
       next
     end
     cleaned
-  end
-
-  def apply_no_store_headers(headers)
-    normalized = headers ? headers.dup : {}
-    normalized.delete("Cache-Control")
-    normalized.delete("Pragma")
-    normalized["cache-control"] = "no-store, private"
-    normalized["pragma"] = "no-cache"
-    normalized
   end
 
   def malformed_exception?(error)

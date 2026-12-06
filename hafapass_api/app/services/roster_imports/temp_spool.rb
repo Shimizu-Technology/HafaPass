@@ -3,6 +3,7 @@
 require "fileutils"
 require "securerandom"
 require "tempfile"
+require "tmpdir"
 
 module RosterImports
   # Manages bounded, private, request-scoped temp spooling for both Rack
@@ -32,31 +33,28 @@ module RosterImports
       FileUtils.mkdir_p(root_dir, mode: 0o700)
       File.chmod(0o700, root_dir)
       request_dir = File.join(root_dir, "req-#{Time.current.to_i}-#{Process.pid}-#{SecureRandom.hex(8)}")
-      FileUtils.mkdir_p(request_dir, mode: 0o700)
-      File.chmod(0o700, request_dir)
+      creating_dir = Dir.mktmpdir("creating-", root_dir)
+      lock_path = File.join(creating_dir, LOCK_FILENAME)
+      lock_file = File.open(lock_path, File::RDWR | File::CREAT | File::EXCL, 0o600)
+      raise IOError, "Could not lock roster request spool" unless lock_file.flock(File::LOCK_EX)
 
-      lock_path = File.join(request_dir, LOCK_FILENAME)
-      lock_file = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
-      lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+      # Publish a request directory only after its sentinel is locked.
+      File.rename(creating_dir, request_dir)
       [request_dir, lock_file]
+    rescue StandardError
+      release_request_dir(creating_dir, lock_file)
+      raise
     end
 
     def self.release_request_dir(request_dir, lock_file = nil)
-      if lock_file
-        begin
-          lock_file.flock(File::LOCK_UN) unless lock_file.closed?
-        rescue StandardError
-          nil
-        end
-        begin
-          lock_file.close unless lock_file.closed?
-        rescue StandardError
-          nil
-        end
-      end
-      FileUtils.rm_rf(request_dir) if request_dir && File.exist?(request_dir)
-    rescue StandardError
-      nil
+      return false unless request_dir
+
+      FileUtils.rm_rf(request_dir)
+      !File.exist?(request_dir)
+    rescue SystemCallError
+      false
+    ensure
+      lock_file.close if lock_file && !lock_file.closed?
     end
 
     # Official Rack multipart tempfile factory target. Deliberately ignores

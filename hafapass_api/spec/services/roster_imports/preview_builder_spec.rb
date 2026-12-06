@@ -206,6 +206,24 @@ RSpec.describe RosterImports::PreviewBuilder do
       expect(rows[1].member_id_digest).to be_nil
     end
 
+    it "propagates a conflict through both aliases to earlier and later rows" do
+      csv = <<~CSV
+        Full Name,Email,Member ID,Reg #
+        Original,one@example.test,0001,
+        First Link,one@example.test,0001,R100
+        Earlier Registration,one@example.test,,R100
+        Conflict,two@example.test,0001,R200
+        Later Registration,one@example.test,,R100
+      CSV
+      preview = described_class.call(organization: organization, event: event, actor: owner,
+        uploaded_file: build_upload(csv), source_scope: "gi", mapping: mapping, eligible_only_confirmed: true)
+
+      rows = preview.rows.order(:row_number)
+      expect(rows.pluck(:reason_code)).to eq(["conflicting_aliases"] * 5)
+      expect(rows.first.registration_number_digest).to be_nil
+      expect(preview.repeated_count).to eq(0)
+    end
+
     it "preserves same-source genuine duplicates and cross-source Member IDs without relying on names/emails as authority" do
       gi_csv = <<~CSV
         Full Name,Email,Member ID,Reg #
@@ -286,7 +304,7 @@ RSpec.describe RosterImports::PreviewBuilder do
       expect(RosterImportPreview.where(event_id: ended_event.id).count).to eq(0)
     end
 
-    it "rejects invalid UTF-8 encoding, missing name mapping, excessive columns, and malformed CSV with temp cleanup" do
+    it "rejects invalid UTF-8 encoding, excessive columns, and malformed CSV with temp cleanup" do
       shift_jis_bytes = "Name,Email\n\x8E\x81\x96\xBC,sjis@example.test\n".b
       upload = build_upload(shift_jis_bytes)
       tempfile_path = upload.tempfile.path
@@ -321,6 +339,38 @@ RSpec.describe RosterImports::PreviewBuilder do
         )
       }.to raise_error(described_class::ValidationError) { |e| expect(e.code).to eq("malformed_csv") }
       expect(File.exist?(tf_path)).to be(false)
+    end
+
+    it "rejects malformed mapping objects and missing required name columns" do
+      [
+        [[], "invalid_mapping"], [false, "invalid_mapping"], [nil, "invalid_mapping"],
+        [{}, "missing_name_mapping"],
+        [{ name_mode: "split", given_name_column: 0 }, "missing_name_mapping"],
+        [{ name_mode: "split", family_name_column: 1 }, "missing_name_mapping"]
+      ].each do |mapping, code|
+        expect do
+          described_class.call(organization: organization, event: event, actor: owner,
+            uploaded_file: build_upload("Given,Family\nTest,Person\n"), source_scope: "gi",
+            mapping: mapping, eligible_only_confirmed: true)
+        end.to raise_error(described_class::ValidationError) { |error| expect(error.code).to eq(code) }
+      end
+      expect(event.roster_import_previews).to be_empty
+    end
+
+    it "stages valid tagged emails and leaves malformed domain labels and local parts in review" do
+      preview = described_class.call(organization: organization, event: event, actor: owner,
+        uploaded_file: build_upload(<<~CSV), source_scope: "gi",
+          Name,Email
+          Valid,ana+roster@my-club.example
+          Hyphen Start,ana@-club.example
+          Hyphen End,ana@club-.example
+          Double Dot,a..na@club.example
+        CSV
+        mapping: { full_name_column: 0, email_column: 1 }, eligible_only_confirmed: true)
+
+      expect(preview.rows.order(:row_number).map { |row| [row.email, row.reason_code] }).to eq(
+        [["ana+roster@my-club.example", nil], [nil, "invalid_email"], [nil, "invalid_email"], [nil, "invalid_email"]]
+      )
     end
   end
 
@@ -380,6 +430,7 @@ RSpec.describe RosterImports::PreviewBuilder do
         "PATH_INFO" => "/api/v1/organizer/events/11/roster_import_previews",
         "CONTENT_TYPE" => "multipart/form-data; boundary=#{boundary}",
         "HTTP_TRANSFER_ENCODING" => "chunked",
+        Rack::RACK_MULTIPART_BUFFER_SIZE => 512,
         "rack.input" => StringIO.new(oversized_body)
       }
 
@@ -388,7 +439,8 @@ RSpec.describe RosterImports::PreviewBuilder do
       expect(headers2["cache-control"]).to include("no-store")
       expect(body2.join).to include("file_too_large")
       expect(Dir.children(tmp_root)).to be_empty
-      expect(events.last).to include(status: 413, outcome_code: "stream_limit_exceeded")
+      expect(events.last).to include(status: 413, outcome_code: "stream_limit_exceeded",
+        tempfiles_created: 1, tempfiles_cleaned: 1, request_dir_cleaned: true)
     ensure
       ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
       FileUtils.rm_rf(tmp_root) if tmp_root

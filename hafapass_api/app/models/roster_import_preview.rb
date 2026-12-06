@@ -27,16 +27,46 @@ class RosterImportPreview < ApplicationRecord
   scope :past_roster_deadline, ->(at = Time.current) { where("roster_deadline_at <= ?", at) }
   scope :active, ->(at = Time.current) { where(status: "previewed", staging_purged_at: nil).where("expires_at > ?", at) }
 
-  def active?(at: Time.current)
-    status == "previewed" && staging_purged_at.nil? && expires_at > at
+  # The organizer schedule update holds the event lock. Persist reductions
+  # so a subsequent extension cannot reopen staging after a shorter cutoff.
+  def self.shorten_deadlines_for!(event)
+    event_previews = where(event_id: event.id, organization_id: event.organization_id)
+    return unless event_previews.exists?
+
+    event_end = RosterImports::Config.event_end_anchor(event)
+    return unless event_end
+
+    deadline = event_end + RosterImports::Config::ROSTER_DEADLINE_AFTER_EVENT
+    ids = event_previews.where("expires_at > ? OR roster_deadline_at > ?", event_end, deadline)
+      .order(:id).lock("FOR UPDATE").pluck(:id)
+    return if ids.empty?
+
+    # A backdated schedule edit can precede preview creation. Keep the stored
+    # columns within their DB constraints and apply the exact cap at runtime.
+    where(id: ids).update_all(sanitize_sql_array([<<~SQL.squish, event_end, deadline]))
+      expires_at = LEAST(expires_at, GREATEST(?, created_at + interval '1 microsecond')),
+      roster_deadline_at = LEAST(roster_deadline_at, GREATEST(?, created_at + interval '1 microsecond'))
+    SQL
   end
 
-  def expired?(at: Time.current)
-    status == "expired" || expires_at <= at
+  def effective_expires_at(event_end: RosterImports::Config.event_end_anchor(event))
+    event_end ? [expires_at, event_end].min : expires_at
   end
 
-  def effective_status(at: Time.current)
-    return "expired" if status == "previewed" && expires_at <= at
+  def effective_roster_deadline_at(event_end: RosterImports::Config.event_end_anchor(event))
+    event_end ? [roster_deadline_at, event_end + RosterImports::Config::ROSTER_DEADLINE_AFTER_EVENT].min : roster_deadline_at
+  end
+
+  def active?(at: Time.current, event_end: RosterImports::Config.event_end_anchor(event))
+    status == "previewed" && staging_purged_at.nil? && effective_expires_at(event_end: event_end) > at
+  end
+
+  def expired?(at: Time.current, event_end: RosterImports::Config.event_end_anchor(event))
+    status == "expired" || effective_expires_at(event_end: event_end) <= at
+  end
+
+  def effective_status(at: Time.current, event_end: RosterImports::Config.event_end_anchor(event))
+    return "expired" if status == "previewed" && expired?(at: at, event_end: event_end)
 
     status
   end

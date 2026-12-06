@@ -43,6 +43,7 @@ module HafapassApi
     config.middleware.insert_before Rack::Head, OrderRecoveryBodyLimit
     # Enforce the bounded 5.5 MiB multipart body limit on roster CSV preview uploads
     # before Rack/Rails parses multipart parameters or writes temp files.
+    config.middleware.insert_before ActionDispatch::ShowExceptions, RosterImportBodyLimit::NoStore
     config.middleware.insert_before Rack::Head, RosterImportBodyLimit
 
     # Enable Rack::Attack for rate limiting

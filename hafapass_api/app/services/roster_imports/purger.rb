@@ -117,9 +117,21 @@ module RosterImports
       :after_event_id, :after_preview_id, :through_preview_id
 
     def candidate_scope
-      scope = RosterImportPreview.where("roster_deadline_at <= ?", at)
-        .or(RosterImportPreview.where(staging_purged_at: nil).where("expires_at <= ?", at))
+      previews = RosterImportPreview.all
+      scope = previews.past_roster_deadline(at)
+        .or(previews.expired_staging(at))
+        .or(previews.where(event_id: potentially_ended_events(at - Config::ROSTER_DEADLINE_AFTER_EVENT)))
+        .or(previews.unpurged.where(event_id: potentially_ended_events(at)))
       event_id.present? ? scope.where(event_id: event_id) : scope
+    end
+
+    def potentially_ended_events(cutoff)
+      # A pass-only event may use starts_at instead of its configured ends_at.
+      # Use indexed roster deadlines plus this candidate superset and recheck
+      # the actual effective end once the event is locked.
+      Event.where("COALESCE(ends_at, starts_at) <= ?", cutoff)
+        .or(Event.where(id: TicketType.where(is_pass: true).select(:event_id)).where("starts_at <= ?", cutoff))
+        .select(:id)
     end
 
     def after_cursor(scope, position)
@@ -165,6 +177,7 @@ module RosterImports
         end
 
         held_emails = LegalHoldGuard.active_buyer_email_holds
+        event_end = Config.event_end_anchor(locked_event)
         deferred = []
         deadline_previews = []
         expired_previews = []
@@ -190,15 +203,19 @@ module RosterImports
             last_seen_id = preview.id
             inspected += 1
 
+            past_deadline = preview.effective_roster_deadline_at(event_end: event_end) <= at
+            staging_expired = preview.staging_purged_at.nil? && preview.effective_expires_at(event_end: event_end) <= at
+            next unless past_deadline || staging_expired
+
             if LegalHoldGuard.preview_email_held?(preview, held_emails)
               deferred << build_deferred_scope(
                 organization_id: locked_org.id,
                 event_id: locked_event.id,
                 preview_id: preview.id
               )
-            elsif preview.roster_deadline_at <= at
+            elsif past_deadline
               deadline_previews << preview
-            elsif preview.staging_purged_at.nil? && preview.expires_at <= at
+            else
               expired_previews << preview
             end
           end

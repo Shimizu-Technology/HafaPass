@@ -106,6 +106,16 @@ if RuntimeConfiguration.embedded?
     plugin :solid_queue
     solid_queue_mode :async
   end
+elsif ENV["RAILS_ENV"] != "test"
+  # The separate job service cannot see the web instance's local spool.
+  # Start one in-process sweep per web instance, never in the cluster master.
+  if RuntimeConfiguration.clustered?
+    before_worker_boot do |index|
+      RosterImports::OrphanTempReaper.start_web_sweeper if index.zero?
+    end
+  else
+    on_booted { RosterImports::OrphanTempReaper.start_web_sweeper }
+  end
 end
 
 # Specify the PID file. Defaults to tmp/pids/server.pid in development.

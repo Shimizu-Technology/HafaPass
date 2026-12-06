@@ -11,6 +11,21 @@ module RosterImports
   class OrphanTempReaper
     Result = Data.define(:scanned, :reaped, :skipped_active)
 
+    # Puma uses this only when jobs run in a separate process or service.
+    # Run at boot as well as on the interval so web restarts recover old spools.
+    def self.start_web_sweeper
+      Thread.new do
+        loop do
+          begin
+            Rails.application.executor.wrap { ReapRosterImportTempFilesJob.perform_now }
+          rescue StandardError
+            Rails.logger.error("[RosterImportTempReaper] web_sweep_failed")
+          end
+          sleep 10.minutes
+        end
+      end
+    end
+
     def self.call(at: Time.current, max_age: Config::ORPHAN_TEMP_MAX_AGE, root_dir: TempSpool.root_dir)
       return Result.new(scanned: 0, reaped: 0, skipped_active: 0) unless Dir.exist?(root_dir)
 
@@ -20,25 +35,17 @@ module RosterImports
       skipped_active = 0
 
       Dir.children(root_dir).sort.each do |entry|
-        next unless entry.start_with?("req-")
+        next unless entry.start_with?("req-", "creating-")
 
         full_path = File.join(root_dir, entry)
         scanned += 1
         next unless File.directory?(full_path)
 
-        if active_lock?(full_path)
+        case reap_if_stale(full_path, cutoff)
+        when :reaped then reaped += 1
+        when :skipped
           skipped_active += 1
-          next
         end
-
-        newest_mtime = newest_entry_mtime(full_path)
-        if newest_mtime > cutoff
-          skipped_active += 1
-          next
-        end
-
-        FileUtils.rm_rf(full_path)
-        reaped += 1
       rescue Errno::ENOENT
         next
       end
@@ -49,23 +56,24 @@ module RosterImports
     class << self
       private
 
-      def active_lock?(dir_path)
-        lock_path = File.join(dir_path, TempSpool::LOCK_FILENAME)
-        return false unless File.exist?(lock_path)
+      def reap_if_stale(dir_path, cutoff)
+        return :skipped if newest_entry_mtime(dir_path) > cutoff
 
-        File.open(lock_path, File::RDONLY) do |f|
-          acquired = f.flock(File::LOCK_EX | File::LOCK_NB)
-          if acquired
-            f.flock(File::LOCK_UN)
-            false
-          else
-            true
-          end
+        lock_path = File.join(dir_path, TempSpool::LOCK_FILENAME)
+        File.open(lock_path, File::RDONLY) do |lock|
+          return :skipped unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+
+          reap_dir(dir_path)
         end
       rescue Errno::ENOENT
-        false
-      rescue StandardError
-        true
+        # A process may have stopped before it created a sentinel. Once a
+        # request directory has a sentinel, its creator can never reuse it.
+        reap_dir(dir_path) if File.directory?(dir_path) && newest_entry_mtime(dir_path) <= cutoff
+      end
+
+      def reap_dir(dir_path)
+        FileUtils.rm_r(dir_path)
+        :reaped
       end
 
       def newest_entry_mtime(dir_path)

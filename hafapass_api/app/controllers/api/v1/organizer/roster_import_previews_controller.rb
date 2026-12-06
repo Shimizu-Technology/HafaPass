@@ -16,10 +16,9 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
   before_action :set_event
   before_action :authorize_roster_access!
   before_action :require_intake_enabled!, only: %i[show create resolve_no_email destroy]
-  before_action :set_preview, only: %i[show resolve_no_email destroy]
+  before_action :set_preview, only: %i[resolve_no_email destroy]
 
   def index
-    now = Time.current
     intake_enabled = RosterImports::Config.intake_enabled?
 
     # Close private mapped-data reads when intake is disabled (e.g., before
@@ -28,11 +27,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       @event.roster_import_previews
         .where(organization_id: current_organization.id)
         .order(created_at: :desc)
-        .limit(10)
+        .limit(10).to_a
     else
       []
     end
 
+    event_end = RosterImports::Config.event_end_anchor(@event) if intake_enabled
+    now = Time.current
     render json: {
       intake_enabled: intake_enabled,
       event: {
@@ -48,50 +49,18 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
         max_name_length: RosterImports::Config::MAX_NAME_LENGTH,
         draft_ttl_hours: RosterImports::Config::DRAFT_TTL.in_hours.to_i
       },
-      previews: previews.map { |preview| serialize_preview(preview, at: now) }
+      previews: previews.map { |preview| serialize_preview(preview, at: now, event_end: event_end) }
     }
   end
 
   def show
-    now = Time.current
     outcome_filter = params[:outcome].to_s.presence
     page = [params[:page].to_i, 1].max
     per_page = params[:per_page].to_i
     per_page = DEFAULT_PER_PAGE if per_page <= 0
     per_page = [per_page, MAX_PER_PAGE].min
 
-    # Never expose names or emails from expired, invalidated, or purged previews.
-    unless @preview.active?(at: now)
-      return render json: {
-        preview: serialize_preview(@preview, at: now),
-        rows: [],
-        pagination: {
-          page: page,
-          per_page: per_page,
-          total_count: 0,
-          total_pages: 0
-        }
-      }
-    end
-
-    rows_scope = @preview.rows.order(:row_number)
-    if outcome_filter && RosterImportRow::OUTCOMES.include?(outcome_filter)
-      rows_scope = rows_scope.where(outcome: outcome_filter)
-    end
-
-    total_filtered = rows_scope.count
-    rows = rows_scope.offset((page - 1) * per_page).limit(per_page)
-
-    render json: {
-      preview: serialize_preview(@preview, at: now),
-      rows: rows.map { |row| serialize_row(row) },
-      pagination: {
-        page: page,
-        per_page: per_page,
-        total_count: total_filtered,
-        total_pages: (total_filtered.to_f / per_page).ceil
-      }
-    }
+    render_preview_page(params[:id], page: page, per_page: per_page, outcome: outcome_filter)
   end
 
   def create
@@ -110,18 +79,7 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
       request: request
     )
 
-    now = Time.current
-    first_rows = preview.rows.order(:row_number).limit(DEFAULT_PER_PAGE)
-    render json: {
-      preview: serialize_preview(preview, at: now),
-      rows: first_rows.map { |row| serialize_row(row) },
-      pagination: {
-        page: 1,
-        per_page: DEFAULT_PER_PAGE,
-        total_count: preview.total_rows,
-        total_pages: (preview.total_rows.to_f / DEFAULT_PER_PAGE).ceil
-      }
-    }, status: :created
+    render_preview_page(preview.id, status: :created)
   rescue RosterImports::Config::FeatureDisabledError => e
     render json: { error: e.message, code: "roster_import_disabled" }, status: :unprocessable_entity
   rescue RosterImports::Config::MissingSecretError => e
@@ -181,6 +139,36 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
 
   private
 
+  def render_preview_page(preview_id, page: 1, per_page: DEFAULT_PER_PAGE, outcome: nil, status: :ok)
+    # Share the writers' organization → event → preview order. Compute activity,
+    # counts and the response from one locked view of the preview.
+    ActiveRecord::Base.transaction do
+      organization = Organization.lock("FOR SHARE").find(current_organization.id)
+      event = organization.events.lock("FOR SHARE").find(@event.id)
+      next unless authorize_organization!(:manage_attendees, event: event)
+
+      preview = event.roster_import_previews.where(organization_id: organization.id).lock("FOR SHARE").find(preview_id)
+      event_end = RosterImports::Config.event_end_anchor(event)
+      now = Time.current
+      rows = []
+      total = 0
+      if preview.active?(at: now, event_end: event_end)
+        scope = preview.rows.order(:row_number)
+        scope = scope.where(outcome: outcome) if RosterImportRow::OUTCOMES.include?(outcome)
+        total = scope.count
+        rows = scope.offset((page - 1) * per_page).limit(per_page).map { |row| serialize_row(row) }
+      end
+
+      render json: {
+        preview: serialize_preview(preview, at: now, event_end: event_end),
+        rows: rows,
+        pagination: { page: page, per_page: per_page, total_count: total, total_pages: (total.to_f / per_page).ceil }
+      }, status: status
+    end
+  rescue ActiveRecord::RecordNotFound
+    render json: { error: "Roster preview not found" }, status: :not_found
+  end
+
   def set_no_store_headers
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["Pragma"] = "no-cache"
@@ -233,13 +221,13 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
     []
   end
 
-  def serialize_preview(preview, at: Time.current)
+  def serialize_preview(preview, at: Time.current, event_end: RosterImports::Config.event_end_anchor(preview.event))
     {
       id: preview.id,
       event_id: preview.event_id,
       source_scope: preview.source_scope,
-      status: preview.effective_status(at: at),
-      active: preview.active?(at: at),
+      status: preview.effective_status(at: at, event_end: event_end),
+      active: preview.active?(at: at, event_end: event_end),
       revision: preview.revision,
       eligible_only_confirmed: preview.eligible_only_confirmed,
       has_status_column: preview.has_status_column,
@@ -255,8 +243,8 @@ class Api::V1::Organizer::RosterImportPreviewsController < Api::V1::Organizer::B
         invalid: preview.invalid_count,
         no_email: preview.no_email_count
       },
-      expires_at: preview.expires_at,
-      roster_deadline_at: preview.roster_deadline_at,
+      expires_at: preview.effective_expires_at(event_end: event_end),
+      roster_deadline_at: preview.effective_roster_deadline_at(event_end: event_end),
       staging_purged_at: preview.staging_purged_at,
       invalidated_at: preview.invalidated_at,
       invalidation_reason: preview.invalidation_reason,

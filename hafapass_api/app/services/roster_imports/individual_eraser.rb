@@ -15,10 +15,7 @@ module RosterImports
   # - When the verified PrivacyRequest carries an explicit, reviewable digest
   #   binding in result["roster_subject_binding"], the requested event,
   #   reference_type, source_scope, and HMAC digest must match it exactly.
-  # - Without an explicit persisted binding on the case, erasure proceeds ONLY
-  #   for an unambiguous single-subject verified-email control where every
-  #   matched row has an email in the case's verified emails AND no other staged
-  #   row in the event shares any of those case emails.
+  # - A verified mailbox is insufficient to identify an official roster subject.
   # - Always fails closed on conflicting alias groups, partner-digest conflicts,
   #   or ambiguous multi-person matches.
   # - Records complete, untruncated opaque restore evidence in atomic chunks
@@ -47,11 +44,6 @@ module RosterImports
       verified_at
     ].freeze
     ALLOWED_BINDING_BASES = %w[
-      guardian_authority_verified
-      official_registry_verified
-      verified_case_email
-    ].freeze
-    MANUAL_AUTHORITY_BASES = %w[
       guardian_authority_verified
       official_registry_verified
     ].freeze
@@ -126,23 +118,32 @@ module RosterImports
         .to_a
       return nil if logs.empty?
 
-      expected_chunks = logs.first.metadata["evidence_chunk_count"].to_i
-      expected_row_count = logs.first.metadata["erased_row_count"].to_i
-      expected_preview_count = logs.first.metadata["invalidated_preview_count"].to_i
+      evidence_from_chunks(logs.map(&:metadata))
+    end
 
-      sorted_chunks = logs.sort_by { |log| log.metadata["evidence_chunk_index"].to_i }
-      chunk_indices = sorted_chunks.map { |log| log.metadata["evidence_chunk_index"].to_i }
-      row_ids = sorted_chunks.flat_map { |log| Array(log.metadata["erased_row_ids"]) }
-      preview_ids = sorted_chunks.flat_map { |log| Array(log.metadata["invalidated_preview_ids"]) }
+    def self.evidence_from_chunks(chunks)
+      first = chunks.first
+      expected_chunks = first["evidence_chunk_count"]
+      expected_row_count = first["erased_row_count"]
+      expected_preview_count = first["invalidated_preview_count"]
+      shared_fields = %w[erasure_operation_id privacy_request_id evidence_chunk_count erased_row_count invalidated_preview_count]
+      sorted_chunks = chunks.sort_by { |chunk| chunk["evidence_chunk_index"].to_i }
+      chunk_indices = sorted_chunks.pluck("evidence_chunk_index")
+      row_ids = sorted_chunks.flat_map { |chunk| Array(chunk["erased_row_ids"]) }
+      preview_ids = sorted_chunks.flat_map { |chunk| Array(chunk["invalidated_preview_ids"]) }
 
-      complete = expected_chunks.positive? &&
+      complete = expected_chunks.is_a?(Integer) && expected_chunks == chunks.size &&
         chunk_indices == (1..expected_chunks).to_a &&
-        row_ids.size == expected_row_count &&
-        preview_ids.size == expected_preview_count
+        sorted_chunks.all? do |chunk|
+          chunk.slice(*shared_fields) == first.slice(*shared_fields) &&
+            audit_chunk_ids_valid?(chunk["erased_row_ids"], chunk["chunk_erased_row_count"]) &&
+            audit_chunk_ids_valid?(chunk["invalidated_preview_ids"], chunk["chunk_invalidated_preview_count"])
+        end
+      complete &&= audit_ids_complete?(row_ids, expected_row_count) && audit_ids_complete?(preview_ids, expected_preview_count)
 
       {
-        erasure_operation_id: erasure_operation_id.to_s,
-        privacy_request_id: logs.first.metadata["privacy_request_id"],
+        erasure_operation_id: first["erasure_operation_id"],
+        privacy_request_id: first["privacy_request_id"],
         evidence_chunk_count: expected_chunks,
         erased_row_count: expected_row_count,
         invalidated_preview_count: expected_preview_count,
@@ -151,6 +152,16 @@ module RosterImports
         complete: complete
       }
     end
+
+    def self.audit_chunk_ids_valid?(ids, count)
+      ids.is_a?(Array) && count == ids.size && count <= AUDIT_ID_CHUNK_SIZE
+    end
+
+    def self.audit_ids_complete?(ids, count)
+      ids.any? && ids.size == count && ids.uniq.size == count &&
+        ids.all? { |id| id.is_a?(Integer) && id.positive? }
+    end
+    private_class_method :audit_chunk_ids_valid?, :audit_ids_complete?
 
     def self.call(**)
       new(**).call
@@ -203,6 +214,13 @@ module RosterImports
         effective_scope = reference_type == "registration_number" ? source_scope : nil
         target_digest = compute_target_digest(locked_event.id, effective_scope)
 
+        binding_info = verify_subject_binding!(
+          locked_case: locked_case,
+          locked_event: locked_event,
+          effective_scope: effective_scope,
+          target_digest: target_digest
+        )
+
         preview_scope = RosterImportPreview.where(event: locked_event, organization: locked_org)
         row_scope = RosterImportRow.where(event: locked_event, roster_import_preview_id: preview_scope.select(:id))
         locked_previews, target_rows = lock_alias_group!(
@@ -220,7 +238,8 @@ module RosterImports
           event: locked_event,
           user_id: locked_case.user_id,
           order_id: locked_case.order_id,
-          emails: case_emails + matched_emails
+          emails: case_emails + matched_emails,
+          rows: target_rows
         )
           raise Error.new(
             "Event, organization, or subject is under an active legal hold.",
@@ -231,16 +250,12 @@ module RosterImports
 
         verify_unambiguous_names!(target_rows)
 
-        binding_info = verify_subject_binding!(
-          locked_case: locked_case,
-          locked_event: locked_event,
-          effective_scope: effective_scope,
-          target_digest: target_digest,
-          row_scope: row_scope,
-          target_rows: target_rows,
-          case_emails: case_emails,
-          matched_emails: matched_emails
-        )
+        if (matched_emails - case_emails).any?
+          raise Error.new(
+            "Matched staged rows belong to a different email address than the verified privacy case.",
+            code: "subject_mismatch"
+          )
+        end
 
         now = at || Time.current
         target_row_ids = target_rows.map(&:id)
@@ -416,7 +431,9 @@ module RosterImports
 
       # Only one digest is allowed in each slot (member, Gi registration, No-Gi
       # registration). Query each discovered slot once, using only indexed digests
-      # and opaque row evidence. Sparse rows can complete either end of a link.
+      # and opaque row evidence. An invalid row may match an already verified
+      # identifier, but cannot establish the connection to a new one.
+      unverified_links = []
       RosterImportRow.uncached do
         while (slot = pending.shift)
           digest = digests.fetch(slot)
@@ -426,8 +443,8 @@ module RosterImports
             row_scope.where(source_scope: slot, registration_number_digest: digest)
           end
 
-          matching.pluck(:id, :roster_import_preview_id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code)
-            .each do |id, preview_id, scope, member_digest, registration_digest, reason|
+          matching.pluck(:id, :roster_import_preview_id, :source_scope, :member_id_digest, :registration_number_digest, :reason_code, :outcome)
+            .each do |id, preview_id, scope, member_digest, registration_digest, reason, outcome|
               next if candidates.key?(id)
 
               if reason == "conflicting_aliases" || !RosterImportPreview::SOURCE_SCOPES.include?(scope)
@@ -437,6 +454,8 @@ module RosterImports
               { member_id: member_digest, scope => registration_digest }.compact.each do |partner_slot, partner_digest|
                 if digests.key?(partner_slot)
                   raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
+                elsif outcome == "invalid"
+                  unverified_links << [partner_slot, partner_digest]
                 else
                   raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)
 
@@ -444,10 +463,11 @@ module RosterImports
                   pending << partner_slot
                 end
               end
-              candidates[id] = [preview_id, scope, member_digest, registration_digest, reason]
+              candidates[id] = [preview_id, scope, member_digest, registration_digest, reason, outcome]
             end
         end
       end
+      raise_conflicting_alias_group! unless unverified_links.all? { |slot, digest| digests[slot] == digest }
 
       candidates
     end
@@ -476,71 +496,25 @@ module RosterImports
       end
     end
 
-    def verify_subject_binding!(locked_case:, locked_event:, effective_scope:, target_digest:, row_scope:,
-      target_rows:, case_emails:, matched_emails:)
-      foreign_emails = matched_emails - case_emails
-      if foreign_emails.any?
-        raise Error.new(
-          "Matched staged rows belong to a different email address than the verified privacy case.",
-          code: "subject_mismatch"
-        )
-      end
-
+    def verify_subject_binding!(locked_case:, locked_event:, effective_scope:, target_digest:)
       case_result = locked_case.result.is_a?(Hash) ? locked_case.result : {}
-      if case_result.key?(SUBJECT_BINDING_KEY)
-        return verify_persisted_case_binding!(
-          binding_data: case_result[SUBJECT_BINDING_KEY],
-          locked_event: locked_event,
-          effective_scope: effective_scope,
-          target_digest: target_digest,
-          target_rows: target_rows,
-          matched_emails: matched_emails
-        )
-      end
-
-      # Without an explicit persisted binding on the verified privacy case,
-      # erasure is ONLY allowed for an unambiguous single-subject verified-email
-      # control: every matched row has a verified case email AND no other staged
-      # row in the event shares any verified case email.
-      if matched_emails.empty? || target_rows.any? { |row| normalize_email(row.email).nil? }
+      unless case_result.key?(SUBJECT_BINDING_KEY)
         raise Error.new(
-          "Matched staged rows include no-email entries; an explicit, reviewable subject binding on the verified privacy case is required.",
-          code: "subject_binding_required"
-        )
-      end
-
-      target_id_set = target_rows.map(&:id).to_set
-      case_email_set = case_emails.to_set
-      shared_address_conflict = false
-
-      row_scope.where.not(email: nil)
-        .select(:id, :email)
-        .find_each do |row|
-          next if target_id_set.include?(row.id)
-
-          row_email = normalize_email(row.email)
-          if row_email && case_email_set.include?(row_email)
-            shared_address_conflict = true
-            break
-          end
-        end
-
-      if shared_address_conflict
-        raise Error.new(
-          "The verified privacy case email is shared across additional staged rows in this event; record an explicit subject binding on the privacy case before erasure.",
+          "An independently verified official subject reference must be bound to this privacy case before erasure.",
           code: "subject_binding_required",
           status: :conflict
         )
       end
 
-      {
-        binding_mode: "unambiguous_verified_email",
-        verification_basis: "verified_case_email",
-        binding_verified_by_id: nil
-      }
+      verify_persisted_case_binding!(
+        binding_data: case_result[SUBJECT_BINDING_KEY],
+        locked_event: locked_event,
+        effective_scope: effective_scope,
+        target_digest: target_digest
+      )
     end
 
-    def verify_persisted_case_binding!(binding_data:, locked_event:, effective_scope:, target_digest:, target_rows:, matched_emails:)
+    def verify_persisted_case_binding!(binding_data:, locked_event:, effective_scope:, target_digest:)
       unless binding_data.is_a?(Hash)
         raise Error.new("Privacy case subject binding is malformed.", code: "invalid_subject_binding")
       end
@@ -586,20 +560,6 @@ module RosterImports
           digest_matches
         raise Error.new(
           "Requested official reference does not match the subject bound to this verified privacy case.",
-          code: "subject_binding_mismatch"
-        )
-      end
-
-      if bound_basis == "verified_case_email" && (matched_emails.empty? || target_rows.any? { |row| normalize_email(row.email).nil? })
-        raise Error.new(
-          "Email-based subject binding cannot erase rows without a verified email address.",
-          code: "subject_binding_mismatch"
-        )
-      end
-
-      if matched_emails.empty? && !MANUAL_AUTHORITY_BASES.include?(bound_basis)
-        raise Error.new(
-          "No-email staged rows require guardian or official registry authority verification on the privacy case binding.",
           code: "subject_binding_mismatch"
         )
       end

@@ -51,7 +51,7 @@ module RosterImports
         end
 
         event_end = Config.event_end_anchor(locked_event)
-        if !locked_preview.active?(at: now) || (event_end.present? && event_end <= now)
+        unless locked_preview.active?(at: now, event_end: event_end)
           raise Error.new(
             "This preview has expired or already been invalidated.",
             code: "preview_not_active",

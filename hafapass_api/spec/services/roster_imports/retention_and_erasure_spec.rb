@@ -18,7 +18,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
   let(:soon_event) { create(:event, organization: organization, starts_at: base_time + 1.day, ends_at: base_time + 1.day + 4.hours) }
   let(:other_event) { create(:event, organization: other_org, starts_at: base_time + 20.days, ends_at: base_time + 20.days + 8.hours) }
 
-  def build_preview(target_event:, csv:, source_scope: "gi", at: base_time, mapping: nil)
+  def build_preview(target_event:, csv:, source_scope: "gi", at: base_time, mapping: nil, accepted_statuses: [])
     tf = Tempfile.new(["roster-ret", ".csv"])
     tf.write(csv)
     tf.rewind
@@ -31,6 +31,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       uploaded_file: upload,
       source_scope: source_scope,
       mapping: mapping || { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2" },
+      accepted_statuses: accepted_statuses,
       eligible_only_confirmed: true,
       at: at
     )
@@ -64,6 +65,26 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
   end
 
   describe "PurgeRosterImportsJob and RosterImports::Purger" do
+    it "defers discard and expiry when a filtered contact could be covered by an email hold" do
+      preview = build_preview(target_event: event,
+        csv: "Name,Email,ID,Status\nIncluded,included@example.test,1,Confirmed\nExcluded,held@example.test,2,Cancelled\n",
+        mapping: { full_name_column: 0, email_column: 1, member_id_column: 2, status_column: 3 },
+        accepted_statuses: ["Confirmed"])
+      expect(preview.rows.find_by!(outcome: "excluded").email).to be_nil
+      hold = LegalHold.place!(scope_type: "buyer_email", scope_value: "held@example.test",
+        reason: "Synthetic hold on a filtered contact", actor: admin)
+
+      expect do
+        RosterImports::PreviewDiscarder.call(organization: organization, event: event, preview: preview,
+          actor: owner, at: base_time + 1.hour)
+      end.to raise_error(RosterImports::PreviewDiscarder::Error) { |error| expect(error.code).to eq("legal_hold") }
+      result = RosterImports::Purger.call(at: base_time + 73.hours, dry_run: false)
+      expect(result.deferred_scopes).to include(include(preview_id: preview.id))
+      expect(preview.rows.count).to eq(2)
+      hold.release!(actor: admin)
+      expect(RosterImports::Purger.call(at: base_time + 73.hours, dry_run: false).purged_rows).to eq(2)
+    end
+
     context "when a scheduled sweep reaches the inspection cap" do
       include ActiveSupport::Testing::TimeHelpers
 
@@ -89,14 +110,11 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       end
 
       around do |example|
-        original_adapter = PurgeRosterImportsJob.queue_adapter
-        PurgeRosterImportsJob.queue_adapter = queue
         travel_to(at) { example.run }
-      ensure
-        PurgeRosterImportsJob.queue_adapter = original_adapter
       end
 
       before do
+        allow(PurgeRosterImportsJob).to receive(:queue_adapter).and_return(queue)
         allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("true")
         allow(RosterImports::Purger).to receive(:call).and_wrap_original do |call, **options|
           call.call(**options, max_previews: 1, max_inspected: 2)
@@ -444,6 +462,67 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       { name_mode: "full", full_name_column: "0", email_column: "1", member_id_column: "2", registration_number_column: "3" }
     end
 
+    def bind_official_case(value, privacy_case: solo_verified_case, type: "member_id", scope: nil)
+      bind_privacy_case(privacy_request: privacy_case, target_event: event, reference_type: type,
+        reference_value: value, source_scope: scope, verification_basis: "official_registry_verified")
+    end
+
+    it "refuses an unbound case when only the child's email remains visible after filtering" do
+      preview = build_preview(target_event: event,
+        csv: "Name,Email,ID,Status\nChild,guardian@example.test,1,Confirmed\nSibling,guardian@example.test,2,Cancelled\n",
+        mapping: { full_name_column: 0, email_column: 1, member_id_column: 2, status_column: 3 },
+        accepted_statuses: ["Confirmed"])
+      expect(preview.rows.find_by!(outcome: "excluded").email).to be_nil
+      expect do
+        RosterImports::IndividualEraser.call(event: event, privacy_request_id: guardian_verified_case.id,
+          reference_type: "member_id", reference_value: "1", actor: admin)
+      end.to raise_error(RosterImports::IndividualEraser::Error) { |error| expect(error.code).to eq("subject_binding_required") }
+      expect(preview.reload).to have_attributes(total_rows: 2, revision: 1)
+    end
+
+    it "replays external erasure evidence before draining all restore purge pages" do
+      preview = build_preview(target_event: event,
+        csv: "Name,Email,ID\nSubject,solo@example.test,0010\nSibling,other@example.test,0011\n")
+      target = preview.rows.find_by!(row_number: 1)
+      bind_official_case("0010")
+      expired = 3.times.map do
+        build_preview(target_event: event, csv: "Name,Email,ID\nExpired,expired@example.test,0050\n")
+      end
+      # The backup has the target row and predates the erasure audit.
+      evidence = nil
+      ActiveRecord::Base.transaction(requires_new: true) do
+        RosterImports::IndividualEraser.call(event: event, privacy_request_id: solo_verified_case.id,
+          reference_type: "member_id", reference_value: "0010", actor: admin)
+        evidence = RosterImports::RestoreReconciliation.export_evidence
+        raise ActiveRecord::Rollback
+      end
+      expect(evidence.first.fetch(:erased_row_ids)).to eq([target.id])
+      expect(evidence.to_s).not_to include("solo@example.test", "Subject")
+      expect(RosterImportRow.exists?(target.id)).to be(true)
+      expect(RosterImports::RestoreReconciliation.export_evidence).to be_empty
+
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_INTAKE_ENABLED").and_return("false")
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("true")
+      database = ActiveRecord::Base.connection_db_config.database
+      expect do
+        RosterImports::RestoreReconciliation.drain_and_verify!(evidence, expected_database: database, max_previews: 1)
+      end.to raise_error(RosterImports::RestoreReconciliation::Error, /erased roster row/)
+      expect(expired.map { |draft| draft.rows.count }).to eq([1, 1, 1])
+
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("false")
+      expect(RosterImports::RestoreReconciliation.replay!(evidence, expected_database: database)).to eq(1)
+      expect(RosterImports::RestoreReconciliation.replay!(evidence, expected_database: database)).to eq(1)
+      expect(preview.reload).to have_attributes(status: "invalidated", revision: 2, total_rows: 1)
+      expect(preview.rows.pluck(:row_number)).to eq([2])
+
+      allow(ENV).to receive(:[]).with("ROSTER_IMPORT_PURGE_ENABLED").and_return("true")
+      result = RosterImports::RestoreReconciliation.drain_and_verify!(
+        evidence, expected_database: database, at: base_time + 73.hours, max_previews: 1
+      )
+      expect(result).to include(erasure_operations: 1, purge_batches: 4, deferred_scopes: 0)
+      expect(expired.map { |draft| draft.rows.count }).to eq([0, 0, 0])
+    end
+
     context "with linked official aliases across previews" do
       let(:erasure) do
         { event: event, privacy_request_id: solo_verified_case.id, reference_type: "member_id", reference_value: "0010", actor: admin }
@@ -466,6 +545,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       end
 
       it "follows a member to a sparse registration row and leaves the same reference in other events untouched" do
+        bind_official_case("0010")
         sparse = alias_preview("Linked Athlete,solo@example.test,,N010", source_scope: "no_gi")
         same_org = alias_preview("Linked Athlete,solo@example.test,0010,N010", source_scope: "no_gi", target_event: soon_event)
         other_org_preview = alias_preview("Linked Athlete,solo@example.test,0010,N010", source_scope: "no_gi", target_event: other_event)
@@ -483,7 +563,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
           result = RosterImports::IndividualEraser.call(**erasure)
         end
 
-        expect(result.binding_mode).to eq("unambiguous_verified_email")
+        expect(result.binding_mode).to eq("case_subject_binding")
         expect(result.erased_row_ids).to eq(row_ids)
         expect(result.invalidated_preview_ids).to eq(preview_ids)
         expect(staging_locks).to match([
@@ -526,22 +606,26 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         end
 
         it "refuses a conflicting official alias reached through the other source" do
+          bind_official_case("G010", type: "registration_number", scope: "gi")
           conflict = alias_preview("Linked Athlete,solo@example.test,0011,N010", source_scope: "no_gi")
           expect_erasure_refusal("conflicting_alias_group", gi, no_gi, conflict)
         end
       end
 
       it "refuses a conflicting name on a linked row" do
+        bind_official_case("0010")
         conflict = alias_preview("Other Athlete,solo@example.test,,G010")
         expect_erasure_refusal("ambiguous_subject_match", gi, conflict)
       end
 
       it "refuses a foreign email on a linked row" do
+        bind_official_case("0010")
         foreign = alias_preview("Linked Athlete,foreign@example.test,,G010")
         expect_erasure_refusal("subject_mismatch", gi, foreign)
       end
 
       it "honors an email hold reached only through a linked row" do
+        bind_official_case("0010")
         held = alias_preview("Linked Athlete,held@example.test,,G010")
         LegalHold.place!(scope_type: "buyer_email", scope_value: "held@example.test",
           reason: "Synthetic hold on linked alias", actor: admin)
@@ -552,17 +636,37 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         sparse = alias_preview("Linked Athlete,,,G010")
         expect_erasure_refusal("subject_binding_required", gi, sparse)
 
-        bind_privacy_case(privacy_request: solo_verified_case, target_event: event,
-          reference_type: "member_id", reference_value: "0010", verification_basis: "verified_case_email")
-        expect_erasure_refusal("subject_binding_mismatch", gi, sparse)
+        expect do
+          bind_privacy_case(privacy_request: solo_verified_case, target_event: event,
+            reference_type: "member_id", reference_value: "0010", verification_basis: "verified_case_email")
+        end.to raise_error(RosterImports::IndividualEraser::Error) { |error| expect(error.code).to eq("invalid_subject_binding") }
 
         bind_privacy_case(privacy_request: solo_verified_case, target_event: event,
           reference_type: "member_id", reference_value: "0010", verification_basis: "official_registry_verified")
         expect(RosterImports::IndividualEraser.call(**erasure).erased_row_count).to eq(2)
       end
+
+      it "refuses an invalid row as the only link to another registration" do
+        bind_official_case("0010")
+        member = alias_preview("Linked Athlete,solo@example.test,0010,")
+        invalid = alias_preview(",,0010,G010")
+        registration = alias_preview("Linked Athlete,solo@example.test,,G010")
+        expect_erasure_refusal("conflicting_alias_group", member, invalid, registration)
+
+        expect(gi.rows.count).to eq(1)
+        expect(RosterImports::IndividualEraser.call(**erasure).erased_row_count).to eq(4)
+      end
+
+      it "defers an exact no-contact match while a buyer email hold cannot be ruled out" do
+        bind_official_case("0010")
+        missing = alias_preview("Linked Athlete,,0010,")
+        LegalHold.place!(scope_type: "buyer_email", scope_value: "held@example.test",
+          reason: "Synthetic hold with no staged contact", actor: admin)
+        expect_erasure_refusal("legal_hold", missing)
+      end
     end
 
-    it "erases a clear unambiguous verified-email control without requiring extra binding while keeping zero commerce writes and opaque audit metadata" do
+    it "requires independent subject evidence even when every staged contact matches the verified email" do
       gi_csv = <<~CSV
         Name,Email,MemberID,RegNo
         Solo Athlete,solo@example.test,0010,G010
@@ -582,6 +686,13 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       solo_nogi = no_gi_preview.rows.find_by!(row_number: 1)
       other_nogi = no_gi_preview.rows.find_by!(row_number: 2)
 
+      expect do
+        RosterImports::IndividualEraser.call(event: event, privacy_request_id: solo_verified_case.id,
+          reference_type: "member_id", reference_value: "0010", actor: admin)
+      end.to raise_error(RosterImports::IndividualEraser::Error) { |error| expect(error.code).to eq("subject_binding_required") }
+      expect(gi_preview.rows.count + no_gi_preview.rows.count).to eq(4)
+      bind_official_case("0010")
+
       result = nil
       expect {
         result = RosterImports::IndividualEraser.call(
@@ -598,8 +709,8 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         .and change(PrivacyEmailSuppression, :count).by(0)
 
       expect(result.erased_row_count).to eq(2)
-      expect(result.binding_mode).to eq("unambiguous_verified_email")
-      expect(result.verification_basis).to eq("verified_case_email")
+      expect(result.binding_mode).to eq("case_subject_binding")
+      expect(result.verification_basis).to eq("official_registry_verified")
       expect(result.invalidated_preview_ids).to eq([gi_preview.id, no_gi_preview.id].sort)
       expect(result.evidence_chunk_count).to eq(1)
 
@@ -611,7 +722,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
       audit = AuditLog.where(action: "roster_import.staged_rows_erased").last
       expect(audit.metadata["erasure_operation_id"]).to eq(result.erasure_operation_id)
       expect(audit.metadata["privacy_request_id"]).to eq(solo_verified_case.id)
-      expect(audit.metadata["binding_mode"]).to eq("unambiguous_verified_email")
+      expect(audit.metadata["binding_mode"]).to eq("case_subject_binding")
       expect(audit.metadata["erased_row_ids"]).to eq([solo_gi.id, solo_nogi.id].sort)
       expect(audit.metadata.to_s).not_to include("0010", "solo@example.test", "Solo Athlete")
     end
@@ -854,6 +965,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
     end
 
     it "records complete untruncated chunked audit evidence for >200 rows and >200 previews, preserves atomicity, and supports lost-response recovery" do
+      bind_official_case("005555")
       # 1. >200 rows (250 rows in one erasure across 2 previews -> 2 audit chunks, zero truncation)
       member_digest = RosterImports::AliasDigest.member_id(event_id: event.id, raw_value: "005555")
       registration_digest = RosterImports::AliasDigest.registration_number(event_id: event.id, source_scope: "no_gi", raw_value: "N5555")
@@ -926,7 +1038,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
 
       # Reconstruct from persisted AuditLogs (simulating lost HTTP response / restore reconciliation)
       logs = AuditLog.where(action: "roster_import.staged_rows_erased", event_id: event.id)
-        .where("metadata ->> 'erasure_operation_id' = ?", result.erasure_operation_id)
+        .where("metadata ->> 'privacy_request_id' = ?", solo_verified_case.id.to_s)
         .order(:id)
         .to_a
       expect(logs.size).to eq(2)
@@ -935,7 +1047,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
 
       evidence = RosterImports::IndividualEraser.reconstruct_evidence(
         event_id: event.id,
-        erasure_operation_id: result.erasure_operation_id
+        erasure_operation_id: logs.first.metadata.fetch("erasure_operation_id")
       )
       expect(evidence[:complete]).to be(true)
       expect(evidence[:erased_row_count]).to eq(250)
@@ -956,7 +1068,12 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         expect(e.status).to eq(:not_found)
       }
 
+      expect(linked_rows).to be_empty
+      expect([preview_one.reload.revision, preview_two.reload.revision]).to eq([2, 2])
+      expect(AuditLog.where(id: logs.map(&:id)).pluck(:metadata)).to match_array(logs.map(&:metadata))
+
       # 2. >200 previews (205 previews with 1 matching row each -> 2 audit chunks covering ALL 205 previews & rows)
+      bind_official_case("006666")
       digest_205 = RosterImports::AliasDigest.member_id(event_id: event.id, raw_value: "006666")
       preview_attrs = Array.new(205) do
         {
@@ -1058,6 +1175,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         )
       }.to raise_error(RosterImports::IndividualEraser::Error) { |e| expect(e.code).to eq("invalid_privacy_request_kind") }
 
+      bind_official_case("0099", privacy_case: guardian_verified_case)
       # Email mismatch between verified case (guardian@example.test) and matched row (other@example.test)
       expect {
         RosterImports::IndividualEraser.call(
@@ -1112,6 +1230,7 @@ RSpec.describe "RosterImports retention purge, organizer discard, and verified i
         requester_email: other_user.email, verified_emails: [other_user.email],
         verified_at: base_time, verified_by: admin
       )
+      bind_official_case("0099", privacy_case: other_clean_case)
       hold = LegalHold.place!(scope_type: "buyer_email", scope_value: "other@example.test", reason: "Synthetic hold blocking erasure", actor: admin)
       expect {
         RosterImports::IndividualEraser.call(

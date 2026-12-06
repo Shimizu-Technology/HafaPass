@@ -4,6 +4,8 @@ require "rails_helper"
 require "tempfile"
 
 RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization) }
   let(:other_organization) { create(:organization) }
   let(:owner) { create(:user) }
@@ -229,6 +231,52 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     expect(response.parsed_body.to_s).not_to include("Clock Athlete", "clock@example.test")
   end
 
+  it "persists a shortened organizer cutoff and refuses to reopen the preview after rescheduling again" do
+    path = "/api/v1/organizer/events/#{event.id}/roster_import_previews"
+    post path, params: {
+      csv_file: csv_upload("Name,Email\nPrivate Subject,subject@example.test\n"),
+      source_scope: "gi", mapping: { full_name_column: 0, email_column: 1 }.to_json, eligible_only_confirmed: "true"
+    }, headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    preview = RosterImportPreview.find(response.parsed_body.dig("preview", "id"))
+
+    shorter_end = 1.hour.from_now.change(usec: 0)
+    put "/api/v1/organizer/events/#{event.id}", as: :json,
+      params: { starts_at: 30.minutes.from_now.iso8601, doors_open_at: Time.current.iso8601, ends_at: shorter_end.iso8601 },
+      headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:ok)
+    expect(preview.reload.expires_at).to eq(shorter_end)
+    expect(preview.roster_deadline_at).to eq(shorter_end + 14.days)
+
+    travel_to(shorter_end + 1.minute) do
+      put "/api/v1/organizer/events/#{event.id}", as: :json,
+        params: { starts_at: 5.days.from_now.iso8601, ends_at: (5.days.from_now + 4.hours).iso8601 }, headers: auth_headers_for(owner)
+      expect(response).to have_http_status(:ok)
+      get "#{path}/#{preview.id}", headers: auth_headers_for(owner)
+      expect(response.parsed_body).to include("rows" => [], "preview" => include("active" => false))
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(RosterImports::Purger.call(event_id: event.id, dry_run: true).eligible_expired_previews).to eq(1)
+    end
+  end
+
+  it "does not return rows when a preview becomes inactive before the create response" do
+    allow(RosterImports::PreviewBuilder).to receive(:call).and_wrap_original do |call, **args|
+      call.call(**args).tap do |preview|
+        preview.class.where(id: preview.id).update_all(status: "invalidated", invalidated_at: Time.current,
+          invalidation_reason: "individual_erasure")
+      end
+    end
+
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews", params: {
+      csv_file: csv_upload("Name,Email\nPrivate Subject,subject@example.test\n"),
+      source_scope: "gi", mapping: { full_name_column: 0, email_column: 1 }.to_json, eligible_only_confirmed: "true"
+    }, headers: auth_headers_for(owner)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body).to include("rows" => [], "preview" => include("active" => false),
+      "pagination" => include("total_count" => 0))
+    expect(response.body).not_to include("subject@example.test")
+  end
+
   it "closes private mapped-data reads and organizer writes when intake is disabled (e.g. during restore)" do
     csv = "Full Name,Email,Member ID\nRestored Athlete,restored@example.test,00061\n"
     post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
@@ -300,6 +348,16 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     expect(response.headers["Cache-Control"]).to include("no-store")
   end
 
+  it "applies no-store to an exception rendered by Rails" do
+    allow(RosterImports::PreviewBuilder).to receive(:call).and_raise(ActionController::UnknownFormat)
+    post "/api/v1/organizer/events/#{event.id}/roster_import_previews",
+      headers: auth_headers_for(owner)
+
+    expect(response).to have_http_status(:not_acceptable)
+    expect(response.headers["Cache-Control"]).to include("private", "no-store")
+    expect(response.headers["Pragma"]).to eq("no-cache")
+  end
+
   it "refuses draft event deletion when staged roster data exists while keeping empty draft deletion working" do
     empty_draft = create(:event, organization: organization, status: :draft, starts_at: 10.days.from_now, ends_at: 10.days.from_now + 4.hours)
     delete "/api/v1/organizer/events/#{empty_draft.id}", headers: auth_headers_for(owner)
@@ -366,6 +424,8 @@ RSpec.describe "Api::V1::Organizer::RosterImportPreviews", type: :request do
     after_entries = Dir.exist?(spool_root) ? Dir.children(spool_root) : []
     expect(after_entries - before_entries).to be_empty
     expect(events.last).to include(status: 400, outcome_code: "malformed_upload")
+    expect(events.last.fetch(:tempfiles_created)).to be_positive
+    expect(events.last).to include(tempfiles_cleaned: events.last.fetch(:tempfiles_created), request_dir_cleaned: true)
     expect(events.last.to_s).not_to include("SENSITIVE_ATHLETE_LIST")
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber

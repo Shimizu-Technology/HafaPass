@@ -21,7 +21,7 @@ module RosterImports
 
     CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/
     RESERVED_PLACEHOLDER_DOMAIN = "@hafapass.invalid"
-    EMAIL_REGEX = /\A[^\s@,;<>()\[\]\\"]+@[^\s@,;<>()\[\]\\".]+(?:\.[^\s@,;<>()\[\]\\".]+)+\z/
+    EMAIL_REGEX = /\A[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)*@[^[:space:]@,;<>()\[\]\\".]+(?:\.[^[:space:]@,;<>()\[\]\\".]+)+\z/
 
     def self.call(**)
       new(**).call
@@ -34,7 +34,7 @@ module RosterImports
       @actor = actor
       @uploaded_file = uploaded_file
       @source_scope = source_scope.is_a?(String) ? source_scope : source_scope.to_s
-      @mapping = (mapping || {}).transform_keys(&:to_s)
+      @mapping = mapping
       @accepted_statuses = Array(accepted_statuses).map { |s| s.to_s.strip }.reject(&:empty?).uniq
       # Accept ONLY explicit true / "true" for no-status eligible-only confirmation.
       @eligible_only_confirmed = (eligible_only_confirmed == true || eligible_only_confirmed == "true")
@@ -82,6 +82,11 @@ module RosterImports
     end
 
     def validate_mapping!
+      unless self.mapping.is_a?(Hash)
+        raise ValidationError.new("Column mapping must be an object.", code: "invalid_mapping")
+      end
+      mapping = self.mapping.transform_keys(&:to_s)
+
       unless RosterImportPreview::SOURCE_SCOPES.include?(source_scope)
         raise ValidationError.new("Choose Gi or No-Gi as the file source.", code: "invalid_source_scope")
       end
@@ -416,18 +421,14 @@ module RosterImports
       member_conflicted = member_digest && state[:conflicted_member_digests].include?(member_digest)
       reg_conflicted = reg_digest && state[:conflicted_reg_digests].include?(reg_digest)
       if member_conflicted || reg_conflicted
-        hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
-        hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
+        hold_alias_group!(member_digest, reg_digest, state: state, conflict_row_number: row_number)
         return first_member_row&.fetch(:row_number) || first_reg_row&.fetch(:row_number) || row_number
       end
 
       # 2. Split owner collision: Member ID and Registration Number belong to different owners
       if first_member_row && first_reg_row &&
           canonical_owner_row_number(first_member_row) != canonical_owner_row_number(first_reg_row)
-        hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
-        hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
-        state[:conflicted_member_digests] << member_digest
-        state[:conflicted_reg_digests] << reg_digest
+        hold_alias_group!(member_digest, reg_digest, state: state, conflict_row_number: row_number)
         return first_member_row[:row_number]
       end
 
@@ -437,8 +438,7 @@ module RosterImports
           r[:registration_number_digest].present? && r[:registration_number_digest] != reg_digest
         end
         if conflicting_reg_on_member
-          hold_rows_for_conflict!(existing_member_rows, conflict_row_number: row_number)
-          state[:conflicted_member_digests] << member_digest
+          hold_alias_group!(member_digest, reg_digest, state: state, conflict_row_number: row_number)
           return first_member_row[:row_number]
         end
       end
@@ -449,8 +449,7 @@ module RosterImports
           r[:member_id_digest].present? && r[:member_id_digest] != member_digest
         end
         if conflicting_member_on_reg
-          hold_rows_for_conflict!(existing_reg_rows, conflict_row_number: row_number)
-          state[:conflicted_reg_digests] << reg_digest
+          hold_alias_group!(member_digest, reg_digest, state: state, conflict_row_number: row_number)
           return first_reg_row[:row_number]
         end
       end
@@ -466,12 +465,19 @@ module RosterImports
       end
     end
 
-    def hold_rows_for_conflict!(rows_list, conflict_row_number:)
-      rows_list.each do |target|
-        target[:outcome] = "review"
-        target[:reason_code] = "conflicting_aliases"
-        target[:duplicate_of_row_number] ||= conflict_row_number
-        target[:email_choice] = target[:email].present? ? "use_email" : "needs_resolution"
+    def hold_alias_group!(member_digest, reg_digest, state:, conflict_row_number:)
+      pending = [[:member, member_digest], [:reg, reg_digest]]
+      while (alias_key = pending.pop)
+        kind, digest = alias_key
+        next unless digest && state.fetch(:"conflicted_#{kind}_digests").add?(digest)
+
+        state.fetch(:"#{kind}_rows").fetch(digest, []).each do |target|
+          target[:outcome] = "review"
+          target[:reason_code] = "conflicting_aliases"
+          target[:duplicate_of_row_number] ||= conflict_row_number
+          target[:email_choice] = target[:email].present? ? "use_email" : "needs_resolution"
+          pending << [:member, target[:member_id_digest]] << [:reg, target[:registration_number_digest]]
+        end
       end
     end
 
@@ -514,6 +520,8 @@ module RosterImports
       downcased = trimmed.downcase
       return [nil, "invalid_email"] if downcased.end_with?(RESERVED_PLACEHOLDER_DOMAIN)
       return [nil, "invalid_email"] unless EMAIL_REGEX.match?(downcased)
+      domain = downcased.split("@", 2).last
+      return [nil, "invalid_email"] if domain.split(".").any? { |label| label.start_with?("-") || label.end_with?("-") }
 
       [downcased, nil]
     end

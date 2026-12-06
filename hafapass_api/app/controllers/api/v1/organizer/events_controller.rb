@@ -165,6 +165,9 @@ module Api
             before_data = event_change_snapshot(@event) if change_type
             previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
             updated = @event.update(attributes)
+            if updated && (@event.saved_change_to_ends_at? || @event.saved_change_to_starts_at?)
+              RosterImportPreview.shorten_deadlines_for!(@event)
+            end
             if updated && previous_design && previous_design != @event.page_customization
               AuditLogger.record!(action: "event.page_customized", auditable: @event, actor: current_user,
                 before_data: { page_customization: previous_design },
@@ -207,7 +210,7 @@ module Api
         end
 
         def destroy
-          outcome = ActiveRecord::Base.transaction do
+          outcome = ActiveRecord::Base.transaction(requires_new: true) do
             Organization.lock("FOR NO KEY UPDATE").find(current_organization.id)
             locked_event = current_organization.events.lock("FOR UPDATE").find(@event.id)
             next :not_draft unless locked_event.draft?
@@ -216,7 +219,8 @@ module Api
               next :has_roster_data
             end
 
-            locked_event.destroy ? :destroyed : :restricted
+            locked_event.destroy!
+            :destroyed
           end
 
           case outcome
@@ -230,9 +234,9 @@ module Api
               error: "This event has private participant import staging or retention records and cannot be deleted. Archive it instead so retention and legal holds remain enforced.",
               code: "roster_import_records_present"
             }, status: :unprocessable_entity
-          else
-            render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
           end
+        rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::InvalidForeignKey
+          render json: { error: "This event has saved history or related records and cannot be deleted. Archive it instead to keep those records." }, status: :unprocessable_entity
         end
 
         def publish

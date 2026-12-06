@@ -89,6 +89,9 @@ RSpec.describe "Deletion path inventory" do
     "services/roster_imports/individual_eraser.rb" => [
       [/row_scope\.where\(id: target_row_ids\)\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact event-scoped alias group, and legal hold checks under retention, case, organization, event, preview, and row locks"]
     ],
+    "services/roster_imports/restore_reconciliation.rb" => [
+      [/target_rows\.delete_all/, 1, "guarded by validated authoritative restore evidence, exact scope, retention, case, organization, event, preview and row locks and legal hold checks"]
+    ],
     "services/roster_imports/preview_discarder.rb" => [
       [/locked_preview\.rows\.delete_all/, 1, "guarded by LegalHold.with_retention_lock, rechecked manage_attendees permission, legal hold check, and active-preview check under org/event/preview locks"]
     ]

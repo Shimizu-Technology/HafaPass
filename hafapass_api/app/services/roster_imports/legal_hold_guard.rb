@@ -13,7 +13,7 @@ module RosterImports
         .exists?
     end
 
-    def subject_scope_held?(organization:, event:, user_id: nil, order_id: nil, emails: [])
+    def subject_scope_held?(organization:, event:, user_id: nil, order_id: nil, emails: [], rows: [])
       return true if event_scope_held?(organization: organization, event: event)
 
       normalized_emails = Array(emails).filter_map { |value| value.to_s.strip.downcase.presence }.uniq
@@ -24,7 +24,7 @@ module RosterImports
         relation = relation.or(LegalHold.active.where(scope_type: "buyer_email", scope_value: normalized_emails))
       end
 
-      relation.exists?
+      relation.exists? || rows_email_held?(rows, active_buyer_email_holds)
     end
 
     def active_buyer_email_holds
@@ -32,11 +32,17 @@ module RosterImports
     end
 
     def preview_email_held?(preview, held_emails = nil)
-      email_set = held_emails || active_buyer_email_holds
+      rows_email_held?(preview.rows.select(:id, :email).find_each, held_emails || active_buyer_email_holds)
+    end
+
+    def rows_email_held?(rows, email_set)
       return false if email_set.empty?
 
-      preview.rows.where.not(email: nil).find_each do |row|
-        return true if row.email.present? && email_set.include?(row.email.downcase)
+      # A filtered, unmapped or invalid contact was never retained. An email
+      # hold cannot be ruled out for that row from the staged data.
+      rows.each do |row|
+        email = row.email.to_s.strip.downcase
+        return true if email.empty? || email_set.include?(email)
       end
 
       false
