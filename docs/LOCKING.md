@@ -169,6 +169,8 @@ Keyed cash and Clover reservations hold their namespaced checkout-attempt lock u
 
 Registration classification and capacity edits share the existing event and ticket-type locks. Membership edits that change registration classification lock both affected events by ID, then the affected series by ID and the membership row, and recheck the original associations. Reservation writers stamp the already-locked event and ticket-type rows in the transaction that owns the stock. The [rollout sequence](REGISTRATION_CLASSIFICATION_ROLLOUT.md) covers outgoing writers and legacy history.
 
+Ticket-type setup edits lock the observed and proposed parent events in ascending ID order before the type. After confirming the persisted parent still matches, validations overlay the dirty fields on the locked type. Event classification and doors-open edits use the same rule on the locked event. Pass links lock both events before the type.
+
 Checkout normalizes waiver input before the bounded acquisition. It reads current sales, registration, waiver, pricing, and capacity state under the existing locks and batches reservation counts by event and ticket type. The fee quote and payment environment use the same site settings snapshot. For immediate general-admission completion without catalog items, a seat hold or a waitlist offer, the lifecycle uses the new order and ticket holds inserted by its caller and the ticket types and tiers already locked by that caller. The same transaction commits orders, holds, tickets, audits and delivery journals. The regular completion path still acquires its own locks for existing orders.
 
 ### Checkout waiting room

@@ -69,6 +69,10 @@ module Api
               end
 
               @ticket_type.lock!
+              if @ticket_type.event_id != @event.id
+                @ticket_type.errors.add(:event, "changed. Refresh and try again.")
+                raise ActiveRecord::Rollback
+              end
               if !included_ids_param.nil?
                 existing_events = current_existing_ids.any? ? Event.where(id: current_existing_ids).to_a : []
                 unless authorized_for_included_events?(included_events + existing_events)

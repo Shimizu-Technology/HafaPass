@@ -11,7 +11,7 @@ RSpec.describe AuditActions do
   # ternaries and lambda callbacks. Ignore SQL column arguments and other stores.
   class AuditActionSourceInventory
     ACTION = /\A[a-z][a-z_]*\.[a-z][a-z_]*(?:\.[a-z_]+)*\z/
-    SQL_METHODS = %w[select pluck pick order reorder group joins].freeze
+    SQL_METHODS = %w[select pluck pick order reorder group joins where minimum maximum sum].freeze
     attr_reader :keys, :dynamic
 
     def initialize(source)
@@ -194,6 +194,7 @@ RSpec.describe AuditActions do
         metadata: { count: 2 }
       )
       records.pick("events.organization_id")
+      stock_rows.where(action: "sample.historical_only").minimum("orders.created_at")
       Seating::Audit.record!(action: "seat.checked_in")
       AuditLogger.record!(action: "sample.#{kind}")
     SOURCE

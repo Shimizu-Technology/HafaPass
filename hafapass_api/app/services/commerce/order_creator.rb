@@ -191,7 +191,7 @@ module Commerce
         end
         validate_launch_scope!
         if @source == "box_office" && event.registration_without_door?
-          raise CheckoutError, "Registration events do not have door sales"
+          raise CheckoutError, I18n.t("checkout.registration_door_sales_unavailable")
         end
         at = Time.current.utc
         unless sales_open_under_lock?(at)
@@ -786,7 +786,7 @@ module Commerce
         end
 
         if ticket_type.registration_kind?
-          raise CheckoutError, "Team-entry products are unavailable through ticket checkout"
+          raise CheckoutError, I18n.t("checkout.team_entry_unavailable")
         end
 
         [ticket_type_id, ticket_type]
@@ -1201,7 +1201,9 @@ module Commerce
     def recheck_code_unlocks!(ticket_types, offer, at)
       return if @code_unlock_ids.blank? || @code_unlock_promo_id.nil?
 
-      promo = event.promo_codes.find_by(id: @code_unlock_promo_id)
+      # The ID is unique. Load the candidate and its current links from one
+      # snapshot without adding any locks ahead of the ranked promo lock.
+      promo = event.promo_codes.eager_load(:promo_code_ticket_types).where(id: @code_unlock_promo_id).to_a.first
       reason = if promo.nil? || !promo.access? || promo.code != PromoCode.normalize(@promo_code_input)
         "inactive"
       else
@@ -1211,7 +1213,7 @@ module Commerce
         @code_unlock_ids = []
         @code_refusal = code_refusal_for(reason, promo)
       elsif ticket_types.each_value.any? { |ticket_type| ticket_type.hidden? && offer&.ticket_type_id != ticket_type.id }
-        @code_unlock_ids = promo.promo_code_ticket_types.pluck(:ticket_type_id)
+        @code_unlock_ids = promo.scoped_ticket_type_ids
       end
       ticket_types.each do |ticket_type_id, ticket_type|
         next if buyer_may_see?(ticket_type, offer)

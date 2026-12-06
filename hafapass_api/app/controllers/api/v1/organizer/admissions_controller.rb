@@ -82,14 +82,22 @@ class Api::V1::Organizer::AdmissionsController < Api::V1::Organizer::BaseControl
   end
 
   def require_admission_access
-    authorize_organization!(:scan, event: @event) if @event
+    return unless @event
+
+    permission = if @event.registration_without_door? && %w[show door_list].include?(action_name)
+      :manage_attendees
+    else
+      :scan
+    end
+    authorize_organization!(permission, event: @event)
   end
 
   def admission_dashboard
     actions = @event.admission_actions.includes(:scanner_device, :actor_user, :reversal_action).order(received_at: :desc, id: :desc).limit(50)
-    can_reverse = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
+    can_manage_history = OrganizationAuthorization.allowed?(user: current_user, organization: current_organization,
       permission: :manage_attendees, event: @event)
-    offline_rejections = can_reverse ? actions.where(source: :offline, result: :rejected).map { |action| action_summary(action) } : []
+    can_reverse = can_manage_history && !@event.registration_without_door?
+    offline_rejections = can_manage_history ? actions.where(source: :offline, result: :rejected).map { |action| action_summary(action) } : []
     flagged = @event.tickets.scannable.where(re_entry_conflict_flagged: true)
       .preload(:ticket_type, :order, :inventory_retention, :pending_refund_tickets, :last_entry_device, parent_ticket: :pending_refund_tickets)
       .order(updated_at: :desc).limit(50)

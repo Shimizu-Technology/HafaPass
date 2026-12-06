@@ -722,6 +722,11 @@ class AuditActions
         "event.unarchived" => "Restored an archived event."
       }
 
+    define registry, area: "events", audience: %w[admin_only],
+      tenant: true, event_required: true, actions: {
+        "registration.stock_history_verified_unused" => "Recorded reviewed zero-stock history for registration classification."
+      }
+
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity], metadata: %w[], actions: {

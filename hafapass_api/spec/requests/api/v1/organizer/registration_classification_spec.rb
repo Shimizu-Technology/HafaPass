@@ -67,8 +67,10 @@ RSpec.describe "Organizer registration classification", type: :request, webmock:
         ends_at: (event.ends_at + 1.week).iso8601 }]
     }, headers: headers, as: :json
     expect(response).to have_http_status(:created)
-    copy = Event.find(response.parsed_body.fetch("events").sole.fetch("id"))
+    copied = response.parsed_body.fetch("events").sole
+    copy = Event.find(copied.fetch("id"))
     expect(copy.external_id).to be_present
+    expect(copied.fetch("registration_external_id")).to eq(copy.external_id)
     expect(copy.external_id).not_to eq(external_id)
     expect(copy.first_stock_reserved_at).to be_nil
     expect(copy.ticket_types.sole).to have_attributes(kind: "registration", first_stock_reserved_at: nil)
@@ -79,6 +81,18 @@ RSpec.describe "Organizer registration classification", type: :request, webmock:
     patch event_path, params: { registration_only: false }, headers: headers, as: :json
     expect(response).to have_http_status(:ok)
     expect(event.reload.external_id).to eq(external_id)
+  end
+
+  it "returns the identity created by a new registration series membership in a bulk clone" do
+    post "#{event_path}/bulk_clone", params: { event_series_id: series.id, series_role: "registration",
+      occurrences: [{ title: "Series registration copy", starts_at: (event.starts_at + 1.week).iso8601,
+        ends_at: (event.ends_at + 1.week).iso8601 }] }, headers: headers, as: :json
+
+    expect(response).to have_http_status(:created)
+    copied = response.parsed_body.fetch("events").sole
+    expect(copied).to include("registration_event" => true, "registration_only" => false)
+    expect(copied.fetch("registration_external_id")).to be_present
+    expect(Event.find(copied.fetch("id")).external_id).to eq(copied.fetch("registration_external_id"))
   end
 
   it "allows an unused series role to change and requires the role while that event has team types" do
@@ -162,7 +176,15 @@ RSpec.describe "Organizer registration classification", type: :request, webmock:
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body.fetch("errors").join).to include("until prior stock history has been verified")
 
-    RegistrationStockHistory.record_unused!(event_id: legacy.id, evidence: "fixture/stock-journal")
+    proof = RegistrationStockHistory.record_unused!(event_id: legacy.id, evidence: "fixture/stock-journal")
+    replay = RegistrationStockHistory.record_unused!(event_id: legacy.id, evidence: "fixture/retry")
+    expect(replay).to eq(proof)
+    expect(proof).to have_attributes(event_id: legacy.id, organization_id: organization.id,
+      source: "system", actor_user_id: nil, outcome: "succeeded")
+    expect(proof.metadata).to include("evidence_reference" => "fixture/stock-journal")
+    expect(AuditActions.organization_payload(proof.action, metadata: proof.metadata)[:metadata]).to be_empty
+
+    expect(RegistrationStockHistory.verified_unused?(legacy, cutoff: 2.hours.ago)).to be(false)
     patch path, params: { registration_only: true }, headers: headers, as: :json
     expect(response).to have_http_status(:ok)
   end

@@ -56,13 +56,14 @@ class TicketType < ApplicationRecord
   validates :door_allocation, numericality: { only_integer: true, greater_than_or_equal_to: 0 }, allow_nil: true
   validates :admissions_per_night, numericality: { only_integer: true, in: 1..10 }
   validates :pass_transfer_cap, numericality: { only_integer: true, in: 0..2_147_483_647 }
-  validate :admissions_per_night_unchanged_with_commitments, on: :update
 
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
   validates :visibility, inclusion: { in: VISIBILITIES }
 
   KINDS = %w[admission registration].freeze
+  INVENTORY_SETUP_FIELDS = %w[event_id kind is_pass admissions_per_night quantity_available quantity_sold
+    door_allocation offline_overflow_quantity].freeze
   validates :kind, inclusion: { in: KINDS }
   validate { RegistrationClassification.new(self).validate_type }
   after_save :assign_registration_external_id, if: -> { registration_kind? && saved_change_to_kind? }
@@ -73,8 +74,6 @@ class TicketType < ApplicationRecord
   validates :door_instructions, length: { maximum: 400 }, allow_nil: true
   validates :scanner_show_buyer, inclusion: { in: [true, false] }
   normalizes :door_alert_label, :door_instructions, with: ->(value) { value.strip.presence }
-  validate :sold_quantity_within_capacity
-  validate :door_allocation_within_capacity
   validate :chronological_sales_window
   validate :sales_window_contains_pricing_tiers, if: -> { persisted? && (will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?) }
   validate :buyer_total_meets_card_minimum, if: -> { will_save_change_to_price_cents? }
@@ -101,14 +100,20 @@ class TicketType < ApplicationRecord
     pass? ? admissions_per_night : 1
   end
 
-  def admissions_per_night_unchanged_with_commitments
-    return unless will_save_change_to_admissions_per_night?
+  def validate_inventory_setup(validation_errors)
+    sold_quantity_within_capacity(validation_errors)
+    door_allocation_within_capacity(validation_errors)
+    admissions_per_night_unchanged_with_commitments(validation_errors)
+  end
+
+  def admissions_per_night_unchanged_with_commitments(validation_errors)
+    return unless persisted? && will_save_change_to_admissions_per_night?
     # A released checkout can still receive a late capture and issue tickets
     # from its original order items.
-    return unless quantity_sold.positive? || tickets.exists? || order_items.exists? ||
+    return unless quantity_sold.to_i.positive? || tickets.exists? || order_items.exists? ||
       waitlist_offers.holding_inventory.exists? || inventory_allocations.exists?
 
-    errors.add(:admissions_per_night, :pass_inventory_committed)
+    validation_errors.add(:admissions_per_night, :pass_inventory_committed)
   end
   private :admissions_per_night_unchanged_with_commitments
 
@@ -335,22 +340,14 @@ class TicketType < ApplicationRecord
     RegistrationClassification.assign_external_id!(event)
   end
 
-  def sold_quantity_within_capacity
-    return if quantity_sold.blank? || quantity_available.blank?
+  def sold_quantity_within_capacity(validation_errors)
+    return if quantity_sold.blank? || quantity_available.blank? || offline_overflow_quantity.nil?
 
     committed = quantity_sold
-    if persisted?
-      if will_save_change_to_quantity_available?
-        Event.where(id: event_id).lock("FOR NO KEY UPDATE").pick(:id)
-        if !will_save_change_to_quantity_sold?
-          committed = TicketType.where(id: id).lock.pick(:quantity_sold)
-        end
-      end
-      committed += reserved_quantity(at: Time.current)
-    end
+    committed += reserved_quantity(at: Time.current) if persisted?
     return if committed <= quantity_available + offline_overflow_quantity
 
-    errors.add(:quantity_available, "cannot be less than sold and actively held inventory")
+    validation_errors.add(:quantity_available, "cannot be less than sold and actively held inventory")
   end
 
   # A 1–49¢ ticket whose fees the organizer absorbs costs the buyer under
@@ -362,9 +359,9 @@ class TicketType < ApplicationRecord
     errors.add(:base, MINIMUM_CARD_TOTAL_MESSAGE)
   end
 
-  def door_allocation_within_capacity
+  def door_allocation_within_capacity(validation_errors)
     return if door_allocation.nil? || quantity_available.nil? || door_allocation <= quantity_available
 
-    errors.add(:door_allocation, "cannot exceed total ticket inventory")
+    validation_errors.add(:door_allocation, "cannot exceed total ticket inventory")
   end
 end

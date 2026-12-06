@@ -75,7 +75,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     rebuilt = false
     @device.with_manifest_lock do
       return unless require_device_owner!
-      return unless authorize_organization!(:scan, event: @event)
+      return unless authorize_organization!(:scan, event: @device.event)
       return render_device_expired unless @device.effective?
 
       manifest_generation = @device.event.admission_manifest_generation

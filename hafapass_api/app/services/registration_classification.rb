@@ -4,13 +4,15 @@ require "time"
 
 class RegistrationClassification
   CAPABILITY = :registration_classification
+  DRAIN_TIMESTAMP = /\A\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/
 
   def self.drained_at
     value = ENV["HAFAPASS_REGISTRATION_STAMPERS_DRAINED_AT"]
-    return unless value&.match?(/(?:Z|[+-]\d\d:\d\d)\z/)
+    return unless value&.match?(DRAIN_TIMESTAMP)
 
+    Date.iso8601(value.first(10))
     cutoff = Time.iso8601(value)
-    cutoff if cutoff <= Time.current
+    cutoff if cutoff <= Rails.configuration.x.registration_process_booted_at && cutoff <= Time.current
   rescue ArgumentError
     nil
   end
@@ -25,6 +27,15 @@ class RegistrationClassification
     Event.where(id: event.id, external_id: nil).update_all(external_id: SecureRandom.uuid)
   end
 
+  def self.backfill_identity?(event)
+    return true if event.registration_only?
+    return false unless drained_at
+
+    event.doors_open_at.nil? && event.event_series_memberships.registration.exists? &&
+      !event.event_series_memberships.where.not(role: :registration).exists? &&
+      !event.pass_inclusions.exists? && !event.ticket_types.where(is_pass: true).exists?
+  end
+
   def initialize(record)
     @record = record
     @errors = record.errors
@@ -36,52 +47,72 @@ class RegistrationClassification
     classification_changed = @record.will_save_change_to_registration_only?
     return unless classification_changed || @record.will_save_change_to_doors_open_at?
 
-    event = @record
-    current = Event.lock("FOR NO KEY UPDATE").find(event.id) if event.persisted?
+    current = Event.lock("FOR NO KEY UPDATE").find(@record.id) if @record.persisted?
+    event = current || @record
+    registration_only = effective_value(event, :registration_only)
+    registration_series = event.event_series_memberships.registration.exists?
     if classification_changed
       if current
-        return unless change_allowed?(current, :registration_only, event.organization_id)
+        if registration_only != current.registration_only
+          return unless change_allowed?(current, :registration_only, event.organization_id)
+        end
       else
         return unless writer_enabled?(:registration_only, event.organization_id)
       end
-      if event.registration_only? && event.event_series_memberships.where.not(role: :registration).exists?
+      if registration_only && event.event_series_memberships.where.not(role: :registration).exists?
         @errors.add(:registration_only, "requires every series role to be Registration")
       end
-      if !event.registration_only? && !event.event_series_memberships.registration.exists? &&
+      if !registration_only && !registration_series &&
           event.ticket_types.where(kind: "registration").exists?
         @errors.add(:registration_only, "is required while this event has team-entry products")
       end
     end
-    registration_series = event.event_series_memberships.registration.exists?
-    doorless = if classification_changed
-      event.registration_only? || registration_series
-    else
-      current&.registration_without_door?
+    if registration_only || (registration_series && event.external_id.present?)
+      validate_doorless(event, doors_open_at: effective_value(event, :doors_open_at))
     end
-    validate_doorless(event) if doorless
   end
 
   def validate_type
     immutable(:first_stock_reserved_at)
-    type = @record
-    return unless type.will_save_change_to_kind? || type.registration_kind? ||
-      (type.persisted? && type.will_save_change_to_event_id?)
+    changes = @record.changes_to_save.slice(*TicketType::INVENTORY_SETUP_FIELDS).transform_values(&:last)
+    return if @record.persisted? && changes.empty?
 
-    event = Event.lock("FOR NO KEY UPDATE").find_by(id: type.event_id)
-    return unless event
+    if @record.new_record?
+      type = @record
+      event = Event.lock("FOR NO KEY UPDATE").find_by(id: type.event_id) if type.event_id
+      if type.registration_kind?
+        unless event
+          @errors.add(:event, :required)
+          return
+        end
+        return unless writer_enabled?(:kind, event.organization_id)
+      end
+    else
+      previous_event_id = @record.event_id_in_database
+      proposed_event_id = changes.fetch("event_id", previous_event_id)
+      events = Event.where(id: [previous_event_id, proposed_event_id]).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+      type = TicketType.lock.find_by(id: @record.id)
+      unless type && type.event_id == previous_event_id
+        @errors.add(:event, "changed. Refresh and try again.")
+        return
+      end
 
-    if type.persisted?
-      current = TicketType.lock.find(type.id)
-      if current.event_id != type.event_id && (current.registration_kind? || type.registration_kind?)
+      event = events[proposed_event_id]
+      unless event
+        @errors.add(:event, :required)
+        return
+      end
+      proposed_kind = changes.fetch("kind", type.kind)
+      if previous_event_id != proposed_event_id && (type.registration_kind? || proposed_kind == "registration")
         @errors.add(:event, "cannot move a team-entry product to another event")
         return
       end
-      if current.kind != type.kind
-        return unless change_allowed?(current, :kind, event.organization_id)
+      if type.kind != proposed_kind
+        return unless change_allowed?(type, :kind, event.organization_id)
       end
-    elsif type.registration_kind?
-      return unless writer_enabled?(:kind, event.organization_id)
+      type.assign_attributes(changes)
     end
+    type.validate_inventory_setup(@errors)
     return unless type.registration_kind?
 
     unless event.registration_event? && !event.event_series_memberships.where.not(role: :registration).exists?
@@ -90,10 +121,10 @@ class RegistrationClassification
     if type.pass? || type.admissions_per_night != 1 || type.ticket_type_included_events.exists?
       @errors.add(:kind, "cannot be a multi-night pass")
     end
-    if type.door_allocation.to_i.positive? || type.event_seats.exists?
-      @errors.add(:kind, "cannot have a door allocation or assigned seats")
+    if type.door_allocation.to_i.positive? || type.offline_overflow_quantity.to_i.positive? || type.event_seats.exists?
+      @errors.add(:kind, "cannot have a door allocation, offline overflow or assigned seats")
     end
-    validate_doorless(event) if type.will_save_change_to_kind?
+    validate_doorless(event, except_type_id: type.id)
   end
 
   def validate_membership(destroying: false)
@@ -150,6 +181,12 @@ class RegistrationClassification
 
   private
 
+  # A partial update writes only dirty fields. All other values come from
+  # the row we locked, even when the caller loaded its model before a commit.
+  def effective_value(current, field)
+    @record.will_save_change_to_attribute?(field) ? @record[field] : current[field]
+  end
+
   def immutable(field)
     @errors.add(field, "is assigned by the system") if @record.will_save_change_to_attribute?(field)
   end
@@ -174,8 +211,12 @@ class RegistrationClassification
     false
   end
 
-  def validate_doorless(event)
-    @errors.add(:base, "Remove the doors-open time before configuring a registration event") if event.doors_open_at.present?
-    @errors.add(:base, "Registration events cannot be included in a multi-night pass") if event.pass_inclusions.exists?
+  def validate_doorless(event, doors_open_at: event.doors_open_at, except_type_id: nil)
+    @errors.add(:base, "Remove the doors-open time before configuring a registration event") if doors_open_at.present?
+    other_passes = event.ticket_types.where(is_pass: true)
+    other_passes = other_passes.where.not(id: except_type_id) if except_type_id
+    if event.pass_inclusions.exists? || other_passes.exists?
+      @errors.add(:base, "Registration events cannot be part of a multi-night pass")
+    end
   end
 end

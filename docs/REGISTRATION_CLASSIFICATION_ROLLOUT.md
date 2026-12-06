@@ -7,7 +7,7 @@
 1. Verify the candidate against the approved main base. On a disposable PostgreSQL copy, apply HP-M01A through HP-M02B in version order. The event and ticket-type expansions take separate transactions. The unique event ID index builds concurrently. Separate migrations validate the event and type checks. Inventory reconciliation is independent of DDL.
 2. With classification off, exercise the outgoing release and the candidate against the expanded schema. Cover ordinary checkout and already-held replay, pre-checkout stock writers, expiry/return, and issued inventory. Confirm that old inserts get their original behavior from the column defaults and that candidate reservations stamp in the same transaction as their inventory write.
 3. During the mixed-release interval keep `HAFAPASS_REGISTRATION_STAMPERS_DRAINED_AT` unset and the classification policy switch off. Outgoing releases can write stock without stamps. Before opening classification, verify that every outgoing web process, worker, job runner and retry path that can reserve stock has drained. Include old unsynced offline packs and retained holds when reconciling historical stock.
-4. After drain, reconcile through the highest event ID that existed at drain. The command prints each committed event ID. Resume with the last ID printed. Repeating a batch preserves an assigned event ID or a stamp already written. Keep the classification switch off while this runs.
+4. Before running the backfill after drain, review existing events with a registration series role. Assigning an ID marks an eligible legacy role as classified, so the event becomes doorless even with the editing switch off. Rows with a doors-open time, a multi-night pass, or mixed series roles remain on legacy behavior for operator review. Reconcile through the highest event ID that existed at drain. The command prints each committed event ID. Resume with the last ID printed. Repeating a batch preserves assigned IDs and stock stamps. Keep the classification switch off while this runs.
 
 ```sh
 bin/rails registration_classification:backfill AFTER_EVENT_ID=0 BATCH_SIZE=100
@@ -20,7 +20,7 @@ bin/rails registration_classification:record_unused EVENT_ID=<event-id> EVIDENCE
 bin/rails registration_classification:record_unused EVENT_ID=<event-id> TICKET_TYPE_ID=<type-id> EVIDENCE_REFERENCE=<review-id>
 ```
 
-Before a separately approved rollout, use the same verified RFC 3339 drain timestamp on all candidate processes. The organizer-scoped `registration_classification` policy must also allow the organization. The timestamp establishes which new rows could only have been written by compatible reservers. Changing that timestamp invalidates earlier zero-stock attestations for rows before the new cutoff.
+Before a separately approved rollout, boot every candidate process with the same verified RFC 3339 drain timestamp, using at most six fractional digits. A timestamp later than process boot cannot become valid by waiting. The organizer-scoped `registration_classification` policy must also allow the organization. The timestamp establishes which new rows could only have been written by compatible reservers. A different cutoff requires a new attestation for any row older than that cutoff. The privileged task records a system audit scoped to the event and organization. Its evidence reference is available only in platform audit history.
 
 ## Stop and rollback
 
@@ -29,3 +29,5 @@ While classification remains off and no new classification writes have been acce
 Once classification writes have been accepted, disable new edits with the classification switch and keep the expansion and a compatible binary in service. An outgoing binary treats team products as ordinary tickets and cannot enforce the historical stock freeze. Keep assigned IDs and stock markers through incident recovery. Any rollback that loses those guards needs its own compatibility decision.
 
 Phase 2 merges require Phase 1 acceptance and the standing release gates. Checkout-touching merges must respect the Copa checkout window.
+
+Before release, exercise the original organizer UI scenarios for standalone classification, series membership, team-entry setup with dated prices, bulk clone, and stock-frozen edit refusals. Rehearse the outgoing-writer drain and stock reconciliation in staging before allowing classification edits.

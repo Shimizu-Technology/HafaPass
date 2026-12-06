@@ -35,11 +35,12 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
       buyer_email: "buyer@example.invalid", buyer_name: "Sample Buyer", payment_required: false).order
   end
 
-  def while_blocking(operation)
+  def while_blocking(operation, event: @event)
     pids = Queue.new
     worker = nil
     Event.transaction do
-      @event.lock!("FOR NO KEY UPDATE")
+      Event.connection.execute("SET LOCAL lock_timeout = '2s'")
+      event.lock!("FOR NO KEY UPDATE")
       holder = Event.connection.select_value("SELECT pg_backend_pid()").to_i
       worker = Thread.new do
         Event.connection_pool.with_connection do |connection|
@@ -51,6 +52,7 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
         end
       end
       waiter = Timeout.timeout(6) { pids.pop }
+      expect(waiter).not_to eq(holder)
       Timeout.timeout(6) do
         until Event.connection.select_value("SELECT #{holder} = ANY(pg_blocking_pids(#{waiter}))")
           sleep 0.01
@@ -99,5 +101,72 @@ RSpec.describe "Registration classification lock ordering", webmock: true do
     expect(@event.reload.first_stock_reserved_at).to be_nil
     expect(@type.reload.first_stock_reserved_at).to be_nil
     expect(@type.quantity_sold).to eq(0)
+  end
+
+  it "reads the locked doors-open value when classification proposes no doors-open change" do
+    stale = Event.find(@event.id)
+    operation = -> { stale.update(registration_only: true) }
+
+    expect(while_blocking(operation) { @event.update!(doors_open_at: @event.starts_at) }).to be(false)
+    expect(stale.errors.full_messages.join).to include("Remove the doors-open time")
+    expect(@event.reload).not_to be_registration_only
+    expect(@event.update(registration_only: true, doors_open_at: nil)).to be(true)
+  end
+
+  it "rejects a doors-open edit after competing registration classification" do
+    stale = Event.find(@event.id)
+    operation = -> { stale.update(doors_open_at: stale.starts_at) }
+
+    expect(while_blocking(operation) { @event.update!(registration_only: true) }).to be(false)
+    expect(@event.reload.doors_open_at).to be_nil
+  end
+
+  [{ is_pass: true }, { admissions_per_night: 2 }, { door_allocation: 1 }, { offline_overflow_quantity: 1 }].each do |attrs|
+    it "validates the locked #{attrs.keys.first} when setting the team-entry kind" do
+      @event.update!(registration_only: true)
+      stale = TicketType.find(@type.id)
+      operation = -> { stale.update(kind: "registration") }
+
+      expect(while_blocking(operation) { @type.update!(attrs) }).to be(false)
+      expect(@type.reload).not_to be_registration_kind
+    end
+
+    it "validates a proposed #{attrs.keys.first} against a newer team-entry kind" do
+      @event.update!(registration_only: true)
+      stale = TicketType.find(@type.id)
+      operation = -> { stale.update(attrs) }
+
+      expect(while_blocking(operation) { @type.update!(kind: "registration") }).to be(false)
+      expect(@type.reload).to be_registration_kind
+      expect(@type.update(name: "Updated team entry", quantity_available: 3)).to be(true)
+    end
+  end
+
+  it "takes the new event in ID order before locking the type on an ordinary reparent" do
+    later = create(:event, organizer_profile: @event.organizer_profile, doors_open_at: nil)
+    @type.update!(event: later)
+    stale = TicketType.find(@type.id)
+
+    result = while_blocking(-> { stale.update(event: @event) }, event: later) do
+      # A waiter that takes the type first would block this second lock.
+      TicketType.lock.find(@type.id)
+      # The waiter has already locked the lower-ID destination event.
+      expect {
+        Event.transaction(requires_new: true) { Event.lock("FOR NO KEY UPDATE NOWAIT").find(@event.id) }
+      }.to raise_error(ActiveRecord::LockWaitTimeout)
+    end
+    expect(result).to be(true)
+    expect(@type.reload.event_id).to eq(@event.id)
+  end
+
+  it "refuses a stale reparent when the locked type is no longer under its observed parent" do
+    destination, other = create_list(:event, 2, organizer_profile: @event.organizer_profile, doors_open_at: nil)
+    stale = TicketType.find(@type.id)
+
+    result = while_blocking(-> { stale.update(event: destination) }) { @type.update!(event: other) }
+
+    expect(result).to be(false)
+    expect(stale.errors.full_messages.join).to include("changed. Refresh")
+    expect(@type.reload.event_id).to eq(other.id)
   end
 end

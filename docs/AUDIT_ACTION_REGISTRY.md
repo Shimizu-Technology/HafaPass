@@ -261,6 +261,7 @@ entries are described above and defined in the registry's audience variants.
 | `live_pilot_run.resumed` | yes | platform | A | yes | yes | — | — | Resumed a live pilot run. |
 | `live_pilot_run.started` | yes | platform | A | yes | yes | — | — | Started a live pilot run. |
 | `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Created an inventory hold. |
+| `registration.stock_history_verified_unused` | yes | events | A | yes | yes | — | — | Recorded reviewed zero-stock history for registration classification. |
 | `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Deleted an inventory hold. |
 | `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Issued tickets from an inventory hold. |
 | `inventory_allocation.released` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Released tickets from an inventory hold. |

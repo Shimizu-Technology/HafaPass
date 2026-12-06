@@ -48,6 +48,58 @@ RSpec.describe "Scanner door verification", type: :request do
     expect(ticket.reload).to be_checked_in
   end
 
+  %i[organizer admin].each do |role|
+    context "with a #{role} on a classified event during flag-off" do
+      let(:owner) { role == :admin ? create(:user, :admin) : profile.user }
+
+      it "preserves authorized history and refuses queued mutations, lease renewal and historical recovery" do
+        allow(RegistrationClassification).to receive(:enabled?).and_return(false)
+        series = create(:event_series, organization: event.organization)
+        # Legacy series roles existed before setup started assigning a durable identity.
+        EventSeriesMembership.create!(event: event, event_series: series, role: :regular_night, position: 0)
+        membership = series.event_series_memberships.sole
+        membership.update_columns(role: :registration)
+        expect(event.reload).not_to be_registration_without_door
+        prepare
+        expect(sync).to include("result" => "accepted")
+        before_doorless = device.reload.attributes.slice("authorization_expires_at", "last_sequence", "last_synced_at")
+
+        event.update_columns(external_id: SecureRandom.uuid, doors_open_at: nil)
+        expect(event.reload).to be_registration_without_door
+        expect(event.ticket_types.where(kind: "registration")).not_to exist
+
+        get "#{base}/manifest", headers: headers
+        expect(response).to have_http_status(:forbidden)
+
+        post base.delete_suffix("/#{device.id}"), params: { identifier: device.identifier, name: "Renewed gate" },
+          headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+
+        action = @scan.merge(action_uuid: "queued-doorless", sequence: 2, kind: "admit", source: "offline",
+          occurred_at: 30.seconds.ago.iso8601(6))
+        post "#{base}/sync", params: { actions: [action] }, headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+
+        post "#{base}/recover", params: { actions: [action], window_start: 1.minute.ago.iso8601(6),
+          window_end: Time.current.iso8601(6), reason: "Reviewed historical door journal" }, headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("error")).to include("authority is required")
+        expect(AdmissionAction.where(event: event).pluck(:action_uuid)).to eq(["door-1"])
+        expect(device.reload.attributes.slice(*before_doorless.keys)).to eq(before_doorless)
+
+        admissions = "/api/v1/organizer/events/#{event.id}/admissions"
+        get admissions, headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("recent_actions").sole.fetch("action_uuid")).to eq("door-1")
+        expect(response.parsed_body.fetch("permissions")).to include("can_recover" => false, "can_reverse" => false)
+
+        get "#{admissions}/door_list", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.media_type).to eq("application/pdf")
+      end
+    end
+  end
+
   {
     "before cutoff initialization" => nil,
     "during the grace window" => 10.minutes,

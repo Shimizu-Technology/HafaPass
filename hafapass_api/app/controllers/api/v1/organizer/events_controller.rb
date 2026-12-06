@@ -367,7 +367,7 @@ module Api
           render json: {
             created_count: created.size,
             warnings: copies.flat_map(&:warnings).uniq,
-            events: created.map { |e| event_json(e, include_ticket_types: true) }
+            events: created.map { |e| event_json(e.reload, include_ticket_types: true) }
           }, status: :created
         rescue ActiveRecord::RecordNotUnique => e
           if PublicSlug.conflict?(e)

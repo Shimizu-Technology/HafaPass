@@ -196,6 +196,10 @@ class Event < ApplicationRecord
     where(status: [:published, :completed, :postponed, :cancelled], live_money_proof_candidate: false)
       .without_hidden_policy_hold.with_public_organizer
   }
+  scope :with_door, -> {
+    registration_events = where(id: EventSeriesMembership.registration.select(:event_id)).where.not(external_id: nil)
+    where(registration_only: false).where.not(id: registration_events.select(:id))
+  }
   scope :discoverable_base, ->(at = Time.current) {
     ineligible_statuses = Event.statuses.values_at(*INELIGIBLE_PASS_NIGHT_STATUSES)
     published
@@ -204,7 +208,7 @@ class Event < ApplicationRecord
       .where(policy_hold_at: nil)
       .where(sales_suspended_at: nil, organizer_sales_suspended_at: nil)
       .joins(:ticket_types)
-      .where(ticket_types: { visibility: "public" })
+      .merge(TicketType.publicly_listed)
       .where(<<~SQL.squish, at: at, ineligible_statuses: ineligible_statuses)
         (
           (
@@ -217,6 +221,7 @@ class Event < ApplicationRecord
                 INNER JOIN ticket_type_included_events event_ttie ON event_ttie.ticket_type_id = event_pass_tt.id
                 INNER JOIN events event_inc ON event_inc.id = event_ttie.included_event_id
                 WHERE event_pass_tt.event_id = events.id
+                  AND event_pass_tt.kind = 'admission'
                   AND event_pass_tt.is_pass = TRUE
                   AND event_inc.status NOT IN (:ineligible_statuses)
                   AND COALESCE(event_inc.ends_at, event_inc.starts_at) > :at
@@ -936,19 +941,10 @@ class Event < ApplicationRecord
     end
   end
 
-  # Historical series roles already feed financial reports. A legacy role
-  # alone still follows the outgoing door behavior while the capability is off.
+  # A legacy series role alone still feeds the old reports and door flows.
+  # Classification persists independently of the organizer editing switch.
   def registration_without_door?
-    return true if registration_only?
-
-    enabled = RegistrationClassification.enabled?(organization_id)
-    return false if !enabled && external_id.blank?
-    return false unless registration_event?
-
-    return true if enabled
-    return ticket_types.any?(&:registration_kind?) if ticket_types.loaded?
-
-    ticket_types.where(kind: "registration").exists?
+    registration_only? || (external_id.present? && event_series_memberships.registration.exists?)
   end
 
   def eligible_pass_night?
@@ -1341,7 +1337,9 @@ class Event < ApplicationRecord
   end
 
   def assign_registration_external_id
-    self.external_id ||= SecureRandom.uuid if registration_event?
+    return unless registration_only? && external_id.blank?
+
+    self.external_id = (Event.where(id: id).pick(:external_id) if persisted?) || SecureRandom.uuid
   end
 
   def capacity_covers_committed_inventory

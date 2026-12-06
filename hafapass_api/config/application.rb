@@ -17,6 +17,7 @@ module HafapassApi
     config.load_defaults 8.0
     config.autoload_lib(ignore: %w[assets tasks])
     config.api_only = true
+    config.x.registration_process_booted_at = Time.now
 
     # Production jobs must be durable and processed by the separately deployed
     # Sidekiq worker. Development may use the in-process adapter when Redis is

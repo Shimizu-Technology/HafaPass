@@ -65,6 +65,23 @@ RSpec.describe "Marketplace discovery", type: :request do
     expect(response.parsed_body.fetch("meta")).to include("current_page" => 1, "total_count" => 1)
   end
 
+  it "excludes team-entry-only events and ignores team prices on mixed listings" do
+    team_only = create(:event, :published, organizer_profile: profile, doors_open_at: nil)
+    team = create(:ticket_type, :free, event: team_only)
+    team.update_columns(kind: "registration")
+    hidden_from_filter = create(:ticket_type, :free, event: event)
+    hidden_from_filter.update_columns(kind: "registration")
+
+    get "/api/v1/events"
+    expect(response.parsed_body.fetch("events").pluck("id")).to contain_exactly(event.id)
+
+    get "/api/v1/events", params: { price: "free" }
+    expect(response.parsed_body.fetch("events")).to be_empty
+
+    get "/api/v1/events", params: { price: "under_25" }
+    expect(response.parsed_body.fetch("events").pluck("id")).to contain_exactly(event.id)
+  end
+
   it "filters on the price buyers currently pay, including active pricing tiers" do
     discounted = create(:event, :published, organizer_profile: profile, organization: profile.organization,
       starts_at: 3.days.from_now, ends_at: 3.days.from_now + 2.hours)

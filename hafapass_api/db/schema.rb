@@ -3073,7 +3073,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_001400) do
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"
     t.check_constraint "door_check_mode::text = ANY (ARRAY['instant'::character varying::text, 'verify'::character varying::text])", name: "ticket_types_door_check_mode_valid"
-    t.check_constraint "kind::text = ANY (ARRAY['admission'::character varying, 'registration'::character varying]::text[])", name: "ticket_types_kind_valid"
+    t.check_constraint "kind::text = ANY (ARRAY['admission'::text, 'registration'::text])", name: "ticket_types_kind_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "ticket_types_max_per_buyer_positive"
     t.check_constraint "max_per_order IS NULL OR max_per_order > 0", name: "ticket_types_max_per_order_positive"
     t.check_constraint "offline_overflow_quantity >= 0", name: "ticket_types_offline_overflow_nonnegative"

@@ -19,6 +19,7 @@ module Admissions
     end
 
     def allowed_now?(permission = :scan, at: Time.current)
+      return false if OrganizationAuthorization::DOOR_PERMISSIONS.include?(permission) && doorless?
       return true if @actor.admin?
       return false unless @event.organization_id == @organization.id
 
@@ -44,6 +45,8 @@ module Admissions
     end
 
     def allowed_scan_at?(at:, device:, now: Time.current, live: false)
+      return false if doorless?
+
       # Deploy overlap and uninitialized tracking require journal recovery for
       # older recorded scans. The rollout floor is independent of current access.
       return false if !live && at < (@tracking_started_at || now)
@@ -73,6 +76,12 @@ module Admissions
     end
 
     private
+
+    def doorless?
+      return @doorless if defined?(@doorless)
+
+      @doorless = @event.registration_without_door?
+    end
 
     def role_allowed?(role, permission, assignment: false)
       matrix = assignment ? OrganizationAuthorization::EVENT_ASSIGNMENT_PERMISSIONS : OrganizationAuthorization::PERMISSIONS

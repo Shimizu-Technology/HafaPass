@@ -76,7 +76,7 @@ class OrganizationAuthorization
         organization.organizer_profile.present? &&
         !organization.organizer_profile.verification_status_suspended? &&
         (!OrganizerProfile.verification_gate_enabled? || organization.organizer_profile.verification_status_verified?)
-      organization.events.where(id: link_ids).where.not(status: [:cancelled, :archived])
+      organization.events.with_door.where(id: link_ids).where.not(status: [:cancelled, :archived])
     else
       organization.events.none
     end

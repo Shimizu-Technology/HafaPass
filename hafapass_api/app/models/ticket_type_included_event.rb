@@ -46,7 +46,22 @@ class TicketTypeIncludedEvent < ApplicationRecord
   end
 
   def registration_cannot_have_pass_admissions
-    if ticket_type&.registration_kind? || ticket_type&.event&.registration_without_door? || included_event&.registration_without_door?
+    type = ticket_type
+    parent = type&.event
+    night = included_event
+    if type&.persisted? && night&.persisted?
+      parent_id = type.event_id
+      events = Event.where(id: [parent_id, included_event_id]).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
+      type = TicketType.lock.find_by(id: ticket_type_id)
+      unless type && type.event_id == parent_id
+        errors.add(:ticket_type, "changed event. Refresh and try again.")
+        return
+      end
+      parent = events[parent_id]
+      night = events[included_event_id]
+    end
+
+    if type&.registration_kind? || parent&.registration_without_door? || night&.registration_without_door?
       errors.add(:base, "Registration events and team-entry products cannot be part of a multi-night pass")
     end
   end
