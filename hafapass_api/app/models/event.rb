@@ -1337,7 +1337,7 @@ class Event < ApplicationRecord
     return nil unless AppLocale.machine_translation_enabled? && title.present? && translations.is_a?(Hash)
 
     entry = translations["title"]
-    return nil unless entry.is_a?(Hash) && entry["_withheld"] != true && entry[Translatable::DIGEST_KEY] == Translatable.digest(title)
+    return nil unless entry.is_a?(Hash) && entry[Translatable::WITHHELD_KEY] != true && entry[Translatable::DIGEST_KEY] == Translatable.digest(title)
 
     entry
   end

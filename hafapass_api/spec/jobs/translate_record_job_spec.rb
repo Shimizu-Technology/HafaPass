@@ -452,15 +452,24 @@ RSpec.describe TranslateRecordJob, type: :job do
       expect(event.reload.translations).to be_empty
     end
 
-    it "does not enqueue WalletPassFanoutJob when record.with_lock rolls back after update_columns" do
+    it "does not enqueue WalletPassFanoutJob when record.with_lock rolls back after registering the after-commit callback" do
       with_locales_enabled(%w[en ja], machine_translation: true)
       create_saved_wallet_pass(locale: "ja", provider: "apple")
       clear_enqueued_jobs
-      allow(PublicEventCache).to receive(:bump_after_commit!).and_raise(ActiveRecord::Rollback)
+
+      wallet_callback_registered = false
+      allow(ActiveRecord).to receive(:after_all_transactions_commit).and_wrap_original do |original, &block|
+        original.call(&block)
+        if block.source_location&.first&.end_with?("translate_record_job.rb")
+          wallet_callback_registered = true
+          raise ActiveRecord::Rollback
+        end
+      end
 
       expect { described_class.perform_now("Event", event.id, %w[title]) }
         .not_to have_enqueued_job(WalletPassFanoutJob)
 
+      expect(wallet_callback_registered).to be(true)
       expect(event.reload.translations).to be_empty
     end
 
@@ -473,10 +482,12 @@ RSpec.describe TranslateRecordJob, type: :job do
       # Description-only translation never changes wallet titles.
       expect { described_class.perform_now("Event", event.id, %w[description]) }
         .not_to have_enqueued_job(WalletPassFanoutJob)
+      expect(event.reload.translations.dig("description", "ja")).to eq("[ja] Bring a chair")
 
       # TicketType names on wallet passes stay organizer English, so TicketType translations never fan out.
       expect { described_class.perform_now("TicketType", ticket_type.id) }
         .not_to have_enqueued_job(WalletPassFanoutJob)
+      expect(ticket_type.reload.translations.dig("name", "ja")).to eq("[ja] General Admission")
 
       # Manual organizer override shadows machine translation for Japanese.
       event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_ORGANIZER_TITLE]" } })
