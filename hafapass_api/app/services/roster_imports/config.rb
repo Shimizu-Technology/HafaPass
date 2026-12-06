@@ -150,11 +150,20 @@ module RosterImports
       end
 
       def event_end_anchor(event)
-        if event.respond_to?(:effective_ends_at)
-          event.effective_ends_at || event.ends_at || event.starts_at
-        else
-          event.ends_at || event.starts_at
+        return nil unless event
+
+        if event.ends_at.present?
+          return event.respond_to?(:effective_ends_at) ? (event.effective_ends_at || event.ends_at) : event.ends_at
         end
+
+        if event.respond_to?(:pass_only_event?) && event.pass_only_event?
+          return event.respond_to?(:effective_ends_at) ? (event.effective_ends_at || event.starts_at) : event.starts_at
+        end
+
+        effective = event.respond_to?(:effective_ends_at) ? event.effective_ends_at : nil
+        door_window_close = event.respond_to?(:admit_now_window) ? event.admit_now_window&.dig(:closes_at) : nil
+        fallback_end = door_window_close || (event.starts_at ? event.starts_at + Event::ADMIT_NOW_DEFAULT_DURATION : nil)
+        [effective, fallback_end].compact.max
       end
     end
   end
