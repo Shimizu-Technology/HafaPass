@@ -346,11 +346,19 @@ RSpec.describe VenueMapPreviewService, :webmock do
     end
 
     it "trips global backoff across different coordinates after a 429 or 402 response" do
-      stub = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 429, body: "Too Many Requests")
+      stub_429 = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 429, body: "Too Many Requests")
 
       expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
       expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
-      expect(stub).to have_been_requested.once
+      expect(stub_429).to have_been_requested.once
+
+      memory_cache.clear
+      WebMock.reset!
+      stub_402 = stub_request(:get, /maps\.geoapify\.com/).to_return(status: 402, body: "Quota exceeded")
+
+      expect(described_class.fetch(latitude: 13.43105, longitude: 144.80012, env: enabled_env)).to be_nil
+      expect(described_class.fetch(latitude: 13.51432, longitude: 144.80654, env: enabled_env)).to be_nil
+      expect(stub_402).to have_been_requested.once
     end
 
     it "trips global backoff on 401/403 and alerts Sentry once per backoff window without leaking the key" do
@@ -367,5 +375,63 @@ RSpec.describe VenueMapPreviewService, :webmock do
       expect(sentry_messages.first).not_to include(api_key)
       expect(sentry_messages.first).not_to include("https://")
     end
+  end
+end
+
+RSpec.describe "VenueMapPreviewService socket abort on rejected responses" do
+  it "closes the socket immediately without draining an oversized trickled body" do
+    require "socket"
+
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    bytes_written = 0
+    stop_flag = false
+
+    server_thread = Thread.new do
+      client = server.accept
+      # Drain request headers until blank line.
+      while (line = client.gets) && line != "\r\n"; end
+
+      headers = [
+        "HTTP/1.1 200 OK",
+        "Content-Type: image/jpeg",
+        "Content-Length: 8388608",
+        "Connection: close",
+        "",
+        ""
+      ].join("\r\n")
+      client.write(headers)
+      client.flush
+
+      # Slowly trickle an 8 MiB body; the client must abort immediately on Content-Length.
+      chunk = "A" * 4096
+      50.times do
+        break if stop_flag
+
+        sleep 0.1
+        client.write(chunk)
+        client.flush
+        bytes_written += chunk.bytesize
+      end
+    rescue Errno::EPIPE, Errno::ECONNRESET, IOError, Errno::EBADF
+      # Expected once Net::HTTP aborts and closes the socket.
+    ensure
+      client&.close
+    end
+
+    stub_const("VenueMapPreviewService::ENDPOINT", URI("http://127.0.0.1:#{port}/v1/staticmap"))
+    env = { "VENUE_MAP_PREVIEW_ENABLED" => "true", "GEOAPIFY_API_KEY" => "socket-test-key" }
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = VenueMapPreviewService.fetch(latitude: 13.43105, longitude: 144.80012, env: env)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    expect(result).to be_nil
+    expect(elapsed).to be < 0.5
+    expect(bytes_written).to be < 65_536
+  ensure
+    stop_flag = true
+    server&.close
+    server_thread&.join(2)
   end
 end

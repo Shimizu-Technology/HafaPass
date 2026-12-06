@@ -45,9 +45,17 @@ class VenueMapPreviewService
 
   Result = Data.define(:data, :content_type, :cache_key, :version, :width, :height, :cached)
 
+  class RejectedResponseError < StandardError
+    attr_reader :outcome
+
+    def initialize(outcome)
+      @outcome = outcome
+      super("rejected response")
+    end
+  end
   class ResponseTooLargeError < StandardError; end
   class StreamDeadlineError < StandardError; end
-  private_constant :ResponseTooLargeError, :StreamDeadlineError
+  private_constant :RejectedResponseError, :ResponseTooLargeError, :StreamDeadlineError
 
   class << self
     # Strictly OFF by default in every environment; requires explicit VENUE_MAP_PREVIEW_ENABLED=true.
@@ -140,6 +148,8 @@ class VenueMapPreviewService
 
       # Non-blocking try_lock (matching EventsController#fetch_with_deadline) so
       # a slow Geoapify call never queues or stalls other Puma threads (RAILS_MAX_THREADS=3).
+      # The 16 stripes are shared across coordinate keys, so a cold request landing on
+      # a busy stripe returns nil (a no-store 503) and resolves itself on the next view.
       stripe = FETCH_STRIPES[version.to_i(16) & (FETCH_STRIPES.length - 1)]
       return serve_cached(meta, version: version) unless stripe.try_lock
 
@@ -277,7 +287,7 @@ class VenueMapPreviewService
       request_path = "#{ENDPOINT.path}?#{query}"
 
       http = Net::HTTP.new(ENDPOINT.host, ENDPOINT.port)
-      http.use_ssl = true
+      http.use_ssl = (ENDPOINT.scheme == "https")
       http.open_timeout = OPEN_TIMEOUT
       http.read_timeout = READ_TIMEOUT
       http.write_timeout = WRITE_TIMEOUT
@@ -293,6 +303,8 @@ class VenueMapPreviewService
         end
       end
       outcome || { ok: false, failure_kind: :upstream_error }
+    rescue RejectedResponseError => error
+      error.outcome
     rescue ResponseTooLargeError
       Rails.logger.warn("[VenueMapPreview] Upstream response exceeded byte limit")
       { ok: false, failure_kind: :invalid_response }
@@ -307,27 +319,30 @@ class VenueMapPreviewService
     end
 
     def process_geoapify_response(response)
+      # Raise RejectedResponseError on every early rejection so execution exits
+      # conn.request and http.start immediately without Net::HTTP draining an
+      # uncapped response body from the socket.
       unless response.is_a?(Net::HTTPSuccess)
         code = response.code.to_i
         Rails.logger.warn("[VenueMapPreview] Upstream returned status=#{code}")
-        return { ok: false, failure_kind: classify_http_failure(code), status: code }
+        raise RejectedResponseError, { ok: false, failure_kind: classify_http_failure(code), status: code }
       end
 
       content_type = response["content-type"].to_s.split(";").first.to_s.strip.downcase
       unless content_type == CONTENT_TYPE
         Rails.logger.warn("[VenueMapPreview] Upstream returned invalid content_type=#{content_type}")
-        return { ok: false, failure_kind: :invalid_response }
+        raise RejectedResponseError, { ok: false, failure_kind: :invalid_response }
       end
 
       unless valid_content_length?(response["content-length"])
         Rails.logger.warn("[VenueMapPreview] Upstream returned invalid Content-Length")
-        return { ok: false, failure_kind: :invalid_response }
+        raise RejectedResponseError, { ok: false, failure_kind: :invalid_response }
       end
 
       body = read_capped_body(response)
       if body.bytesize.zero? || !body.start_with?(JPEG_SIGNATURE)
         Rails.logger.warn("[VenueMapPreview] Upstream returned invalid image payload (bytes=#{body.bytesize})")
-        return { ok: false, failure_kind: :invalid_response }
+        raise RejectedResponseError, { ok: false, failure_kind: :invalid_response }
       end
 
       { ok: true, data: body }

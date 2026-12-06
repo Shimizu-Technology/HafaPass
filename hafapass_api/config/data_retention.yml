@@ -1226,7 +1226,7 @@
       "period": "kept_until_refreshed",
       "trigger": "fetched_at",
       "action": "keep",
-      "reason": "Public OSM static map cache with no personal data; rows are overwritten in place on refresh after 30 days rather than purged.",
+      "reason": "Public OSM static map cache with no personal data; rows are overwritten in place on refresh after 30 days rather than purged. Rows for coordinates no longer in use stay in the table, small and non-personal.",
       "pii_columns": []
     },
     "venues": {
