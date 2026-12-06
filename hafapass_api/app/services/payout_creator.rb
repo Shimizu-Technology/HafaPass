@@ -46,12 +46,25 @@ class PayoutCreator
   # UPDATE on the organization, like the other payout paths that lock an
   # event: a capture holding the event may still insert its audit row
   # (organization FK KEY SHARE). The gateway call runs after these locks.
+  #
+  # Organizer fees are rechecked here too: a cash return or fee change that
+  # committed after reserve! released its locks would otherwise go out with
+  # this payout. Nothing was submitted, so the reservation is released
+  # (failed) for finance to settle the fees and request a new payout.
   def submit_payout!(payout)
+    fee_blocker = nil
     payout.organization.with_lock("FOR NO KEY UPDATE") do
       payout.event.lock!("FOR NO KEY UPDATE")
       payout.with_lock do
         raise PayoutError, "Payout was held before submission" unless payout.status_pending?
         raise PayoutError, Commerce::NeverFulfilledPayoutHold::MESSAGE if Commerce::NeverFulfilledPayoutHold.blocked?(payout.event)
+
+        fee_blocker = OrganizerFees::Account.for(payout.event).payout_blocker(pending_payout: payout)
+        if fee_blocker
+          record_submission_error!(payout, status: :failed, failure_code: "organizer_fees_changed",
+            failure_message: fee_blocker)
+          next
+        end
 
         PayoutWithholdingGuard.call(payout: payout, actor: actor, request: request)
         AuditLogger.record!(action: "payout.submission_requested", auditable: payout, actor: actor,
@@ -61,6 +74,8 @@ class PayoutCreator
             settlement_id: settlement.id }, request: request)
       end
     end
+    raise PayoutError, fee_blocker if fee_blocker
+
     perform_provider_submission!(payout)
   rescue PayoutWithholdingGuard::WithholdingError => e
     raise PayoutError, e.message
@@ -195,6 +210,9 @@ class PayoutCreator
         raise PayoutError, "Resolve outstanding refund liabilities before paying out this event"
       end
       raise PayoutError, Commerce::NeverFulfilledPayoutHold::MESSAGE if Commerce::NeverFulfilledPayoutHold.blocked?(settlement.event)
+      if (fee_blocker = OrganizerFees::Account.for(settlement.event).payout_blocker)
+        raise PayoutError, fee_blocker
+      end
       current_digest = Settlements::Calculator.call(settlement.event).attributes[:source_digest]
       if current_digest != settlement.source_digest
         raise PayoutError, "Financial activity changed; finalize a new settlement before paying out"

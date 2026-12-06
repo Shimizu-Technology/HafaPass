@@ -196,6 +196,8 @@ function PayoutStatementSession({ eventId, path, identity }) {
         </div>
       </section>
 
+      {data.organizer_fees && <OrganizerFees fees={data.organizer_fees} money={money} currency={currency} />}
+
       {data.notes.length > 0 && <section aria-labelledby="statement-notes" className="mt-6 rounded-2xl bg-neutral-50 p-5 text-sm text-neutral-700 sm:p-6">
         <h2 id="statement-notes" className="font-semibold text-neutral-900">Good to know</h2>
         <ul className="mt-2 list-disc space-y-1 pl-5">{data.notes.map(note => <li key={note}>{note}</li>)}</ul>
@@ -203,6 +205,45 @@ function PayoutStatementSession({ eventId, path, identity }) {
       {exportError && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{exportError}</p>}
       <p className="mt-6 text-xs text-neutral-500">Prepared {new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: data.event.timezone || 'Pacific/Guam' }).format(new Date(data.generated_at))} ({data.event.timezone || 'Pacific/Guam'} time). Amounts in {currency}. Bank account numbers are never shown in full.</p>
     </WorkspacePage>
+  )
+}
+
+// Organizer-paid HåfaPass fees on this event (cash ticket fee, event support
+// package). The deduction itself is also a line under "Costs and adjustments";
+// this section explains it. Same convention as the API and the CSV: each line
+// is its net charge (credits already taken off), the lines add up to "Fees
+// charged", and fees charged − taken from proceeds − paid directly = still
+// due. Open invoices are a breakdown of what is still due.
+function OrganizerFees({ fees, money, currency }) {
+  const { totals } = fees
+  const invoices = fees.invoices || []
+  const breakdown = (gross, credited) => (credited > 0 ? `${money(gross)} charged, ${money(credited)} credited` : null)
+  return (
+    <section aria-labelledby="organizer-fees" className="mt-6 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6 break-inside-avoid" data-testid="statement-organizer-fees">
+      <h2 id="organizer-fees" className="text-base font-semibold text-neutral-950">HåfaPass fees you pay</h2>
+      <p className="mt-1 text-xs text-neutral-600">Charged under your agreed terms. They come out of your card-sale proceeds; anything those don't cover is invoiced.</p>
+      <dl className="mt-2">
+        {fees.lines.map(line => {
+          const about = line.key === 'cash_ticket_fee' ? 'Paid cash tickets sold through HåfaPass at the door. Voided, returned and free tickets are not counted.' : (line.dates?.length ? `Agreed event days: ${line.dates.map(formatDay).join(', ')}` : null)
+          const note = [about, breakdown(line.gross_cents, line.credited_cents)].filter(Boolean).join(' · ')
+          return <Line key={line.key} label={`${line.label}: ${line.units.toLocaleString('en-US')} × ${money(line.rate_cents)}`} note={note || null} value={money(line.charged_cents)} testId={`organizer-fee-line-${line.key}`} />
+        })}
+        <Line label="Fees charged" note={breakdown(totals.charged_cents, totals.credited_cents)} value={money(totals.net_charged_cents)} testId="organizer-fees-charged" />
+        <Line label="Taken from your card-sale proceeds" value={signedMoney(-totals.deducted_cents, currency)} testId="organizer-fees-deducted" />
+        {totals.collected_cents !== 0 && <Line label="Paid to HåfaPass directly" value={signedMoney(-totals.collected_cents, currency)} testId="organizer-fees-collected" />}
+        <Line label={totals.due_cents < 0 ? 'HåfaPass owes you' : 'Still due'} note={totals.invoice_open_cents > 0 ? `Includes ${money(totals.invoice_open_cents)} on ${invoices.length === 1 ? 'an invoice' : 'invoices'}` : null} value={money(Math.abs(totals.due_cents))} strong testId="organizer-fees-due" />
+      </dl>
+      {totals.invoiced_cents > 0 && <>
+        <h3 className="mt-4 text-xs font-semibold uppercase tracking-wide text-neutral-500">Invoices</h3>
+        <dl className="mt-1" data-testid="organizer-fee-invoices">
+          <Line label="Invoiced" value={money(totals.invoiced_cents)} />
+          {totals.invoice_voided_cents > 0 && <Line label="Invoice withdrawn" value={signedMoney(-totals.invoice_voided_cents, currency)} />}
+          {totals.invoice_paid_cents > 0 && <Line label="Paid on invoices" value={signedMoney(-totals.invoice_paid_cents, currency)} />}
+          {invoices.map(invoice => <Line key={invoice.reference} label={`Open on invoice ${invoice.reference}`} note={`Due ${formatDay(invoice.due_on)}`} value={money(invoice.open_cents)} testId={`organizer-fee-invoice-${invoice.reference}`} />)}
+          <Line label="Open on invoices" value={money(totals.invoice_open_cents)} strong />
+        </dl>
+      </>}
+    </section>
   )
 }
 

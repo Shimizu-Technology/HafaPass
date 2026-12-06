@@ -466,6 +466,24 @@ class AuditActions
         "balance_adjustment.reversed" => "Reversed an organization balance adjustment."
       }
 
+    # Organizer-paid fees (cash ticket fee, assisted event days). Finance
+    # records them; the organizer's owner and finance roles see the history.
+    define registry, area: "fees", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[id kind line amount_cents due_delta_cents invoice_delta_cents invoice_reference invoice_due_on
+        status cash_ticket_fee_cents assisted_day_rate_cents invoice_due_days terms_revision excluded_units],
+      metadata: %w[agreement_id units deducted_cents available_cents due_cents invoice_open_cents uninvoiced_due_cents
+        refund_id], actions: {
+        "organizer_fees.agreement_saved" => "Saved an event's organizer fee agreement.",
+        "organizer_fees.agreement_activated" => "Activated an event's organizer fee agreement.",
+        "organizer_fees.settled" => "Settled an event's organizer fees.",
+        "organizer_fees.invoiced" => "Invoiced organizer fees not covered by card proceeds.",
+        "organizer_fees.invoice_voided" => "Withdrew part of an organizer fee invoice.",
+        "organizer_fees.collection_recorded" => "Recorded an organizer fee payment made outside HåfaPass.",
+        "organizer_fees.corrected" => "Recorded an organizer fee correction.",
+        "organizer_fees.return_reconciled" => "Recorded how many tickets an amount-only cash return covered."
+      }
+
     define registry, area: "fees", audience: %w[org_owner org_finance],
       tenant: true, event_required: false,
       snapshots: %w[], metadata: %w[fee_change_id], actions: {

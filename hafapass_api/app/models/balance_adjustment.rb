@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 class BalanceAdjustment < ApplicationRecord
-  KINDS = %w[reserve_hold reserve_release dispute_loss dispute_recovery processing_fee manual_credit manual_debit payout_reversal].freeze
+  ORGANIZER_FEE_KINDS = OrganizerFeeIntegrity::ADJUSTMENT_KINDS
+  KINDS = (%w[reserve_hold reserve_release dispute_loss dispute_recovery processing_fee manual_credit manual_debit
+    payout_reversal] + ORGANIZER_FEE_KINDS).freeze
 
   belongs_to :organization
   belongs_to :event, optional: true
@@ -11,6 +13,7 @@ class BalanceAdjustment < ApplicationRecord
   belongs_to :reversed_by_user, class_name: "User", optional: true
   belongs_to :reversal_of, class_name: "BalanceAdjustment", optional: true
   has_one :reversal, class_name: "BalanceAdjustment", foreign_key: :reversal_of_id, dependent: :restrict_with_error
+  has_one :organizer_fee_entry, dependent: :restrict_with_error
 
   enum :status, { pending: 0, posted: 1, reversed: 2 }, prefix: true
 
@@ -28,6 +31,12 @@ class BalanceAdjustment < ApplicationRecord
 
   before_update :protect_posted_financial_fields
   before_destroy :prevent_destruction
+
+  # Organizer fee deductions and credits are posted with their fee entry and
+  # corrected through OrganizerFees::Settler, never by a generic reversal.
+  def organizer_fee?
+    ORGANIZER_FEE_KINDS.include?(kind)
+  end
 
   private
 

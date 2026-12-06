@@ -535,6 +535,17 @@ Rails.application.routes.draw do
         post "payout_schedule/:event_id/reserve", to: "payout_schedules#hold_reserve"
         post "payout_schedule/:event_id/release", to: "payout_schedules#release_reserve"
         post "payout_schedule/:event_id/finalize", to: "payout_schedules#finalize"
+        # Organizer-paid fees for one event: agreement, settlement, invoice and
+        # finance's own records. Off until an agreement is activated.
+        get "organizer_fees/:event_id", to: "organizer_fees#show"
+        put "organizer_fees/:event_id/agreement", to: "organizer_fees#save_agreement"
+        post "organizer_fees/:event_id/activate", to: "organizer_fees#activate"
+        post "organizer_fees/:event_id/settle", to: "organizer_fees#settle"
+        post "organizer_fees/:event_id/invoice", to: "organizer_fees#invoice"
+        post "organizer_fees/:event_id/void_invoice", to: "organizer_fees#void_invoice"
+        post "organizer_fees/:event_id/collections", to: "organizer_fees#record_collection"
+        post "organizer_fees/:event_id/corrections", to: "organizer_fees#correct"
+        post "organizer_fees/:event_id/return_reconciliations", to: "organizer_fees#reconcile_return"
         resources :disputes, only: [:index]
         resources :reconciliation_exceptions, only: [:index, :show] do
           member do

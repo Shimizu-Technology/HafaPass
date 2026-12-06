@@ -152,6 +152,8 @@ function ReleaseDialog({ row, beginRequest, onClose, onSaved }) {
   </Dialog>
 }
 
+const FEE_STEPS = ['settle_organizer_fees', 'collect_organizer_fees', 'return_organizer_fees']
+
 function RowActions({ row, busy, run, setDialog }) {
   const actions = row.actions || []
   const buttons = []
@@ -172,9 +174,17 @@ function RowActions({ row, busy, run, setDialog }) {
   }
   const requestable = row.settlement ? row.settlement.requestable_cents ?? row.settlement.available_to_payout_cents : 0
   if (actions.includes('send_transfer') && row.settlement) buttons.push(<button key="send" type="button" disabled={busy || !row.payout_account_ready || requestable <= 0} onClick={() => run(row, 'payout')} className="btn-primary !px-4 !py-2 text-sm">Request payout {money(requestable, row.currency)}</button>)
+  // Fee steps keep an all-cash or already-paid event listed; the fee page is
+  // the action.
+  if (row.organizer_fees?.settle_needed || FEE_STEPS.includes(row.next_step)) {
+    buttons.unshift(<Link key="fees" to={`/admin/payouts/organizer-fees/${row.event.id}`} className="btn-primary !px-4 !py-2 text-sm">{row.organizer_fees?.settle_needed || row.next_step === 'settle_organizer_fees' ? 'Settle organizer fees' : 'Open organizer fees'}</Link>)
+  } else {
+    buttons.push(<Link key="fees" to={`/admin/payouts/organizer-fees/${row.event.id}`} className="btn-ghost !px-4 !py-2 text-sm">Organizer fees</Link>)
+  }
   if (actions.includes('release_reserve')) buttons.push(<button key="release" type="button" disabled={busy} onClick={() => setDialog({ kind: 'release', row })} className={`${row.next_step === 'release_reserve' ? 'btn-primary' : 'btn-ghost'} !px-4 !py-2 text-sm`}>{row.reserve_release_due === false ? 'Release early' : 'Release reserve'}</button>)
   return <div className="flex flex-wrap gap-2 md:justify-end">
     {buttons}
+    {row.organizer_fees?.settle_needed && <p className="w-full text-xs text-amber-900">Organizer fees must be settled before this payout.</p>}
     {actions.includes('send_transfer') && !row.payout_account_ready && <p className="w-full text-xs text-red-700">No approved payout method on file.</p>}
     {actions.includes('send_transfer') && row.settlement && requestable <= 0 && <p className="w-full text-xs text-red-700">Nothing can be paid right now: this organization's payout balance is $0. Another event may owe money, or a refund or dispute is open.</p>}
   </div>
@@ -200,6 +210,7 @@ function DueTable({ title, description, rows, empty, busy, run, setDialog }) {
                   <span className="block">Net {money(row.net_proceeds_cents, row.currency)}</span>
                   {row.reserve_held_cents > 0 && <span className="block">Reserve {money(row.reserve_held_cents, row.currency)}</span>}
                   {row.paid_cents > 0 && <span className="block">Sent {money(row.paid_cents, row.currency)}</span>}
+                  {row.organizer_fees && <span className="block">Organizer fees deducted {money(row.organizer_fees.deducted_cents, row.currency)}{row.organizer_fees.invoice_open_cents > 0 ? ` · invoiced ${money(row.organizer_fees.invoice_open_cents, row.currency)}` : ''}</span>}
                   {row.reserve_held_cents > 0 && row.paid_cents > 0
                     ? <span className={`block font-semibold ${row.after_release_cents < 0 ? 'text-red-800' : 'text-neutral-900'}`}>{row.after_release_cents < 0 ? `Owes ${money(-row.after_release_cents, row.currency)} after release` : `To send after release ${money(row.after_release_cents, row.currency)}`}</span>
                     : <span className={`block font-semibold ${row.owed_cents < 0 ? 'text-red-800' : 'text-neutral-900'}`}>{row.owed_cents < 0 ? `Owes ${money(-row.owed_cents, row.currency)}` : `To send ${money(row.owed_cents, row.currency)}`}</span>}
