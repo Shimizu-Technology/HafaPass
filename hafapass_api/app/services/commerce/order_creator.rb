@@ -190,6 +190,9 @@ module Commerce
           end
         end
         validate_launch_scope!
+        if @source == "box_office" && event.registration_without_door?
+          raise CheckoutError, "Registration events do not have door sales"
+        end
         at = Time.current.utc
         unless sales_open_under_lock?(at)
           if event.sales_blocker(at: at) == :pass_nights_cancelled
@@ -782,6 +785,10 @@ module Commerce
           raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
         end
 
+        if ticket_type.registration_kind?
+          raise CheckoutError, "Team-entry products are unavailable through ticket checkout"
+        end
+
         [ticket_type_id, ticket_type]
       end
       provisional_session = Seating::Credential.find_session(seat_hold_token) if seat_hold_token.present?
@@ -1344,6 +1351,13 @@ module Commerce
           quantity: selection[:quantity],
           expires_at: expires_at
         )
+      end
+
+      if selections.any? || catalog_selections.any? { |selection| selection[:catalog_item].inventory_quantity.present? }
+        locked_events = @locked_events_by_id&.values ||
+          [event, *Passes::Locking.included_events_for_line_items(event: event, line_items: line_items)]
+        committed_events = locked_events.select { |locked| locked.id == event.id || locked.eligible_pass_night? }
+        RegistrationStockHistory.stamp!(events: committed_events, types: selections.pluck(:ticket_type))
       end
 
       order.fee_components.create!(

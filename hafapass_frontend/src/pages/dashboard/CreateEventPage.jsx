@@ -1,6 +1,7 @@
 import { validEventCapacity } from '../../utils/eventCapacity'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import apiClient from '../../api/client'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import { BackLink, PageHeader, WorkspacePage } from '../../components/WorkspacePage'
@@ -28,6 +29,7 @@ export default function CreateEventPage() {
 }
 
 function CreateEventSession({ identity }) {
+ const { t } = useTranslation()
  const navigate = useNavigate()
  const { current, beginRequest } = useOrganizerRequests(identity, '/dashboard/events/new')
  const created = useRef(false)
@@ -36,6 +38,7 @@ function CreateEventSession({ identity }) {
  const [restored, setRestored] = useState(false)
  const categories = useEventCategories()
  const [access, setAccess] = useState(null)
+ const [canClassifyRegistration, setCanClassifyRegistration] = useState(false)
  const [accessError, setAccessError] = useState('')
  useEffect(() => {
   const request = beginRequest()
@@ -54,6 +57,7 @@ function CreateEventSession({ identity }) {
     setDraftKey(key); setForm(saved.form); setRestored(saved.restored)
    }
    setAccess(allowed)
+   setCanClassifyRegistration(allowed && response.data.launch_capabilities?.registration_classification === true)
   }).catch(() => {
    if (request.current()) setAccessError('Could not confirm event creation access. Return to your dashboard and try again.')
   }).finally(() => request.release())
@@ -139,6 +143,7 @@ function CreateEventSession({ identity }) {
     starts_at: form.starts_at || undefined,
     ends_at: form.ends_at || undefined,
     doors_open_at: form.doors_open_at || undefined,
+    ...(canClassifyRegistration && form.registration_only ? { registration_only: true } : {}),
     max_capacity: form.max_capacity ? Number(form.max_capacity) : undefined,
     cover_image_url: form.cover_image_url.trim() || undefined,
     show_attendees: form.show_attendees
@@ -369,7 +374,16 @@ function CreateEventSession({ identity }) {
        {formErrors.ends_at && <p id="ends_at-error" className="mt-1 text-sm text-red-600">{formErrors.ends_at}</p>}
       </div>
 
-      <div>
+      {canClassifyRegistration && <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-neutral-700">
+       <input type="checkbox" checked={form.registration_only} disabled={submitting}
+        onChange={e => {
+         const registrationOnly = e.target.checked
+         setForm(previous => ({ ...previous, registration_only: registrationOnly, doors_open_at: registrationOnly ? '' : previous.doors_open_at }))
+         setFormErrors(previous => ({ ...previous, doors_open_at: null }))
+        }} />
+       {t('registrationSetup.registrationOnly')}
+      </label>}
+      {!(canClassifyRegistration && form.registration_only) && <div>
        <label htmlFor="doors_open_at" className="block text-sm font-medium text-neutral-700 mb-1">
         Doors open at
        </label>
@@ -384,7 +398,7 @@ function CreateEventSession({ identity }) {
         disabled={submitting}
        />
        {formErrors.doors_open_at && <p id="doors_open_at-error" className="mt-1 text-sm text-red-600">{formErrors.doors_open_at}</p>}
-      </div>
+      </div>}
      </div>
     </section>
 

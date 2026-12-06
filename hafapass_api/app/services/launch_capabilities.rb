@@ -7,7 +7,7 @@ class LaunchCapabilities
 
   FEATURES = %w[assigned_seating recurring_events advanced_sales_tools ticket_transfers door_card].freeze
   SCOPES = %w[general_admission full].freeze
-  POLICY_SWITCHES = %w[age_no_refund_disclosure sponsor_public_claims captain_entered_player_lists].freeze
+  POLICY_SWITCHES = %w[age_no_refund_disclosure sponsor_public_claims captain_entered_player_lists registration_classification].freeze
 
   def self.scope
     ENV["HAFAPASS_LAUNCH_SCOPE"].presence || ((Rails.env.production? || Rails.env.staging?) ? "general_admission" : "full")
@@ -64,6 +64,8 @@ class LaunchCapabilities
   end
 
   def self.policy_enabled?(feature, organization_id, policy_approval)
+    return false if feature == "registration_classification" && !RegistrationClassification.drained_at
+
     revision = ENV["HAFAPASS_POLICY_REVISION_#{feature.upcase}"].to_s
     allowlist = policy_allowlist("HAFAPASS_ALLOWLIST_#{feature.upcase}")
     return false unless allowlist && valid_policy_revision?(feature, revision, allow_activation: !Rails.env.staging?)

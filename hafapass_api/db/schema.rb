@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_001400) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1001,7 +1001,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.datetime "suspension_lifted_at"
     t.bigint "admission_manifest_generation", default: 0, null: false
     t.integer "age_rule_version", default: 1, null: false
+    t.boolean "registration_only", default: false, null: false
+    t.string "external_id", limit: 40
+    t.timestamptz "first_stock_reserved_at"
     t.index "lower(translate((venue_city)::text, 'åàáâäãāéèêëēíìîïīóòôöõōúùûüūñÅÀÁÂÄÃĀÉÈÊËĒÍÌÎÏĪÓÒÔÖÕŌÚÙÛÜŪÑ'::text, 'aaaaaaaeeeeeiiiiioooooouuuuunaaaaaaaeeeeeiiiiioooooouuuuun'::text))", name: "index_events_on_folded_venue_city"
+    t.index ["external_id"], name: "index_events_on_external_id", unique: true, where: "(external_id IS NOT NULL)"
     t.index ["live_money_proof_candidate"], name: "index_events_on_live_money_proof_candidate"
     t.index ["organization_id"], name: "index_events_on_organization_id"
     t.index ["organizer_profile_id"], name: "index_events_on_organizer_profile_id"
@@ -1015,6 +1019,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.check_constraint "age_rule_version > 0", name: "events_age_rule_version_positive"
     t.check_constraint "buyer_fee_percent >= 0 AND buyer_fee_percent <= 100", name: "events_buyer_fee_percent_valid"
     t.check_constraint "fee_policy = ANY (ARRAY[0, 1, 2])", name: "events_fee_policy_valid"
+    t.check_constraint "length(btrim(external_id::text)) > 0", name: "events_external_id_nonblank"
     t.check_constraint "max_capacity IS NULL OR max_capacity > 0", name: "events_capacity_positive"
     t.check_constraint "policy_hold_at IS NULL AND policy_hold_scope IS NULL AND policy_hold_reason IS NULL OR policy_hold_at IS NOT NULL AND (policy_hold_scope::text = ANY (ARRAY['sales'::character varying::text, 'hidden'::character varying::text])) AND char_length(btrim(policy_hold_reason)) > 0", name: "events_policy_hold_consistent"
     t.check_constraint "re_entry_cooldown_minutes IS NULL OR re_entry_cooldown_minutes > 0", name: "events_re_entry_cooldown_positive"
@@ -3061,11 +3066,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_020100) do
     t.integer "admissions_per_night", default: 1, null: false
     t.integer "pass_transfer_cap", default: 0, null: false
     t.integer "offline_overflow_quantity", default: 0, null: false
+    t.string "kind", limit: 32, default: "admission", null: false
+    t.timestamptz "first_stock_reserved_at"
     t.index ["event_id"], name: "index_ticket_types_on_event_id"
     t.check_constraint "admissions_per_night >= 1 AND admissions_per_night <= 10", name: "ticket_types_admissions_per_night_valid"
     t.check_constraint "attendee_info_mode::text = ANY (ARRAY['none'::character varying::text, 'name_only'::character varying::text, 'name_and_email'::character varying::text])", name: "ticket_types_attendee_info_mode_valid"
     t.check_constraint "door_allocation IS NULL OR door_allocation >= 0", name: "ticket_types_door_allocation_nonnegative"
     t.check_constraint "door_check_mode::text = ANY (ARRAY['instant'::character varying::text, 'verify'::character varying::text])", name: "ticket_types_door_check_mode_valid"
+    t.check_constraint "kind::text = ANY (ARRAY['admission'::character varying, 'registration'::character varying]::text[])", name: "ticket_types_kind_valid"
     t.check_constraint "max_per_buyer IS NULL OR max_per_buyer > 0", name: "ticket_types_max_per_buyer_positive"
     t.check_constraint "max_per_order IS NULL OR max_per_order > 0", name: "ticket_types_max_per_order_positive"
     t.check_constraint "offline_overflow_quantity >= 0", name: "ticket_types_offline_overflow_nonnegative"

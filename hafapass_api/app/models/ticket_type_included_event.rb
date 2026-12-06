@@ -10,6 +10,7 @@ class TicketTypeIncludedEvent < ApplicationRecord
   validate :included_event_is_not_parent_event
   validate :events_are_general_admission
   validate :no_nested_passes
+  validate :registration_cannot_have_pass_admissions
   validate :cannot_convert_used_ticket_type_to_pass, on: :create
   validate :no_active_holds_when_adding_included_event, on: :create
 
@@ -41,6 +42,12 @@ class TicketTypeIncludedEvent < ApplicationRecord
     end
     if included_event.event_seating_configuration.present?
       errors.add(:included_event, "cannot use assigned seating when included in a multi-night pass")
+    end
+  end
+
+  def registration_cannot_have_pass_admissions
+    if ticket_type&.registration_kind? || ticket_type&.event&.registration_without_door? || included_event&.registration_without_door?
+      errors.add(:base, "Registration events and team-entry products cannot be part of a multi-night pass")
     end
   end
 

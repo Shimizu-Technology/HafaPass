@@ -26,6 +26,7 @@ class OrganizationAuthorization
   # for the single event they belong to—never organization-wide permissions.
   SCANNER_INVITE_PERMISSIONS = %i[view_events scan].freeze
 
+  DOOR_PERMISSIONS = %i[box_office scan override_re_entry manage_scanner_invites].freeze
   ASSIGNMENT_REQUIRED_ROLES = %w[box_office scanner].freeze
 
   def self.permissions_for(user:, organization:, event: nil)
@@ -106,6 +107,10 @@ class OrganizationAuthorization
   end
 
   def allowed?(permission = @permission)
+    if event && DOOR_PERMISSIONS.include?(permission)
+      @registration_without_door = event.registration_without_door? unless defined?(@registration_without_door)
+      return false if @registration_without_door
+    end
     return true if user.admin?
     return false unless event.nil? || event.organization_id == organization.id
 

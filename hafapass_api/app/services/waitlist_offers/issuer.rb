@@ -60,6 +60,7 @@ module WaitlistOffers
               unit_price_cents: tier&.price_cents || selected.price_cents,
               expires_at: OFFER_DURATION.from_now
             )
+            RegistrationStockHistory.stamp!(events: [entry.event, *nights], types: [selected], at: offer.created_at)
             entry.update!(status: :offered, notified_at: Time.current, expires_at: offer.expires_at, delivery_failure: nil)
             EmailService.send_waitlist_offer_async(offer)
           end

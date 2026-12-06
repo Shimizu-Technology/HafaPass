@@ -16,10 +16,23 @@ class EventSeriesMembership < ApplicationRecord
   validates :position, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validate :event_belongs_to_series_organization
 
+  validate { RegistrationClassification.new(self).validate_membership }
+  before_destroy :guard_registration_removal, prepend: true
+  after_save :assign_registration_external_id, if: -> { registration? && (saved_change_to_role? || saved_change_to_event_id?) }
+
   after_create :audit_event_added
   after_destroy :audit_event_removed
 
   private
+
+  def guard_registration_removal
+    RegistrationClassification.new(self).validate_membership(destroying: true)
+    throw(:abort) if errors.any?
+  end
+
+  def assign_registration_external_id
+    RegistrationClassification.assign_external_id!(event)
+  end
 
   def event_belongs_to_series_organization
     return unless event && event_series

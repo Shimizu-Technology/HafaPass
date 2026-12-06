@@ -7,7 +7,7 @@ class TicketType < ApplicationRecord
   busts_public_event_cache
 
   audits_operations :ticket_type,
-    fields: %w[event_id price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
+    fields: %w[event_id kind price_cents quantity_available max_per_order max_per_buyer door_allocation sort_order sales_start_at sales_end_at
       attendee_info_mode door_check_mode scanner_show_buyer visibility admissions_per_night pass_transfer_cap],
     observe: %w[name description door_alert_label door_instructions]
 
@@ -62,7 +62,13 @@ class TicketType < ApplicationRecord
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
   validates :visibility, inclusion: { in: VISIBILITIES }
 
-  scope :publicly_listed, -> { where(visibility: "public") }
+  KINDS = %w[admission registration].freeze
+  validates :kind, inclusion: { in: KINDS }
+  validate { RegistrationClassification.new(self).validate_type }
+  after_save :assign_registration_external_id, if: -> { registration_kind? && saved_change_to_kind? }
+
+  scope :legacy_checkout, -> { where(kind: "admission") }
+  scope :publicly_listed, -> { legacy_checkout.where(visibility: "public") }
   validates :door_alert_label, length: { maximum: 120 }, allow_nil: true
   validates :door_instructions, length: { maximum: 400 }, allow_nil: true
   validates :scanner_show_buyer, inclusion: { in: [true, false] }
@@ -210,8 +216,12 @@ class TicketType < ApplicationRecord
     [door_allocation - door_sold_quantity - door_held_quantity - inventory_allocations.sum(:offline_reserved_quantity), 0].max
   end
 
+  def registration_kind?
+    kind == "registration"
+  end
+
   def publicly_listed?
-    visibility == "public"
+    !registration_kind? && visibility == "public"
   end
 
   def hidden?
@@ -226,7 +236,7 @@ class TicketType < ApplicationRecord
   # nights is cancelled) is off sale until the organizer resumes it, even
   # when an access code unlocks it.
   def on_sale?(at: Time.current)
-    !switched_off? && sales_paused_at.nil? &&
+    !registration_kind? && !switched_off? && sales_paused_at.nil? &&
       (sales_start_at.nil? || sales_start_at <= at) &&
       (sales_end_at.nil? || sales_end_at > at)
   end
@@ -321,11 +331,23 @@ class TicketType < ApplicationRecord
     end
   end
 
+  def assign_registration_external_id
+    RegistrationClassification.assign_external_id!(event)
+  end
+
   def sold_quantity_within_capacity
     return if quantity_sold.blank? || quantity_available.blank?
 
     committed = quantity_sold
-    committed += reserved_quantity(at: Time.current) if persisted?
+    if persisted?
+      if will_save_change_to_quantity_available?
+        Event.where(id: event_id).lock("FOR NO KEY UPDATE").pick(:id)
+        if !will_save_change_to_quantity_sold?
+          committed = TicketType.where(id: id).lock.pick(:quantity_sold)
+        end
+      end
+      committed += reserved_quantity(at: Time.current)
+    end
     return if committed <= quantity_available + offline_overflow_quantity
 
     errors.add(:quantity_available, "cannot be less than sold and actively held inventory")

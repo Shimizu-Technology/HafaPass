@@ -28,9 +28,14 @@ const SERIES_ROLES = [
   { value: 'regular_night', label: 'Regular Nights' },
   { value: 'championship_night', label: 'Championship Nights' },
   { value: 'pass_sale', label: 'Pass Sales' },
-  { value: 'registration', label: 'Registration' },
+  { value: 'registration', labelKey: 'registrationSetup.seriesRole' },
   { value: 'other', label: 'Other' },
 ]
+
+function selectableRoles(series, currentRole) {
+  return SERIES_ROLES.filter(role => role.value !== 'registration' ||
+    series?.registration_classification_enabled || currentRole === 'registration')
+}
 
 const STATUS_STYLES = {
   draft: 'bg-amber-100 text-amber-900',
@@ -338,8 +343,8 @@ function BulkCloneDialog({ series, allEvents, onClose, onCloned, beginRequest })
               className="input"
               disabled={submitting}
             >
-              {SERIES_ROLES.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              {selectableRoles(series).map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.labelKey ? t(opt.labelKey) : opt.label}</option>
               ))}
             </select>
           </div>
@@ -396,7 +401,7 @@ function BulkCloneDialog({ series, allEvents, onClose, onCloned, beginRequest })
                     </label>
                     <select id={`occ-role-${index}`} value={row.series_role || ''} onChange={(e) => updateRow(index, 'series_role', e.target.value)} className="input" disabled={submitting}>
                       <option value="">{t('eventClone.useDefault')}</option>
-                      {SERIES_ROLES.map(role => <option key={role.value} value={role.value}>{role.label}</option>)}
+                      {selectableRoles(series).map(role => <option key={role.value} value={role.value}>{role.labelKey ? t(role.labelKey) : role.label}</option>)}
                     </select>
                   </div>
                   <div className="sm:col-span-2">
@@ -537,6 +542,7 @@ function SeriesActionConfirmDialog({ type, series, busy, onClose, onConfirm }) {
 }
 
 export default function EventSeriesPage() {
+  const { t } = useTranslation()
   const identity = useOrganizerIdentity()
   const { authContext, organizationId, ready } = identity
   const { active } = useOrganizerPageVisit('/dashboard/series')
@@ -727,7 +733,7 @@ export default function EventSeriesPage() {
       replaceSeriesInList(res.data)
     } catch (err) {
       if (!request.current()) return
-      setError(err.response?.data?.error || 'Could not update event role.')
+      setError(err.response?.data?.errors?.[0] || err.response?.data?.error || 'Could not update event role.')
     } finally {
       request.release()
       if (request.current()) setMutating(false)
@@ -754,7 +760,7 @@ export default function EventSeriesPage() {
       setNotice('Removed event from series.')
     } catch (err) {
       if (!request.current()) return
-      setError(err.response?.data?.error || 'Could not remove event from series.')
+      setError(err.response?.data?.errors?.[0] || err.response?.data?.error || 'Could not remove event from series.')
     } finally {
       request.release()
       if (request.current()) setMutating(false)
@@ -971,8 +977,8 @@ export default function EventSeriesPage() {
                           className="input"
                           disabled={mutating}
                         >
-                          {SERIES_ROLES.map((opt) => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          {selectableRoles(selectedSeries).map((opt) => (
+                            <option key={opt.value} value={opt.value}>{opt.labelKey ? t(opt.labelKey) : opt.label}</option>
                           ))}
                         </select>
                       </div>
@@ -1001,7 +1007,7 @@ export default function EventSeriesPage() {
                     <div key={group.value} className="rounded-2xl border border-neutral-200 bg-white p-5">
                       <div className="mb-3 flex items-center justify-between">
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-neutral-700">
-                          {group.label}
+                          {group.labelKey ? t(group.labelKey) : group.label}
                         </h3>
                         <span className="text-xs font-medium text-neutral-500">
                           {group.items.length} {group.items.length === 1 ? 'event' : 'events'}
@@ -1036,11 +1042,11 @@ export default function EventSeriesPage() {
                                   id={`role-${ev.event_id}`}
                                   value={ev.role}
                                   onChange={(e) => handleChangeRole(ev.event_id, e.target.value)}
-                                  disabled={mutating}
+                                  disabled={mutating || (ev.role === 'registration' && !selectedSeries.registration_classification_enabled)}
                                   className="rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-xs font-medium text-neutral-700"
                                 >
-                                  {SERIES_ROLES.map((opt) => (
-                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                  {selectableRoles(selectedSeries, ev.role).map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{opt.labelKey ? t(opt.labelKey) : opt.label}</option>
                                   ))}
                                 </select>
                                 <button

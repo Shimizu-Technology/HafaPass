@@ -849,7 +849,7 @@ module Api
         content = event.content_for(request_locale)
         attendee_count = @active_ticket_counts.fetch(event.id, 0)
         sorted_ticket_types = event.ticket_types
-          .select { |tt| tt.publicly_listed? || (tt.hidden? && unlocked_ticket_type_ids.include?(tt.id)) }
+          .select { |tt| !tt.registration_kind? && (tt.publicly_listed? || (tt.hidden? && unlocked_ticket_type_ids.include?(tt.id))) }
           .sort_by { |tt| [tt.sort_order.nil? ? 1 : 0, tt.sort_order.to_i, tt.id] }
         visible_ticket_type_ids = sorted_ticket_types.map(&:id)
         sales_open = event.sales_open?(at: at)

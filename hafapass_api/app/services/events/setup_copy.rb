@@ -8,7 +8,7 @@ module Events
       organizer_profile_id organization_id supported_locales translations localized_content localized_content_sources].freeze
     TICKET_FIELDS = %w[name description price_cents quantity_available door_allocation max_per_order max_per_buyer
       attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass admissions_per_night pass_transfer_cap translations
-      visibility].freeze
+      visibility kind].freeze
     PROMO_FIELDS = %w[code kind discount_type discount_value discount_scope max_uses usage_unit max_per_buyer].freeze
 
     attr_reader :warnings
@@ -21,7 +21,11 @@ module Events
     end
 
     def call(overrides)
-      @destination = Event.new(@source.attributes.slice(*EVENT_FIELDS).merge(overrides).merge(
+      attributes = @source.attributes.slice(*EVENT_FIELDS)
+      if @source.registration_without_door?
+        attributes["registration_only"] = true
+      end
+      @destination = Event.new(attributes.merge(overrides).merge(
         status: :draft,
         transfers_enabled: LaunchCapabilities.enabled?(:ticket_transfers) && @source.transfers_enabled?
       ))

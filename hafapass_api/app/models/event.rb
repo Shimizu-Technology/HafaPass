@@ -9,12 +9,13 @@ class Event < ApplicationRecord
   # Source identity is transient, supplied by the clone operation before save.
   attr_accessor :audit_clone_source, :audit_sales_note
   before_save :stamp_suspension_lifted_at
+  before_save :assign_registration_external_id, if: :will_save_change_to_registration_only?
   before_update :advance_age_rule_version, if: -> { will_save_change_to_age_restriction? && !will_save_change_to_age_rule_version? }
   after_update :audit_sales_suspension_change
 
   audits_operations :event,
     fields: %w[organization_id organizer_profile_id venue_id starts_at ends_at doors_open_at timezone
-      category age_restriction max_capacity fee_policy buyer_fee_percent is_featured show_attendees online_door_card_enabled
+      category age_restriction max_capacity fee_policy buyer_fee_percent is_featured show_attendees online_door_card_enabled registration_only
       transfers_enabled re_entry_mode re_entry_max_count re_entry_cutoff_time
       re_entry_cooldown_minutes recurrence_parent_id recurrence_rule recurrence_end_date supported_locales],
     observe: %w[title slug description short_description cover_image_url venue_name venue_address venue_city
@@ -147,6 +148,7 @@ class Event < ApplicationRecord
   validates :re_entry_cutoff_time, format: { with: RE_ENTRY_CUTOFF_TIME_REGEX, message: "must be a 24-hour time (HH:MM)" }, allow_nil: true
   validate :re_entry_cooldown_required_for_cooldown_mode
   validate :capacity_covers_committed_inventory
+  validate { RegistrationClassification.new(self).validate_event }
   validate :fee_policy_matches_percent
   validate :supported_locales_are_known
   validate :localized_content_is_valid
@@ -403,6 +405,8 @@ class Event < ApplicationRecord
   # Opens at doors_open_at when set, otherwise 4 hours before starts_at; closes
   # at ends_at (or 12 hours after starts_at when ends_at is unset).
   def admit_now_window
+    return if registration_without_door?
+
     return nil unless starts_at.present?
 
     opens_at = doors_open_at.presence || (starts_at - ADMIT_NOW_DEFAULT_LEAD_TIME)
@@ -922,6 +926,31 @@ class Event < ApplicationRecord
       .distinct
   end
 
+  def registration_event?
+    return true if registration_only?
+
+    if event_series_memberships.loaded?
+      event_series_memberships.any?(&:registration?)
+    else
+      event_series_memberships.registration.exists?
+    end
+  end
+
+  # Historical series roles already feed financial reports. A legacy role
+  # alone still follows the outgoing door behavior while the capability is off.
+  def registration_without_door?
+    return true if registration_only?
+
+    enabled = RegistrationClassification.enabled?(organization_id)
+    return false if !enabled && external_id.blank?
+    return false unless registration_event?
+
+    return true if enabled
+    return ticket_types.any?(&:registration_kind?) if ticket_types.loaded?
+
+    ticket_types.where(kind: "registration").exists?
+  end
+
   def eligible_pass_night?
     !cancelled? && !archived?
   end
@@ -1311,9 +1340,16 @@ class Event < ApplicationRecord
     errors.add(:doors_open_at, "must be at or before the start time") if starts_at && doors_open_at && doors_open_at > starts_at
   end
 
+  def assign_registration_external_id
+    self.external_id ||= SecureRandom.uuid if registration_event?
+  end
+
   def capacity_covers_committed_inventory
     return if max_capacity.blank? || !persisted?
 
+    if will_save_change_to_max_capacity?
+      Event.where(id: id).lock("FOR NO KEY UPDATE").pick(:id)
+    end
     committed = EventCapacity.committed_for(self, at: Time.current)
     errors.add(:max_capacity, "cannot be less than sold and actively held inventory") if max_capacity < committed
   end

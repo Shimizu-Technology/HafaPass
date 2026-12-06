@@ -224,6 +224,10 @@ module Commerce
             next
           end
 
+          if !fresh_ticket_holds && (holds.any? || catalog_holds.any? { |hold| hold.catalog_item.inventory_quantity.present? })
+            RegistrationStockHistory.stamp!(events: [order.event], types: holds.map(&:ticket_type),
+              at: (holds + catalog_holds).map(&:created_at).min)
+          end
           allocation_ids_by_item = {}
           holds.each do |hold|
             if hold.allocation_drawn? && !completed_late

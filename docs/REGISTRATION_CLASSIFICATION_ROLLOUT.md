@@ -1,0 +1,31 @@
+# Registration classification rollout
+
+[Issue #346](https://github.com/Shimizu-Technology/HafaPass/issues/346) adds organizer setup, stable event IDs, and a durable inventory freeze. Team entries stay out of the existing ticket purchase and door paths.
+
+## Expand and rehearse with classification off
+
+1. Verify the candidate against the approved main base. On a disposable PostgreSQL copy, apply HP-M01A through HP-M02B in version order. The event and ticket-type expansions take separate transactions. The unique event ID index builds concurrently. Separate migrations validate the event and type checks. Inventory reconciliation is independent of DDL.
+2. With classification off, exercise the outgoing release and the candidate against the expanded schema. Cover ordinary checkout and already-held replay, pre-checkout stock writers, expiry/return, and issued inventory. Confirm that old inserts get their original behavior from the column defaults and that candidate reservations stamp in the same transaction as their inventory write.
+3. During the mixed-release interval keep `HAFAPASS_REGISTRATION_STAMPERS_DRAINED_AT` unset and the classification policy switch off. Outgoing releases can write stock without stamps. Before opening classification, verify that every outgoing web process, worker, job runner and retry path that can reserve stock has drained. Include old unsynced offline packs and retained holds when reconciling historical stock.
+4. After drain, reconcile through the highest event ID that existed at drain. The command prints each committed event ID. Resume with the last ID printed. Repeating a batch preserves an assigned event ID or a stamp already written. Keep the classification switch off while this runs.
+
+```sh
+bin/rails registration_classification:backfill AFTER_EVENT_ID=0 BATCH_SIZE=100
+```
+
+A pre-drain row with no usable evidence is ambiguous. Review the authoritative inventory records, including retained exports or journals, before confirming zero historical reservations. The live database's lack of rows is insufficient because old reservations may have expired or been purged. Record the evidence reference for the event or the specific type after the verified drain time is available to the process. If the history cannot be verified, leave classification locked for that row.
+
+```sh
+bin/rails registration_classification:record_unused EVENT_ID=<event-id> EVIDENCE_REFERENCE=<review-id>
+bin/rails registration_classification:record_unused EVENT_ID=<event-id> TICKET_TYPE_ID=<type-id> EVIDENCE_REFERENCE=<review-id>
+```
+
+Before a separately approved rollout, use the same verified RFC 3339 drain timestamp on all candidate processes. The organizer-scoped `registration_classification` policy must also allow the organization. The timestamp establishes which new rows could only have been written by compatible reservers. Changing that timestamp invalidates earlier zero-stock attestations for rows before the new cutoff.
+
+## Stop and rollback
+
+While classification remains off and no new classification writes have been accepted, an outgoing binary can run against the expanded schema. If it resumes inventory writes, clear the recorded drain state and repeat the drain and reconciliation before reopening classification. If the concurrent index run is interrupted, the migration can retry an invalid index.
+
+Once classification writes have been accepted, disable new edits with the classification switch and keep the expansion and a compatible binary in service. An outgoing binary treats team products as ordinary tickets and cannot enforce the historical stock freeze. Keep assigned IDs and stock markers through incident recovery. Any rollback that loses those guards needs its own compatibility decision.
+
+Phase 2 merges require Phase 1 acceptance and the standing release gates. Checkout-touching merges must respect the Copa checkout window.

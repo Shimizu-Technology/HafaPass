@@ -16,7 +16,7 @@ module Api
 
         def index
           events = OrganizationAuthorization.accessible_events(user: current_user, organization: current_organization)
-            .includes(:organization, :organizer_profile, :event_seating_configuration, :pass_inclusions,
+            .includes(:organization, :organizer_profile, :event_seating_configuration, :pass_inclusions, :event_series_memberships,
               ticket_types: [:waitlist_offers, { ticket_type_included_events: :included_event },
                 { pricing_tiers: [:inventory_holds, :waitlist_offers,
                 :active_precheckout_seat_holds] }, { inventory_holds: :order }, { tickets: :order },
@@ -820,7 +820,7 @@ module Api
             :title, :slug, :description, :short_description, :cover_image_url,
             :venue_id, :venue_name, :venue_address, :venue_city,
             :starts_at, :ends_at, :doors_open_at, :timezone,
-            :category, :age_restriction, :max_capacity,
+            :category, :age_restriction, :max_capacity, :registration_only,
             :recurrence_rule, :recurrence_end_date, :show_attendees,
             :fee_policy, :buyer_fee_percent, :transfers_enabled,
             :re_entry_mode, :re_entry_max_count, :re_entry_cutoff_time, :re_entry_cooldown_minutes,
@@ -936,6 +936,10 @@ module Api
             title: event.title,
             slug: event.slug,
             custom_slug: event.custom_slug,
+            registration_only: event.registration_only?,
+            registration_event: event.registration_event?,
+            registration_classification_enabled: !!RegistrationClassification.enabled?(event.organization_id),
+            registration_external_id: event.external_id,
             slug_follows_title: event.slug_follows_title?,
             ever_published: event.ever_published?,
             description: event.description,
@@ -1047,6 +1051,7 @@ module Api
                 sales_pause_reason: visible_pause_reason(tt),
                 quantity_available: tt.quantity_available,
                 quantity_sold: tt.quantity_sold,
+                kind: tt.kind,
                 door_allocation: tt.door_allocation,
                 door_sold_quantity: tt.door_sold_quantity,
                 door_held_quantity: tt.door_held_quantity,
