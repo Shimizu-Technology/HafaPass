@@ -545,8 +545,11 @@ RSpec.describe "Phase 1 p1.03 consistency rework regressions", :webmock do
       # Once audit store recovers, standard SolidQueue failed_execution.retry cleanly finishes settlement.
       allow(AuditLogger).to receive(:record!).and_call_original
       sq_job.failed_execution.retry
-      expect(sq_job.reload.ready_execution).to be_present
-      PrivacyRequestConfirmationCleanupJob.perform_now(exhausted_req.id)
+      ready_execution = sq_job.reload.ready_execution
+      expect(ready_execution).to be_present
+      retried_payload = ready_execution.job.arguments.merge("provider_job_id" => ready_execution.job_id)
+      ready_execution.destroy!
+      ActiveJob::Base.execute(retried_payload)
 
       expect(exhausted_req.reload).to have_attributes(
         status: "completed",
@@ -1069,8 +1072,8 @@ RSpec.describe "Phase 1 p1.03 Finding 4 two-connection serialization proof (Gues
     t1 = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '5000ms'")
-        Order.transaction do
-          locked = Order.lock("FOR UPDATE").find(guest_order.id)
+        revoking_order = Order.find(guest_order.id)
+        allow(revoking_order).to receive(:update!).and_wrap_original do |orig, *args, **kwargs|
           lock_held << true
           peer_pid = Timeout.timeout(5) { peer_pid_q.pop }
           Timeout.timeout(5) do
@@ -1085,11 +1088,9 @@ RSpec.describe "Phase 1 p1.03 Finding 4 two-connection serialization proof (Gues
               sleep 0.01
             end
           end
-          locked.update!(
-            guest_access_version: locked.guest_access_version + 1,
-            guest_access_revoked_at: Time.current
-          )
+          orig.call(*args, **kwargs)
         end
+        GuestOrderAccess.revoke!(revoking_order)
         outcomes << [:revoke, :ok]
       rescue StandardError => err
         outcomes << [:revoke, err]

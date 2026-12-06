@@ -229,7 +229,7 @@ class EmailService
 
         provider_io_started = true
         response = Timeout.timeout(provider_deadline) do
-          Resend::Emails.send(payload, options: { idempotency_key: delivery.idempotency_key })
+          send_resend_email(payload, idempotency_key: delivery.idempotency_key)
         end
         response_data = Hash.try_convert(response) || {}
         provider_id = response_data[:id] || response_data["id"]
@@ -272,7 +272,7 @@ class EmailService
         raise GuestChallengeIneligible unless settled
       end
       delivery
-    rescue GuestChallengeIneligible, Timeout::Error, *GUEST_CHALLENGE_SEND_FAILURES => error
+    rescue GuestChallengeIneligible, Timeout::Error, PrivacyRequest::GuestChallengeLockTimeout, *GUEST_CHALLENGE_SEND_FAILURES => error
       if delivery&.persisted? && !delivery.suppressed?
         delivery.with_lock do
           next if MessageDeliveryJob.terminal?(delivery) || delivery.privacy_redacted? ||
@@ -1470,9 +1470,19 @@ class EmailService
 
       delivery.dispatch_provider_io_started = true
       Timeout.timeout(provider_deadline) do
-        Resend::Emails.send(sdk_payload, options: { idempotency_key: prepared.fetch(:idempotency_key) })
+        send_resend_email(sdk_payload, idempotency_key: prepared.fetch(:idempotency_key))
       end
     end
+
+    def send_resend_email(payload, idempotency_key:)
+      Resend::Emails.send(payload, options: { idempotency_key: idempotency_key })
+    rescue NoMethodError => error
+      raise unless error.name == :transform_keys! && !error.receiver.is_a?(Hash)
+
+      raise MessageDeliveryJob::UnknownProviderResult,
+        "Provider returned unexpected JSON response shape (#{error.receiver.class})"
+    end
+    private :send_resend_email
 
     def verify_transport_lease_fence!(delivery, expected_lease_token:, expected_attempts:, max_deadline:,
       check_privacy_redacted: false)

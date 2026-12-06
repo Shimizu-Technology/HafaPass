@@ -326,13 +326,16 @@ class RuntimeRecoveryJob < ApplicationJob
   def pending_confirmation_deliveries_scope(now:)
     MessageDelivery.where(
       "(message_deliveries.send_lease_expires_at > :now) OR " \
-      "(message_deliveries.status = :queued AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = '') " \
+      "(message_deliveries.status IN (:in_flight_statuses) " \
+      "AND message_deliveries.template <> :guest_challenge_template " \
+      "AND (message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = '') " \
       "AND message_deliveries.content_replay_blocked_at IS NULL AND message_deliveries.content_replay_block_reason IS NULL " \
       "AND message_deliveries.attempts < 5 " \
       "AND NOT ((message_deliveries.provider_outcome_unknown OR (message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
       "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= :replay_cutoff))",
       now: now,
-      queued: MessageDelivery.statuses.fetch("queued"),
+      in_flight_statuses: [MessageDelivery.statuses.fetch("queued"), MessageDelivery.statuses.fetch("failed")],
+      guest_challenge_template: PrivacyRequest::GUEST_CHALLENGE_TEMPLATE,
       replay_cutoff: now - MessageDelivery::PROVIDER_REPLAY_WINDOW
     )
   end

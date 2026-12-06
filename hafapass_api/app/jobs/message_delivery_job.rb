@@ -48,7 +48,8 @@ class MessageDeliveryJob < ApplicationJob
       predicate = template_eligibility_predicates[delivery.template.to_s]
       return { allowed: true } unless predicate
 
-      result = predicate.arity == 1 ? predicate.call(delivery) : predicate.call(delivery, phase: phase)
+      arity = predicate.respond_to?(:arity) ? predicate.arity : predicate.method(:call).arity
+      result = arity == 1 ? predicate.call(delivery) : predicate.call(delivery, phase: phase)
       normalize_template_eligibility(result)
     end
 

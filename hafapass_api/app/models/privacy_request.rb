@@ -5,6 +5,9 @@ class PrivacyRequest < ApplicationRecord
   STATUSES = %w[submitted verified completed partially_completed blocked].freeze
   GUEST_CHALLENGE_LIFETIME = 15.minutes
   GUEST_CHALLENGE_TEMPLATE = "guest_privacy_challenge"
+  GUEST_CHALLENGE_LOCK_TIMEOUT_MS = 2_000
+
+  class GuestChallengeLockTimeout < StandardError; end
 
   belongs_to :user, optional: true
   belongs_to :order, optional: true
@@ -41,14 +44,24 @@ class PrivacyRequest < ApplicationRecord
       executed_at.nil? && retention_anonymized_at.nil?
   end
 
+  def self.guest_challenge_lock_timeout_ms
+    timeout = Integer(ENV["HAFAPASS_GUEST_CHALLENGE_LOCK_TIMEOUT_MS"], exception: false)
+    timeout&.between?(1, 15_000) ? timeout : GUEST_CHALLENGE_LOCK_TIMEOUT_MS
+  end
+
   # Deletion owns the retention lock and request before acquiring ranked
   # parents. Keep that prefix for every existing guest request mutation that
   # also needs the order. The order lock conflicts with buyer-email updates.
-  def with_guest_challenge_locks
-    LegalHold.with_retention_lock do
+  # Bound the retention-lock wait so unrelated background S3 cleanups cannot
+  # exhaust the guest request budget; the transaction rolls back before the
+  # timeout error reaches callers.
+  def with_guest_challenge_locks(lock_timeout_ms: self.class.guest_challenge_lock_timeout_ms)
+    LegalHold.with_retention_lock(lock_timeout_ms: lock_timeout_ms) do
       lock!
       yield self.class.lock_guest_order(order_id) if guest_challenge_pending?
     end
+  rescue ActiveRecord::LockWaitTimeout
+    raise GuestChallengeLockTimeout, "Guest privacy challenge lock acquisition timed out"
   end
 
   def guest_challenge_eligible_for?(order, credential:, destination:)
@@ -110,16 +123,20 @@ class PrivacyRequest < ApplicationRecord
     SecureRandom.random_number(1_000_000).to_s.rjust(6, "0")
   end
 
-  def issue_guest_challenge!(code:, credential:)
+  def issue_guest_challenge!(code:, credential:, now: Time.current)
     raise ArgumentError, "Only guest requests need an email challenge" if user_id.present?
+
+    expires_at = [now + GUEST_CHALLENGE_LIFETIME, credential.expires_at].min
+    return :expired unless expires_at > now
 
     update!(
       guest_challenge_digest: Digest::SHA256.hexdigest(code),
-      guest_challenge_expires_at: [GUEST_CHALLENGE_LIFETIME.from_now, credential.expires_at].min,
+      guest_challenge_expires_at: expires_at,
       guest_challenge_attempts: 0,
       result: challenge_result.merge("guest_access_version" => credential.version,
         "guest_credential_expiry_bound" => true)
     )
+    :issued
   end
 
   def verify_guest_challenge!(code)

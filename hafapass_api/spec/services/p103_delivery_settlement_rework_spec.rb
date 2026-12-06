@@ -760,18 +760,33 @@ RSpec.describe "Finding 1 (two-connection): privacy cleanup vs MessageProviderEv
     # On unfixed code: cleanup holds delivery and waits for receipt, while
     # MessageProviderEventProcessor holds receipt and waits for delivery -> PG deadlock!
     delivery_locked = Queue.new
-    receipt_ready = Queue.new
+    processor_pid_q = Queue.new
+    observed_contention = false
     outcomes = Queue.new
 
     t1 = Thread.new do
       cleanup_thread = Thread.current
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '3000ms'")
-        # Pause cleanup right after acquiring delivery lock so t2 enters process_receipt! concurrently.
+        cleanup_pid = Integer(conn.select_value("SELECT pg_backend_pid()"))
+        # Pause cleanup right after acquiring delivery lock so t2 enters process_receipt! concurrently,
+        # and only release once PostgreSQL reports t2 is blocked by this cleanup connection.
         allow(MessageProviderEvent).to receive(:where).and_wrap_original do |orig, *args|
           if args.first.is_a?(Hash) && args.first.key?(:message_delivery_id) && Thread.current == cleanup_thread
             delivery_locked << true
-            Timeout.timeout(5) { receipt_ready.pop }
+            peer_pid = Integer(Timeout.timeout(5) { processor_pid_q.pop })
+            Timeout.timeout(3) do
+              loop do
+                blocked = conn.select_value(
+                  "SELECT #{cleanup_pid} = ANY(pg_blocking_pids(#{peer_pid}))"
+                )
+                if blocked
+                  observed_contention = true
+                  break
+                end
+                sleep 0.01
+              end
+            end
           end
           orig.call(*args)
         end
@@ -788,16 +803,11 @@ RSpec.describe "Finding 1 (two-connection): privacy cleanup vs MessageProviderEv
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '3000ms'")
         Timeout.timeout(5) { delivery_locked.pop }
-        # Signal t1 once t2 is about to contend (or already contending) on its first lock.
-        Thread.new do
-          sleep 0.15
-          receipt_ready << true
-        end
+        processor_pid_q << conn.select_value("SELECT pg_backend_pid()")
         MessageProviderEventProcessor.new(provider_event_id: receipt.provider_event_id, event: nil)
           .process_receipt!(MessageProviderEvent.find(receipt.id), MessageDelivery.find(confirmation.id))
         outcomes << [:processor, :ok]
       rescue StandardError => error
-        receipt_ready << true
         outcomes << [:processor, error]
       ensure
         conn.execute("SET lock_timeout = DEFAULT")
@@ -810,6 +820,7 @@ RSpec.describe "Finding 1 (two-connection): privacy cleanup vs MessageProviderEv
     results = [outcomes.pop, outcomes.pop].to_h
     expect(results[:cleanup]).to eq(:ok)
     expect(results[:processor]).to eq(:ok)
+    expect(observed_contention).to be(true)
 
     confirmation.reload
     receipt.reload

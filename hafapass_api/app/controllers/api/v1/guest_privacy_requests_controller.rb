@@ -43,6 +43,10 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     AuditLogger.record!(action: "privacy_request.verified", auditable: item,
       metadata: { kind: item.kind, proof: "guest_email_challenge" }, request: request)
     render json: { status: item.status }
+  rescue PrivacyRequest::GuestChallengeLockTimeout
+    response.set_header("Retry-After", "5")
+    render json: { error: "We couldn't verify your code right now. Please try again.", retryable: true },
+      status: :service_unavailable
   end
 
   private
@@ -71,19 +75,28 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
       return failure
     end
 
-    outcome = item.with_guest_challenge_locks do |order|
-      delivery = item.lock_guest_challenge_delivery
-      if EmailService.guest_challenge_recipient_suppressed?(destination, delivery) ||
-          !item.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
-        block_challenge!(item, "challenge_activation_blocked" => true)
-        :ineligible
-      elsif !item.accepted_guest_challenge_delivery?(delivery, destination: destination)
-        block_challenge!(item, "challenge_activation_blocked" => true)
-        :unavailable
-      else
-        item.issue_guest_challenge!(code: code, credential: credential)
-        :accepted
+    outcome = begin
+      item.with_guest_challenge_locks do |order|
+        delivery = item.lock_guest_challenge_delivery
+        if EmailService.guest_challenge_recipient_suppressed?(destination, delivery) ||
+            !item.guest_challenge_eligible_for?(order, credential: credential, destination: destination)
+          block_challenge!(item, "challenge_activation_blocked" => true)
+          :ineligible
+        elsif !item.accepted_guest_challenge_delivery?(delivery, destination: destination)
+          block_challenge!(item, "challenge_activation_blocked" => true)
+          :unavailable
+        elsif item.issue_guest_challenge!(code: code, credential: credential) == :expired
+          block_challenge!(item, "challenge_activation_blocked" => true)
+          :ineligible
+        else
+          :accepted
+        end
       end
+    rescue PrivacyRequest::GuestChallengeLockTimeout
+      item.with_lock do
+        block_challenge!(item, "challenge_activation_blocked" => true, "retryable" => true)
+      end
+      :timeout
     end
     outcome || :ineligible
   end
@@ -93,7 +106,7 @@ class Api::V1::GuestPrivacyRequestsController < ApplicationController
     nil
   rescue EmailService::GuestChallengeIneligible
     :ineligible
-  rescue Timeout::Error
+  rescue Timeout::Error, PrivacyRequest::GuestChallengeLockTimeout
     :timeout
   rescue *EmailService::GUEST_CHALLENGE_SEND_FAILURES
     :unavailable

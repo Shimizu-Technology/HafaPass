@@ -857,7 +857,8 @@ class PrivacyRequestProcessor
   end
 
   def confirmation_awaiting_delivery?(delivery)
-    delivery.queued? &&
+    (delivery.queued? || delivery.failed?) &&
+      delivery.template != PrivacyRequest::GUEST_CHALLENGE_TEMPLATE &&
       delivery.provider_id.blank? &&
       !delivery.content_replay_blocked? &&
       !delivery.provider_replay_expired? &&

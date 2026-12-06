@@ -1022,6 +1022,7 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
       guest_challenge_passed_at: 10.minutes.ago
     )
 
+    at_settlement = Queue.new
     hold_entered = Queue.new
     peer_pid_q = Queue.new
     second_started = Queue.new
@@ -1053,9 +1054,26 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
       end
     end
 
+    # Coordinate after recover_pending_confirmation_handoff! finishes so the
+    # competing LegalHold.place! contends specifically with settlement's lock.
+    allow(PrivacyRequestProcessor).to receive(:new).and_wrap_original do |orig_new, *args, **kwargs|
+      processor = orig_new.call(*args, **kwargs)
+      allow(processor).to receive(:settle_deletion_confirmation!).and_wrap_original do |orig_settle, **settle_kwargs|
+        if Thread.current[:settling_privacy_test_cleanup]
+          at_settlement << true
+          Timeout.timeout(5) { hold_entered.pop }
+          peer_pid_q << PrivacyRequest.connection.select_value("SELECT pg_backend_pid()")
+          second_started << true
+        end
+        orig_settle.call(**settle_kwargs)
+      end
+      processor
+    end
+
     t1 = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '5000ms'")
+        Timeout.timeout(5) { at_settlement.pop }
         Thread.current[:placing_privacy_test_hold] = true
         LegalHold.place!(
           scope_type: "buyer_email",
@@ -1067,6 +1085,7 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
       rescue StandardError => err
         outcomes << [:hold, err]
       ensure
+        Thread.current[:placing_privacy_test_hold] = false
         conn.execute("SET lock_timeout = DEFAULT")
       end
     end
@@ -1074,9 +1093,7 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
     t2 = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
         conn.execute("SET lock_timeout = '5000ms'")
-        Timeout.timeout(5) { hold_entered.pop }
-        peer_pid_q << conn.select_value("SELECT pg_backend_pid()")
-        second_started << true
+        Thread.current[:settling_privacy_test_cleanup] = true
         PrivacyRequestProcessor.finish_confirmation_cleanup!(
           PrivacyRequest.find(primary_req.id),
           schedule_retry: false
@@ -1085,6 +1102,7 @@ RSpec.describe "Phase 1 p1.03 Finding 3 concurrency proof (two-connection LegalH
       rescue StandardError => err
         outcomes << [:settle, err]
       ensure
+        Thread.current[:settling_privacy_test_cleanup] = false
         conn.execute("SET lock_timeout = DEFAULT")
       end
     end
