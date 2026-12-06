@@ -62,8 +62,12 @@ module RosterImports
       :erased_row_count,
       :invalidated_preview_ids,
       :erased_row_ids,
-      :evidence_chunk_count
+      :evidence_chunk_count,
+      :erased_participant_count,
+      :erased_manual_request_count
     )
+
+    ParticipantHoldSubject = Data.define(:event_id, :email, :contact_hold_state, :contact_hold_digest)
 
     # Builds an explicit, digest-only subject binding hash suitable for storage
     # in PrivacyRequest#result["roster_subject_binding"] without raw external IDs.
@@ -126,11 +130,24 @@ module RosterImports
       expected_chunks = first["evidence_chunk_count"]
       expected_row_count = first["erased_row_count"]
       expected_preview_count = first["invalidated_preview_count"]
+      expected_participant_count = first.fetch("erased_participant_count", 0)
       shared_fields = %w[erasure_operation_id privacy_request_id evidence_chunk_count erased_row_count invalidated_preview_count]
       sorted_chunks = chunks.sort_by { |chunk| chunk["evidence_chunk_index"].to_i }
       chunk_indices = sorted_chunks.pluck("evidence_chunk_index")
       row_ids = sorted_chunks.flat_map { |chunk| Array(chunk["erased_row_ids"]) }
       preview_ids = sorted_chunks.flat_map { |chunk| Array(chunk["invalidated_preview_ids"]) }
+      participant_ids = sorted_chunks.flat_map { |chunk| Array(chunk["erased_participant_ids"]) }.uniq
+
+      rows_valid = if expected_row_count.zero? && expected_participant_count.to_i.positive?
+        row_ids.empty? && preview_ids.empty? && expected_preview_count.zero?
+      else
+        audit_ids_complete?(row_ids, expected_row_count) && audit_ids_complete?(preview_ids, expected_preview_count)
+      end
+      participants_valid = if expected_participant_count.to_i.zero?
+        participant_ids.empty?
+      else
+        audit_ids_complete?(participant_ids, expected_participant_count)
+      end
 
       complete = expected_chunks.is_a?(Integer) && expected_chunks == chunks.size &&
         chunk_indices == (1..expected_chunks).to_a &&
@@ -139,7 +156,7 @@ module RosterImports
             audit_chunk_ids_valid?(chunk["erased_row_ids"], chunk["chunk_erased_row_count"]) &&
             audit_chunk_ids_valid?(chunk["invalidated_preview_ids"], chunk["chunk_invalidated_preview_count"])
         end
-      complete &&= audit_ids_complete?(row_ids, expected_row_count) && audit_ids_complete?(preview_ids, expected_preview_count)
+      complete &&= rows_valid && participants_valid
 
       {
         erasure_operation_id: first["erasure_operation_id"],
@@ -149,6 +166,7 @@ module RosterImports
         invalidated_preview_count: expected_preview_count,
         erased_row_ids: row_ids,
         invalidated_preview_ids: preview_ids,
+        erased_participant_ids: participant_ids,
         complete: complete
       }
     end
@@ -223,7 +241,8 @@ module RosterImports
 
         preview_scope = RosterImportPreview.where(event: locked_event, organization: locked_org)
         row_scope = RosterImportRow.where(event: locked_event, roster_import_preview_id: preview_scope.select(:id))
-        locked_previews, target_rows = lock_alias_group!(
+        locked_previews, target_rows, target_participant = lock_alias_group!(
+          locked_event: locked_event,
           preview_scope: preview_scope,
           row_scope: row_scope,
           starting_slot: effective_scope || :member_id,
@@ -231,15 +250,32 @@ module RosterImports
         )
 
         case_emails = case_verified_emails(locked_case)
-        matched_emails = target_rows.filter_map { |row| normalize_email(row.email) }.uniq
+        matched_emails = target_rows.filter_map { |row| normalize_email(row.email) }
+        if target_participant&.contact_email.present?
+          matched_emails << normalize_email(target_participant.contact_email)
+        end
+        matched_emails = matched_emails.compact.uniq
 
-        if LegalHoldGuard.subject_scope_held?(
+        hold_rows = target_rows.dup
+        if target_participant
+          hold_rows << ParticipantHoldSubject.new(
+            event_id: target_participant.event_id,
+            email: target_participant.contact_email,
+            contact_hold_state: target_participant.contact_hold_state,
+            contact_hold_digest: target_participant.contact_hold_digest
+          )
+        end
+
+        participant_order_held = target_participant&.active_order_id.present? &&
+          LegalHold.active.where(scope_type: "order", scope_value: target_participant.active_order_id.to_s).exists?
+
+        if participant_order_held || LegalHoldGuard.subject_scope_held?(
           organization: locked_org,
           event: locked_event,
           user_id: locked_case.user_id,
           order_id: locked_case.order_id,
           emails: case_emails + matched_emails,
-          rows: target_rows
+          rows: hold_rows
         )
           raise Error.new(
             "Event, organization, or subject is under an active legal hold.",
@@ -248,7 +284,7 @@ module RosterImports
           )
         end
 
-        verify_unambiguous_names!(target_rows)
+        verify_unambiguous_names!(target_rows, target_participant)
 
         if (matched_emails - case_emails).any?
           raise Error.new(
@@ -259,8 +295,13 @@ module RosterImports
 
         now = at || Time.current
         target_row_ids = target_rows.map(&:id)
-        erased_count = row_scope.where(id: target_row_ids).delete_all
-        raise_alias_group_changed! unless erased_count == target_row_ids.size
+        erased_count = if target_row_ids.any?
+          count = row_scope.where(id: target_row_ids).delete_all
+          raise_alias_group_changed! unless count == target_row_ids.size
+          count
+        else
+          0
+        end
 
         affected_preview_ids = locked_previews.map(&:id)
         locked_previews.each do |preview|
@@ -269,6 +310,53 @@ module RosterImports
           preview.invalidation_reason = "individual_erasure"
           preview.revision += 1
           preview.recompute_counts!
+        end
+
+        erased_participant_ids = []
+        erased_manual_request_count = 0
+        if target_participant
+          participant_tickets = RosterParticipantTicket
+            .where(roster_participant_id: target_participant.id)
+            .order(:id)
+            .lock("FOR UPDATE")
+            .to_a
+          participant_tickets.each do |pt|
+            pt.update_columns(
+              roster_participant_id: nil,
+              confirmation_state: "erased",
+              status: "erased",
+              erased_at: now,
+              updated_at: now
+            )
+          end
+
+          manual_requests = RosterManualRequest
+            .where(roster_participant_id: target_participant.id)
+            .order(:id)
+            .lock("FOR UPDATE")
+            .to_a
+          manual_requests.each do |req|
+            # Scrub the keyed payload digest with an uncorrelated random 64-hex
+            # token while preserving idempotency_key_digest so replays still
+            # return 410 erased_manual_result.
+            req.update_columns(
+              roster_participant_id: nil,
+              request_digest: SecureRandom.hex(32),
+              status: "erased",
+              erased_at: now,
+              updated_at: now
+            )
+          end
+          erased_manual_request_count = manual_requests.size
+
+          RosterCommitRunItem.where(roster_participant_id: target_participant.id)
+            .update_all(roster_participant_id: nil, updated_at: now)
+          RosterImportRow.where(matched_participant_id: target_participant.id)
+            .update_all(matched_participant_id: nil, updated_at: now)
+          RosterParticipantAlias.where(roster_participant_id: target_participant.id).delete_all
+          deleted_participants = RosterParticipant.where(id: target_participant.id).delete_all
+          raise_alias_group_changed! unless deleted_participants == 1
+          erased_participant_ids << target_participant.id
         end
 
         erasure_operation_id = SecureRandom.uuid
@@ -281,7 +369,9 @@ module RosterImports
           binding_info: binding_info,
           erased_count: erased_count,
           affected_preview_ids: affected_preview_ids,
-          target_row_ids: target_row_ids
+          target_row_ids: target_row_ids,
+          erased_participant_ids: erased_participant_ids,
+          erased_manual_request_count: erased_manual_request_count
         )
 
         Result.new(
@@ -294,7 +384,9 @@ module RosterImports
           erased_row_count: erased_count,
           invalidated_preview_ids: affected_preview_ids,
           erased_row_ids: target_row_ids,
-          evidence_chunk_count: evidence_chunk_count
+          evidence_chunk_count: evidence_chunk_count,
+          erased_participant_count: erased_participant_ids.size,
+          erased_manual_request_count: erased_manual_request_count
         )
       end
     end
@@ -400,12 +492,13 @@ module RosterImports
       value.to_s.unicode_normalize(:nfc).downcase.gsub(/\s+/, " ").strip.presence
     end
 
-    def lock_alias_group!(preview_scope:, row_scope:, starting_slot:, target_digest:)
-      # The event lock fences preview enrollment while we discover all affected previews.
-      candidates = discover_alias_group!(row_scope, starting_slot, target_digest)
-      if candidates.empty?
+    def lock_alias_group!(locked_event:, preview_scope:, row_scope:, starting_slot:, target_digest:)
+      # The event lock fences preview enrollment and participant alias writes
+      # while we discover all affected previews, rows, and canonical participant.
+      candidates, participant_id = discover_alias_group!(locked_event, row_scope, starting_slot, target_digest)
+      if candidates.empty? && participant_id.nil?
         raise Error.new(
-          "No staged roster rows matched the verified official reference for this event.",
+          "No staged roster rows or roster participant records matched the verified official reference for this event.",
           code: "no_matching_rows",
           status: :not_found
         )
@@ -413,32 +506,92 @@ module RosterImports
 
       preview_ids = candidates.values.map(&:first).uniq.sort
       row_ids = candidates.keys.sort
-      previews = preview_scope.where(id: preview_ids).order(:id).lock("FOR UPDATE").to_a
-      raise_alias_group_changed! unless previews.map(&:id) == preview_ids
+      previews = if preview_ids.any?
+        found = preview_scope.where(id: preview_ids).order(:id).lock("FOR UPDATE").to_a
+        raise_alias_group_changed! unless found.map(&:id) == preview_ids
+        found
+      else
+        []
+      end
 
-      rows = row_scope.where(id: row_ids, roster_import_preview_id: preview_ids).order(:id).lock("FOR UPDATE").to_a
-      unless rows.map(&:id) == row_ids && discover_alias_group!(row_scope, starting_slot, target_digest) == candidates
+      rows = if row_ids.any?
+        found = row_scope.where(id: row_ids, roster_import_preview_id: preview_ids).order(:id).lock("FOR UPDATE").to_a
+        raise_alias_group_changed! unless found.map(&:id) == row_ids
+        found
+      else
+        []
+      end
+
+      participant = if participant_id
+        found = RosterParticipant.where(id: participant_id, event_id: locked_event.id).lock("FOR UPDATE").first
+        raise_alias_group_changed! unless found
+        found
+      end
+
+      rediscovered_candidates, rediscovered_pid = discover_alias_group!(locked_event, row_scope, starting_slot, target_digest)
+      unless rediscovered_candidates == candidates && rediscovered_pid == participant_id
         raise_alias_group_changed!
       end
 
-      [previews, rows]
+      [previews, rows, participant]
     end
 
-    def discover_alias_group!(row_scope, starting_slot, target_digest)
+    def discover_alias_group!(locked_event, row_scope, starting_slot, target_digest)
       digests = { starting_slot => target_digest }
       pending = [starting_slot]
       candidates = {}
+      matched_participant_id = nil
+      expanded_participants = Set.new
 
       # Only one digest is allowed in each slot (member, Gi registration, No-Gi
-      # registration). Query each discovered slot once, using only indexed digests
-      # and opaque row evidence. An invalid/excluded row, or any row whose raw
-      # contact email was suppressed/unverified (including invalid_email rows even
-      # after issue_without_email promotion), may match an already corroborated
-      # identifier, but cannot establish the connection to a new one.
+      # registration). Query each discovered slot once across both staged rows
+      # and canonical participant aliases.
       unverified_links = []
       RosterImportRow.uncached do
         while (slot = pending.shift)
           digest = digests.fetch(slot)
+
+          # 1. Expand through canonical participant aliases (active aliases for this event)
+          alias_query = if slot == :member_id
+            RosterParticipantAlias.active_aliases.where(
+              event_id: locked_event.id,
+              alias_kind: "member_id",
+              alias_digest: digest
+            )
+          else
+            RosterParticipantAlias.active_aliases.where(
+              event_id: locked_event.id,
+              alias_kind: "registration_number",
+              source_scope: slot,
+              alias_digest: digest
+            )
+          end
+
+          alias_query.pluck(:roster_participant_id).uniq.each do |pid|
+            if matched_participant_id && matched_participant_id != pid
+              raise_conflicting_alias_group!
+            end
+            matched_participant_id = pid
+
+            next unless expanded_participants.add?(pid)
+
+            RosterParticipantAlias.active_aliases
+              .where(event_id: locked_event.id, roster_participant_id: pid)
+              .pluck(:alias_kind, :source_scope, :alias_digest)
+              .each do |kind, scope, partner_digest|
+                partner_slot = kind == "member_id" ? :member_id : scope
+                if digests.key?(partner_slot)
+                  raise_conflicting_alias_group! unless digests[partner_slot] == partner_digest
+                else
+                  raise_conflicting_alias_group! unless DIGEST_HEX_REGEX.match?(partner_digest)
+
+                  digests[partner_slot] = partner_digest
+                  pending << partner_slot
+                end
+              end
+          end
+
+          # 2. Expand through staged RosterImportRow records
           matching = if slot == :member_id
             row_scope.where(member_id_digest: digest)
           else
@@ -478,7 +631,7 @@ module RosterImports
       end
       raise_conflicting_alias_group! unless unverified_links.all? { |slot, digest| digests[slot] == digest }
 
-      candidates
+      [candidates, matched_participant_id]
     end
 
     def raise_conflicting_alias_group!
@@ -494,8 +647,10 @@ module RosterImports
         code: "alias_group_changed", status: :conflict)
     end
 
-    def verify_unambiguous_names!(target_rows)
-      distinct_names = target_rows.filter_map { |row| normalize_name(row.display_name) }.uniq
+    def verify_unambiguous_names!(target_rows, target_participant = nil)
+      names = target_rows.filter_map { |row| normalize_name(row.display_name) }
+      names << normalize_name(target_participant.display_name) if target_participant&.display_name.present?
+      distinct_names = names.compact.uniq
       if distinct_names.size > 1
         raise Error.new(
           "Matched staged rows carry multiple distinct participant names; refusing ambiguous erasure.",
@@ -587,7 +742,8 @@ module RosterImports
     end
 
     def record_chunked_audit_evidence!(erasure_operation_id:, locked_case:, locked_org:, locked_event:,
-      effective_scope:, binding_info:, erased_count:, affected_preview_ids:, target_row_ids:)
+      effective_scope:, binding_info:, erased_count:, affected_preview_ids:, target_row_ids:,
+      erased_participant_ids: [], erased_manual_request_count: 0)
       row_chunks = target_row_ids.each_slice(AUDIT_ID_CHUNK_SIZE).to_a
       preview_chunks = affected_preview_ids.each_slice(AUDIT_ID_CHUNK_SIZE).to_a
       total_chunks = [row_chunks.size, preview_chunks.size, 1].max
@@ -595,6 +751,7 @@ module RosterImports
       total_chunks.times do |idx|
         chunk_row_ids = row_chunks[idx] || []
         chunk_preview_ids = preview_chunks[idx] || []
+        chunk_participant_ids = idx.zero? ? erased_participant_ids : []
 
         AuditLogger.record!(
           action: "roster_import.staged_rows_erased",
@@ -617,7 +774,10 @@ module RosterImports
             invalidated_preview_count: affected_preview_ids.size,
             chunk_invalidated_preview_count: chunk_preview_ids.size,
             invalidated_preview_ids: chunk_preview_ids,
-            erased_row_ids: chunk_row_ids
+            erased_row_ids: chunk_row_ids,
+            erased_participant_count: erased_participant_ids.size,
+            erased_participant_ids: chunk_participant_ids,
+            erased_manual_request_count: erased_manual_request_count
           }.compact,
           request: request
         )

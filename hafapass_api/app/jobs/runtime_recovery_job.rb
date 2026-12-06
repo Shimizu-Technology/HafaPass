@@ -5,7 +5,7 @@ class RuntimeRecoveryJob < ApplicationJob
   # reinterpret an arbitrary failed charge/refund/payout as permission to POST.
   SAFE_INTERRUPTED_JOBS = %w[MessageDeliveryJob StripeProcessingFeeJob SweepPendingStripeFeesJob
     ExpireInventoryHoldsJob ExpireSeatHoldsJob EventReminderJob CommunicationCampaignJob AudienceMailingJob
-    PurgeMarketplaceAnalyticsJob PurgeRosterImportsJob RuntimeRetentionJob RuntimeRecoveryJob
+    PurgeMarketplaceAnalyticsJob PurgeRosterImportsJob RosterCommitRunJob RuntimeRetentionJob RuntimeRecoveryJob
     PrivacyRequestConfirmationCleanupJob].freeze
   INTERRUPTED_ERRORS = %w[SolidQueue::Processes::ProcessPrunedError SolidQueue::Processes::ThreadTerminatedError
     SolidQueue::Processes::ProcessMissingError].freeze
@@ -130,6 +130,7 @@ class RuntimeRecoveryJob < ApplicationJob
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
     recover_cancellation_refund_runs
+    recover_roster_commit_runs
 
     self.class.recoverable_deliveries.order(:id).limit(BATCH_SIZE).each do |delivery|
       next if delivery.content_replay_blocked? || delivery.provider_replay_expired?
@@ -201,6 +202,31 @@ class RuntimeRecoveryJob < ApplicationJob
         .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run_id].to_json)
       failure = SolidQueue::FailedExecution.where(job_id: run_jobs.select(:id)).order(created_at: :desc, id: :desc).first
       failure ? failure.retry : EventCancellationRefundJob.perform_later(run_id)
+    end
+  end
+
+  # Re-enqueues roster commit runs whose enqueue was lost or whose worker lease
+  # expired after a crash. Each run is strictly fenced by lease_token/lease_epoch
+  # and recovers from persisted per-row items and canonical participant tickets.
+  def recover_roster_commit_runs
+    now = Time.current
+    RosterImports::RunControl.expire_stale_runs!(at: now, limit: BATCH_SIZE)
+
+    jobs = SolidQueue::Job.where(class_name: "RosterCommitRunJob")
+      .where("solid_queue_jobs.arguments::jsonb -> 'arguments' = jsonb_build_array(roster_commit_runs.id)")
+    active = jobs.where(finished_at: nil).where.not(id: SolidQueue::FailedExecution.select(:job_id))
+
+    run_ids = RosterCommitRun.recoverable(now)
+      .where("NOT EXISTS (?)", active.select(1))
+      .order(:id)
+      .limit(BATCH_SIZE)
+      .pluck(:id)
+
+    run_ids.each do |run_id|
+      run_jobs = SolidQueue::Job.where(class_name: "RosterCommitRunJob")
+        .where("arguments::jsonb -> 'arguments' = ?::jsonb", [run_id].to_json)
+      failure = SolidQueue::FailedExecution.where(job_id: run_jobs.select(:id)).order(created_at: :desc, id: :desc).first
+      failure ? failure.retry : RosterCommitRunJob.perform_later(run_id)
     end
   end
 

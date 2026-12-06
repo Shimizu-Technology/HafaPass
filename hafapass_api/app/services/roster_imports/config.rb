@@ -8,6 +8,7 @@ module RosterImports
     class FeatureDisabledError < StandardError; end
 
     INTAKE_ENV_FLAG = "ROSTER_IMPORT_INTAKE_ENABLED"
+    ISSUANCE_ENV_FLAG = "ROSTER_IMPORT_ISSUANCE_ENABLED"
     PURGE_ENV_FLAG = "ROSTER_IMPORT_PURGE_ENABLED"
     ALIAS_SECRET_ENV = "ROSTER_ALIAS_HMAC_SECRET"
     MIN_SECRET_BYTES = 32
@@ -18,11 +19,14 @@ module RosterImports
     #   10 minutes after a conservative 45-minute inactivity window so worst-case
     #   reap latency stays <= 55 minutes without touching active uploads)
     # - 14 days after event end for preview metadata. Final participant records
-    #   follow the ticket-class retention schedule in #321.
+    #   follow the ticket-class retention schedule (7 years after year end, then anonymize).
     DRAFT_TTL = 72.hours
     ORPHAN_TEMP_CEILING = 1.hour
     ORPHAN_TEMP_MAX_AGE = 45.minutes
     ROSTER_DEADLINE_AFTER_EVENT = 14.days
+    COMMIT_RUN_MAX_LIFETIME = 7.days
+    COMMIT_LEASE_DURATION = 2.minutes
+    MANUAL_LEASE_DURATION = 1.minute
 
     MAX_FILE_BYTES = 5 * 1024 * 1024 # 5 MiB
     MAX_MULTIPART_BODY_BYTES = MAX_FILE_BYTES + 512 * 1024 # 5 MiB CSV + multipart/mapping overhead
@@ -30,6 +34,9 @@ module RosterImports
     MAX_COLUMNS = 60
     MAX_NAME_LENGTH = 160
     MAX_EMAIL_LENGTH = 254
+    MAX_ACADEMY_LENGTH = 160
+    MAX_DIVISION_LENGTH = 160
+    ROSTER_PLACEHOLDER_DOMAIN = "@hafapass.invalid"
 
     class << self
       # Default OFF in production and staging; explicitly enabled via ROSTER_IMPORT_INTAKE_ENABLED=true.
@@ -41,6 +48,25 @@ module RosterImports
         else
           raw != "false"
         end
+      end
+
+      # Default OFF in production and staging; explicitly enabled via ROSTER_IMPORT_ISSUANCE_ENABLED=true.
+      # Enabled in local development/test unless explicitly set to "false".
+      def issuance_enabled?(env: ENV, environment: Rails.env)
+        raw = env[ISSUANCE_ENV_FLAG]
+        if %w[production staging].include?(environment.to_s)
+          raw == "true"
+        else
+          raw != "false"
+        end
+      end
+
+      def roster_placeholder_email
+        "no-email-roster-#{SecureRandom.hex(8)}#{ROSTER_PLACEHOLDER_DOMAIN}"
+      end
+
+      def issuance_cutoff_at(event:, config: nil)
+        [config&.issuance_cutoff_at, event_end_anchor(event)].compact.min
       end
 
       # Default OFF everywhere (dry-run by default). Independent of DataRetention.destructive_enabled?.
@@ -92,11 +118,20 @@ module RosterImports
       end
 
       def event_end_anchor(event)
-        if event.respond_to?(:effective_ends_at)
-          event.effective_ends_at || event.ends_at || event.starts_at
-        else
-          event.ends_at || event.starts_at
+        return nil unless event
+
+        if event.ends_at.present?
+          return event.respond_to?(:effective_ends_at) ? (event.effective_ends_at || event.ends_at) : event.ends_at
         end
+
+        if event.respond_to?(:pass_only_event?) && event.pass_only_event?
+          return event.respond_to?(:effective_ends_at) ? (event.effective_ends_at || event.starts_at) : event.starts_at
+        end
+
+        effective = event.respond_to?(:effective_ends_at) ? event.effective_ends_at : nil
+        door_window_close = event.respond_to?(:admit_now_window) ? event.admit_now_window&.dig(:closes_at) : nil
+        fallback_end = door_window_close || (event.starts_at ? event.starts_at + Event::ADMIT_NOW_DEFAULT_DURATION : nil)
+        [effective, fallback_end].compact.max
       end
     end
   end

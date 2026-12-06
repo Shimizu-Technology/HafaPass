@@ -1044,16 +1044,37 @@ class AuditActions
 
     define registry, area: "attendees", audience: %w[org_owner org_manager],
       tenant: true, event_required: true, include_event_title: false,
-      metadata: %w[source_scope total_rows ready_count repeated_count excluded_count review_count invalid_count
+      metadata: %w[source_scope total_rows ready_count repeated_count already_issued_count excluded_count review_count invalid_count
         choice updated_count revision without_contact_count cleared_row_count], actions: {
         "roster_import.preview_created" => "Previewed a private participant CSV.",
         "roster_import.no_email_resolved" => "Updated no-email resolution choices on a roster preview.",
         "roster_import.preview_discarded" => "Discarded a roster import preview."
       }
 
+    define registry, area: "attendees", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true, include_event_title: false,
+      metadata: %w[ticket_type_id bulk_inventory_allocation_id late_inventory_allocation_id
+        roster_commit_run_id preview_id preview_revision total_eligible_rows
+        processed_count issued_count already_issued_count skipped_count failed_count
+        held_confirmation_count without_contact_count channel
+        roster_manual_request_id ticket_id], actions: {
+        "roster_issuance.configuration_saved" => "Saved participant roster issuance configuration.",
+        "roster_issuance.paused" => "Paused participant roster issuance for this event.",
+        "roster_issuance.resumed" => "Resumed participant roster issuance for this event.",
+        "roster_issuance.commit_queued" => "Queued a bulk participant ticket issuance run.",
+        "roster_issuance.commit_paused" => "Paused a bulk participant ticket issuance run.",
+        "roster_issuance.commit_resumed" => "Resumed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_cancelled" => "Cancelled a paused bulk participant ticket issuance run.",
+        "roster_issuance.commit_completed" => "Completed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_failed" => "Failed a bulk participant ticket issuance run.",
+        "roster_issuance.commit_expired" => "Expired an unfinished bulk participant ticket issuance run.",
+        "roster_issuance.manual_issued" => "Issued a complimentary participant ticket manually."
+      }
+
     define registry, area: "privacy", audience: %w[admin_only],
       tenant: true, event_required: true,
-      metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count invalidated_preview_count], actions: {
+      metadata: %w[purged_expired_previews purged_deadline_previews purged_rows erased_row_count
+        invalidated_preview_count erased_participant_count erased_manual_request_count], actions: {
         "roster_import.retention_purged" => "Purged expired roster import staging records.",
         "roster_import.staged_rows_erased" => "Erased verified staged roster import rows for an individual privacy request."
       }

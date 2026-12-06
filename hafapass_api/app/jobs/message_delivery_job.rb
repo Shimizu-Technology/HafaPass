@@ -289,6 +289,12 @@ class MessageDeliveryJob < ApplicationJob
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
+      if %w[order_confirmation fulfillment_resend ticket_delivery order_recovery].include?(delivery.template) &&
+          delivery.order&.roster_confirmation_held?
+        block_delivery!(delivery, status: :cancelled, reason: "Roster order confirmation is currently held",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
       if delivery.promotional? && delivery.event.nil? && !%w[audience_mailing audience_test].include?(delivery.template) && delivery.attempts.positive?
         if delivery.provider == "resend" && !delivery.prepared_wire_present?
           raise MessageWirePayload::Unavailable, "The frozen legacy payload is unavailable; reconcile before rendering"
@@ -506,6 +512,10 @@ class MessageDeliveryJob < ApplicationJob
   def evaluate_dispatch_gate(delivery)
     if delivery.template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(delivery.recipient)
       return { status: :suppressed, reason: "Privacy deletion suppression" }
+    end
+    if %w[order_confirmation fulfillment_resend ticket_delivery order_recovery].include?(delivery.template) &&
+        delivery.order&.roster_confirmation_held?
+      return { status: :cancelled, reason: "Roster order confirmation is currently held" }
     end
     if withdrawn_event_update?(delivery)
       return { status: :cancelled, reason: "The update was removed or event sales are suspended" }

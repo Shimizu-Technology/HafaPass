@@ -166,6 +166,9 @@ class EmailService
     # These enqueue background jobs for better performance
 
     def send_order_confirmation_async(order, requested_by: nil, template: "order_confirmation")
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held?
+      return nil if MessageDelivery.roster_placeholder_email?(order.buyer_email)
+
       delivery = create_delivery(order: order, event: order.event, requested_by: requested_by, template: template,
         recipient: order.buyer_email, idempotency_key: template == "order_confirmation" ? "order-confirmation/#{order.id}" : nil)
       MessageDeliveryJob.perform_later(delivery.id)
@@ -405,8 +408,12 @@ class EmailService
     end
 
     def send_ticket_email_async(ticket, requested_by: nil)
+      recipient = ticket&.attendee_email.to_s.strip
+      return nil if recipient.blank? || MessageDelivery.roster_placeholder_email?(recipient)
+      return nil if ticket.order&.roster_confirmation_held? || ticket.order&.roster_no_email?
+
       delivery = create_delivery(ticket: ticket, order: ticket.order, event: ticket.event, requested_by: requested_by,
-        template: "ticket_delivery", recipient: ticket.attendee_email)
+        template: "ticket_delivery", recipient: recipient)
       MessageDeliveryJob.perform_later(delivery.id)
       delivery
     rescue StandardError => e
@@ -415,13 +422,15 @@ class EmailService
     end
 
     def send_order_recovery_async(order_or_orders, truncated: false, idempotency_key: nil)
-      orders = Array(order_or_orders).compact
+      orders = Array(order_or_orders).compact.reject(&:roster_generic_recovery_blocked?)
       return nil if orders.empty?
 
       primary = orders.first
+      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
+
       metadata = orders.size > 1 ? { "order_ids" => orders.map(&:id) } : {}
       metadata["truncated"] = true if truncated
-      recipient = orders.size > 1 ? primary.buyer_email.to_s.strip.downcase : primary.buyer_email
       delivery = create_delivery(order: primary, event: primary.event, template: "order_recovery",
         recipient: recipient, metadata: metadata, idempotency_key: idempotency_key)
       MessageDeliveryJob.perform_later(delivery.id) if delivery.queued?
@@ -603,6 +612,8 @@ class EmailService
     end
 
     def send_waiver_sign_link_async(link, requested_by: nil, resend: false)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       key = resend ? "waiver-sign-link/#{link.id}/resend/#{SecureRandom.uuid}" : "waiver-sign-link/#{link.id}"
       delivery = create_delivery(
         ticket: link.ticket,
@@ -623,6 +634,8 @@ class EmailService
     end
 
     def send_waiver_reminder_async(link, milestone:)
+      return nil if link.nil? || link.recipient_email.blank? || MessageDelivery.placeholder_email?(link.recipient_email)
+
       delivery = create_delivery(
         ticket: link.ticket,
         order: link.order,
@@ -850,6 +863,7 @@ class EmailService
 
     # ── Order Confirmation ──────────────────────────────────────────
     def send_order_confirmation(order, delivery: nil)
+      return nil if order.nil? || order.roster_no_email? || order.roster_confirmation_held? || MessageDelivery.roster_placeholder_email?(order.buyer_email)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = order.event
@@ -877,6 +891,7 @@ class EmailService
     end
 
     def send_order_recovery(order, delivery: nil)
+      return nil if order.nil? || order.roster_generic_recovery_blocked?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       html = build_order_recovery_html(order)
@@ -909,7 +924,7 @@ class EmailService
         .where("LOWER(BTRIM(buyer_email)) = ?", normalized_recipient)
         .preload(:event)
         .index_by(&:id)
-      orders = ids.filter_map { |id| by_id[id] }
+      orders = ids.filter_map { |id| by_id[id] }.reject(&:roster_generic_recovery_blocked?)
       return if orders.empty?
       return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
@@ -977,6 +992,8 @@ class EmailService
 
     # ── Individual Ticket Email ─────────────────────────────────────
     def send_ticket_email(ticket, delivery: nil)
+      recipient = delivery&.recipient.presence || ticket&.attendee_email
+      return nil if recipient.blank? || MessageDelivery.placeholder_email?(recipient) || ticket&.order&.roster_confirmation_held?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       event = ticket.event
@@ -1337,11 +1354,12 @@ class EmailService
 
     # ── Unified delivery method ─────────────────────────────────────
     def deliver(to:, subject:, html:, tag: nil, delivery: nil, attachments: nil, **log_meta)
-      return if to.to_s.strip.downcase.end_with?("@boxoffice.local")
+      recipient = delivery ? delivery.recipient : to
+      return if recipient.blank? || MessageDelivery.placeholder_email?(recipient)
 
       sender_name = log_meta[:sender_name].to_s.gsub(/[\r\n<>"\\]/, " ").squish.first(80)
       from = sender_name.present? ? %("#{sender_name} via HåfaPass" <#{from_email}>) : from_email
-      params = { from: from, to: delivery ? delivery.recipient : to, subject: subject, html: html }
+      params = { from: from, to: recipient, subject: subject, html: html }
       # Ticket PDFs travel as provider-fetched URLs (see TicketEmailAttachments).
       params[:attachments] = attachments if attachments.present?
       params[:reply_to] = ENV["MAILER_REPLY_TO"].to_s.strip.presence || SiteSetting::DEFAULT_SUPPORT_EMAIL
