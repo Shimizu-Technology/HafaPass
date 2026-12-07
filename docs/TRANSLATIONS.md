@@ -288,6 +288,19 @@ and event IDs, and pinned Netlify deploy ID (required on every step unless
   both `/release.json` and the expected values (even when
   `--allow-unpinned-netlify-deploy` is used), catching any mixed mid-promotion
   deployment.
+- **Aligning Netlify to the exact target SHA after backend-only merges:**
+  `hafapass_frontend/scripts/netlify-ignore-build.sh` skips production Netlify
+  builds (saving deploy credits) whenever `git diff $CACHED_COMMIT_REF $COMMIT_REF`
+  has no frontend/Netlify changes. After one or more backend-only merges,
+  Netlify's published `/release.json` will therefore lag `main` until rebuilt.
+  Before running `verify-release-revisions.mjs` for any rollout flip or env-var
+  change, bring Netlify onto the exact target SHA either by shipping a release
+  commit that touches `hafapass_frontend/` or by triggering **"Clear cache and
+  deploy site"** in Netlify (clearing the build cache makes `$CACHED_COMMIT_REF`
+  match `$COMMIT_REF`, so `netlify-ignore-build.sh` exits `1` and runs the
+  build; build hooks also bypass `ignore`, whereas plain cached UI "Deploy site"
+  should be verified before relying on it). Instant rollbacks via Netlify
+  **"Publish deploy"** switch to a prior deploy without running a build.
 
 Example verification command:
 
@@ -395,10 +408,14 @@ Every API request sends the active language as `Accept-Language`
 
 ## Buyer emails (API)
 
-Order confirmation, ticket, refund, ticket transfer, waitlist notification and
-waitlist offer emails take their copy from
-`hafapass_api/config/email_locales/<locale>.yml`. Other emails are still
-English-only and use inline copy in `EmailService`.
+Every buyer transactional email takes its copy from
+`hafapass_api/config/email_locales/<locale>.yml`: order confirmation, ticket,
+refund, event change, event update, ticket transfer, waitlist notification and
+offer, waiver, ticket and event reminders, order recovery, guest list, event
+alert confirmation, and the privacy request code and confirmation. Staff and
+organizer emails (invitations, verification, payouts, fee notices), the box
+office payment link (box office orders stay English) and organizer marketing
+mail stay English-only with inline copy in `EmailService`.
 
 - `en.yml` is the source; `en.metadata.yml` gives translators context.
 - The files have no locale root key (`emails:` is the top level) so the `gt`
@@ -410,6 +427,19 @@ English-only and use inline copy in `EmailService`.
   translation breaks a placeholder.
 - Copy is plain text. `EmailService` escapes every value and inserts links
   itself, so translations cannot inject HTML.
+- `EmailService#t` checks each string again when it renders: a translation that
+  is missing, blank (including Unicode whitespace) or has different
+  placeholders renders in English, so a partly translated language never shows
+  "translation missing". `<html lang>` names the language the email was
+  rendered in (`en` when the locale is disabled or not recorded).
+- Venue times say "Guam time" (`emails.formats.guam_time`) in the email
+  language; other zones show their abbreviation, such as EDT.
+- Organizer and venue names, ticket names, order numbers, codes and links are
+  never translated. An event update's message is sent exactly as the organizer
+  wrote it; only the subject, heading, sender line and link around it follow
+  the buyer's language.
+- The standard age-policy notices (photo ID, no refund) use the email language;
+  any other recorded notice is shown as stored.
 
 The language comes from the record the email is about, captured when the buyer
 created it:
@@ -419,6 +449,21 @@ created it:
 | `orders` | `locale` | Online checkout (`POST /orders`). Box office, cash and guest-list orders stay English. |
 | `waitlist_entries` | `locale` | Joining a waitlist. |
 | `ticket_transfers` | `locale` | The sender's language when starting a transfer. |
+
+Emails without a single record of their own resolve the language like this,
+and use English whenever no reliable buyer language exists:
+
+| Email | Language |
+| --- | --- |
+| Order recovery (one order) | That order's `locale`. |
+| Order recovery (several orders) | The `locale` every listed order shares; English if they differ, so one email never mixes languages. |
+| Event reminder | The account's latest completed order for that event; English if there is none (accounts have no saved language). |
+| Event update | The order's `locale` when the email goes to that order's buyer; English for other ticket holders. |
+| Privacy request code and confirmation | The linked order's `locale` while the requester is still its buyer; English for account requests or after anonymization. |
+| Guest list | English: organizer staff add guests, who never choose a language. |
+| Event alert confirmation | English: alert sign-ups record no language. |
+
+Background jobs never read request headers to pick a language.
 
 Existing rows were given `en`, so emails about earlier purchases are unchanged.
 Event titles in these emails use the record's language too. Transfer emails
