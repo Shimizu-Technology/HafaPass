@@ -1149,7 +1149,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.integer "offline_reserved_quantity", default: 0, null: false
+    t.bigint "sponsor_package_id"
     t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
+    t.index ["sponsor_package_id"], name: "index_inventory_allocations_on_sponsor_package_id", where: "(sponsor_package_id IS NOT NULL)"
     t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
     t.check_constraint "offline_reserved_quantity >= 0", name: "inventory_allocations_offline_reserved_nonnegative"
     t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
@@ -3394,6 +3396,57 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["key"], name: "index_solid_queue_semaphores_on_key", unique: true
   end
 
+  create_table "sponsor_package_lines", force: :cascade do |t|
+    t.bigint "sponsor_package_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "ticket_type_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.integer "per_type_cap"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_sponsor_package_lines_on_event_id"
+    t.index ["inventory_allocation_id"], name: "index_sponsor_package_lines_on_inventory_allocation_id", unique: true
+    t.index ["sponsor_package_id", "ticket_type_id"], name: "idx_on_sponsor_package_id_ticket_type_id_d640074b97", unique: true
+    t.check_constraint "per_type_cap > 0", name: "sponsor_package_lines_positive_type_cap"
+  end
+
+  create_table "sponsor_packages", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "sponsor_id", null: false
+    t.bigint "event_id"
+    t.bigint "event_series_id"
+    t.string "name", limit: 160, null: false
+    t.integer "state", default: 0, null: false
+    t.datetime "claim_deadline_at", null: false
+    t.integer "per_claim_cap"
+    t.datetime "closed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_sponsor_packages_on_event_id", where: "(event_id IS NOT NULL)"
+    t.index ["event_series_id"], name: "index_sponsor_packages_on_event_series_id", where: "(event_series_id IS NOT NULL)"
+    t.index ["organization_id", "state"], name: "index_sponsor_packages_on_organization_id_and_state"
+    t.index ["sponsor_id"], name: "index_sponsor_packages_on_sponsor_id"
+    t.check_constraint "num_nonnulls(event_id, event_series_id) = 1", name: "sponsor_packages_one_selling_scope"
+    t.check_constraint "per_claim_cap > 0", name: "sponsor_packages_positive_claim_cap"
+    t.check_constraint "state = ANY (ARRAY[0, 1, 2])", name: "sponsor_packages_valid_state"
+  end
+
+  create_table "sponsors", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", limit: 160, null: false
+    t.string "contact_name", limit: 160
+    t.string "contact_email", limit: 255
+    t.string "contact_phone", limit: 40
+    t.string "tier", limit: 80
+    t.string "agreement_reference", limit: 160
+    t.datetime "archived_at"
+    t.datetime "retention_anonymized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "organization_id, lower((name)::text)", name: "index_sponsors_on_org_and_lower_name"
+    t.index ["organization_id"], name: "index_sponsors_on_organization_id"
+  end
+
   create_table "stripe_fee_evidences", force: :cascade do |t|
     t.bigint "payment_id", null: false
     t.bigint "fee_component_id"
@@ -4018,6 +4071,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "image_upload_receipts", "users", on_delete: :cascade
   add_foreign_key "inventory_allocation_draws", "inventory_allocations"
   add_foreign_key "inventory_allocation_draws", "inventory_holds", on_delete: :cascade
+  add_foreign_key "inventory_allocations", "sponsor_packages"
   add_foreign_key "inventory_allocations", "ticket_types"
   add_foreign_key "inventory_holds", "events", on_delete: :restrict
   add_foreign_key "inventory_holds", "order_items", on_delete: :restrict
@@ -4270,6 +4324,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "sponsor_package_lines", "events"
+  add_foreign_key "sponsor_package_lines", "inventory_allocations"
+  add_foreign_key "sponsor_package_lines", "sponsor_packages"
+  add_foreign_key "sponsor_package_lines", "ticket_types"
+  add_foreign_key "sponsor_packages", "event_series"
+  add_foreign_key "sponsor_packages", "events"
+  add_foreign_key "sponsor_packages", "organizations"
+  add_foreign_key "sponsor_packages", "sponsors"
+  add_foreign_key "sponsors", "organizations"
   add_foreign_key "stripe_fee_evidences", "fee_components"
   add_foreign_key "stripe_fee_evidences", "payments"
   add_foreign_key "support_notes", "events", on_delete: :restrict
