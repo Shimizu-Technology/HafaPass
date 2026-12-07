@@ -45,6 +45,28 @@ module Api
           render json: report
         end
 
+        def report
+          report_lines = Sponsors::PackageReport.new(@package).call
+          can_view_recipients = @package.selling_events.all? { |e| allowed?(:view_attendees, e) }
+          report_lines = report_lines.map do |line|
+            if can_view_recipients
+              line.merge(recipients: recipients_for(line[:allocation_id]))
+            else
+              line
+            end
+          end
+
+          totals = build_totals(report_lines)
+          response.headers["Cache-Control"] = "no-store"
+          render json: {
+            package: @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at]),
+            sponsor: @package.sponsor.as_json(only: %i[id name]),
+            lines: report_lines,
+            totals: totals,
+            can_view_recipients: can_view_recipients
+          }
+        end
+
         def create
           unless Sponsors::PackageManager.linking_enabled?
             return render json: { error: "Sponsor packages are currently unavailable." }, status: :unprocessable_entity
@@ -239,6 +261,38 @@ module Api
               .map { |t| { id: t.id, attendee_name: t.attendee_name || t.order.buyer_name, order_reference: t.order.reference } }
           end
           data
+        end
+
+        def recipients_for(allocation_id)
+          Ticket.joins(:order).where(inventory_allocation_id: allocation_id, parent_ticket_id: nil)
+            .where.not(status: :cancelled)
+            .where(orders: { source: Order::COMP_SOURCES })
+            .includes(:order).order(:id)
+            .map do |t|
+              source = t.order.sponsor_claim_id? ? "claim" : "named_comp"
+              { name: t.order.buyer_name, email: t.order.buyer_email, ticket_id: t.id, source: source }
+            end
+        end
+
+        REPORT_SUM_FIELDS = %i[held assigned claimed gross_issued corrections returned net_issued unclaimed released face_value_cents].freeze
+
+        def build_totals(lines)
+          totals = REPORT_SUM_FIELDS.index_with { 0 }
+          lines.each do |line|
+            REPORT_SUM_FIELDS.each { |f| totals[f] += line[f].to_i }
+          end
+          all_nights = {}
+          lines.each do |line|
+            (line[:nights] || []).each do |night|
+              eid = night[:event_id]
+              entry = (all_nights[eid] ||= { event_id: eid, event_name: night[:event_name], scannable_count: 0, checked_in: 0, no_show: 0 })
+              entry[:scannable_count] += night[:scannable_count]
+              entry[:checked_in] += night[:checked_in]
+              entry[:no_show] += night[:no_show]
+            end
+          end
+          totals[:nights] = all_nights.values
+          totals
         end
 
         def allowed?(permission, event)

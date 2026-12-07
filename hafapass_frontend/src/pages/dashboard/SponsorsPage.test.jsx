@@ -538,4 +538,78 @@ describe('Sponsors workspace', () => {
       expect(screen.queryByRole('button', { name: 'Create claim link' })).toBeNull()
     })
   })
+
+  describe('reconciliation report', () => {
+    const reportData = {
+      package: { id: 5, sponsor_id: 3, name: 'Two-night package', state: 'open' },
+      sponsor: { id: 3, name: 'Demo Sponsor' },
+      lines: [{
+        allocation_id: 7, event_id: 12, event_name: 'Opening night', ticket_type_name: 'Admission',
+        held: 10, assigned: 4, claimed: 2, gross_issued: 5, corrections: 1, returned: 0,
+        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000,
+        nights: [
+          { event_id: 12, event_name: 'Opening night', scannable_count: 4, checked_in: 3, no_show: 1 },
+        ],
+        recipients: [
+          { name: 'Ana Cruz', email: 'ana@test.com', ticket_id: 1, source: 'named_comp' },
+          { name: 'Claimer', email: 'claim@test.com', ticket_id: 2, source: 'claim' },
+        ],
+      }],
+      totals: {
+        held: 10, assigned: 4, claimed: 2, gross_issued: 5, corrections: 1, returned: 0,
+        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000,
+        nights: [{ event_id: 12, event_name: 'Opening night', scannable_count: 4, checked_in: 3, no_show: 1 }],
+      },
+      can_view_recipients: true,
+    }
+
+    it('loads and displays reconciliation counters, per-night admissions, and face value', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: reportData }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+      expect(screen.getByText(/Face value is the ticket price/)).toBeVisible()
+      expect(screen.getAllByText('Opening night').length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('shows report even when claims are off', async () => {
+      const user = userEvent.setup()
+      detail = {
+        ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line],
+        public_claims_enabled: false,
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: { ...reportData, can_view_recipients: false } }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+    })
+
+    it('hides recipients when can_view_recipients is false', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      const noRecipients = {
+        ...reportData,
+        can_view_recipients: false,
+        lines: [{ ...reportData.lines[0], recipients: undefined }],
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: noRecipients }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.queryByText('Recipients')).not.toBeInTheDocument()
+    })
+  })
 })

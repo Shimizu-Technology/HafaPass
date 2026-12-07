@@ -317,5 +317,32 @@
     "ageCheckbox": "I confirm that all recipients meet the minimum age requirements and will present valid photo ID at the door.",
     "claimConflict": "This claim key was already used. Your form has been reset for a new attempt.",
     "claimInProgress": "This claim is being processed. Please wait a moment and try again."
+  },
+  "sponsorReport": {
+    "title": "Reconciliation report",
+    "loadButton": "Reconciliation report",
+    "refreshButton": "Refresh report",
+    "loading": "Loading report…",
+    "loadError": "Could not load report.",
+    "retry": "Retry",
+    "held": "Held",
+    "assigned": "Assigned",
+    "claimed": "Claimed",
+    "grossIssued": "Gross issued",
+    "corrections": "Corrections",
+    "returned": "Returned",
+    "netIssued": "Net issued",
+    "unclaimed": "Unclaimed",
+    "released": "Released",
+    "faceValue": "Face value",
+    "faceValueNote": "Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.",
+    "admissionsByNight": "Admissions by night (totals)",
+    "night": "Night",
+    "scannable": "Scannable",
+    "checkedIn": "Checked in",
+    "noShow": "No-show",
+    "recipients": "Recipients",
+    "namedComp": "Named comp",
+    "claim": "Claim"
   }
 }
