@@ -412,6 +412,33 @@ Uploads received after cutoff are classified per line:
 
 Reconciliation staff admit with ordinary current ID rules. A mixed-cart journal with any post-cutoff or ambiguous line sends the whole tender to reconciliation.
 
+### Age rule cutoff baseline backfill
+
+p1.07 ships with `AgeRuleCutoffsBackfillJob`, a bounded resumable job that
+stamps the `preexisting_unknown` baseline on every restricted event + selling
+pass pair that existed before the cutover. Until the job finishes a
+restricted event, the Classifier's read-time fallback routes v1 uploads to
+`:ambiguous` so no sale auto-admits without proof.
+
+Run it at cutover (per organization), passing any known historical evidence
+if you have audit entries for prior tightenings:
+
+```ruby
+AgeRuleCutoffsBackfillJob.perform_later(
+  organization_id: organization.id,
+  batch_size: 25,
+  historical_evidence: { "<admission_event_id>:<selling_ticket_type_id>" => {
+    "effective_at" => "2026-08-17T04:00:00Z",
+    "previous_min_age" => 0
+  } }
+)
+```
+
+The job re-enqueues itself in bounded batches until no more events remain
+above the cursor. A partial final batch stops cleanly without a trailing
+empty enqueue. Evidence rows without a valid `previous_min_age` are
+skipped (the pair falls back to `preexisting_unknown`).
+
 ## Pilot readiness
 
 Communications, support, provider outage, incident, weather, refund, rollback, backup/restore, alert, accessibility, and device/browser pilot procedures are in [Pilot Readiness and Incident Runbook](PILOT_READINESS_RUNBOOK.md). The operative policies and later professional-review items are tracked in [Policy and Professional Review Register](POLICY_REVIEW_REGISTER.md). Other pending external payment and provider evidence remains a release gate, not an engineering test failure to waive.

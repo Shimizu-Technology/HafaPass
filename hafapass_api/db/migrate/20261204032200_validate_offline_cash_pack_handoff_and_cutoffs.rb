@@ -9,8 +9,8 @@ class ValidateOfflineCashPackHandoffAndCutoffs < ActiveRecord::Migration[8.1]
       name: "offline_cash_packs_handoff_shape_valid"
     validate_check_constraint :age_rule_cutoffs,
       name: "age_rule_cutoffs_shape_valid"
-    validate_foreign_key :age_rule_cutoffs, :events
-    validate_foreign_key :age_rule_cutoffs, :ticket_types
+    validate_foreign_key :age_rule_cutoffs, :events, column: :admission_event_id
+    validate_foreign_key :age_rule_cutoffs, :ticket_types, column: :selling_ticket_type_id
   end
 
   def down

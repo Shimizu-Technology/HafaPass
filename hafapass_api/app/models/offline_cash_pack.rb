@@ -9,8 +9,6 @@ class OfflineCashPack < ApplicationRecord
   belongs_to :seller, class_name: "User"
 
   scope :open, -> { where(closed_at: nil) }
-  scope :unconfirmed, -> { where(handoff_confirmed_at: nil, closed_at: nil) }
-  scope :stop_pending, -> { where(handoff_confirmed_at: nil).where.not(voided_at: nil) }
 
   validates :pack_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
 
@@ -46,14 +44,15 @@ class OfflineCashPack < ApplicationRecord
     handoff_confirmed_at.present?
   end
 
-  # Returns true when the pack blocks a tightening edit: still open, or voided
-  # without the cashier-authenticated stop, so lines inside it might still be
-  # sold in a disconnected drawer.
+  # Returns true until the cashier handoff lands or the server-side expiry
+  # passes. Legacy `close_offline_pack` and manager `void!` alone cannot clear
+  # the fence (`design-p1.md:122` — "Legacy closes or manager voids alone
+  # cannot assert this handshake"). Only the authenticated handoff writes
+  # `handoff_confirmed_at`.
   def blocks_tightening?(now: Time.current)
     return false if handoff_confirmed?
-    return false if expires_at <= now
 
-    closed_at.blank? || voided_at.present?
+    expires_at > now
   end
 
   def as_door_pack

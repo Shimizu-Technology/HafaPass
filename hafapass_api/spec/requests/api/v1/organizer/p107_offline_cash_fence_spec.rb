@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "digest"
 
 RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :request do
   let(:organizer) { create(:organizer_profile) }
@@ -40,6 +41,25 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
       expect(body["blocking_pack_ids"]).to include(pack.id)
     end
 
+    it "still refuses tightening when a legacy close has run but handoff has not been confirmed" do
+      event = restricted_event(min_age: :all_ages)
+      type = create(:ticket_type, event: event, quantity_available: 5)
+      door_hold(event, type, 5)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      # The legacy `close_offline_pack` endpoint sets `closed_at` only — it
+      # is NOT a cashier handoff, so the fence must still block.
+      Commerce::OfflineCash::PackManager.close!(pack)
+
+      put "/api/v1/organizer/events/#{event.id}",
+        params: { age_restriction: "eighteen_plus" }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      body = response.parsed_body
+      expect(body["blocking_pack_ids"]).to include(pack.id)
+    end
+
     it "allows the tightening after the device handoff and writes cutoff rows for every affected pair" do
       event = restricted_event(min_age: :all_ages)
       type = create(:ticket_type, event: event, quantity_available: 5)
@@ -48,7 +68,7 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
         device_id: SecureRandom.uuid, location: "Door",
         line_items: [{ ticket_type_id: type.id, quantity: 1 }])
       Commerce::OfflineCash::Handoff.call(pack: pack, actor: actor, device_id: pack.device_id,
-        journal_digest: "a" * 64, journal_entries: [])
+        journal_digest: Digest::SHA256.hexdigest(""), journal_entries: [])
       previous_revision = event.age_rule_version
 
       put "/api/v1/organizer/events/#{event.id}",
@@ -80,7 +100,24 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
     end
   end
 
+  describe "POST /box_office/issue_offline_pack on a restricted event" do
+    it "refuses issuing an offline pack when the event is already restricted" do
+      event = restricted_event(min_age: :eighteen_plus)
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+
+      post "/api/v1/organizer/events/#{event.id}/box_office/issue_offline_pack",
+        params: { device_id: SecureRandom.uuid, sales_location: "Door",
+          line_items: [{ ticket_type_id: type.id, quantity: 1 }] },
+        headers: auth_headers(actor), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+
   describe "POST /box_office/handoff_offline_pack" do
+    let(:empty_digest) { Digest::SHA256.hexdigest("") }
+
     it "returns the pack's handoff state" do
       event = restricted_event
       type = create(:ticket_type, event: event, quantity_available: 3)
@@ -91,14 +128,35 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
 
       post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
         params: { pack_token: pack.signed_token, device_id: pack.device_id,
-          journal_digest: "a" * 64, journal_entries: [] },
+          journal_digest: empty_digest, journal_entries: [] },
         headers: auth_headers(actor), as: :json
 
       expect(response).to have_http_status(:created), response.body
       body = response.parsed_body
       expect(body["handoff_confirmed_at"]).to be_present
-      expect(body["handoff_journal_digest"]).to eq("a" * 64)
+      expect(body["handoff_journal_digest"]).to eq(empty_digest)
       expect(body["after_void"]).to be(false)
+    end
+
+    it "accepts a structured {uuid,digest} journal and verifies the canonical digest" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      digest = "f" * 64
+      entries = [{ "uuid" => uuid, "digest" => digest }]
+      canonical = Digest::SHA256.hexdigest(entries.map { |e| "#{e['uuid']}|#{e['digest']}" }.sort.join("\n"))
+
+      post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
+        params: { pack_token: pack.signed_token, device_id: pack.device_id,
+          journal_digest: canonical, journal_entries: entries },
+        headers: auth_headers(actor), as: :json
+
+      expect(response).to have_http_status(:created), response.body
+      expect(pack.reload.handoff_journal_entries.first["uuid"]).to eq(uuid)
     end
 
     it "replays idempotently with the same digest (200 OK) without re-releasing stock" do
@@ -111,13 +169,13 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
 
       post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
         params: { pack_token: pack.signed_token, device_id: pack.device_id,
-          journal_digest: "a" * 64, journal_entries: [] },
+          journal_digest: empty_digest, journal_entries: [] },
         headers: auth_headers(actor), as: :json
       reserved_after_first = hold.reload.offline_reserved_quantity
 
       post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
         params: { pack_token: pack.reload.signed_token, device_id: pack.device_id,
-          journal_digest: "a" * 64, journal_entries: [] },
+          journal_digest: empty_digest, journal_entries: [] },
         headers: auth_headers(actor), as: :json
 
       expect(response).to have_http_status(:ok)
@@ -152,7 +210,7 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
       expect(response).to have_http_status(:forbidden)
     end
 
-    it "isolates cross-org visibility (other org's packs are not returned)" do
+    it "isolates cross-org visibility (other org's packs return 404)" do
       event = restricted_event
       type = create(:ticket_type, event: event, quantity_available: 3)
       door_hold(event, type, 3)
@@ -164,12 +222,49 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
       other_org = other_profile.organization
       intruder = other_profile.user
 
-      # Event belongs to the first org; this intruder's selected org is a
-      # different one and cannot see it.
+      # Event belongs to the first org; the intruder's selected org is a
+      # different one and cannot see it — find_organization_event returns 404.
       get "/api/v1/organizer/events/#{event.id}/box_office/offline_packs/blocking",
         headers: auth_headers(intruder).merge("X-Organization-Id" => other_org.id.to_s)
 
-      expect([401, 403, 404]).to include(response.status)
+      expect(response).to have_http_status(:not_found)
+    end
+  end
+
+  describe "GET /box_office/offline_cash/manager_review" do
+    it "allows a :view_finance user (finance role) to list review-flagged orders" do
+      event = restricted_event
+      finance_user = create(:user)
+      create(:organization_membership, user: finance_user, organization: organization, role: :finance)
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review",
+        headers: auth_headers(finance_user).merge("X-Organization-Id" => organization.id.to_s)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["orders"]).to eq([])
+    end
+
+    it "denies access to a user without :view_finance in the org" do
+      event = restricted_event
+      scanner = create(:user)
+      create(:organization_membership, user: scanner, organization: organization, role: :scanner)
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review",
+        headers: auth_headers(scanner).merge("X-Organization-Id" => organization.id.to_s)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "returns 404 for an event in a different organization" do
+      event = restricted_event
+      other_profile = create(:organizer_profile)
+      other_org = other_profile.organization
+      intruder = other_profile.user
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review",
+        headers: auth_headers(intruder).merge("X-Organization-Id" => other_org.id.to_s)
+
+      expect(response).to have_http_status(:not_found)
     end
   end
 end

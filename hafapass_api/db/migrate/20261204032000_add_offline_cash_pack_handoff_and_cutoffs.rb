@@ -29,8 +29,8 @@ class AddOfflineCashPackHandoffAndCutoffs < ActiveRecord::Migration[8.1]
     AND current_min_age IN (0, 18, 21)
     AND provenance IN ('locked_edit', 'historical_evidence', 'preexisting_unknown')
     AND (
-      provenance = 'preexisting_unknown'
-      OR (effective_at IS NOT NULL AND previous_min_age <> current_min_age)
+      (provenance = 'preexisting_unknown' AND effective_at IS NULL AND current_min_age > 0)
+      OR (provenance <> 'preexisting_unknown' AND effective_at IS NOT NULL AND previous_min_age <> current_min_age)
     )
   SQL
 

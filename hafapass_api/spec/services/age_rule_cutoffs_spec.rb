@@ -7,13 +7,29 @@ RSpec.describe AgeRuleCutoffs do
     let(:event) { create(:event, :published, age_restriction: :eighteen_plus) }
     let(:ticket_type) { create(:ticket_type, event: event) }
 
-    it "returns :eligible when no cutoff history exists" do
+    it "returns :ambiguous when no cutoff history exists on an already-restricted event (read-time fallback)" do
+      # Pre-deploy pack on a restricted event: nothing has stamped a baseline
+      # yet (the backfill is still running), so :eligible would be a bypass.
       expect(
         described_class.classify(
           admission_event_id: event.id,
           selling_ticket_type_id: ticket_type.id,
-          upper_bound_at: 10.minutes.ago,
-          lower_bound_at: 1.minute.ago
+          upper_bound_at: 1.minute.ago,
+          lower_bound_at: 10.minutes.ago
+        )
+      ).to eq(:ambiguous)
+    end
+
+    it "returns :eligible when no history exists on an all-ages event (read-time fallback)" do
+      all_ages_event = create(:event, :published, age_restriction: :all_ages)
+      all_ages_type = create(:ticket_type, event: all_ages_event)
+
+      expect(
+        described_class.classify(
+          admission_event_id: all_ages_event.id,
+          selling_ticket_type_id: all_ages_type.id,
+          upper_bound_at: 1.minute.ago,
+          lower_bound_at: 10.minutes.ago
         )
       ).to eq(:eligible)
     end
@@ -85,6 +101,54 @@ RSpec.describe AgeRuleCutoffs do
           selling_ticket_type_id: ticket_type.id,
           upper_bound_at: nil,
           lower_bound_at: cutoff_at + 2.hours
+        )
+      ).to eq(:post_cutoff)
+    end
+
+    it "treats a tightening-then-relaxation (0->18->0) as eligible for sales during the relaxed segment" do
+      t_tighten = 2.hours.ago
+      t_relax = 1.hour.ago
+      create_cutoff(ticket_type, revision: 2, previous: 0, current: 18, provenance: "locked_edit", effective_at: t_tighten)
+      create_cutoff(ticket_type, revision: 3, previous: 18, current: 0, provenance: "locked_edit", effective_at: t_relax)
+
+      # A sale issued and sealed after the relaxation is in the all-ages
+      # segment again.
+      expect(
+        described_class.classify(
+          admission_event_id: event.id,
+          selling_ticket_type_id: ticket_type.id,
+          upper_bound_at: t_relax + 10.minutes,
+          lower_bound_at: t_relax + 5.minutes
+        )
+      ).to eq(:eligible)
+    end
+
+    it "classifies a tightening from 18 to 21 as post_cutoff for sales inside the 18+ window" do
+      t_tighten = 1.hour.ago
+      create_cutoff(ticket_type, revision: 2, previous: 18, current: 21, provenance: "locked_edit", effective_at: t_tighten)
+
+      # The previous rule was already 18+, so a sale in the pre-tightening
+      # window is still restricted.
+      expect(
+        described_class.classify(
+          admission_event_id: event.id,
+          selling_ticket_type_id: ticket_type.id,
+          upper_bound_at: t_tighten - 10.minutes,
+          lower_bound_at: t_tighten - 15.minutes
+        )
+      ).to eq(:post_cutoff)
+    end
+
+    it "classifies a sale in the 18+ window before an 18->0 relaxation as post_cutoff" do
+      t_relax = 1.hour.ago
+      create_cutoff(ticket_type, revision: 2, previous: 18, current: 0, provenance: "locked_edit", effective_at: t_relax)
+
+      expect(
+        described_class.classify(
+          admission_event_id: event.id,
+          selling_ticket_type_id: ticket_type.id,
+          upper_bound_at: t_relax - 10.minutes,
+          lower_bound_at: t_relax - 15.minutes
         )
       ).to eq(:post_cutoff)
     end

@@ -12,13 +12,17 @@ class AgeRuleCutoffsBackfillJob < ApplicationJob
     organization = Organization.find_by(id: organization_id)
     return unless organization
 
+    effective_batch_size = batch_size || AgeRuleCutoffs::Backfill::DEFAULT_BATCH
     progress = AgeRuleCutoffs::Backfill.run!(
       organization: organization,
       starting_after: starting_after,
-      batch_size: batch_size || AgeRuleCutoffs::Backfill::DEFAULT_BATCH,
+      batch_size: effective_batch_size,
       historical_evidence: decode_evidence(historical_evidence)
     )
     return if progress.processed_event_ids.empty?
+    # The final partial batch returns fewer ids than the size cap; no need to
+    # re-enqueue a tail that would process zero events.
+    return if progress.processed_event_ids.size < effective_batch_size
 
     self.class.perform_later(
       organization_id: organization.id,

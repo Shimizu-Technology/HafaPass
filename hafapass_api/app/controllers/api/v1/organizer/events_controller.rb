@@ -158,10 +158,13 @@ module Api
               attributes = base_attributes.deep_dup
 
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
-              age_edit = attributes.key?("age_restriction") &&
-                attributes["age_restriction"].to_s != @event.age_restriction_before_type_cast.to_s
+              # Any request carrying `age_restriction` locks every pass selling
+              # event that includes this night. We defer the real tightening
+              # check until after the lock + event reload so a concurrent
+              # relaxation or stale form never bypasses the fence.
+              age_present = attributes.key?("age_restriction")
               roster_pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
-              age_pass_event_ids = age_edit ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : []
+              age_pass_event_ids = age_present ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : []
               pass_event_ids = (roster_pass_event_ids + age_pass_event_ids).uniq
               locked_events = if pass_event_ids.any?
                 events_to_lock = current_organization.events.where(id: [@event.id, *pass_event_ids]).to_a
@@ -169,7 +172,7 @@ module Api
                 locked_ids = locked.map(&:id)
                 current_pass_ids = (
                   (schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []) +
-                  (age_edit ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : [])
+                  (age_present ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : [])
                 ).uniq
                 if (current_pass_ids - locked_ids).any?
                   raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
@@ -182,7 +185,7 @@ module Api
                 if schedule_edit && RosterImportPreview.including_pass_event_ids_for(@event.id).any?
                   raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
                 end
-                if age_edit && AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id).any?
+                if age_present && AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id).any?
                   raise Passes::Locking::LockSetChanged, "Pass selling events referencing this night changed while acquiring event locks"
                 end
 
@@ -198,7 +201,17 @@ module Api
 
               parse_schedule_times!(attributes, timezone: attributes["timezone"].presence || @event.timezone || "Pacific/Guam")
 
-              @event.ticket_types.order(:id).lock.load
+              # Rank 5: direct AND referencing pass ticket types in ascending
+              # id order (design-p1.md:118, LOCKING.md:174). Load even for a
+              # non-age edit so the existing lifecycle paths see the same
+              # types the fence does. For age edits we additionally pull in
+              # pass ticket types that include this night.
+              affected_ticket_type_ids = age_present ? AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id).sort : nil
+              if affected_ticket_type_ids
+                TicketType.where(id: affected_ticket_type_ids).order(:id).lock.load
+              else
+                @event.ticket_types.order(:id).lock.load
+              end
               attributes["transfers_enabled"] = false if can_manage && !LaunchCapabilities.enabled?(:ticket_transfers)
               change_type = buyer_visible_change(attributes)
               change_reason = params[:change_reason].to_s.strip.presence
@@ -210,18 +223,23 @@ module Api
               before_data = event_change_snapshot(@event) if change_type
               previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
 
-              previous_min_age = @event.age_restriction_before_type_cast.to_i
-              requested_min_age = if age_edit
-                requested_value = attributes["age_restriction"]
-                if requested_value.is_a?(Integer) || requested_value =~ /\A\d+\z/
-                  requested_value.to_i
+              # Compare under the locked, freshly reloaded event. The lock
+              # happened via Passes::Locking.lock_events! or @event.lock! above,
+              # so this is the authoritative current state.
+              @event.reload if age_present
+              previous_enum = @event.age_restriction_before_type_cast.to_i
+              requested_enum = if attributes.key?("age_restriction")
+                raw = attributes["age_restriction"]
+                if raw.is_a?(Integer) || raw.to_s =~ /\A\d+\z/
+                  raw.to_i
                 else
-                  Event.age_restrictions.fetch(requested_value.to_s, previous_min_age)
+                  Event.age_restrictions.fetch(raw.to_s, previous_enum)
                 end
+              else
+                previous_enum
               end
-              is_tightening = age_edit && requested_min_age > previous_min_age
+              is_tightening = requested_enum > previous_enum
               if is_tightening
-                affected_ticket_type_ids = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
                 blocking = AgeRuleCutoffs::PackFence.blocking_packs(event: @event, affected_ticket_type_ids: affected_ticket_type_ids)
                 if blocking.any?
                   return render json: {
@@ -233,10 +251,14 @@ module Api
               end
 
               updated = @event.update(attributes)
-              if updated && age_edit && @event.saved_change_to_age_rule_version?
+              if updated && @event.saved_change_to_age_rule_version? && @event.ever_published?
+                # Drafts have never sold tickets or issued packs, so no sale
+                # needs its sale-time classified. Writing cutoff rows for a
+                # draft would also permanently block its later delete via
+                # `restrict_with_error`.
                 AgeRuleCutoffs::Recorder.record_locked_edit!(
                   event: @event,
-                  previous_min_age: previous_min_age,
+                  previous_min_age: previous_enum,
                   current_min_age: @event.age_restriction_before_type_cast,
                   selling_ticket_type_ids: AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
                 )

@@ -486,10 +486,7 @@
       "period": "7_years_after_year_end",
       "trigger": "created_at",
       "action": "keep",
-      "pii_columns": [
-        "handoff_journal_digest",
-        "handoff_journal_entries"
-      ]
+      "pii_columns": []
     },
     "age_rule_cutoffs": {
       "category": "logs/audit",

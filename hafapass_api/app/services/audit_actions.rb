@@ -942,7 +942,7 @@ class AuditActions
     define registry, area: "door", audience: %w[org_owner org_manager org_finance],
       tenant: true, event_required: true,
       snapshots: %w[order_id amount_cents currency ticket_count],
-      metadata: %w[ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation],
+      metadata: %w[ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation entry_count],
       variants: { org_manager: { snapshots: %w[ticket_count],
         metadata: %w[event_title ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation entry_count], templates: {
           "box_office.offline_pack_issued" => "%{actor} prepared a device for offline cash sales at %{event}.",

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "digest"
 
 RSpec.describe Commerce::OfflineCash::Handoff do
   let(:organizer) { create(:organizer_profile) }
@@ -24,48 +25,98 @@ RSpec.describe Commerce::OfflineCash::Handoff do
     Commerce::OfflineCash::PackManager.issue!(event: event, seller: seller, device_id: device_id,
       location: "Door", line_items: [{ ticket_type_id: ticket_type.id, quantity: 2 }])
   end
-  let(:digest) { "a" * 64 }
+  let(:empty_digest) { Digest::SHA256.hexdigest("") }
+
+  def canonical_digest(entries)
+    Digest::SHA256.hexdigest(entries.map { |e| "#{e.fetch('uuid')}|#{e.fetch('digest')}" }.sort.join("\n"))
+  end
+
+  def entry(uuid: SecureRandom.uuid, digest: "a" * 64)
+    { "uuid" => uuid, "digest" => digest }
+  end
 
   it "stamps handoff_confirmed_at with the digest and bounded entries" do
+    entries = [entry, entry]
+    digest = canonical_digest(entries)
     result = described_class.call(pack: pack, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: ["entry-1", "entry-2"])
+      journal_digest: digest, journal_entries: entries)
 
     pack.reload
     expect(result.replayed).to be(false)
     expect(pack.handoff_confirmed_at).to be_present
     expect(pack.handoff_journal_digest).to eq(digest)
-    expect(pack.handoff_journal_entries).to eq(["entry-1", "entry-2"])
+    expect(pack.handoff_journal_entries.map { |e| e["uuid"] }).to match_array(entries.map { |e| e["uuid"] })
     expect(pack.closed_at).to be_present
   end
 
   it "returns the prior acknowledgement on an identical replay without re-releasing stock" do
     described_class.call(pack: pack, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: [])
+      journal_digest: empty_digest, journal_entries: [])
 
     replay = described_class.call(pack: pack.reload, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: [])
+      journal_digest: empty_digest, journal_entries: [])
 
     expect(replay.replayed).to be(true)
-    expect(pack.reload.handoff_journal_digest).to eq(digest)
+    expect(pack.reload.handoff_journal_digest).to eq(empty_digest)
     allocation = hold.reload
     expect(allocation.offline_reserved_quantity).to eq(0)
   end
 
   it "rejects a replay with a changed digest" do
     described_class.call(pack: pack, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: [])
+      journal_digest: empty_digest, journal_entries: [])
 
+    altered = [entry]
     expect do
       described_class.call(pack: pack.reload, actor: seller, device_id: device_id,
-        journal_digest: "b" * 64, journal_entries: [])
+        journal_digest: canonical_digest(altered), journal_entries: altered)
     end.to raise_error(Commerce::OfflineCash::Conflict)
+  end
+
+  it "rejects a replay with the same digest but different entries" do
+    entries_a = [entry(uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")]
+    digest_a = canonical_digest(entries_a)
+    described_class.call(pack: pack, actor: seller, device_id: device_id,
+      journal_digest: digest_a, journal_entries: entries_a)
+
+    # Same digest shape but entries differ — a canonical digest would not
+    # match; a replay that lies about the entries must 409.
+    expect do
+      described_class.call(pack: pack.reload, actor: seller, device_id: device_id,
+        journal_digest: digest_a, journal_entries: [entry])
+    end.to raise_error(Commerce::OfflineCash::Invalid)
   end
 
   it "refuses a request from a different device even with the same pack id" do
     expect do
       described_class.call(pack: pack, actor: seller, device_id: SecureRandom.uuid,
-        journal_digest: digest, journal_entries: [])
+        journal_digest: empty_digest, journal_entries: [])
     end.to raise_error(Commerce::OfflineCash::WrongDevice)
+  end
+
+  it "refuses a request from a non-seller actor" do
+    stranger = create(:user)
+    expect do
+      described_class.call(pack: pack, actor: stranger, device_id: device_id,
+        journal_digest: empty_digest, journal_entries: [])
+    end.to raise_error(Commerce::OfflineCash::Forbidden)
+  end
+
+  it "allows the original seller to confirm handoff even without a live :box_office permission" do
+    # Issue the pack first (requires live box_office), then simulate the
+    # seller losing their live grant: the signed pack + seller identity is
+    # enough (`design-p1.md:122`).
+    existing_pack = pack
+    allow(OrganizationAuthorization).to receive(:permissions_for)
+      .and_wrap_original do |original, **kwargs|
+        permissions = original.call(**kwargs)
+        kwargs[:user] == seller ? permissions.merge(box_office: false, scan: false) : permissions
+      end
+
+    result = described_class.call(pack: existing_pack, actor: seller, device_id: device_id,
+      journal_digest: empty_digest, journal_entries: [])
+    expect(result.replayed).to be(false)
+    expect(existing_pack.reload.handoff_confirmed_at).to be_present
   end
 
   it "rejects malformed digest shapes" do
@@ -75,11 +126,26 @@ RSpec.describe Commerce::OfflineCash::Handoff do
     end.to raise_error(Commerce::OfflineCash::Invalid)
   end
 
-  it "rejects an unbounded entry list" do
-    too_many = Array.new(Commerce::OfflineCash::Handoff::MAX_ENTRIES + 1) { |i| "entry-#{i}" }
+  it "rejects a digest that does not match the canonical hash of entries" do
+    entries = [entry]
     expect do
       described_class.call(pack: pack, actor: seller, device_id: device_id,
-        journal_digest: digest, journal_entries: too_many)
+        journal_digest: "f" * 64, journal_entries: entries)
+    end.to raise_error(Commerce::OfflineCash::Invalid)
+  end
+
+  it "rejects a malformed entry shape" do
+    expect do
+      described_class.call(pack: pack, actor: seller, device_id: device_id,
+        journal_digest: empty_digest, journal_entries: ["not-a-tuple"])
+    end.to raise_error(Commerce::OfflineCash::Invalid)
+  end
+
+  it "rejects an unbounded entry list" do
+    too_many = Array.new(Commerce::OfflineCash::Handoff::MAX_ENTRIES + 1) { entry }
+    expect do
+      described_class.call(pack: pack, actor: seller, device_id: device_id,
+        journal_digest: canonical_digest(too_many), journal_entries: too_many)
     end.to raise_error(Commerce::OfflineCash::Invalid)
   end
 
@@ -88,7 +154,7 @@ RSpec.describe Commerce::OfflineCash::Handoff do
     reserved_after_void = hold.reload.offline_reserved_quantity
 
     result = described_class.call(pack: pack.reload, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: [])
+      journal_digest: empty_digest, journal_entries: [])
 
     expect(result.replayed).to be(false)
     expect(pack.reload.handoff_confirmed_at).to be_present
@@ -97,8 +163,9 @@ RSpec.describe Commerce::OfflineCash::Handoff do
   end
 
   it "records an audit under the organization + event with the entry count" do
+    entries = [entry, entry, entry]
     described_class.call(pack: pack, actor: seller, device_id: device_id,
-      journal_digest: digest, journal_entries: %w[a b c])
+      journal_digest: canonical_digest(entries), journal_entries: entries)
 
     audit = AuditLog.find_by!(action: "box_office.offline_pack_handoff_confirmed")
     expect(audit.actor_user_id).to eq(seller.id)

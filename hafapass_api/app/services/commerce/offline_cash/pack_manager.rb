@@ -89,19 +89,23 @@ module Commerce
         types = event.ticket_types.where(id: quantities.keys).order(:id).lock.to_a
         raise Invalid unless types.size == quantities.size
 
-        effective_rule = event.age_restriction_before_type_cast.to_i
         rule_version = event.age_rule_version
 
         holds = event.inventory_allocations.box_office.where(sales_location: location, ticket_type_id: quantities.keys)
           .order(:id).lock.to_a.group_by(&:ticket_type_id)
         types.flat_map do |type|
           remaining = quantities.fetch(type.id)
+          # Centralise the effective rule through AgeRestrictions::Resolver so a
+          # per-type override (p1.08) is respected automatically. The resolver
+          # returns nil for all-ages; coerce to 0 for the signed snapshot.
+          effective_min = AgeRestrictions::Resolver.effective_min_age(event: event, ticket_type: type).to_i
+
           # A fixed-price pack owns general admission inventory. Quantity-priced
           # tiers need their own reservations, and verification cannot run here.
           # p1.07 restricts offline cash lines to all-ages effective eligibility
           # and leaves verify/pass/seated types to the online path.
           unless !type.pass? && !type.roster_reserved? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
-              !type.event_seats.exists? && !type.pricing_tiers.exists? && effective_rule.zero? &&
+              !type.event_seats.exists? && !type.pricing_tiers.exists? && effective_min.zero? &&
               (type.door_allocation.nil? || remaining <= type.door_cap_remaining)
             raise Invalid
           end
@@ -116,7 +120,7 @@ module Commerce
             remaining -= draw
             { ticket_type_id: type.id, name: type.name, unit_price_cents: type.price_cents,
               allocation_id: hold.id, quantity: draw, remaining: draw, max_per_order: type.max_per_order,
-              min_age: effective_rule, rule_version: rule_version }
+              min_age: effective_min, rule_version: rule_version }
           end
           raise Invalid unless remaining.zero?
 

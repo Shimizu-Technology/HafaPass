@@ -49,7 +49,10 @@ module Api
           else
             "open"
           end
-          render json: { status: status }
+          render json: {
+            status: status,
+            handoff_confirmed_at: @offline_pack.handoff_confirmed_at
+          }
         end
 
         def close_offline_pack
@@ -60,12 +63,14 @@ module Api
         end
 
         # The authenticated device confirms its sales are stopped and submits
-        # the sealed journal digest. A matching replay returns the prior
-        # ack without releasing stock. A cashier can confirm after a manager
-        # void (post-void) without re-releasing stock.
+        # the sealed journal (canonical {uuid, digest} list + digest). A
+        # matching replay returns the prior ack without releasing stock. A
+        # cashier can confirm after a manager void without re-releasing stock.
+        # Authorization is the signed pack + seller + device; a revoked seller
+        # can still confirm their own pack's stop.
         def handoff_offline_pack
           response.headers["Cache-Control"] = "private, no-store"
-          attributes = params.permit(:device_id, :journal_digest, journal_entries: [])
+          attributes = params.permit(:device_id, :journal_digest, journal_entries: [:uuid, :digest])
           result = Commerce::OfflineCash::Handoff.call(pack: @offline_pack, actor: current_user,
             device_id: attributes[:device_id], journal_digest: attributes[:journal_digest],
             journal_entries: attributes[:journal_entries] || [])
@@ -578,8 +583,12 @@ module Api
             render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
           elsif action_name == "void_offline_pack"
             authorize_organization!(:manage_inventory, event: @event)
-          elsif %w[blocking_offline_packs manager_review_offline_cash].include?(action_name)
+          elsif action_name == "blocking_offline_packs"
             authorize_organization!(:manage_inventory, event: @event)
+          elsif action_name == "manager_review_offline_cash"
+            # Finance handles the reconciliation list even without
+            # :manage_inventory (see design-p1.md:102 and OrganizationAuthorization).
+            authorize_organization!(:view_finance, event: @event)
           else
             authorize_organization!(:box_office, event: @event)
           end

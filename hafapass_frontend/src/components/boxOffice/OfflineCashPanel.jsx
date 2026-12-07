@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Minus, Plus } from 'lucide-react'
 import { formatMoneyCents } from '../../utils/money'
 import { parseDollarInput } from '../../utils/cashTender'
-import { offlineJournalDigest, packSaleTime } from '../../utils/offlineCashJournal'
+import { packSaleTime } from '../../utils/offlineCashJournal'
 import { saveBlob } from '../../utils/download'
 import QuickTenderPanel from './QuickTenderPanel'
 
@@ -21,7 +21,11 @@ export default function OfflineCashPanel({
   const [clock, setClock] = useState(Date.now)
   const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone } = offline
   const pack = journal?.pack
-  const prepareTypes = event?.ticket_types?.flatMap(type => {
+  // Match the server-side pack issue rule: offline cash packs are only
+  // allowed for events with an all-ages effective rule. Restricted events
+  // (18+/21+) hide the prepare form before issue even fires.
+  const eventIsRestricted = event?.age_restriction && event.age_restriction !== 'all_ages'
+  const prepareTypes = eventIsRestricted ? [] : event?.ticket_types?.flatMap(type => {
     const holds = event.box_office_held_inventory?.[type.id] ?? []
     const available = holds.filter(hold => hold.sales_location === location)
       .reduce((sum, hold) => sum + hold.remaining_quantity, 0)
@@ -36,7 +40,11 @@ export default function OfflineCashPanel({
 
   const closeTime = Date.parse(pack?.expires_at)
   const packTime = clock + (pack?.clockOffset ?? 0)
-  const unavailable = !pack || pack.voided || pack.terminal || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
+  // A sealed handoff (locally pending OR server-confirmed) also freezes
+  // sales (design-p1.md:122).
+  const sealed = Boolean(pack?.handoff_confirmed_at) || Boolean(journal?.handoffPending)
+  const unavailable = !pack || pack.voided || pack.terminal || journal.closing || sealed ||
+    packTime >= closeTime || packTime < Date.parse(pack.opens_at)
   const recoverable = pendingSale?.payload?.payment_method === 'door_cash' && pendingSale.payload.admit_now &&
     !pendingSale.payload.seat_hold_token && pendingSale.payload.sales_location === pack?.sales_location
   const quantities = recoverable
@@ -110,7 +118,9 @@ export default function OfflineCashPanel({
         </form>
       )}
 
-      {error && <p role="alert" className="text-sm text-red-800">{t(`offlineCash.${error}`)}</p>}
+      {error && <p role="alert" className="text-sm text-red-800">
+        {t(`offlineCash.${error}`, { defaultValue: t('offlineCash.genericError', { defaultValue: 'Something went wrong. Try again.' }) })}
+      </p>}
       {pack && (
         <div className="space-y-2">
           <p role="status" className="text-sm font-medium">{t('offlineCash.pending', { count: pendingCount, total: formatMoneyCents(pendingTotal) })}</p>
@@ -119,18 +129,23 @@ export default function OfflineCashPanel({
               {t('offlineCash.handoffConfirmed', { defaultValue: 'Stopped and handed off.' })}
             </p>
           )}
+          {journal.handoffPending && !pack.handoff_confirmed_at && (
+            <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950">
+              {t('offlineCash.handoffPending', { defaultValue: 'Stop queued. Sealing journal and handing off…' })}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {journal.queue.length > 0 && <button type="button" className="btn-secondary min-h-11" disabled={!online || busy} onClick={sync}>{t('offlineCash.sync')}</button>}
-            {online && pendingCount === 0 && !pack.handoff_confirmed_at && (
+            {online && !pack.handoff_confirmed_at && (
               <button type="button" className="btn-secondary min-h-11" data-testid="handoff-offline-pack" disabled={busy || saving}
-                onClick={async () => {
-                  setPreparing(false); setAllotments({})
-                  const digest = await offlineJournalDigest(journal.queue, journal.resolved)
-                  await handoff(digest, [])
-                }}>{t('offlineCash.handoff', { defaultValue: 'Stop and hand off' })}</button>
+                onClick={async () => { setPreparing(false); setAllotments({}); await handoff() }}>
+                {t('offlineCash.handoff', { defaultValue: 'Stop and hand off' })}
+              </button>
             )}
-            {online && pendingCount === 0 && <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
-              onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>}
+            {online && pendingCount === 0 && pack.handoff_confirmed_at && (
+              <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
+                onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>
+            )}
           </div>
         </div>
       )}

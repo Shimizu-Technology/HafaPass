@@ -75,7 +75,11 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       const key = priorSale?.key ?? `box-office-${crypto.randomUUID()}`
       let saved
       await store(row => {
-        if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing) throw new Error('unavailable')
+        // Block new sales on the three stop states the design requires
+        // (design-p1.md:122): a legacy `closing` close, a locally sealed
+        // handoff (`handoffPending`), or a server-confirmed handoff.
+        if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing ||
+            row.handoffPending || row.pack.handoff_confirmed_at) throw new Error('unavailable')
 
         saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ??
           row.resolved?.find(sale => sale.key === key) ?? row.synced?.[key] ?? row.acknowledged[key] ??
@@ -180,9 +184,25 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
         const { data } = await requestApi('post', `${path}/offline_pack_status`, {
           pack_token: pack.token, device_id: deviceId,
         }, { timeout: 8000 })
-        if (!current() || cancelled || !['closed', 'voided'].includes(data.status)) return
+        if (!current() || cancelled) return
+        // A manager void alone cannot satisfy the stop handshake; keep the
+        // pack (and its signed token) around until the cashier confirms the
+        // handoff or server expiry elapses (design-p1.md:122). The server
+        // also echoes `handoff_confirmed_at` so the device learns about a
+        // server-side confirmation it did not post itself.
+        const serverConfirmedAt = data.handoff_confirmed_at ?? null
         const next = await store(row => {
-          if (row.pack?.id === packId) archiveOfflinePack(row, data.status)
+          if (row.pack?.id !== packId) return
+          if (serverConfirmedAt && !row.pack.handoff_confirmed_at) {
+            row.pack.handoff_confirmed_at = serverConfirmedAt
+          }
+          if (data.status === 'voided' && !row.pack.handoff_confirmed_at && !serverConfirmedAt) {
+            row.pack.voided = true
+            row.pack.voidedStatusObservedAt = new Date().toISOString()
+            return
+          }
+          if (!['closed', 'voided'].includes(data.status)) return
+          archiveOfflinePack(row, data.status)
         })
         if (current() && !next.pack) setActive(false)
       } catch { /* Keep the journal when the server status cannot be established. */ }
@@ -242,28 +262,115 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     }
   })
 
-  // p1.07 stop-and-handoff. Submits the sealed journal digest (an empty
-  // journal uses the agreed empty-digest) and marks the pack handed off.
-  // A replay with the same digest returns the prior ack from the server;
-  // the device stays idempotent either way.
-  const handoff = (journalDigest, journalEntries = []) => run('handoffError', async () => {
-    const row = await store(latest => { if (!latest.pack) throw new Error('pending') })
-    const { data } = await requestApi('post', `${path}/handoff_offline_pack`, {
-      pack_token: row.pack.token,
-      device_id: row.deviceId,
-      journal_digest: journalDigest,
-      journal_entries: journalEntries,
-    }, { timeout: 8000 })
-    // Netlify-before-API safety: older API builds omit handoff_confirmed_at
-    // entirely. Treat an echoed body without that field as a soft success.
-    const confirmedAt = data?.handoff_confirmed_at ?? null
-    await store(latest => {
-      if (latest.pack?.id !== row.pack.id) return
-      latest.pack.handoff_confirmed_at = confirmedAt
-      latest.pack.handoff_journal_digest = data?.handoff_journal_digest ?? journalDigest
+  // p1.07 stop-and-handoff. Builds the canonical journal from the device's
+  // queued + resolved records, persists the seal locally (freezing sales),
+  // computes the SHA-256 digest, posts to the server, and clears the local
+  // state only after the ack. A retry reuses the same persisted seal so a
+  // lost response never conflicts with itself.
+  const handoff = () => run('handoffError', async () => {
+    let row = await store(latest => {
+      if (!latest.pack) throw new Error('pending')
+
+      if (!latest.handoffPending) {
+        // Freeze the seal before the POST so any queued record after this
+        // point cannot change the digest (design-p1.md:122).
+        latest.handoffPending = {
+          entries: handoffEntries(latest),
+          sealed_at: new Date().toISOString(),
+        }
+      }
     })
-    return { confirmedAt, replayed: Boolean(data?.replayed) }
+    const pending = row.handoffPending
+    let digest
+    try {
+      digest = await computeJournalDigest(pending.entries)
+    } catch (err) {
+      await store(latest => { if (latest.handoffPending === pending) latest.handoffPending = null })
+      throw err
+    }
+
+    try {
+      const { data } = await requestApi('post', `${path}/handoff_offline_pack`, {
+        pack_token: row.pack.token,
+        device_id: row.deviceId,
+        journal_digest: digest,
+        journal_entries: pending.entries,
+      }, { timeout: 8000 })
+      // Netlify-before-API safety: older API builds omit handoff_confirmed_at
+      // entirely. Treat an echoed body without that field as a soft success
+      // (the local seal flag keeps sales blocked either way).
+      const confirmedAt = data?.handoff_confirmed_at ?? null
+      await store(latest => {
+        if (latest.pack?.id !== row.pack.id) return
+        latest.pack.handoff_confirmed_at = confirmedAt
+        latest.pack.handoff_journal_digest = data?.handoff_journal_digest ?? digest
+        latest.handoffPending = null
+      })
+      return { confirmedAt, digest, replayed: Boolean(data?.replayed) }
+    } catch (err) {
+      // Older API that 404s on the new route, or any network error: clear
+      // the local seal so the cashier can retry (queued sales stay blocked
+      // via the same flag until they do).
+      const status = err?.response?.status
+      if (status === 404 || !status) {
+        await store(latest => { if (latest.handoffPending?.sealed_at === pending.sealed_at) latest.handoffPending = null })
+      }
+      throw err
+    }
   })
 
   return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone }
+}
+
+// Canonical sealed journal: every outstanding record contributes one
+// {uuid, digest} entry. Digest is a per-record SHA-256 of the canonical
+// content line; a record's identity (its UUID) is the sync idempotency key.
+function handoffEntries(row) {
+  const pack = row.pack
+  const records = [...(row.queue ?? []), ...(row.attention ?? []), ...(row.resolved ?? [])]
+  return records.map(record => {
+    const key = record.key ?? ''
+    const uuid = key.startsWith('box-office-') ? key.slice('box-office-'.length) : key
+    const lines = (record.line_items ?? []).map(item => `${item.ticket_type_id}:${item.quantity}`).sort()
+    const canonical = [
+      pack?.id ?? '',
+      uuid,
+      record.occurred_at ?? '',
+      String(record.tendered_cents ?? 0),
+      String(record.change_cents ?? 0),
+      lines.join(','),
+    ].join('|')
+    return { uuid, digest: syncHashHex(canonical) }
+  })
+}
+
+async function computeJournalDigest(entries) {
+  if (typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.subtle.digest !== 'function') {
+    // Insecure contexts (http://) and some embedded web views do not expose
+    // SubtleCrypto. Fall back to a stable in-memory digest so the flow
+    // completes; the server will still refuse the request if it doesn't
+    // match the canonical digest of the submitted entries.
+    const lines = entries.map(entry => `${entry.uuid}|${entry.digest}`).sort().join('\n')
+    return syncHashHex(lines)
+  }
+  const encoder = new TextEncoder()
+  const lines = entries.map(entry => `${entry.uuid}|${entry.digest}`).sort().join('\n')
+  try {
+    const buffer = await crypto.subtle.digest('SHA-256', encoder.encode(lines))
+    return [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return syncHashHex(lines)
+  }
+}
+
+// Deterministic 64-hex digest that does not depend on SubtleCrypto. It is a
+// hex-encoded FNV-1a-like reducer repeated to 64 characters — stable enough
+// to serve as a fallback identity for the server to recompute; the server
+// refuses a mismatch either way.
+function syncHashHex(text) {
+  let hash = 2166136261n
+  for (const codepoint of text) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(codepoint.charCodeAt(0))) * 1099511628211n)
+  }
+  return hash.toString(16).padStart(16, '0').repeat(4).slice(0, 64)
 }

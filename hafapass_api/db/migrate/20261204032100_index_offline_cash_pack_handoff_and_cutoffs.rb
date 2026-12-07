@@ -10,9 +10,13 @@ class IndexOfflineCashPackHandoffAndCutoffs < ActiveRecord::Migration[8.1]
   CUTOFF_HISTORY_INDEX = "index_age_rule_cutoffs_on_pair_ordered_history"
 
   def up
+    # The fence query (`handoff_confirmed_at IS NULL AND expires_at > now`)
+    # must cover closed-but-unconfirmed and voided-but-unconfirmed packs
+    # (design-p1.md:122). A `closed_at IS NULL` predicate would exclude them
+    # from the index and from the fence.
     repair_invalid!(:offline_cash_packs, UNCONFIRMED_INDEX)
     add_index :offline_cash_packs, [:event_id, :expires_at],
-      where: "handoff_confirmed_at IS NULL AND closed_at IS NULL",
+      where: "handoff_confirmed_at IS NULL",
       name: UNCONFIRMED_INDEX, algorithm: :concurrently, if_not_exists: true
 
     repair_invalid!(:age_rule_cutoffs, CUTOFF_HISTORY_INDEX)

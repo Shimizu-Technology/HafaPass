@@ -98,11 +98,31 @@ module Commerce
 
       private
 
+      # A legacy close (closed_at set, no handoff) rejects late uploads: the
+      # cash journal is gone. A handoff seal (handoff_confirmed_at present)
+      # permits uploads whose UUID is in the sealed `handoff_journal_entries`,
+      # so a provably pre-cutoff sealed record stays recoverable. A manager
+      # void does not reject (uploads can still land for reconciliation).
       def validate_sale_time!
-        if (@pack.closed_at && !@pack.voided_at) || @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
+        if @pack.closed_at && !@pack.voided_at && !sealed_upload?
+          raise Invalid
+        end
+        if @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
             @occurred_at >= @pack.expires_at || @occurred_at > 30.seconds.from_now
           raise Invalid
         end
+      end
+
+      # The upload's idempotency key carries the device-generated UUID. We
+      # match it against the sealed journal entries written at handoff time.
+      def sealed_upload?
+        return false unless @pack.handoff_confirmed?
+
+        entries = Array(@pack.handoff_journal_entries)
+        return false if entries.empty?
+
+        key_uuid = @key.to_s.delete_prefix("box-office-").downcase
+        entries.any? { |entry| entry["uuid"].to_s.downcase == key_uuid }
       end
 
       def locked_ticket_types
@@ -154,6 +174,11 @@ module Commerce
       end
 
       def consume_pack!(lines, allocations, original_online_order:)
+        # When the pack is already closed or voided, its reservations have
+        # been returned to the hold (by Handoff, close! or void!). Decrementing
+        # `offline_reserved_quantity` here would double-release. The hold's
+        # `remaining_quantity` view is already correct in that case.
+        reservations_already_released = @pack.closed_at.present? || @pack.voided_at.present?
         coverage = @quantities.to_h do |id, quantity|
           remaining = quantity
           backed = {}
@@ -166,11 +191,11 @@ module Commerce
             allocation = allocations[line.fetch("allocation_id")]
             next unless allocation
 
-            allocation.decrement!(:offline_reserved_quantity, draw) unless @pack.voided_at
+            allocation.decrement!(:offline_reserved_quantity, draw) unless reservations_already_released
 
             next if original_online_order || allocation.purpose != "box_office" || allocation.sales_location != @pack.sales_location
 
-            remaining_on_hold = @pack.voided_at ? allocation.remaining_quantity : allocation.raw_remaining_quantity
+            remaining_on_hold = reservations_already_released ? allocation.remaining_quantity : allocation.raw_remaining_quantity
             available = [draw, remaining_on_hold].min
             backed[allocation] = available if available.positive?
           end
@@ -199,18 +224,23 @@ module Commerce
       end
 
       # Classifier bounds for a fresh journal upload:
-      #   upper bound = the moment the server proves it holds this record (now).
+      #   upper bound = the moment the server PROVES it holds this record.
+      #     * For a sale sealed at authenticated handoff, this is
+      #       `handoff_confirmed_at` (the sale existed, under the pack's
+      #       seal, at that instant — design-p1.md:124).
+      #     * For an unsealed upload, it is `Time.current`.
       #   lower bound = the later of the pack's server issue time and its
       #     signed opening instant. For v1 packs with a `preexisting_unknown`
-      #     baseline the classifier intentionally returns :ambiguous unless
-      #     historical evidence has been seeded.
+      #     baseline the classifier returns :ambiguous unless historical
+      #     evidence has been seeded.
       def classify_lines(types)
         lower_bound = [@pack.opens_at, @pack.created_at].compact.max
+        upper_bound = sealed_upload? ? [@pack.handoff_confirmed_at, Time.current].compact.min : Time.current
         types.keys.map do |ticket_type_id|
           result = AgeRuleCutoffs::Classifier.classify(
             admission_event_id: @event.id,
             selling_ticket_type_id: ticket_type_id,
-            upper_bound_at: Time.current,
+            upper_bound_at: upper_bound,
             lower_bound_at: lower_bound
           )
           Classifier::Decision.new(

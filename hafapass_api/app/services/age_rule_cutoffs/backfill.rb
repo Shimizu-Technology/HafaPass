@@ -51,6 +51,10 @@ module AgeRuleCutoffs
             @organization.lock!("FOR KEY SHARE")
             admission_event = @organization.events.where(id: event_id).first
             next unless admission_event
+            # Drafts have never been published, so no in-the-wild sale needs
+            # its sale-time classified against this event. Skip them so a
+            # later draft delete does not trip over `restrict_with_error`.
+            next unless admission_event.ever_published?
 
             # Rank 2 (sorted): admission event + every pass selling event that
             # references it. Rechecked under the lock.
@@ -102,15 +106,13 @@ module AgeRuleCutoffs
       selling_ticket_type_ids.each do |ticket_type_id|
         next if existing_type_ids.include?(ticket_type_id)
 
-        evidence = evidence_for(admission_event.id, ticket_type_id)
+        evidence = valid_evidence_for(admission_event.id, ticket_type_id, current_min_age)
         if evidence
-          previous_min_age = evidence[:previous_min_age]
-          previous_min_age = previous_min_age ? previous_min_age.to_i : current_min_age
           AgeRuleCutoff.create!(
             admission_event_id: admission_event.id,
             selling_ticket_type_id: ticket_type_id,
             revision: admission_event.age_rule_version,
-            previous_min_age: previous_min_age,
+            previous_min_age: evidence.fetch(:previous_min_age),
             current_min_age: current_min_age,
             provenance: PROVENANCE_HISTORICAL,
             effective_at: evidence.fetch(:effective_at),
@@ -135,6 +137,23 @@ module AgeRuleCutoffs
         end
       end
       written
+    end
+
+    # Historical evidence is only usable when it supplies both an effective
+    # instant AND a previous_min_age that differs from the current rule (the
+    # row records a real change). Invalid shapes fall back to the
+    # preexisting_unknown baseline so the job never wedges on a bad hint.
+    def valid_evidence_for(admission_event_id, ticket_type_id, current_min_age)
+      row = evidence_for(admission_event_id, ticket_type_id)
+      return nil unless row && row[:effective_at]
+
+      previous_min_age = row[:previous_min_age]
+      return nil if previous_min_age.nil?
+
+      previous_min_age = previous_min_age.to_i
+      return nil unless [0, 18, 21].include?(previous_min_age) && previous_min_age != current_min_age
+
+      { effective_at: row[:effective_at], previous_min_age: previous_min_age }
     end
 
     def evidence_for(admission_event_id, ticket_type_id)

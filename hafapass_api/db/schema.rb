@@ -135,7 +135,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "updated_at", null: false
     t.index ["admission_event_id", "selling_ticket_type_id", "effective_at"], name: "index_age_rule_cutoffs_on_pair_ordered_history"
     t.index ["admission_event_id", "selling_ticket_type_id", "revision"], name: "index_age_rule_cutoffs_on_pair_revision", unique: true
-    t.check_constraint "revision > 0 AND (previous_min_age = ANY (ARRAY[0, 18, 21])) AND (current_min_age = ANY (ARRAY[0, 18, 21])) AND (provenance::text = ANY (ARRAY['locked_edit'::character varying, 'historical_evidence'::character varying, 'preexisting_unknown'::character varying]::text[])) AND (provenance::text = 'preexisting_unknown'::text OR effective_at IS NOT NULL AND previous_min_age <> current_min_age)", name: "age_rule_cutoffs_shape_valid"
+    t.check_constraint "revision > 0 AND (previous_min_age = ANY (ARRAY[0, 18, 21])) AND (current_min_age = ANY (ARRAY[0, 18, 21])) AND (provenance::text = ANY (ARRAY['locked_edit'::character varying::text, 'historical_evidence'::character varying::text, 'preexisting_unknown'::character varying::text])) AND (provenance::text = 'preexisting_unknown'::text AND effective_at IS NULL AND current_min_age > 0 OR provenance::text <> 'preexisting_unknown'::text AND effective_at IS NOT NULL AND previous_min_age <> current_min_age)", name: "age_rule_cutoffs_shape_valid"
   end
 
   create_table "annual_tax_report_settings", force: :cascade do |t|
@@ -1688,7 +1688,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "handoff_confirmed_at"
     t.string "handoff_journal_digest", limit: 64
     t.jsonb "handoff_journal_entries"
-    t.index ["event_id", "expires_at"], name: "index_offline_cash_packs_on_unconfirmed_event_expiry", where: "((handoff_confirmed_at IS NULL) AND (closed_at IS NULL))"
+    t.index ["event_id", "expires_at"], name: "index_offline_cash_packs_on_unconfirmed_event_expiry", where: "(handoff_confirmed_at IS NULL)"
     t.index ["event_id", "seller_id", "device_id"], name: "index_offline_cash_packs_on_open_device", unique: true, where: "(closed_at IS NULL)"
     t.index ["event_id"], name: "index_offline_cash_packs_on_event_id"
     t.check_constraint "pack_version >= 1 AND (handoff_confirmed_at IS NULL AND handoff_journal_digest IS NULL AND handoff_journal_entries IS NULL OR handoff_confirmed_at IS NOT NULL AND handoff_journal_digest IS NOT NULL AND handoff_journal_digest::text ~ '^[0-9a-f]{64}$'::text AND handoff_journal_entries IS NOT NULL AND jsonb_typeof(handoff_journal_entries) = 'array'::text AND jsonb_array_length(handoff_journal_entries) <= 1000)", name: "offline_cash_packs_handoff_shape_valid"

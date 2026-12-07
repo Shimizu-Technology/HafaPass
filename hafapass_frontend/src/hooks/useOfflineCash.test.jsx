@@ -137,51 +137,73 @@ describe('offline cash sync', () => {
     expect(result.current.journal.resolved[0]).not.toHaveProperty('recorded_by_hand')
   })
 
-  it('handoff: posts the sealed journal digest and stamps handoff_confirmed_at', async () => {
+  it('handoff: seals the journal locally before posting and freezes queueCash', async () => {
     vi.stubGlobal('indexedDB', {})
-    let journal = { pack: { id: 15, token: 'signed-pack', handoff_confirmed_at: null, items: [] },
-      deviceId: 'current-device', queue: [], attention: [] }
+    // A resolved record (not queued, so sync does not try to flush it)
+    // provides the UUID that must appear in the sealed handoff journal.
+    const resolved = { key: 'box-office-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', pack_id: 15,
+      occurred_at: '2026-12-02T01:30:00.000Z',
+      total_cents: 1700, tendered_cents: 2000, change_cents: 300,
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }] }
+    let journal = { pack: { id: 15, token: 'signed-pack', device_id: 'current-device', handoff_confirmed_at: null, items: [{ ticket_type_id: 31, remaining: 5 }] },
+      deviceId: 'current-device', queue: [], attention: [], resolved: [resolved] }
     vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
       journal = structuredClone(journal); update?.(journal); return journal
     })
     const requestApi = vi.fn().mockImplementation(async (_, path) => {
       if (path.endsWith('/offline_pack_status')) return { data: { status: 'open' } }
       if (path.endsWith('/handoff_offline_pack')) {
-        return { data: { id: 15, handoff_confirmed_at: '2026-12-05T01:00:00Z', handoff_journal_digest: 'a'.repeat(64), replayed: false, after_void: false } }
+        return { data: { id: 15, handoff_confirmed_at: '2026-12-05T01:00:00Z',
+          handoff_journal_digest: 'srv_digest', replayed: false, after_void: false } }
       }
       return { data: {} }
     })
-    const { result } = renderHook(() => useOfflineCash({ scope: 'operator-event', eventId: 8,
-      current: isCurrent, requestApi, onChange: vi.fn() }))
+    const { result } = renderHook(() => useOfflineCash({ scope: 'op', eventId: 8, current: isCurrent, requestApi, onChange: vi.fn() }))
     await waitFor(() => expect(result.current.journal?.pack).toBeDefined())
 
-    await act(async () => { await result.current.handoff('a'.repeat(64), []) })
+    await act(async () => { await result.current.handoff() })
+
     expect(result.current.error).toBe('')
     expect(result.current.journal.pack.handoff_confirmed_at).toBe('2026-12-05T01:00:00Z')
-    expect(result.current.journal.pack.handoff_journal_digest).toBe('a'.repeat(64))
-    const handoffCall = requestApi.mock.calls.find(call => call[1].endsWith('/handoff_offline_pack'))
-    expect(handoffCall[2]).toMatchObject({ pack_token: 'signed-pack', device_id: 'current-device', journal_digest: 'a'.repeat(64), journal_entries: [] })
+    const call = requestApi.mock.calls.find(c => c[1].endsWith('/handoff_offline_pack'))
+    expect(call[2].pack_token).toBe('signed-pack')
+    expect(call[2].device_id).toBe('current-device')
+    // The device computed the sealed entries from the real queue — one
+    // entry with the UUID from the queued record's key.
+    expect(call[2].journal_entries).toEqual([
+      { uuid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', digest: expect.stringMatching(/^[0-9a-f]{64}$/) }
+    ])
+    expect(call[2].journal_digest).toMatch(/^[0-9a-f]{64}$/)
+    // Subsequent queueCash is refused: the pack is handed off.
+    let nextSale
+    await act(async () => { nextSale = await result.current.queueCash({ 31: 1 }, 2000, null) })
+    expect(nextSale).toBeUndefined()
+    expect(result.current.error).toBe('saveError')
   })
 
-  it('handoff: Netlify-before-API safety — an older server response without handoff_confirmed_at still resolves', async () => {
+  it('handoff: older API that 404s on the new route surfaces a translated error, keeps the pack usable', async () => {
     vi.stubGlobal('indexedDB', {})
-    let journal = { pack: { id: 15, token: 'signed-pack', items: [] }, deviceId: 'dev', queue: [], attention: [] }
+    let journal = { pack: { id: 15, token: 'signed-pack', items: [], handoff_confirmed_at: null },
+      deviceId: 'dev', queue: [], attention: [], resolved: [] }
     vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
       journal = structuredClone(journal); update?.(journal); return journal
     })
     const requestApi = vi.fn().mockImplementation(async (_, path) => {
       if (path.endsWith('/offline_pack_status')) return { data: { status: 'open' } }
-      // Older API that does not yet know the handoff field.
+      if (path.endsWith('/handoff_offline_pack')) {
+        const err = new Error('Not Found'); err.response = { status: 404, data: {} }; throw err
+      }
       return { data: {} }
     })
     const { result } = renderHook(() => useOfflineCash({ scope: 'op', eventId: 8, current: isCurrent, requestApi, onChange: vi.fn() }))
     await waitFor(() => expect(result.current.journal?.pack).toBeDefined())
-    await act(async () => { await result.current.handoff('b'.repeat(64), []) })
-    // The hook does not throw; it stamps null for handoff_confirmed_at and
-    // echoes the submitted digest so the device stays recoverable.
-    expect(result.current.error).toBe('')
+    await act(async () => { await result.current.handoff() })
+    expect(result.current.error).toBe('handoffError')
+    // Pack stays usable (no server ack), token preserved so a retry works.
+    expect(result.current.journal.pack).toBeDefined()
     expect(result.current.journal.pack.handoff_confirmed_at).toBeNull()
-    expect(result.current.journal.pack.handoff_journal_digest).toBe('b'.repeat(64))
+    // The local seal is cleared so the cashier can retry.
+    expect(result.current.journal.handoffPending).toBeFalsy()
   })
 
   it('does not release tickets for a partly refunded sale sent to manual review', async () => {

@@ -16,10 +16,6 @@
 #   active restriction at the first compatible deploy, preserving newer locked
 #   edits.
 module AgeRuleCutoffs
-  class LockSetChanged < Passes::Locking::LockSetChanged; end
-
-  TIGHTENING_NONE = 0
-
   # `Event#age_restriction` is an enum (0/1/2); the cutoff rows store the
   # actual minimum age (0/18/21). Translate explicitly so the single source
   # of truth for the mapping lives beside the recorder.
@@ -116,44 +112,112 @@ module AgeRuleCutoffs
   end
 
   module Classifier
-    # Per-line classification for a journal upload. `bounds` is a hash with
-    # optional `:upper_bound_at` and `:lower_bound_at` instants that prove the
-    # earliest and latest possible server moments at which the sale occurred.
-    # The result is one of:
+    # Per-line classification of a journal upload's possible sale interval
+    # against the pair's rule timeline. Returns:
     #
-    # * `:eligible` — the entire possible interval sits inside an all-ages
-    #   window with no overlapping tightening.
-    # * `:post_cutoff` — the interval is proven to be at or after a known
-    #   tightening cutoff.
-    # * `:ambiguous` — no trusted bound is available, or the interval straddles
-    #   a cutoff; routed to manager reconciliation with no automatic admission.
-    #
-    # The `preexisting_unknown` baseline is treated as a restricted rule
-    # without a known effective instant: only a pre-cutoff proof citing
-    # historical evidence can admit a sale under that baseline.
-    POSSIBLE_RESULTS = %i[eligible post_cutoff ambiguous].freeze
+    # * `:eligible` — the entire `[lower_bound_at, upper_bound_at]` interval
+    #   lies inside a proven all-ages (`min_age == 0`) segment of the rule
+    #   timeline.
+    # * `:post_cutoff` — the entire interval is proven to lie at or after a
+    #   known tightening into a restricted segment.
+    # * `:ambiguous` — any other case, including unknown baselines, straddles
+    #   a cutoff, or a missing server-side bound. Routed to manager
+    #   reconciliation with no automatic admission.
+    FAR_FUTURE = Time.at((1 << 62) - 1).utc.freeze
 
     module_function
 
     def classify(admission_event_id:, selling_ticket_type_id:, upper_bound_at: nil, lower_bound_at: nil)
+      # If both bounds are missing the sale time is entirely unprovable and
+      # the whole tender routes to review. A single missing bound degrades
+      # gracefully: we treat it as a sentinel (far past / far future) and let
+      # the segment walk decide whether a full-coverage segment exists.
+      return :ambiguous if upper_bound_at.nil? && lower_bound_at.nil?
+
+      lower = (lower_bound_at || Time.at(0).utc).to_time.utc
+      upper = (upper_bound_at || FAR_FUTURE).to_time.utc
+      return :ambiguous if lower > upper
+
+      segments = build_segments(admission_event_id: admission_event_id, selling_ticket_type_id: selling_ticket_type_id)
+      return read_time_fallback(admission_event_id: admission_event_id, selling_ticket_type_id: selling_ticket_type_id) if segments.nil?
+
+      # Walk the timeline and see whether the whole bounds interval sits
+      # inside a single proven all-ages or restricted segment.
+      covering = segments.select do |segment|
+        segment[:starts_at] <= lower && segment[:ends_at] >= upper
+      end
+      return :ambiguous if covering.empty?
+
+      min_age = covering.first.fetch(:min_age)
+      min_age.zero? ? :eligible : :post_cutoff
+    end
+
+    # Builds the ordered piecewise-constant rule timeline for a pair from its
+    # ordered history. A `preexisting_unknown` baseline marks the pre-first-
+    # change window as unprovable (we know the current rule but not when it
+    # became current), so sales inside that window cannot classify eligible
+    # or post_cutoff without a proven effective_at anchor.
+    def build_segments(admission_event_id:, selling_ticket_type_id:)
       history = AgeRuleCutoff.ordered_pair_history(
         admission_event_id: admission_event_id,
         selling_ticket_type_id: selling_ticket_type_id
       ).to_a
-      return :eligible if history.empty?
+      return nil if history.empty?
 
-      preexisting_unknown = history.any? { |row| row.provenance == "preexisting_unknown" && row.current_min_age.positive? }
-      tightenings = history.select { |row| row.provenance != "preexisting_unknown" && row.tightening? }
+      changes = history.reject { |row| row.provenance == "preexisting_unknown" }
+      baseline_row = history.find { |row| row.provenance == "preexisting_unknown" }
 
-      if tightenings.any?
-        return :post_cutoff if lower_bound_at && tightenings.any? { |row| lower_bound_at >= row.effective_at }
-        return :eligible if upper_bound_at && tightenings.all? { |row| upper_bound_at < row.effective_at } && !preexisting_unknown
-        return :ambiguous
+      # Seed the walk. With a known first change we proved the previous
+      # rule, so the pre-first-change window is provable. Without changes,
+      # only an unknown baseline remains and nothing about the timeline is
+      # provable.
+      initial_min_age = if baseline_row
+        baseline_row.current_min_age
+      elsif changes.any?
+        changes.first.previous_min_age
+      else
+        return nil
       end
 
-      return :ambiguous if preexisting_unknown
+      segments = []
+      # Use the UTC epoch as the "unbounded past" sentinel so Time comparisons
+      # work; the pre-baseline segment that this produces is dropped below.
+      far_past = Time.at(0).utc
+      current_start = baseline_row ? nil : far_past
+      current_min_age = initial_min_age
 
-      :eligible
+      changes.each do |row|
+        segments << { starts_at: current_start || far_past, ends_at: row.effective_at - 1.second,
+          min_age: current_min_age, provable: !(baseline_row && current_start.nil?) }
+        current_start = row.effective_at
+        current_min_age = row.current_min_age
+      end
+      # The tail segment after the last change is provable; a bare
+      # preexisting_unknown baseline with no changes leaves the whole
+      # timeline unprovable.
+      final_provable = !(baseline_row && current_start.nil?)
+      segments << { starts_at: current_start || far_past, ends_at: FAR_FUTURE,
+        min_age: current_min_age, provable: final_provable }
+
+      # The pre-baseline segment, if any, is not provable so filter it out:
+      # the classifier cannot certify it either way.
+      segments.reject! { |segment| !segment[:provable] }
+      segments
+    end
+
+    def read_time_fallback(admission_event_id:, selling_ticket_type_id:)
+      event = Event.find_by(id: admission_event_id)
+      ticket_type = TicketType.find_by(id: selling_ticket_type_id)
+      return :ambiguous unless event && ticket_type
+
+      # The resolver returns `nil` for all-ages — coerce to 0 so the comparison
+      # below is unambiguous.
+      min_age = begin
+        AgeRestrictions::Resolver.effective_min_age(event: event, ticket_type: ticket_type).to_i
+      rescue StandardError
+        AgeRuleCutoffs.min_age_for_enum(event.age_restriction_before_type_cast)
+      end
+      min_age.positive? ? :ambiguous : :eligible
     end
   end
 end
