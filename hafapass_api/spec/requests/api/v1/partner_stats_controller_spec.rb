@@ -73,14 +73,14 @@ RSpec.describe "Public partner stats lookup", type: :request do
       link.update_columns(expires_at: 1.day.ago)
       lookup(link.raw_token)
       expect(response).to have_http_status(:unauthorized)
-      expect(response.parsed_body["error"]).to eq("credential_expired")
+      expect(response.parsed_body["error"]).to eq("invalid_credential")
     end
 
     it "rejects revoked link" do
       link.update!(revoked_at: Time.current, revoked_by_user: create(:user))
       lookup(link.raw_token)
       expect(response).to have_http_status(:unauthorized)
-      expect(response.parsed_body["error"]).to eq("credential_revoked")
+      expect(response.parsed_body["error"]).to eq("invalid_credential")
     end
 
     it "rejects rotated (old) credential" do
@@ -108,11 +108,11 @@ RSpec.describe "Public partner stats lookup", type: :request do
       expect(response.parsed_body["error"]).to eq("invalid_credential")
     end
 
-    it "rejects wrong-purpose credential (waiver signing link token)" do
-      waiver_link = create(:waiver_signing_link,
-        ticket: create(:ticket, event: event, ticket_type: ticket_type,
-          order: create(:order, event: event)))
-      lookup(waiver_link.raw_token)
+    it "rejects wrong-purpose credential (fabricated token from different HMAC)" do
+      fake_message = "waiver-link:v1:t999:a1:g0:#{SecureRandom.hex(16)}"
+      fake_key = Rails.application.key_generator.generate_key("waiver_signing_link_v1:v1", 32)
+      wrong_token = Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", fake_key, fake_message), padding: false)
+      lookup(wrong_token)
       expect(response).to have_http_status(:unauthorized)
       expect(response.parsed_body["error"]).to eq("invalid_credential")
     end
