@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1526,9 +1526,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.string "correction_reference", limit: 128
     t.datetime "superseded_at"
     t.string "superseded_reason", limit: 64
+    t.datetime "content_finalized_at"
+    t.datetime "content_purged_at"
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
+    t.index ["content_finalized_at", "id"], name: "idx_message_deliveries_content_purge_candidates", where: "((content_finalized_at IS NOT NULL) AND (content_purged_at IS NULL))"
     t.index ["created_at", "id"], name: "idx_waitlist_deliveries_pending_reconciliation", where: "((reconciled_at IS NULL) AND ((template)::text = ANY (ARRAY[('waitlist_notification'::character varying)::text, ('waitlist_offer'::character varying)::text])) AND (status = ANY (ARRAY[2, 3, 6, 7])))"
     t.index ["event_id", "delivery_lane"], name: "index_message_deliveries_on_event_id_and_delivery_lane"
     t.index ["event_id"], name: "index_message_deliveries_on_event_id"
@@ -1548,6 +1551,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
     t.check_constraint "NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_payload IS NOT NULL) AND NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_wire_body IS NOT NULL) AND NOT (encrypted_outbound_payload IS NOT NULL AND outbound_wire_body IS NOT NULL)", name: "message_deliveries_single_content_format"
     t.check_constraint "attempts >= 0", name: "message_deliveries_attempts_nonnegative"
+    t.check_constraint "content_purged_at IS NULL OR content_finalized_at IS NOT NULL AND content_purged_at >= content_finalized_at", name: "message_deliveries_content_purge_requires_finalized"
+    t.check_constraint "content_purged_at IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND outbound_payload = '{}'::jsonb AND encrypted_outbound_payload IS NULL AND outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL", name: "message_deliveries_content_purge_clears_content"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "delivery_lane::text = ANY (ARRAY['standard'::character varying::text, 'bulk_transactional'::character varying::text])", name: "message_deliveries_delivery_lane_valid"
     t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
@@ -3515,6 +3520,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.check_constraint "renderer = ANY (ARRAY[0, 1])", name: "venue_layouts_renderer_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "venue_layouts_status_valid"
     t.check_constraint "version > 0", name: "venue_layouts_version_positive"
+  end
+
+  create_table "venue_map_previews", force: :cascade do |t|
+    t.string "lookup_key", null: false
+    t.string "content_type", default: "image/jpeg", null: false
+    t.binary "image_data", null: false
+    t.integer "byte_size", null: false
+    t.integer "width", null: false
+    t.integer "height", null: false
+    t.datetime "fetched_at", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["lookup_key"], name: "index_venue_map_previews_on_lookup_key", unique: true
+    t.check_constraint "byte_size > 0", name: "venue_map_previews_byte_size_positive"
+    t.check_constraint "width > 0 AND height > 0", name: "venue_map_previews_dimensions_positive"
   end
 
   create_table "venue_seats", force: :cascade do |t|

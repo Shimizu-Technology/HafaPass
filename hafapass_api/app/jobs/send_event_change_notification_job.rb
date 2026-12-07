@@ -11,13 +11,16 @@ class SendEventChangeNotificationJob < ApplicationJob
     delivery = MessageDelivery.find_by(id: delivery_id)
     return unless change && order && delivery
     unless EventChange::TYPES.include?(change.change_type)
-      delivery.update!(status: :cancelled)
+      delivery.with_lock { delivery.update_with_finalization!({ status: :cancelled }, now: Time.current) }
       return
     end
 
     delivery.update!(attempts: delivery.attempts + 1)
     EmailService.send_event_change_notification(change, order)
-    delivery.update!(status: :sent, sent_at: Time.current, last_error: nil)
+    delivery.with_lock do
+      now = Time.current
+      delivery.update_with_finalization!({ status: :sent, sent_at: now, last_error: nil }, now: now)
+    end
   rescue => e
     delivery&.update!(status: :failed, last_error: e.message)
     raise

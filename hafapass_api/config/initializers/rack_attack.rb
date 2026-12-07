@@ -459,6 +459,24 @@ class Rack::Attack
     req.ip if map_location_parse_request.call(req)
   end
 
+  # Public static venue map preview images are cached durably per venue coordinate,
+  # but cold misses contact Geoapify. Keep a CGNAT-safe per-IP budget across path variants.
+  event_map_preview_request = lambda do |req|
+    (req.get? || req.head?) && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
+      %r{\A/+api/+v1/+events/+[^/]+/+map_preview(?:\.[^/]+)?/*\z}
+    )
+  end
+  throttle("event-map-preview/ip-1m",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_PREVIEW_PER_IP_1M", 120) },
+    period: 1.minute) do |req|
+    req.ip if event_map_preview_request.call(req)
+  end
+  throttle("event-map-preview/ip-1h",
+    limit: proc { |_req| env_limit("RACK_ATTACK_MAP_PREVIEW_PER_IP_1H", 1200) },
+    period: 1.hour) do |req|
+    req.ip if event_map_preview_request.call(req)
+  end
+
   # Funnel telemetry is intentionally anonymous but still write-heavy
   # (CGNAT-safe default: 600/min; tunable via RACK_ATTACK_MARKETPLACE_FUNNEL_PER_IP_1M).
   throttle("marketplace-funnel/ip", limit: proc { |_req| env_limit("RACK_ATTACK_MARKETPLACE_FUNNEL_PER_IP_1M", 600) }, period: 1.minute) do |req|
