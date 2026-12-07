@@ -2,9 +2,26 @@
 
 module Waivers
   class SignViaLink
-    class Error < StandardError; end
-    class NotFoundError < Error; end
-    class SigningError < Error; end
+    class Error < StandardError
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        @code = code
+        super(message)
+      end
+    end
+
+    class NotFoundError < Error
+      def initialize(message = nil, code: "waiver_link_not_found")
+        super(message, code: code || "waiver_link_not_found")
+      end
+    end
+
+    class SigningError < Error
+      def initialize(message = nil, code: "waiver_validation_failed")
+        super(message, code: code || "waiver_validation_failed")
+      end
+    end
 
     class << self
       def lookup(token:)
@@ -48,12 +65,13 @@ module Waivers
         }
       end
 
-      def sign!(token:, waivers_payload:, ip_address: nil, user_agent: nil)
+      def sign!(token:, waivers_payload:, expected_required_waiver_ids: nil, ip_address: nil, user_agent: nil)
         link = WaiverSigningLink.find_by_raw_token(token)
         raise NotFoundError, "This waiver link is invalid or no longer available" unless link
 
         entries = normalize_entries(waivers_payload)
         raise SigningError, "Provide waiver signature details to continue" if entries.empty?
+        expected_required_ids = Waivers::SignatureValidator.normalize_expected_required_waiver_ids(expected_required_waiver_ids)
 
         result = nil
         target_ticket = Waivers::TicketStatus.signing_ticket_for(link.ticket)
@@ -72,7 +90,10 @@ module Waivers
           entries_by_waiver = {}
           entries.each do |entry|
             waiver_id = Integer((entry[:event_waiver_id] || entry["event_waiver_id"]).to_s, exception: false)
-            raise SigningError, "Waiver not found for this ticket" unless waiver_id && waivers_by_id.key?(waiver_id)
+            unless waiver_id && waivers_by_id.key?(waiver_id)
+              code = obsolete_event_waiver_id?(ticket, waiver_id) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise SigningError.new("Waiver not found for this ticket", code: code)
+            end
             raise SigningError, "Duplicate waiver submission" if entries_by_waiver.key?(waiver_id)
 
             entries_by_waiver[waiver_id] = entry
@@ -83,7 +104,8 @@ module Waivers
 
             entry = entries_by_waiver[waiver.id]
             if waiver.required? && entry.nil?
-              raise SigningError, "You must sign #{waiver.title} before continuing"
+              code = missing_required_waiver_stale?(waivers, acceptances_by_waiver, entries_by_waiver, expected_required_ids) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise SigningError.new("You must sign #{waiver.title} before continuing", code: code)
             end
             next unless entry
 
@@ -141,11 +163,18 @@ module Waivers
 
         result
       rescue Passes::Locking::LockSetChanged
-        raise SigningError, "This pass was updated while signing. Please try again."
+        raise SigningError.new("This pass was updated while signing. Please try again.", code: "waiver_pass_updated")
       rescue Waivers::SignatureValidator::ValidationError => e
-        raise SigningError, e.message
+        raise SigningError.new(e.message, code: e.code)
       rescue ActiveRecord::RecordInvalid => e
-        raise SigningError, e.record.errors.full_messages.to_sentence
+        already_signed = e.record.is_a?(WaiverAcceptance) &&
+          e.record.errors.details[:event_waiver_id].any? { |detail| detail[:error] == :taken }
+        raise SigningError.new(
+          e.record.errors.full_messages.to_sentence,
+          code: already_signed ? "waiver_already_signed" : "waiver_validation_failed"
+        )
+      rescue ActiveRecord::RecordNotUnique
+        raise SigningError.new("This waiver has already been signed", code: "waiver_already_signed")
       end
 
       private
@@ -235,16 +264,19 @@ module Waivers
 
       def ensure_signable!(link, ticket)
         if ticket.cancelled? || ticket.order.cancelled? || ticket.order.refunded? || ticket.order.expired?
-          raise SigningError, "This ticket has been cancelled and no longer needs a waiver"
+          raise SigningError.new("This ticket has been cancelled and no longer needs a waiver", code: "waiver_cancelled")
         end
         if ticket.transferred? || link.revoked_at.present? || link.holder_generation != ticket.waiver_generation
-          raise SigningError, "This waiver link is no longer valid"
+          raise SigningError.new("This waiver link is no longer valid", code: "waiver_revoked")
         end
         if link.used_at.present?
-          raise SigningError, "This waiver has already been signed"
+          raise SigningError.new("This waiver has already been signed", code: "waiver_already_signed")
         end
         if link.expired?
-          raise SigningError, "This waiver link has expired. Contact the event organizer for a new link."
+          raise SigningError.new(
+            "This waiver link has expired. Contact the event organizer for a new link.",
+            code: "waiver_expired"
+          )
         end
       end
 
@@ -268,6 +300,25 @@ module Waivers
             accepted_at: acceptance.accepted_at
           } : nil
         }
+      end
+
+      def obsolete_event_waiver_id?(ticket, waiver_id)
+        return false unless waiver_id&.positive?
+
+        event_ids = Waivers::TicketStatus.event_ids_for_signing_ticket(ticket)
+        EventWaiver.where(id: waiver_id, event_id: event_ids).exists?
+      end
+
+      # Advisory classification only: distinguishes a required-waiver set that
+      # changed after form load (refresh) from an incomplete current form. Never
+      # relaxes required-waiver enforcement or expands authorization.
+      def missing_required_waiver_stale?(waivers, acceptances_by_waiver, entries_by_waiver, expected_required_ids)
+        return false if expected_required_ids.nil?
+
+        missing_required_ids = waivers.filter_map do |waiver|
+          waiver.id if waiver.required? && !acceptances_by_waiver.key?(waiver.id) && !entries_by_waiver.key?(waiver.id)
+        end
+        (missing_required_ids - expected_required_ids).any?
       end
     end
   end

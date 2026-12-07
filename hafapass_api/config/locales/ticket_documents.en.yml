@@ -13,6 +13,11 @@ en:
       seller_line: "Sold by %{seller} · Tickets by %{service}"
       age_badge: "%{age}+ · photo ID required"
       get_directions: "Get directions"
+    notice:
+      invalid_title: "This ticket is no longer valid"
+      invalid_body: "Open HåfaPass and sign in to see its current status."
+      unprintable_title: "Open your ticket in HåfaPass"
+      unprintable_body: "This ticket contains text that cannot be printed. Use the ticket link in this email."
     wallet:
       description: "Ticket for %{event}"
       status: "STATUS"

@@ -30,6 +30,25 @@ const responses = {
   }] },
   payouts: { payout_series: [{ id: 23, name: 'Tournament Series' }] },
 }
+const partnerSales = {
+  event: { id: 37, timezone: 'Pacific/Guam', currency: 'usd' },
+  calculated_at: '2026-12-07T09:30:00+10:00',
+  commission_base: 'Earned on organizer proceeds from tickets and items (donations excluded), less refund reversals. Payouts are shown separately.',
+  partners: [
+    { partner_id: 5, name: 'Alpha Bar', code: 'ALPHA', active: true, visits: 3, sales: 4, gross_charged_cents: 17050, refunded_cents: 1500,
+      net_charged_cents: 15550, net_units: 4, admitted: 3,
+      disputes: { open: { count: 1, amount_cents: 2000 }, won: { count: 0, amount_cents: 0 }, lost: { count: 1, amount_cents: 1500 },
+        late_win: { count: 0, amount_cents: 0 } },
+      commission: { earned_cents: 1050, reversed_cents: 150, booked_cents: 900, paid_out_cents: 0 } },
+    { partner_id: 6, name: 'Idle Partner', code: 'IDLE', active: false, visits: 0, sales: 0, gross_charged_cents: 0, refunded_cents: 0,
+      net_charged_cents: 0, net_units: 0, admitted: 0, disputes: {},
+      commission: { earned_cents: 0, reversed_cents: 0, booked_cents: 0, paid_out_cents: 0 } },
+  ],
+  totals: { visits: 3, sales: 4, net_charged_cents: 15550, commission: { booked_cents: 900 } },
+  visits_by_date: [{ partner_id: 5, date: '2026-12-01', visits: 2 }],
+  sales_by_completion_date: [{ partner_id: 5, date: '2026-11-20', sales: 1, gross_charged_cents: 3000 }],
+  refunds_by_refund_date: [{ partner_id: 5, date: '2026-12-03', refunds: 1, refunded_cents: 1000 }],
+}
 const roster = {
   attendees: [{ id: 7, attendee_name: 'Sample Attendee', buyer_name: 'Sample Buyer', ticket_type: 'Alumni',
     order_status_label: 'Paid', status: 'checked_in', pricing_tier: 'Early Bird',
@@ -54,6 +73,8 @@ function setup({ permissions = event.permissions, overrides = {} } = {}) {
     if (url === base) return Promise.resolve({ data: { ...event, permissions } })
     if (url.endsWith('/export.csv')) return Promise.resolve({ data: new Blob(['\uFEFFcsv']) })
     if (url.endsWith('/attendees')) return Promise.resolve({ data: overrides.roster || roster })
+    if (url.endsWith('/partner_sales_report')) return overrides.partners ? overrides.partners() : Promise.resolve({ data: partnerSales })
+    if (url.endsWith('/partner_stats_links')) return Promise.resolve({ data: { links: [] } })
     if (url.endsWith('/reports')) return Promise.resolve({ data: overrides[config.params.report_type] || responses[config.params.report_type] })
     throw new Error(`Unexpected route ${url}`)
   })
@@ -70,11 +91,11 @@ describe('EventReportsPage', () => {
     setup()
   })
 
-  it('shows all five views and preserves the existing payout and series links', async () => {
+  it('shows all six views and preserves the existing payout and series links', async () => {
     mount()
     expect(await screen.findByRole('cell', { name: /Early Bird/ })).toBeInTheDocument()
     expect(screen.getAllByText('$40.00')[0]).toBeInTheDocument()
-    expect(nav().getAllByRole('link')).toHaveLength(5)
+    expect(nav().getAllByRole('link')).toHaveLength(6)
 
     await userEvent.click(nav().getByRole('link', { name: 'Attendance & Door Pace' }))
     expect(await screen.findByText('6:30 PM')).toBeInTheDocument()
@@ -164,6 +185,49 @@ describe('EventReportsPage', () => {
     expect(await screen.findByText('6:30 PM')).toBeInTheDocument()
     expect(nav().queryByRole('link', { name: 'Sales by Price Window' })).not.toBeInTheDocument()
     expect(nav().queryByRole('link', { name: 'Payouts & Splits' })).not.toBeInTheDocument()
+    expect(nav().queryByRole('link', { name: 'Partner Sales' })).not.toBeInTheDocument()
     expect(apiClient.get).not.toHaveBeenCalledWith(`${base}/reports`, expect.objectContaining({ params: { report_type: 'sales_by_tier' } }))
+  })
+
+  it('opens partner sales to finance-only staff with its own endpoint and CSV', async () => {
+    const user = userEvent.setup()
+    setup({ permissions: { view_finance: true } })
+    mount('?tab=partners')
+    const table = await screen.findByRole('region', { name: 'Sales by partner' })
+    expect(within(table).getByRole('rowheader', { name: /Alpha Bar/ })).toBeInTheDocument()
+    expect(within(table).getByText('1 open ($20.00) · 1 lost ($15.00)')).toBeInTheDocument()
+    expect(within(table).getByText(/IDLE · inactive/)).toBeInTheDocument()
+    expect(within(table).getAllByText('$9.00')[0]).toBeInTheDocument()
+    expect(screen.getByText(/\(Pacific\/Guam\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Calculated Dec 7, 2026, 9:30 AM\./)).toBeInTheDocument()
+    expect(screen.getByText(/Booked commission: Earned on organizer proceeds .* Payouts are shown separately\./)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Sales by completion date' })).toHaveTextContent('2026-11-20')
+    expect(screen.getByRole('region', { name: 'Refunds by refund date' })).toHaveTextContent('$10.00')
+    expect(screen.queryByRole('combobox', { name: 'Ticket type' })).not.toBeInTheDocument()
+    expect(apiClient.get).toHaveBeenCalledWith(`${base}/partner_sales_report`, expect.objectContaining({ params: {} }))
+
+    await user.click(screen.getByRole('button', { name: 'Download CSV' }))
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'community-night-partner-sales.csv'))
+    expect(apiClient.get).toHaveBeenCalledWith(`${base}/partner_sales_report/export.csv`, expect.objectContaining({
+      responseType: 'blob', params: {},
+    }))
+  })
+
+  it('leaves shared filters from another tab out of the partner sales printout', async () => {
+    setup({ permissions: { view_finance: true } })
+    mount('?tab=partners&ticket_type_id=14&channel=box_office')
+    await screen.findByRole('region', { name: 'Sales by partner' })
+    expect(screen.queryByText('Alumni · Box office')).not.toBeInTheDocument()
+    expect(apiClient.get).toHaveBeenCalledWith(`${base}/partner_sales_report`, expect.objectContaining({ params: {} }))
+  })
+
+  it('keeps the other reports usable when the API does not serve partner sales yet', async () => {
+    setup({ overrides: { partners: () => Promise.reject({ response: { status: 404 } }) } })
+    mount('?tab=partners')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Partner sales are not available yet. Try again later.')
+    expect(screen.queryByText('This report is unavailable. Your event access may have changed.')).not.toBeInTheDocument()
+
+    await userEvent.click(nav().getByRole('link', { name: 'Sales by Price Window' }))
+    expect(await screen.findByRole('cell', { name: /Early Bird/ })).toBeInTheDocument()
   })
 })

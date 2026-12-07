@@ -723,4 +723,60 @@ RSpec.describe AgeRestrictions::Presenter do
         .to include(*extra_nights.map(&:title))
     end
   end
+
+  describe ".copy_for localization and fallback" do
+    let(:ja_age_copy) do
+      {
+        emails: {
+          age_disclosure: {
+            heading: "年齢確認と身分証明書",
+            photo_id_notice: "入場には写真付き身分証明書が必要です。",
+            no_refund_notice: "条件を満たさない場合、返金はできません。",
+            checkbox_label_18: "18歳以上の条件を確認しました。",
+            checkbox_label_21: "21歳以上の条件を確認しました。",
+            checkbox_label_mixed: "各公演の年齢条件を確認しました。",
+            checkbox_label_18_no_refund: "18歳以上・返金不可を確認しました。",
+            checkbox_label_21_no_refund: "21歳以上・返金不可を確認しました。",
+            checkbox_label_mixed_no_refund: "各公演の年齢条件・返金不可を確認しました。"
+          }
+        }
+      }
+    end
+
+    it "localizes notices and checkbox labels when locale is enabled and falls back to English when disabled or blank" do
+      with_runtime_translations(:ja, ja_age_copy) do
+        disabled_copy = described_class.copy_for(no_refund_disclosed: true, locale: "ja")
+        expect(disabled_copy[:photo_id_notice]).to eq(described_class::PHOTO_ID_NOTICE)
+        expect(disabled_copy[:no_refund_notice]).to eq(described_class::NO_REFUND_NOTICE)
+        expect(disabled_copy[:checkbox_label_21]).to include("21+ age rule")
+
+        with_locales_enabled(%w[en ja])
+        enabled_copy = described_class.copy_for(no_refund_disclosed: true, locale: "ja")
+        expect(enabled_copy).to include(
+          heading: "年齢確認と身分証明書",
+          photo_id_notice: "入場には写真付き身分証明書が必要です。",
+          no_refund_notice: "条件を満たさない場合、返金はできません。",
+          checkbox_label_18: "18歳以上・返金不可を確認しました。",
+          checkbox_label_21: "21歳以上・返金不可を確認しました。",
+          checkbox_label_mixed: "各公演の年齢条件・返金不可を確認しました。"
+        )
+
+        standard_copy = described_class.copy_for(no_refund_disclosed: false, locale: "ja")
+        expect(standard_copy).to include(
+          photo_id_notice: "入場には写真付き身分証明書が必要です。",
+          no_refund_notice: nil,
+          checkbox_label_18: "18歳以上の条件を確認しました。",
+          checkbox_label_21: "21歳以上の条件を確認しました。",
+          checkbox_label_mixed: "各公演の年齢条件を確認しました。"
+        )
+      end
+
+      with_locales_enabled(%w[en ja])
+      with_runtime_translations(:ja, emails: { age_disclosure: { photo_id_notice: "\u3000", checkbox_label_18: "  " } }) do
+        fallback_copy = described_class.copy_for(no_refund_disclosed: false, locale: "ja")
+        expect(fallback_copy[:photo_id_notice]).to eq(described_class::PHOTO_ID_NOTICE)
+        expect(fallback_copy[:checkbox_label_18]).to include("18+ age rule")
+      end
+    end
+  end
 end

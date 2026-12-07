@@ -20,7 +20,8 @@ it('uses the selected Japanese locale for recovery links and free/current-priced
   // Copy comes from the generated ja.json, so assert against it rather than a fixed wording.
   // The free event shows once on its card and once inside the hero deck.
   expect(await screen.findAllByText(ja.events.free)).toHaveLength(2)
-  expect(screen.getByText(`${ja.events.from} $12.50`)).toBeInTheDocument()
+  // The price is bound into the translated sentence, so the language can place it.
+  expect(screen.getByText(i18n.t('events.fromPrice', { price: '$12.50' }))).toBeInTheDocument()
   expect(screen.getByRole('link', { name: ja.footer.findTickets })).toHaveAttribute('href', '/orders/recover')
   expect(screen.getByRole('link', { name: ja.footer.contactSupport }).getAttribute('href')).toMatch(/^mailto:/)
   expect(screen.getByRole('heading', { name: ja.footer.help })).toBeInTheDocument()

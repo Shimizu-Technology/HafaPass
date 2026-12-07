@@ -51,6 +51,7 @@ module Sponsors
         @package.lines.create!(event_id: hold.ticket_type.event_id, ticket_type_id: hold.ticket_type_id,
           inventory_allocation: hold, per_type_cap: per_type_cap)
         hold.update!(sponsor_package: @package, auto_release_at: @package.claim_deadline_at)
+        bump_sponsor_manifest_generations!
       end
     end
 
@@ -66,6 +67,7 @@ module Sponsors
 
         @lines.fetch(hold.id).destroy!
         hold.update!(sponsor_package: nil, auto_release_at: nil)
+        bump_sponsor_manifest_generations!
       end
     end
 
@@ -171,6 +173,27 @@ module Sponsors
       unredeemed_assignment!(entry, allocation.id)
       authorize!(:manage_attendees, event: @events.fetch(entry.event_id))
       events
+    end
+
+    # Named comp issuance (Sponsors::CompIssuer). The checkout attempt comes
+    # first, then the common prefix: organization FOR KEY SHARE → selling and
+    # pass events → ticket types → allocations → package. The issuer locks
+    # tiers next and issues every order inside this transaction.
+    def lock_comp_issuance!(attempt, lease_token, allocation_ids)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          attempt.lock!
+          attempt.verify_owner!(lease_token)
+          @package.organization.lock!("FOR KEY SHARE")
+          lock_context!(candidate: nil, entry: nil)
+          authorize_inventory!
+          holds = allocation_ids.map { |id| linked_hold!(id) }
+          holds.each { |hold| authorize!(:manage_attendees, event: @events.fetch(@types.fetch(hold.ticket_type_id).event_id)) }
+          raise Invalid, "This package is closed to new comps." unless @package.accepts_assignments?
+
+          yield @events, @types, holds.index_by(&:id)
+        end
+      end
     end
 
     private
@@ -303,6 +326,15 @@ module Sponsors
       ActiveRecord.after_all_transactions_commit do
         [event, *included].uniq(&:id).each(&:notify_waitlist_if_available)
       end
+    end
+
+    # Atomically invalidate cached manifests for every event whose scanner
+    # tickets now carry (or no longer carry) a sponsor_comp_label. @events is
+    # the full locked set for this transaction (direct-ticket events + pass-child
+    # events), already sorted by event_id per LOCKING.md ordering.
+    def bump_sponsor_manifest_generations!
+      Event.where(id: @events.keys).order(:id)
+        .update_all("admission_manifest_generation = admission_manifest_generation + 1")
     end
   end
 end

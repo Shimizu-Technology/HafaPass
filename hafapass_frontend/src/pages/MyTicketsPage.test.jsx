@@ -4,7 +4,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
 import apiClient from '../api/client'
+import en from '../locales/en.json'
 import MyTicketsPage from './MyTicketsPage'
 
 const launch = vi.hoisted(() => ({ value: {} }))
@@ -541,5 +544,70 @@ describe('tonight at the door', () => {
     renderPage()
     await screen.findAllByText('Alumni night')
     expect(screen.queryByRole('region', { name: /Tonight/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('MyTicketsPage buyer error localization', () => {
+  beforeEach(() => { apiClient.get.mockReset(); apiClient.post.mockReset().mockResolvedValue({ data: {} }) })
+
+  async function createJaI18n() {
+    const instance = i18next.createInstance()
+    await instance.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            ...en,
+            buyerAccount: {
+              ...en.buyerAccount,
+              myTicketsPage: {
+                ...en.buyerAccount.myTicketsPage,
+                weCouldnTLoadYourTicketsTryAgain: 'チケットを読み込めませんでした。もう一度お試しください。',
+                weCouldnTRefreshYourTicketsReloadThe: 'チケットを更新できませんでした。ページを再読み込みしてください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+    return instance
+  }
+
+  it('localizes unmapped 503 initial-load errors in Japanese without leaking raw English server prose', async () => {
+    const i18n = await createJaI18n()
+    apiClient.get.mockRejectedValueOnce({
+      response: { status: 503, data: { code: 'identity_lookup_failed', error: 'Clerk identity lookup failed' } },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <HelmetProvider><MemoryRouter><MyTicketsPage /></MemoryRouter></HelmetProvider>
+      </I18nextProvider>,
+    )
+
+    expect(await screen.findByText('チケットを読み込めませんでした。もう一度お試しください。')).toBeInTheDocument()
+    expect(screen.queryByText('Clerk identity lookup failed')).not.toBeInTheDocument()
+  })
+
+  it('localizes unmapped 503 partial-load errors in Japanese while preserving loaded tickets', async () => {
+    const i18n = await createJaI18n()
+    apiClient.get
+      .mockResolvedValueOnce({ data: { tickets: [ticket], meta: { next_page: 2 } } })
+      .mockRejectedValueOnce({
+        response: { status: 503, data: { code: 'identity_lookup_failed', error: 'Clerk identity lookup failed' } },
+      })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <HelmetProvider><MemoryRouter><MyTicketsPage /></MemoryRouter></HelmetProvider>
+      </I18nextProvider>,
+    )
+
+    expect(await screen.findByText('Island workshop')).toBeInTheDocument()
+    expect(await screen.findByText('チケットを更新できませんでした。ページを再読み込みしてください。')).toBeInTheDocument()
+    expect(screen.queryByText('Clerk identity lookup failed')).not.toBeInTheDocument()
   })
 })

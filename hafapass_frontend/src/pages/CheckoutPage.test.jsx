@@ -4,8 +4,11 @@ import { useAuth } from '@clerk/clerk-react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useOutlet } from 'react-router-dom'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
 import { motion, AnimatePresence } from 'framer-motion'
 import CheckoutPage, { PARTNER_REF_SUBMIT_WAIT_MS } from './CheckoutPage'
+import en from '../locales/en.json'
 import apiClient from '../api/client'
 import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import { createPartnerRefCarry, promoterRefFor, resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
@@ -918,6 +921,11 @@ describe('registration error recovery', () => {
   })
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
   function mount() { render(<MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event, lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}><Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes></MemoryRouter>) }
+  // Submit re-syncs the event, so the served event must match the routed one.
+  function serveEvent(servedEvent) {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate', buyer_terms_version: 'qa-v1', service_fee_percent: '3.0', service_fee_flat_cents: 0 } : servedEvent }))
+    return servedEvent
+  }
   it('focuses the missing dynamic answer and links its error, then moves to the missing waiver without losing answers', async () => {
     mount(); const user = userEvent.setup()
     await user.type(await screen.findByLabelText("Full name"), 'Synthetic Buyer')
@@ -980,7 +988,208 @@ describe('registration error recovery', () => {
         expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 0, mode: 'sign_now', participant_name: 'Juan Cruz', signed_name: 'Juan Cruz' }),
         expect.objectContaining({ event_waiver_id: 19, ticket_type_id: 7, index: 1, mode: 'sign_later', participant_name: 'Maria Santos', participant_email: 'maria@example.invalid' }),
       ],
+      required_waiver_ids: [19],
     })))
+  })
+
+  it('maps typed checkout waiver error codes to localized copy on non-English locales while preserving start-new-checkout state', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            ...en,
+            waivers: {
+              ...en.waivers,
+              errors: {
+                ...en.waivers.errors,
+                minorAgeInvalid: '0〜17歳の有効な年齢を入力してください。',
+                minorDobInvalid: '18歳未満の有効な生年月日を入力してください。',
+              },
+              signPage: {
+                ...en.waivers.signPage,
+                versionMismatchError: '同意書が更新されました。再読み込みして最新版を確認してください。',
+                submitFallbackError: '署名を保存できませんでした。入力内容を確認してください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    const cases = [
+      {
+        code: 'waiver_version_mismatch',
+        error: 'You must accept the current version of Synthetic participation rules',
+        expected: '同意書が更新されました。再読み込みして最新版を確認してください。',
+      },
+      {
+        code: 'waiver_minor_age_invalid',
+        error: "Enter the minor's age (0 to 17) for Synthetic participation rules",
+        expected: '0〜17歳の有効な年齢を入力してください。',
+      },
+      {
+        code: 'waiver_minor_dob_invalid',
+        error: 'Date of birth must be under 18 for Synthetic participation rules',
+        expected: '18歳未満の有効な生年月日を入力してください。',
+      },
+      {
+        code: 'waiver_validation_failed',
+        error: "Type the participant's full name to sign Synthetic participation rules",
+        expected: '署名を保存できませんでした。入力内容を確認してください。',
+      },
+    ]
+
+    for (const testCase of cases) {
+      apiClient.post.mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: { code: testCase.code, error: testCase.error, checkout_recovery_required: false },
+        },
+      })
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: serveEvent({ ...event, registration_questions: [] }), lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}>
+          <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.type(document.getElementById('waiver-19-7-0-signed-name'), 'Juan Cruz')
+
+    for (const testCase of cases) {
+      await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(testCase.expected)
+      expect(alert).not.toHaveTextContent(testCase.error)
+      expect(within(alert).getByRole('button', { name: 'Start a new checkout' })).toBeInTheDocument()
+    }
+  })
+
+  it('preserves specific English validation details for coded waiver_validation_failed payloads and falls back when detail is absent', async () => {
+    apiClient.post
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: {
+            code: 'waiver_validation_failed',
+            error: 'Participant name for Synthetic participation rules is too long',
+            checkout_recovery_required: false,
+          },
+        },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: {
+            code: 'waiver_validation_failed',
+            checkout_recovery_required: false,
+          },
+        },
+      })
+
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: serveEvent({ ...event, registration_questions: [] }), lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}>
+        <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.type(document.getElementById('waiver-19-7-0-signed-name'), 'Juan Cruz')
+
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+    const detailAlert = await screen.findByRole('alert')
+    expect(detailAlert).toHaveTextContent('Participant name for Synthetic participation rules is too long')
+    expect(detailAlert).not.toHaveTextContent(en.waivers.signPage.submitFallbackError)
+    expect(within(detailAlert).getByRole('button', { name: 'Start a new checkout' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+    const fallbackAlert = await screen.findByRole('alert')
+    expect(fallbackAlert).toHaveTextContent(en.waivers.signPage.submitFallbackError)
+    expect(within(fallbackAlert).getByRole('button', { name: 'Start a new checkout' })).toBeInTheDocument()
+  })
+
+  it('localizes uncoded checkout errors and CheckoutAttemptConflict in Japanese while preserving English and same-attempt recovery', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            ...en,
+            buyer: {
+              ...en.buyer,
+              Checkout: {
+                ...en.buyer.Checkout,
+                somethingWentWrongRetryToRecoverTheSame: '問題が発生しました。同じチェックアウトを復元するため再試行してください。',
+                recoverEarlierCheckout: '前のチェックアウトを復元',
+              },
+            },
+            orderAccess: {
+              errors: {
+                checkoutAttemptConflict: '前のチェックアウトが未確定です。注文内容を変更する前に復元してください。',
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    // Uncoded 503 with recovery still required (attempt stays saved) -> localized fallback, no raw English leak
+    apiClient.post.mockRejectedValueOnce({
+      response: {
+        status: 503,
+        data: { error: 'Raw English checkout failure', checkout_recovery_required: true },
+      },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter initialEntries={[{ pathname: '/checkout/registration', state: { event: serveEvent({ ...event, registration_questions: [], waivers: [] }), lineItems: [{ ticket_type_id: 7, quantity: 1 }] } }]}>
+          <Routes><Route path='/checkout/:slug' element={<CheckoutPage />} /></Routes>
+        </MemoryRouter>
+      </I18nextProvider>,
+    )
+
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Full name'), 'Juan Cruz')
+    await user.type(screen.getByLabelText('Email address'), 'juan@example.invalid')
+    await user.click(document.getElementById('termsAccepted'))
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      required_waiver_ids: [],
+    })))
+    const firstAlert = await screen.findByRole('alert')
+    expect(firstAlert).toHaveTextContent('問題が発生しました。同じチェックアウトを復元するため再試行してください。')
+    expect(firstAlert).not.toHaveTextContent('Raw English checkout failure')
+    expect(within(firstAlert).getByRole('button', { name: '前のチェックアウトを復元' })).toBeInTheDocument()
+
+    // Editing email while an earlier attempt is unconfirmed triggers CheckoutAttemptConflict -> localized key + recovery button
+    await user.clear(screen.getByLabelText('Email address'))
+    await user.type(screen.getByLabelText('Email address'), 'other@example.invalid')
+    await user.click(screen.getByRole('button', { name: /Get free tickets|Place order/ }))
+
+    const conflictAlert = await screen.findByRole('alert')
+    expect(conflictAlert).toHaveTextContent('前のチェックアウトが未確定です。注文内容を変更する前に復元してください。')
+    expect(conflictAlert).not.toHaveTextContent('An earlier checkout is still unconfirmed')
+    expect(within(conflictAlert).getByRole('button', { name: '前のチェックアウトを復元' })).toBeInTheDocument()
   })
 })
 

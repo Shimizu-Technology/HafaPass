@@ -5,7 +5,7 @@ import apiClient from '../../api/client'
 import EventWorkspace from '../../components/EventWorkspace'
 import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
 import { saveBlob } from '../../utils/download'
-import { AttendanceReport, DemographicsReport, PayoutsReport, RegistrationReport, SalesReport } from './EventReportViews'
+import { AttendanceReport, DemographicsReport, PartnerSalesReport, PayoutsReport, RegistrationReport, SalesReport } from './EventReportViews'
 import './eventReports.css'
 
 const VIEWS = [
@@ -14,6 +14,7 @@ const VIEWS = [
   { tab: 'demographics', label: 'Attendee Answers & Sizes', type: 'demographics', permission: 'view_attendees' },
   { tab: 'registrations', label: 'Registrations & Teams', type: 'registrations_roster', permission: 'view_attendees' },
   { tab: 'payouts', label: 'Payouts & Splits', type: 'payouts', permission: 'view_finance' },
+  { tab: 'partners', label: 'Partner Sales', type: 'partner_sales', permission: 'view_finance' },
 ]
 const CHANNELS = { online: 'Online', box_office: 'Box office', guest_list: 'Guest list' }
 const STATUSES = { checked_in: 'Checked in', not_checked_in: 'Not checked in', paid: 'Paid', partially_refunded: 'Partially refunded', refunded: 'Refunded', cancelled: 'Cancelled' }
@@ -98,12 +99,15 @@ function ReportSession({ views, event, path, beginRequest }) {
   }
   const roster = view.tab === 'registrations'
   const payouts = view.tab === 'payouts'
-  const filterKeys = payouts ? [] : roster ? [...FILTER_KEYS, ...ROSTER_FILTERS] : FILTER_KEYS
+  // Partner sales has its own endpoint and no shared filters.
+  const partners = view.tab === 'partners'
+  const filterKeys = payouts || partners ? [] : roster ? [...FILTER_KEYS, ...ROSTER_FILTERS] : FILTER_KEYS
   const filters = Object.fromEntries(filterKeys.filter(key => params.has(key)).map(key => [key, params.get(key)]))
-  const requestFilters = { ...filters, ...(roster ? { active_only: 'true', page: filter('page') || '1' } : { report_type: view.type }) }
-  const requestKey = new URLSearchParams(requestFilters).toString()
+  const requestFilters = partners ? {} : { ...filters, ...(roster ? { active_only: 'true', page: filter('page') || '1' } : { report_type: view.type }) }
   const base = `/organizer/events/${event.id}`
-  const endpoint = `${base}/${roster ? 'attendees' : 'reports'}`
+  const endpoint = `${base}/${roster ? 'attendees' : partners ? 'partner_sales_report' : 'reports'}`
+  const query = new URLSearchParams(requestFilters).toString()
+  const requestKey = `${endpoint}?${query}`
   const [result, setResult] = useState(null)
   const [attempt, retry] = useState(0)
   const currentResult = result?.requestKey === requestKey && result?.attempt === attempt ? result : null
@@ -121,10 +125,15 @@ function ReportSession({ views, event, path, beginRequest }) {
   useEffect(() => {
     const request = beginRequest()
     if (!request) return
-    apiClient.get(endpoint, { params: Object.fromEntries(new URLSearchParams(requestKey)), ...request.config }).then(({ data }) => {
+    apiClient.get(endpoint, { params: Object.fromEntries(new URLSearchParams(query)), ...request.config }).then(({ data }) => {
       if (request.current()) setResult({ requestKey, attempt, data })
     }).catch(error => {
       if (!request.current()) return
+      // A 404 here means the API does not serve partner sales yet; the event itself just loaded.
+      if (partners && error.response?.status === 404) {
+        setResult({ requestKey, attempt, error: 'Partner sales are not available yet. Try again later.' })
+        return
+      }
       if (deniedResponse(error)) {
         setDenied(true)
         exportRequest.current?.controller.abort()
@@ -134,7 +143,7 @@ function ReportSession({ views, event, path, beginRequest }) {
       setResult({ requestKey, attempt, error: message })
     }).finally(request.release)
     return () => { request.controller.abort(); request.release() }
-  }, [attempt, beginRequest, endpoint, requestKey])
+  }, [attempt, beginRequest, endpoint, partners, query, requestKey])
 
   const download = async () => {
     if (exportRequest.current) return
@@ -143,8 +152,8 @@ function ReportSession({ views, event, path, beginRequest }) {
     exportRequest.current = request
     setExportState({ kind: 'loading', requestKey })
     try {
-      const { data } = await apiClient.get(`${base}/reports/export.csv`, {
-        ...request.config, responseType: 'blob', params: { ...filters, report_type: view.type },
+      const { data } = await apiClient.get(partners ? `${base}/partner_sales_report/export.csv` : `${base}/reports/export.csv`, {
+        ...request.config, responseType: 'blob', params: partners ? {} : { ...filters, report_type: view.type },
       })
       if (typeof data.text === 'function' && (await data.text()).includes('EXPORT INCOMPLETE: an error stopped this file early.')) {
         throw new Error('Incomplete CSV')
@@ -172,7 +181,8 @@ function ReportSession({ views, event, path, beginRequest }) {
   const question = data?.registration_questions?.find(row => String(row.question_id) === filter('question_id'))
   const answerLabel = question?.kind === 'checkbox' ? (({ true: 'Yes', false: 'No' })[answerValue] || answerValue) : answerValue
   const chipLabel = question ? `${question.prompt} · ${answerLabel}` : `Answer · ${answerLabel}`
-  const selectedFilters = [
+  // Payouts and partner sales ignore the shared filters, so their printout never lists them.
+  const selectedFilters = payouts || partners ? [] : [
     event.ticket_types?.find(type => String(type.id) === filter('ticket_type_id'))?.name,
     CHANNELS[filter('channel')], STATUSES[filter('status')], roster && filter('question_id') && chipLabel,
     roster && filter('search') && `Search · ${filter('search')}`,
@@ -180,13 +190,13 @@ function ReportSession({ views, event, path, beginRequest }) {
   const visibleExport = exportState?.requestKey === requestKey ? exportState.kind : null
 
   return <>
-    <nav aria-label="Report views" className="grid grid-cols-2 gap-2 xl:grid-cols-5 event-report-controls">
+    <nav aria-label="Report views" className="grid grid-cols-2 gap-2 xl:grid-cols-6 event-report-controls">
       {views.map(item => <Link key={item.tab} to={to({ tab: item.tab, page: null })} aria-current={view.tab === item.tab ? 'page' : undefined}
         className={`flex min-h-12 items-center rounded-lg border px-3 py-2 font-semibold leading-snug ${view.tab === item.tab
           ? 'border-brand-800 bg-brand-800 text-white' : 'border-neutral-400 bg-white text-neutral-900 hover:bg-neutral-100'}`}>{item.label}</Link>)}
     </nav>
 
-    {!payouts && <div className="event-report-controls space-y-4 rounded-xl border border-neutral-200 bg-white p-4">
+    {!payouts && !partners && <div className="event-report-controls space-y-4 rounded-xl border border-neutral-200 bg-white p-4">
       <div className="flex flex-wrap items-end gap-3">
         <ReportSelect label="Ticket type" value={filter('ticket_type_id')} onChange={value => change({ ticket_type_id: value })}
           placeholder="All ticket types" choices={(event.ticket_types || []).map(type => [type.id, type.name])} />
@@ -235,6 +245,7 @@ function ReportSession({ views, event, path, beginRequest }) {
       to({ tab: 'registrations', question_id: question.question_id, answer_value: question.kind === 'short_text' ? bucket.label : bucket.value, search: null, page: null })} />}
     {data && roster && <RegistrationReport data={data} changePage={page => change({ page })} />}
     {data && payouts && <PayoutsReport series={data.payout_series} eventId={event.id} />}
+    {data && partners && <PartnerSalesReport data={data} eventId={event.id} />}
   </>
 }
 

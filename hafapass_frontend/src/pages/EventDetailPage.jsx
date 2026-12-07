@@ -361,7 +361,7 @@ function EventDetailContent() {
         if (!active || liveRoute.current.slug !== slug) return
         const withdrawn = error.response?.status === 410 && error.response?.data?.code === 'offer_withdrawn' && error.response?.data?.event_slug === slug
         setWaitlistOfferResult({ token: waitlistOfferToken, offer: { error: withdrawn
-          ? "This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available"
+          ? translation.current('buyer.EventDetail.offerWithdrawn')
           : translation.current('buyer.EventDetail.offerUnavailable') } })
       })
     return () => { active = false }
@@ -495,7 +495,7 @@ function EventDetailContent() {
       : { ...current, [kind === 'favorite' ? 'favorited' : 'reminder']: !enabled })
     if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1' && kind !== 'follow') {
       update()
-      setActionNotice('Saved for this demo visit. Sign-in and email notifications are off in this preview.')
+      setActionNotice(t('buyer.EventDetail.demoSavedNotice'))
       return
     }
     try {
@@ -726,7 +726,7 @@ function EventDetailContent() {
                   )}
                   {hasDirections(event) && event.getting_there_notes && (
                     <dd className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                      <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                      <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                       {event.getting_there_notes}
                     </dd>
                   )}
@@ -840,7 +840,7 @@ function EventDetailContent() {
             <div className="min-w-0 lg:col-span-2 lg:col-start-1 lg:row-start-2">
               {/* Action buttons */}
               {!event.private_preview && (
-                <ChipRow role="group" ariaLabel="Event actions" bleed="mobile" className="">
+                <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="mobile" className="">
                   {event.starts_at && !closedStatus && (
                     <a
                       href={buildGoogleCalendarUrl(event)}

@@ -149,6 +149,7 @@ Rails.application.routes.draw do
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
       post "partner_landings", to: "partner_landings#create"
+      post "partner_stats/lookup", to: "partner_stats#lookup"
       resources :marketplace_funnel_events, only: [:create]
       post "map_locations/parse", to: "map_locations#parse"
 
@@ -190,6 +191,7 @@ Rails.application.routes.draw do
             post "lines/:allocation_id/assignments", action: :assign
             patch "lines/:allocation_id/assignments/:entry_id", action: :update_assignment
             delete "lines/:allocation_id/assignments/:entry_id", action: :cancel_assignment
+            post :comps, action: :issue_comps
           end
         end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do
@@ -369,6 +371,16 @@ Rails.application.routes.draw do
           post "attendees/:ticket_id/resend_waiver", to: "waiver_acceptances#resend", as: :resend_attendee_waiver
           get "reports", to: "reports#show"
           get "reports/export", to: "reports#export", defaults: { format: :csv }
+          get "partner_sales_report", to: "partner_sales_reports#show"
+          get "partner_sales_report/export", to: "partner_sales_reports#export", defaults: { format: :csv }
+          # p1.15. Shareable aggregate partner stats link (scoped :view_finance).
+          post "partner_stats_links", to: "partner_stats_links#create"
+          get "partner_stats_links", to: "partner_stats_links#show"
+          post "partner_stats_links/reveal", to: "partner_stats_links#reveal"
+          post "partner_stats_links/rotate", to: "partner_stats_links#rotate"
+          post "partner_stats_links/revoke", to: "partner_stats_links#revoke"
+          # p1.14. Finance-authorized reversal credits (scoped :manage_finance).
+          post "partner_commission_credits", to: "partner_commission_credits#create"
           post "sales_exports", to: "sales_exports#create"
           get "sales_exports", to: "sales_exports#index"
           get "sales_exports/door_list", to: "sales_exports#door_list"

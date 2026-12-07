@@ -1,11 +1,18 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
+import { I18nextProvider } from 'react-i18next'
+import i18next from 'i18next'
+import en from '../locales/en.json'
 
 const auth = vi.hoisted(() => ({ isLoaded: false, isSignedIn: false, user: null, getToken: vi.fn() }))
 const clear = vi.hoisted(() => vi.fn())
+const clerkProviderSpy = vi.hoisted(() => vi.fn())
 vi.mock('@clerk/clerk-react', () => ({
-  ClerkProvider: ({ children }) => children,
+  ClerkProvider: ({ children, ...props }) => {
+    clerkProviderSpy(props)
+    return children
+  },
   useAuth: () => ({ getToken: auth.getToken, isLoaded: auth.authLoaded, userId: auth.user?.id ?? null }),
   useUser: () => auth,
 }))
@@ -22,6 +29,7 @@ describe('account-bound scanner authentication bootstrap', () => {
     window.sessionStorage.clear()
     Object.assign(auth, { isLoaded: false, isSignedIn: false, user: null, authLoaded: undefined })
     clear.mockReset().mockResolvedValue(undefined)
+    clerkProviderSpy.mockReset()
     Wrapper = (await import('./ClerkProviderWrapper')).default
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
@@ -359,5 +367,104 @@ describe('account-bound scanner authentication bootstrap', () => {
     expect(window.localStorage.getItem('hafapass_scanner_binding_pending')).toBeNull()
     expect(screen.queryByText('Normal routes')).not.toBeInTheDocument()
     expect(screen.queryByText('Verified saved scanner')).not.toBeInTheDocument()
+  })
+
+  it('passes i18next-localized Clerk strings and renders a localized notranslate privacy lock alert', async () => {
+    const i18n = i18next.createInstance()
+    await i18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        ja: {
+          translation: {
+            auth: {
+              ...en.auth,
+              accountPreparationFailed: '保存されたイベントアクセスを消去できませんでした。',
+              retryAccountPreparation: 'アカウント準備を再試行',
+              clerk: {
+                ...en.auth.clerk,
+                signIn: { ...en.auth.clerk.signIn, title: 'HåfaPassにサインイン' },
+                userButton: { ...en.auth.clerk.userButton, openUserMenu: 'ユーザーメニューを開く' },
+              },
+            },
+          },
+        },
+      },
+      interpolation: { escapeValue: false },
+    })
+
+    window.localStorage.setItem('hafapass_scanner_user_id', 'owner-a')
+    clear.mockRejectedValueOnce(new Error('Storage unavailable'))
+    Object.assign(auth, { isLoaded: true, isSignedIn: false, user: null })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Wrapper><p>Normal routes</p></Wrapper>
+      </I18nextProvider>,
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('translate', 'no')
+    expect(alert).toHaveClass('notranslate')
+    expect(alert).toHaveTextContent('保存されたイベントアクセスを消去できませんでした。')
+    expect(screen.getByRole('button', { name: 'アカウント準備を再試行' })).toBeInTheDocument()
+
+    const latestProps = clerkProviderSpy.mock.calls.at(-1)[0]
+    expect(latestProps.localization.locale).toBe('ja-JP')
+    expect(latestProps.localization.signIn.start.title).toBe('HåfaPassにサインイン')
+    expect(latestProps.localization.userButton.action__openUserMenu).toBe('ユーザーメニューを開く')
+  })
+
+  it('protects portaled Clerk account popovers and modals without blocking public discovery', async () => {
+    Object.assign(auth, { isLoaded: true, isSignedIn: true, user: { id: 'owner-a' } })
+    const publicRoot = document.createElement('div')
+    publicRoot.id = 'root'
+    publicRoot.innerHTML = '<main><h1>Public events</h1></main>'
+    document.body.appendChild(publicRoot)
+
+    const { unmount } = render(<Wrapper><p>App</p></Wrapper>)
+
+    const popoverPortal = document.createElement('div')
+    popoverPortal.setAttribute('data-floating-ui-portal', '')
+    const popoverCard = document.createElement('div')
+    popoverCard.className = 'cl-userButtonPopoverCard'
+    popoverPortal.appendChild(popoverCard)
+
+    const accountModal = document.createElement('div')
+    accountModal.className = 'cl-modalBackdrop'
+    const profileRoot = document.createElement('div')
+    profileRoot.className = 'cl-userProfile-root'
+    accountModal.appendChild(profileRoot)
+
+    const unrelatedPublicToast = document.createElement('div')
+    unrelatedPublicToast.className = 'public-banner'
+    unrelatedPublicToast.textContent = 'Upcoming event'
+
+    try {
+      await act(async () => {
+        document.body.append(popoverPortal, accountModal, unrelatedPublicToast)
+      })
+
+      expect(popoverCard).toHaveAttribute('translate', 'no')
+      expect(popoverCard).toHaveClass('notranslate')
+      expect(accountModal).toHaveAttribute('translate', 'no')
+      expect(accountModal).toHaveClass('notranslate')
+      expect(profileRoot).toHaveAttribute('translate', 'no')
+      expect(profileRoot).toHaveClass('notranslate')
+
+      expect(document.body).not.toHaveAttribute('translate', 'no')
+      expect(document.body).not.toHaveClass('notranslate')
+      expect(publicRoot).not.toHaveAttribute('translate', 'no')
+      expect(publicRoot).not.toHaveClass('notranslate')
+      expect(unrelatedPublicToast).not.toHaveAttribute('translate', 'no')
+      expect(unrelatedPublicToast).not.toHaveClass('notranslate')
+    } finally {
+      unmount()
+      popoverPortal.remove()
+      accountModal.remove()
+      unrelatedPublicToast.remove()
+      publicRoot.remove()
+    }
   })
 })

@@ -1,7 +1,10 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { loadStripe } from '@stripe/stripe-js'
 import { expect, it, vi } from 'vitest'
+import i18next from 'i18next'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
+import { configureEnabledLanguages } from '../utils/locale'
 import StripeProvider from './StripeProvider'
 
 const elements = vi.hoisted(() => ({ options: null }))
@@ -45,4 +48,23 @@ it('styles card inputs like the app fields', () => {
   render(<StripeProvider publishableKey="pk_test_rules" clientSecret="pi_8_secret_8"><p>Card form</p></StripeProvider>)
   expect(elements.options.appearance.rules['.Input']).toMatchObject({ boxShadow: 'none' })
   expect(elements.options.appearance.rules['.Input:focus'].borderColor).toBe('#0d9e96')
+})
+
+it('opens the card form in English while only English is enabled', () => {
+  render(<StripeProvider publishableKey="pk_test_locale" clientSecret="pi_7_secret_7"><p>Card form</p></StripeProvider>)
+  expect(elements.options.locale).toBe('en')
+})
+
+it('localizes the card form to the buyer language and follows a switch', async () => {
+  configureEnabledLanguages(['en', 'ja', 'zh-Hant'])
+  const i18n = i18next.createInstance()
+  await i18n.use(initReactI18next).init({ lng: 'ja', resources: { ja: { translation: {} }, 'zh-Hant': { translation: {} } }, fallbackLng: 'en', load: 'currentOnly' })
+  try {
+    render(<I18nextProvider i18n={i18n}><StripeProvider publishableKey="pk_test_locale" clientSecret="pi_6_secret_6"><p>Card form</p></StripeProvider></I18nextProvider>)
+    expect(elements.options.locale).toBe('ja')
+    await act(() => i18n.changeLanguage('zh-Hant'))
+    expect(elements.options.locale).toBe('zh-TW')
+  } finally {
+    configureEnabledLanguages('en')
+  }
 })

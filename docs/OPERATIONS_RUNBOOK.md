@@ -55,6 +55,25 @@ Core runtime:
 - `SENTRY_DSN`
 - Render's authoritative `RENDER_GIT_COMMIT`, or `GIT_SHA`/`COMMIT_REF` on other platforms, containing the full commit digest for shared readiness, approval, job metadata and Sentry release correlation
 
+### PARTNER_STATS_LINK_SECRET
+
+Purpose-bound HMAC key for partner stats sharing links (p1.15). **Required at boot in production** — a missing value raises `PartnerStatsLink::MissingSecretError`, which the lookup and organizer endpoints catch and return as HTTP 503. Dev and test environments derive a key automatically from `Rails.application.key_generator` and do not need this variable.
+
+Provisioning:
+
+```bash
+openssl rand -base64 32
+```
+
+Set the value in the Render dashboard under **Environment > Secret Files / Env Vars** for the `hafapass-api` service. The key must be at least 32 bytes of entropy (the base64 output above satisfies this).
+
+**Key rotation:** The model reads the active version from `PARTNER_STATS_LINK_SECRET_VERSION` (integer, defaults to 1) and the secret from `PARTNER_STATS_LINK_SECRET_V<N>` (or `PARTNER_STATS_LINK_SECRET` for version 1). When rotating:
+
+1. Generate a new 32-byte secret: `openssl rand -base64 32`.
+2. Set `PARTNER_STATS_LINK_SECRET_V2` to the new secret **and** set `PARTNER_STATS_LINK_SECRET_VERSION=2` before or at deploy. New links will be signed with V2.
+3. Keep all previous version secrets configured; removing `PARTNER_STATS_LINK_SECRET` (V1) or `PARTNER_STATS_LINK_SECRET_V<N>` makes active links using that version unrevealable.
+4. After all old links expire (90 days after the event ends), old version vars may be removed.
+
 Provider-specific configuration remains documented in the root README. Put secrets in the deployment platform's encrypted environment store. Never put values in source, CI YAML, command output, screenshots, or support tickets. The exact Gate C contract and evidence procedure are in [Gate C Production Environment](GATE_C_PRODUCTION_ENVIRONMENT.md).
 
 ## Monitoring and alert rules
@@ -265,6 +284,24 @@ On a separate staging fixture, verify that an open package keeps its last linked
 
 **Linked-state rollback rehearsal pending.** Prepare a second copy of the series fixture on the candidate build before cutoff, plus an eligible unlinked hold and draft package to test the disabled switch. Record the package, line, allocation and guest entry IDs. With the series rows already linked, switch off new linking in staging and roll the API and scheduled executor back to the proposed linked-aware revision with the expanded schema in place. Confirm the active revisions and that linking the eligible hold is refused. Let the rollback executor perform the due sweep and record its execution time and the new stock report. Check exact issued, released and reserved counts, refusal of generic linked writes, late named redemption, post-cutoff reduction, and immediate public resale as above. Keep production linking off until the lead has evidence from both staged journeys and every serving and rollback build supports existing links. After the first linked write, roll back application builds with the expanded schema in place.
 
+### Commission accounting rollback floor (p1.14, #302)
+
+The p1.14 migrations `20261204041000` through `20261204041400` install the rate snapshot on `referral_attributions`, the dispute reversal and reversal credit kinds on `promoter_commission_entries`, the `promoter_commission_sale_effects` identity journal, the `promoter_commission_adjustments` journal, and the v2 database guard (`promoter_commission_entries_v2_guard`). The guard refuses an unauthorized kind-3 or kind-4 write for every writer, old or new.
+
+**Accounting rollback floor.** The floor starts at deploy. `OrderCreator#record_referral!` writes `commission_bps_snapshot` unconditionally on every new attribution the moment the p1.14 code is live, and `OrderLifecycle#record_promoter_commission!` earns at the snapshot immediately afterwards. There is no feature flag between deploy and first snapshot; deploy the migrations and the compatible code to every refund, dispute and held-release writer **before** the p1.14 service code reaches production. Pause the old financial writers during cutover if processes roll separately. From deploy onward (which is the first moment any snapshot can land), every rollback target must retain the p1.14 shared calculator (`Commerce::CommissionReversal`), the sale-effect identity keys, the v2 guard (`promoter_commission_entries_v2_guard`) and the matching reports (`PartnerLinks::CommissionSummary`, `PartnerLinks::ReportService`). A rollback for another track must not restore the legacy per-writer calculator or the v1 trigger; a safely rolled-back application retains the expanded schema, and only a separately authorized schema reversal (with the Neon branch snapshot, drained API/scheduled workers, and confirmed zero snapshot/effect/credit rows) may run the reviewed down migrations in reverse order as one-off jobs.
+
+**Cutover drain — no overlapping outgoing writers.** The outgoing code's `RefundCreator`, `OrderLifecycle#record_promoter_commission!` and `SaleEffectHold.release!` apply the current promoter rate rather than the sale-time snapshot, so running them concurrently with the new v2 writers would book inconsistent commission. `Commerce::OrderCreator` is included in the quiet window as well: an unsnapshotted referral landing post-migration would earn at whatever rate the outgoing (unaware) build read, and `20261204041000` takes an `ACCESS EXCLUSIVE` on `referral_attributions` while live checkout still holds the `orders → referral_attributions` lock-order from `OrderCreator#record_referral!` — pausing checkout for the migration window avoids both. Render's single-service runtime `HAFAPASS_RUNTIME=embedded` runs one web/worker process; a `HAFAPASS_RUNTIME=solid_queue` or `sidekiq` profile adds a separate worker. To cut over without overlap:
+
+1. Pick an off-peak window (lowest checkout and refund traffic). Before the release migration runs, pause both the checkout path (set the public checkout toggle or `launch_capabilities` block) AND the high-traffic refund paths (matching toggle or operator-triggered `refund_reconciliation.action_attempted` quiet period). Confirm no `commerce.order_created`, `refund.created`, `dispute.*` or `never_fulfilled_capture.sale_effects_released` audits are landing in the last 60 seconds via Admin → Operations.
+2. Submit the pre-deploy migration (`bin/release-migrate`). This blocks until migration `20261204041000` lands; schema remains readable throughout.
+3. For `embedded`: once the new web instance is marked live and `/api/v1/readiness` reports `status: ready`, Render's `maxShutdownDelaySeconds` (120 s) lets the outgoing instance finish its in-flight refund/dispute jobs before SIGKILL; wait until its Solid Queue dashboard shows an empty `commerce` queue before cutting. For `solid_queue`/`sidekiq`: stop *dispatching* new jobs to the outgoing worker, wait for `Admin → Operations → Queues` to show zero pending/in-flight on the outgoing worker, THEN scale that worker service to zero (never wait for drain after scaling to zero — a scaled-down worker can't finish its jobs). Then deploy and start the new worker service with the v2 code.
+4. Release the checkout and refund pauses only after confirming EVERY running process reports the new deploy's `RENDER_GIT_COMMIT`. **`/api/v1/readiness` does NOT carry an application revision** (`Operations::EmbeddedReadiness` counts only the current revision's rows and returns `status/timestamp`, so a readiness 200 alone is not proof of revision). Verify in two steps instead:
+   - **Web instances:** `GET /api/v1/health` returns `revision: <sha>`. Check every live web instance's health response reports the expected `RENDER_GIT_COMMIT` (downcased). Render's deploy log also prints each Puma process's `application_revision=<sha>` line on startup.
+   - **Worker processes (`embedded` / `solid_queue`):** query `SolidQueue::Process` rows: each row's `metadata["application_revision"]` is written by `Operations::SolidQueueProcessMetadata` on supervisor/worker startup. Every `embedded` and `solid_queue` process row must match the new SHA before releasing the pauses.
+   - **Worker processes (`sidekiq`):** for `HAFAPASS_RUNTIME=sidekiq`, verify via Render's deploy log that the new Sidekiq worker instance AND the commerce clock instance are both running at the target `RENDER_GIT_COMMIT`, and that the outgoing instances have exited, before releasing the pauses. `SolidQueue::Process` rows are absent in Sidekiq mode; Render instance status is the only source of truth.
+
+The overlapping period between (2) and (3) is bounded by `maxShutdownDelaySeconds` plus migration time; no refund, dispute or new referral can run on both revisions at once because (a) the outgoing writers are paused at (1), (b) Solid Queue's `job_concurrency_control` guarantees at most one worker owns a job, and (c) checkout is paused so no new `referral_attributions` land. Verify the window by cross-checking `/api/v1/health → revision` on every web instance AND `SolidQueue::Process` `metadata["application_revision"]` on every worker — never rely on `/api/v1/readiness` returning 200 as proof of revision. Then release the pauses.
+
 ### Sponsor deadline reminders release (p1.18, #307)
 
 `SendSponsorDeadlineRemindersJob` runs hourly from `config/recurring.yml`. It does nothing unless `HAFAPASS_SPONSOR_DEADLINE_REMINDERS_ENABLED` is exactly `true`. Keep it unset in production until Leon approves the switch. It is independent of `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED` and of the `sponsor_public_claims` policy switch, and the email never contains a claim link.
@@ -277,6 +314,16 @@ On a separate staging fixture, verify that an open package keeps its last linked
 Rollback: every reminder row has an `event_id`, so the prior build's model and old subject check accept it. The prior build cannot render the template; a reminder still queued there fails without sending. Turn the switch off before rolling back. `20261204050900` down restores and validates the old check only when every delivery has a legacy subject, under an exclusive table lock. Drain delivery writers first. Reminder content follows the 30-day delivery content purge.
 
 **Staging evidence pending.** Record the API and worker revisions. Use a standalone package and a two-night series package with the later night linked first, both due within 24 hours and with synthetic sponsor contacts. Run the job twice and confirm one delivery per package, the series `event_id` on the earlier night, and the stamp. Extend one deadline and confirm the old queued reminder is cancelled and a second run journals the new deadline once.
+
+### Named sponsor comps release (`p1.17`, `#305`)
+
+Organizers issue named, allocation-backed comps from a linked sponsor hold on the Sponsors page. Each recipient gets their own $0 order, tickets, sign-later waiver links and confirmation email. The sponsor `face_value_cents` snapshot on `order_items` and `tickets` stays out of settlement, payout, CPA and finance totals. New issuance requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true` and an open package before its deadline. `sponsor_public_claims` stays off; this slice does not use it. A completed request key still replays after the switch goes off. Reports count sponsor comps in the "Comp / guest list" channel (`guest_list`) with guest-list comps, never as online sales. Comp attempt keys are an HMAC derived from `SECRET_KEY_BASE`; rotating it turns an in-flight retry into a new request, so rotate only when no comp issue is being retried.
+
+1. Deploy the API first. Pre-deploy runs `20261204050300`, which adds the nullable columns and unvalidated checks after taking `order_items` and `tickets` with `NOWAIT`, then `20261204050400`, which validates both checks. If live checkout holds a conflicting lock, the first migration fails fast; retry pre-deploy after that traffic clears. Confirm `/api/v1/health` reports the merged revision and `/api/v1/readiness` returns 200.
+2. Publish the frontend after the API. A frontend published first is still safe: the issue form appears only when the package report includes `comp_issuance_enabled: true`, and the old API never sends it.
+3. Rehearse on staging with a synthetic package: issue two recipients from one hold (one sharing a mailbox), replay the same request, and confirm one order per recipient, the issued counter, one `sponsor_package.comps_issued` audit, one confirmation per order and per-recipient waiver links. Exercise a 21+ event and check the order page, ticket PDF and email show `21+ · photo ID required`.
+
+Rollback keeps the schema. Once a comp order exists, roll the API back only to a build that keeps the p1.16 linked-hold guards; rows with `face_value_cents` stay readable by older builds because the column is nullable and unused by them. For a separately authorized schema reversal before any comp exists, drain API and workers, take a Neon branch snapshot and run `20261204050400` then `20261204050300` down as a one-off job.
 
 ### Private participant CSV preview release (`a1.01`, `#320` / `#323`)
 
