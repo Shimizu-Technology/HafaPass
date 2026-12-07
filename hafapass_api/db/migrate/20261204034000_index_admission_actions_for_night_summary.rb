@@ -11,9 +11,10 @@ class IndexAdmissionActionsForNightSummary < ActiveRecord::Migration[8.1]
   def up
     index = connection.indexes(:admission_actions).find { |item| item.name == INDEX }
     down if index && !index.valid?
-    # Five columns, covering the night-summary group-by (event, service day,
-    # kind, result, outcome) exactly for an index-only scan. The partial
-    # predicate limits size to actions that carry recorded ID evidence.
+    # Five columns, in the order the design table names them, so the night
+    # summary's per-event group-by on kind, result and recorded outcome has a
+    # tight partial index to probe. The `WHERE id_check_outcome IS NOT NULL`
+    # predicate keeps the index limited to actions that carry evidence.
     safety_assured do
       add_index :admission_actions, [:event_id, :occupancy_day, :kind, :result, :id_check_outcome],
         where: "id_check_outcome IS NOT NULL", name: INDEX, algorithm: :concurrently, if_not_exists: true

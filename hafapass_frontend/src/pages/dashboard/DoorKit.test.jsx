@@ -194,7 +194,7 @@ describe('NightSummaryPage', () => {
     mount('/dashboard/events/12/night-summary', <NightSummaryPage />, '/dashboard/events/:id/night-summary')
     const page = await screen.findByTestId('night-summary')
     expect(await within(page).findByText('ID checks')).toBeInTheDocument()
-    expect(within(page).getByText('First required checks and denials the scanner recorded, separate from re-entries.')).toBeInTheDocument()
+    expect(within(page).getByText('Required ID checks the door recorded, by outcome. A wristband re-entry on an already checked credential adds zero.')).toBeInTheDocument()
     // All four bucket labels render exactly once in the ID checks section.
     expect(within(page).getByText('Passed')).toBeInTheDocument()
     expect(within(page).getByText('Denied')).toBeInTheDocument()

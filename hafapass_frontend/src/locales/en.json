@@ -2614,7 +2614,7 @@
       "guestListAdmitted": "Guest list admitted",
       "reEntries": "Re-entries",
       "idChecksTitle": "ID checks",
-      "idChecksHelp": "First required checks and denials the scanner recorded, separate from re-entries.",
+      "idChecksHelp": "Required ID checks the door recorded, by outcome. A wristband re-entry on an already checked credential adds zero.",
       "idPassed": "Passed",
       "idDenied": "Denied",
       "idNotRecorded": "Not recorded",

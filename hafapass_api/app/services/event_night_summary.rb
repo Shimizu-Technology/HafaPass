@@ -281,23 +281,33 @@ class EventNightSummary
     }
   end
 
-  # Door-lead ID accounting for this night: first required checks and denials
-  # the scanner recorded, excluding reversed admissions and quiet re-entries
-  # that reused an earlier check. One row per admission action, counted by
-  # recorded outcome.
+  # Door-lead ID accounting for the night summary. Count required ID checks
+  # the scanner recorded, by outcome, across every service day on this event.
+  # The pass-event scoping matches `check_ins` so admissions at included
+  # nights roll up to the pass-selling event's summary too. A redundant
+  # re-stamp on a quiet wristband re-entry — offline or online — collapses
+  # into its earlier first check; a mid-day tightening to a stricter min age
+  # stays visible because its evidence tuple differs.
+  ID_CHECK_KEY_COLUMNS = [:ticket_id, :credential_hash, :id_check_service_day,
+    :id_check_min_age, :id_check_outcome].freeze
+
   def id_checks
-    accepted = event.admission_actions.result_accepted.where.not(id_check_outcome: nil)
-      .where.not(id: event.admission_actions.kind_reverse.result_accepted
+    accepted = AdmissionAction.joins(ticket: :order)
+      .where("admission_actions.event_id = :id OR orders.event_id = :id", id: event.id)
+      .where(result: :accepted).where.not(id_check_outcome: nil)
+      .where.not(id: AdmissionAction.where(kind: :reverse, result: :accepted)
         .where.not(reverses_action_id: nil).select(:reverses_action_id))
-    first = accepted.kind_admit.where.not(reason_code: "re_entered")
-      .or(accepted.kind_override.where(reason_code: "lead_override_admitted"))
-      .or(accepted.kind_id_denied)
-    counts = first.group(:id_check_outcome).count
+    counted = accepted.where(kind: [AdmissionAction.kinds.fetch("admit"),
+                                    AdmissionAction.kinds.fetch("id_denied")])
+      .or(accepted.where(kind: AdmissionAction.kinds.fetch("override"),
+            reason_code: "lead_override_admitted"))
+    counts = Hash.new(0)
+    counted.distinct.pluck(*ID_CHECK_KEY_COLUMNS).each { |row| counts[row.last] += 1 }
     {
-      passed_count: counts.fetch("ok", 0),
-      denied_count: counts.fetch("denied", 0),
-      not_recorded_count: counts.fetch("id_check_not_recorded", 0),
-      legacy_count: counts.fetch("legacy_verify", 0)
+      passed_count: counts["ok"],
+      denied_count: counts["denied"],
+      not_recorded_count: counts["id_check_not_recorded"],
+      legacy_count: counts["legacy_verify"]
     }
   end
 
