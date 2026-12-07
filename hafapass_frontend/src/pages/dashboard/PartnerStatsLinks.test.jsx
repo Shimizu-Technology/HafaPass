@@ -1,0 +1,149 @@
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import apiClient, { setAuthTokenGetter } from '../../api/client'
+import SalesToolsPage from './SalesToolsPage'
+
+vi.mock('qrcode.react', async original => {
+  const actual = await original()
+  const { forwardRef } = await vi.importActual('react')
+  return { ...actual, QRCodeCanvas: forwardRef(function MockQr(props, ref) { return <canvas ref={ref} data-testid="qr" /> }) }
+})
+
+const caps = vi.hoisted(() => ({ advanced_sales_tools: false, assigned_seating: false }))
+vi.mock('../../api/client', async original => ({
+  ...(await original()),
+  default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+}))
+vi.mock('../../hooks/useLaunchCapabilities', () => ({
+  default: () => caps,
+  useLaunchCapabilityState: () => ({ capabilities: caps, status: 'ready', retry: () => {} }),
+}))
+vi.mock('../../components/EventWorkspace', () => ({
+  default: ({ children, event }) => <div><h1>{event?.title}</h1>{children}</div>,
+}))
+
+function mockEvent(permissions) {
+  return {
+    id: 42, organization_id: 1, title: 'Test Event', slug: 'test-event',
+    permissions: { manage_marketing: true, manage_events: true, ...permissions },
+    supported_locales: [], localized_content: {}, ticket_types: [],
+  }
+}
+
+function setupApi(permissions) {
+  apiClient.get.mockImplementation(path => {
+    if (path === '/organizer/events/42') return Promise.resolve({ data: mockEvent(permissions) })
+    if (path.endsWith('/promoters')) {
+      return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
+    }
+    if (path.endsWith('/partner_stats_links')) return Promise.resolve({ data: { link: null } })
+    if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
+    const resource = path.split('/').at(-1)
+    return Promise.resolve({ data: { [resource]: [] } })
+  })
+}
+
+describe('Partner stats link controls on SalesToolsPage', () => {
+  let clearAuth
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      scale: vi.fn(), fillRect: vi.fn(), clearRect: vi.fn(), fill: vi.fn(), fillStyle: '',
+    })
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    window.localStorage.setItem('hafapass_organization_id', '1')
+    window.localStorage.setItem('hafapass_scanner_user_id', 'owner-1')
+    clearAuth = setAuthTokenGetter(() => Promise.resolve('token'), { userId: 'owner-1', sessionId: 'sess-1', ready: true })
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearAuth?.()
+    vi.restoreAllMocks()
+  })
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={['/dashboard/events/42/sales-tools']}>
+        <Routes>
+          <Route path="/dashboard/events/:id/sales-tools" element={<SalesToolsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  }
+
+  it('shows "Share stats" button when user has view_finance permission', async () => {
+    setupApi({ view_finance: true })
+    renderPage()
+    expect(await screen.findByText('Share stats')).toBeInTheDocument()
+  })
+
+  it('hides stats link controls when user lacks view_finance permission', async () => {
+    setupApi({ view_finance: false })
+    renderPage()
+    await screen.findByText('Test Partner')
+    expect(screen.queryByText('Share stats')).not.toBeInTheDocument()
+    expect(screen.queryByText('Copy stats link')).not.toBeInTheDocument()
+  })
+
+  it('creates a stats link on click', async () => {
+    setupApi({ view_finance: true })
+    apiClient.post.mockResolvedValueOnce({
+      data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('Share stats'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links',
+      { promoter_id: 7 },
+    ))
+  })
+
+  it('shows copy/rotate/revoke when an active link exists', async () => {
+    apiClient.get.mockImplementation(path => {
+      if (path === '/organizer/events/42') return Promise.resolve({ data: mockEvent({ view_finance: true }) })
+      if (path.endsWith('/promoters')) {
+        return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
+      }
+      if (path.endsWith('/partner_stats_links')) {
+        return Promise.resolve({ data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' } })
+      }
+      if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
+      const resource = path.split('/').at(-1)
+      return Promise.resolve({ data: { [resource]: [] } })
+    })
+    renderPage()
+    expect(await screen.findByText('Copy stats link')).toBeInTheDocument()
+    expect(screen.getByText('Rotate')).toBeInTheDocument()
+    expect(screen.getByText('Revoke')).toBeInTheDocument()
+  })
+
+  it('revokes a stats link with confirmation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    apiClient.get.mockImplementation(path => {
+      if (path === '/organizer/events/42') return Promise.resolve({ data: mockEvent({ view_finance: true }) })
+      if (path.endsWith('/promoters')) {
+        return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
+      }
+      if (path.endsWith('/partner_stats_links')) {
+        return Promise.resolve({ data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' } })
+      }
+      if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
+      const resource = path.split('/').at(-1)
+      return Promise.resolve({ data: { [resource]: [] } })
+    })
+    apiClient.post.mockResolvedValueOnce({ data: { id: 1, active: false, revoked_at: '2026-12-08T00:00:00Z' } })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('Revoke'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links/revoke',
+      { promoter_id: 7 },
+    ))
+  })
+})

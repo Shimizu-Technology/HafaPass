@@ -1,7 +1,7 @@
 import EventWorkspace from '../../components/EventWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Check, ChevronDown, ChevronUp, Download, Link2, Loader2, Pencil, Plus, QrCode, Send, Trash2 } from 'lucide-react'
+import { BarChart3, Check, ChevronDown, ChevronUp, Download, Link2, Loader2, Pencil, Plus, QrCode, Send, Trash2 } from 'lucide-react'
 import { QRCodeCanvas } from 'qrcode.react'
 import apiClient from '../../api/client'
 import EventAccessNotice from '../../components/EventAccessNotice'
@@ -145,6 +145,9 @@ function SalesToolsSession({ eventId, identity }) {
   const [promoterCodeChoice, setPromoterCodeChoice] = useState({})
   const [copiedPromoterId, setCopiedPromoterId] = useState(null)
   const [copyFallbackPromoterId, setCopyFallbackPromoterId] = useState(null)
+  const [statsLinks, setStatsLinks] = useState({})
+  const [statsLinkBusy, setStatsLinkBusy] = useState({})
+  const [statsLinkCopied, setStatsLinkCopied] = useState(null)
   const qrCanvasRefs = useRef({})
   const [campaigns, setCampaigns] = useState([])
   const [segments, setSegments] = useState(null)
@@ -161,6 +164,44 @@ function SalesToolsSession({ eventId, identity }) {
 
   const advancedSalesEnabled = capabilities.advanced_sales_tools === true
   const permission = key => event?.permissions?.[key] === true
+  const hasFinance = permission('view_finance')
+  const createStatsLink = async (promoterId) => {
+    setStatsLinkBusy(prev => ({ ...prev, [promoterId]: true }))
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links`, { promoter_id: promoterId })
+      setStatsLinks(prev => ({ ...prev, [promoterId]: res.data }))
+    } catch { setError('Unable to create stats link.') }
+    finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
+  }
+  const revealAndCopyStatsLink = async (promoterId) => {
+    setStatsLinkBusy(prev => ({ ...prev, [promoterId]: true }))
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/reveal`, { promoter_id: promoterId })
+      const url = `${window.location.origin}/partner-stats#${res.data.fragment_url}`
+      await navigator.clipboard.writeText(url)
+      setStatsLinkCopied(promoterId)
+      window.setTimeout(() => setStatsLinkCopied(curr => curr === promoterId ? null : curr), 2000)
+    } catch { setError('Unable to copy stats link.') }
+    finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
+  }
+  const rotateStatsLink = async (promoterId) => {
+    if (!window.confirm('Rotate this stats link? The old link will stop working immediately.')) return
+    setStatsLinkBusy(prev => ({ ...prev, [promoterId]: true }))
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/rotate`, { promoter_id: promoterId })
+      setStatsLinks(prev => ({ ...prev, [promoterId]: res.data }))
+    } catch { setError('Unable to rotate stats link.') }
+    finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
+  }
+  const revokeStatsLink = async (promoterId) => {
+    if (!window.confirm('Revoke this stats link? The partner will no longer be able to view their stats.')) return
+    setStatsLinkBusy(prev => ({ ...prev, [promoterId]: true }))
+    try {
+      await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/revoke`, { promoter_id: promoterId })
+      setStatsLinks(prev => ({ ...prev, [promoterId]: null }))
+    } catch { setError('Unable to revoke stats link.') }
+    finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
+  }
   const resourcePermissions = { catalog_items: 'manage_inventory', registration_questions: 'manage_events', event_waivers: 'manage_events', promoters: 'manage_marketing', communication_campaigns: 'manage_marketing' }
   const resourceAllowed = resource => {
     const hasPerm = permission(resourcePermissions[resource])
@@ -206,7 +247,15 @@ function SalesToolsSession({ eventId, identity }) {
       setCatalog(responses[0]?.data.catalog_items || [])
       setQuestions(responses[1]?.data.registration_questions || [])
       setWaivers(responses[2]?.data.event_waivers || [])
-      setPromoters(responses[3]?.data.promoters || [])
+      const loadedPromoters = responses[3]?.data.promoters || []
+      setPromoters(loadedPromoters)
+      if (saved.permissions?.view_finance === true) {
+        loadedPromoters.forEach(p => {
+          apiClient.get(`/organizer/events/${eventId}/partner_stats_links`, { params: { promoter_id: p.id } })
+            .then(res => setStatsLinks(prev => ({ ...prev, [p.id]: res.data?.id ? res.data : null })))
+            .catch(() => {})
+        })
+      }
       setCampaigns(responses[4]?.data.communication_campaigns || [])
       setSegments(responses[5]?.data.segments || null)
       const promoPayload = responses[6]?.data
@@ -658,6 +707,25 @@ function SalesToolsSession({ eventId, identity }) {
               Copy this link manually
               <input readOnly className="input mt-1 text-xs" value={shareUrl} onFocus={e => e.target.select()} />
             </label>
+          )}
+          {hasFinance && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-neutral-100 pt-2" data-testid={`stats-link-${item.id}`}>
+              {statsLinkBusy[item.id] ? (
+                <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />
+              ) : statsLinks[item.id]?.active ? (
+                <>
+                  <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={() => revealAndCopyStatsLink(item.id)}>
+                    {statsLinkCopied === item.id ? <><Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600" /> Link copied</> : <><Link2 aria-hidden="true" className="h-3.5 w-3.5" /> Copy stats link</>}
+                  </button>
+                  <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={() => rotateStatsLink(item.id)}>Rotate</button>
+                  <button type="button" className="inline-flex min-h-9 items-center gap-1.5 px-3 text-xs text-red-600 hover:bg-red-50 rounded-lg" onClick={() => revokeStatsLink(item.id)}>Revoke</button>
+                </>
+              ) : (
+                <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={() => createStatsLink(item.id)}>
+                  <BarChart3 aria-hidden="true" className="h-3.5 w-3.5" /> Share stats
+                </button>
+              )}
+            </div>
           )}
         </div>
       })}</div>
