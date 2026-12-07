@@ -51,11 +51,13 @@ module Admissions
     private
 
     def sponsor_comp_label
+      # Pass children have no allocation of their own; resolve through the
+      # parent ticket. Contact fields (email, phone) are never included here.
       allocation = @ticket.inventory_allocation || @ticket.parent_ticket&.inventory_allocation
       return unless allocation&.sponsor_package_id
-      sponsor = allocation.sponsor_package&.sponsor
-      return unless sponsor
-      "Sponsor comp · #{sponsor.name}"
+      name = allocation.sponsor_package&.sponsor&.name.to_s.strip.presence
+      return unless name
+      "Sponsor comp · #{name}"
     end
 
     def door_fields
