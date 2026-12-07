@@ -39,7 +39,10 @@ module Sponsors
       end
 
       def policy_enabled?(organization_id)
-        LaunchCapabilities.enabled?(:sponsor_public_claims, organization_id: organization_id)
+        return false unless LaunchCapabilities.enabled?(:sponsor_public_claims, organization_id: organization_id)
+        return false if (Rails.env.production? || Rails.env.staging?) && !EncryptionConfiguration.encrypted_delivery_writes_enabled?
+
+        true
       end
 
       def delivery_eligible?(order)
@@ -133,7 +136,7 @@ module Sponsors
       SiteSetting.instance
       issue!(claim, package, link, entries, line_requests, key_digest, request_digest)
     rescue PackageManager::Invalid, PackageManager::Forbidden, Commerce::OrderCreator::CheckoutError
-      release_or_reject_lease(claim, reject: true)
+      release_or_reject_lease(claim, reject: false)
       raise
     rescue ClaimConflict, ClaimInProgress
       raise
@@ -222,9 +225,12 @@ module Sponsors
         SponsorPackage.transaction do
           claim.lock!
           package.organization.lock!("FOR KEY SHARE")
-
+          package.lock!("FOR KEY SHARE")
           link.reload.lock!
-          package.reload
+
+          unless claim.sponsor_claim_link_id == link.id
+            raise PackageManager::Invalid, "This claim link has been rotated. Use the new link."
+          end
 
           recheck_credential!(link, package)
         end
@@ -249,7 +255,6 @@ module Sponsors
       end
 
       orders = []
-      delivery_ids = []
       manager = PackageManager.new(package)
 
       lock_claim_issuance!(manager, claim, package, link, requested.keys.sort) do |events, types, holds|

@@ -273,7 +273,20 @@ RSpec.describe Sponsors::ClaimService do
       expect(result.replayed).to be(false)
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
-  end
+
+    it "releases lease on validation errors so the same key can retry" do
+      hold = hold_for(quantity: 1)
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      expect {
+        claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 2])])
+      }.to raise_error(Sponsors::PackageManager::Invalid, /not enough/)
+
+      claim_record = SponsorClaim.last
+      expect(claim_record.status_processing?).to be(true)
+      expect(claim_record.lease_owner_digest).to be_nil
+    end
 
     it "issues two ticket types in one selling event per recipient" do
       type2 = create(:ticket_type, event: event, name: "VIP", price_cents: 10000, quantity_available: 10)
@@ -363,6 +376,26 @@ RSpec.describe Sponsors::ClaimService do
       expect(result["token"]).to eq("[FILTERED]")
       expect(result["recipients"]).to eq("[FILTERED]")
     end
+
+    it "suppresses delivery when claim link is revoked after issuance" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      order = Order.find_by(sponsor_claim_id: SponsorClaim.last.id)
+      delivery = MessageDelivery.find_by(order_id: order.id, template: "order_confirmation")
+
+      expect(delivery).to be_present
+      result = MessageDeliveryJob.evaluate_template_eligibility(delivery, phase: :prepare)
+      expect(result[:allowed]).to be(true)
+
+      link.revoke!
+      blocked = MessageDeliveryJob.evaluate_template_eligibility(delivery, phase: :prepare)
+      expect(blocked[:allowed]).to be(false)
+      expect(blocked[:status]).to eq(:suppressed)
+    end
+  end
 
   describe "organizer recipient detail permission" do
     it "requires view_attendees for organizer detail access" do

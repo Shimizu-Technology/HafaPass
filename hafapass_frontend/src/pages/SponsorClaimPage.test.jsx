@@ -136,15 +136,20 @@ describe('SponsorClaimPage', () => {
     expect(submitButton.disabled).toBe(false)
   })
 
-  it('handles age_confirmation_refresh_required by unchecking the age box', async () => {
+  it('handles age_confirmation_refresh_required by re-running lookup and rotating key', async () => {
     window.location.hash = '#token=test-token-123'
     const lookupWithAge = {
       ...lookupResponse,
       age_requirements: [{ event_id: 1, min_age: 18, rule_version: 1 }],
     }
+    const refreshedLookup = {
+      ...lookupResponse,
+      age_requirements: [{ event_id: 1, min_age: 18, rule_version: 2 }],
+    }
     apiClient.post
       .mockResolvedValueOnce({ data: lookupWithAge })
       .mockRejectedValueOnce({ response: { data: { error: 'Please refresh', code: 'age_confirmation_refresh_required' } } })
+      .mockResolvedValueOnce({ data: refreshedLookup })
 
     mount()
     const user = userEvent.setup()
@@ -153,10 +158,13 @@ describe('SponsorClaimPage', () => {
     await user.type(screen.getByPlaceholderText('Full name'), 'Ana')
     await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
     await user.click(screen.getByRole('checkbox'))
+
     await user.click(screen.getByText('Claim Tickets'))
 
     await waitFor(() => expect(screen.getByText('Please refresh to confirm age')).toBeTruthy())
     expect(screen.getByRole('checkbox').checked).toBe(false)
+    expect(apiClient.post).toHaveBeenCalledTimes(3)
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
   })
 
   it('handles 409 conflict by showing conflict message', async () => {
