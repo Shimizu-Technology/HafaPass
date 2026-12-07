@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import apiClient from '../../api/client'
 import { usePlatformRequests } from '../../hooks/usePlatformContext'
 import AdminLayout from './AdminLayout'
@@ -55,7 +55,7 @@ function ExternalCleanupPanel({ externalCleanup, deletionDisabled, busy, onRetry
       </li>)}
     </ul>}
     {externalCleanup.retry_eligible && <div className="pt-1">
-      <button type="button" disabled={busy || deletionDisabled || externalCleanup.in_progress || allHeld} onClick={onRetry} className="btn-primary">
+      <button type="button" disabled={busy || deletionDisabled || externalCleanup.in_progress} onClick={onRetry} className="btn-primary">
         Retry external cleanup
       </button>
     </div>}
@@ -73,6 +73,8 @@ function AdminPrivacySession({ identity, resourcePath }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  // The case the operator most recently chose. Late responses for an earlier case must not replace it.
+  const selectionRef = useRef(null)
   const load = useCallback(async () => {
     const request = beginRequest()
     if (!request) return
@@ -87,29 +89,34 @@ function AdminPrivacySession({ identity, resourcePath }) {
   }, [beginRequest])
   useEffect(() => { load() }, [load])
   const choose = async id => {
+    selectionRef.current = id
     const request = beginRequest()
     if (!request) return
     try {
       const response = await apiClient.get(`/admin/privacy_requests/${id}`, request.config)
-      if (request.current()) setSelected(response.data)
+      if (request.current() && selectionRef.current === id) setSelected(response.data)
     } catch (failure) {
       if (request.current() && !request.handleError(failure)) setError('Preview could not be loaded.')
     } finally { request.release() }
   }
+  const refreshSelection = async id => {
+    if (id != null && selectionRef.current === id) await choose(id)
+  }
   const act = async (path, payload = {}) => {
     const request = beginRequest()
     if (!request) return
+    const actedOnId = selected?.request.id
     setBusy(true); setError(''); setNotice('')
     try {
       await apiClient.post(path, payload, request.config)
-      if (request.current()) { setNotice('Saved.'); await load(); if (selected) await choose(selected.request.id) }
+      if (request.current()) { setNotice('Saved.'); await load(); await refreshSelection(actedOnId) }
       return true
     } catch (failure) {
       if (request.current() && !request.handleError(failure)) {
         setError(failure.response?.data?.error || failure.response?.data?.errors?.join('; ') || 'Action failed.')
         if (failure.response?.status === 409) {
           await load()
-          if (selected) await choose(selected.request.id)
+          await refreshSelection(actedOnId)
         }
       }
       return false
@@ -122,7 +129,8 @@ function AdminPrivacySession({ identity, resourcePath }) {
   }
   const retryExternalCleanup = () => {
     if (!selected) return
-    if (selected.preview.deletion_disabled || selected.request.external_cleanup?.state === 'held') return
+    // The server checks current legal holds; a stored "held" status can outlive a released hold.
+    if (selected.preview.deletion_disabled) return
     act(`/admin/privacy_requests/${selected.request.id}/retry_external_cleanup`)
   }
   const place = async event => {

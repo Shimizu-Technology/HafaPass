@@ -217,17 +217,28 @@ RSpec.describe ClerkIdentity do
     end
 
     it "maps timeouts to uncertain transport_timeout and missing credentials to failed not_configured" do
-      [Net::OpenTimeout, Net::ReadTimeout].each do |error_class|
-        allow(http).to receive(:request).and_raise(error_class)
-        outcome = nil
-        deleted = described_class.with_deletion_context(timeout: 2.0, open_timeout: 0.5, read_timeout: 1.5) do |ctx|
-          result = described_class.delete_user("user_timeout")
-          outcome = ctx[:outcome]
-          result
-        end
-        expect(deleted).to be(false)
-        expect(outcome).to eq(status: :uncertain, outcome_code: "transport_timeout")
+      # A connection timeout raises from Net::HTTP.start before any request is written.
+      allow(Net::HTTP).to receive(:start).and_raise(Net::OpenTimeout)
+      outcome = nil
+      deleted = described_class.with_deletion_context(timeout: 2.0, open_timeout: 0.5, read_timeout: 1.5) do |ctx|
+        result = described_class.delete_user("user_open_timeout")
+        outcome = ctx[:outcome]
+        result
       end
+      expect(deleted).to be(false)
+      expect(outcome).to eq(status: :uncertain, outcome_code: "transport_timeout")
+      expect(http).not_to have_received(:request)
+
+      allow(Net::HTTP).to receive(:start).and_yield(http)
+      allow(http).to receive(:request).and_raise(Net::ReadTimeout)
+      outcome = nil
+      deleted = described_class.with_deletion_context(timeout: 2.0, open_timeout: 0.5, read_timeout: 1.5) do |ctx|
+        result = described_class.delete_user("user_read_timeout")
+        outcome = ctx[:outcome]
+        result
+      end
+      expect(deleted).to be(false)
+      expect(outcome).to eq(status: :uncertain, outcome_code: "transport_timeout")
 
       allow(ENV).to receive(:[]).with("CLERK_SECRET_KEY").and_return(nil)
       outcome = nil

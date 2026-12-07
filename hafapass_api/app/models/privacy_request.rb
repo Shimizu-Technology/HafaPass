@@ -11,6 +11,10 @@ class PrivacyRequest < ApplicationRecord
   GUEST_CHALLENGE_REQUEST_BUDGET = 19.seconds
   EXTERNAL_CLEANUP_REVIEW_WINDOW = 7.days
   EXTERNAL_CLEANUP_LEASE_DURATION = 30.seconds
+  # Lease tokens name their owner so confirmation recovery can invalidate an
+  # abandoned initial run without superseding an operator's manual retry.
+  EXTERNAL_CLEANUP_INITIAL_LEASE_PREFIX = "initial:"
+  EXTERNAL_CLEANUP_MANUAL_LEASE_PREFIX = "manual:"
   EXTERNAL_CLEANUP_CLERK_STEP = "Clerk user deletion"
   EXTERNAL_CLEANUP_S3_STEP = "S3 upload deletion"
   EXTERNAL_CLEANUP_PROTECTED_S3_STEP = "Protected S3 upload"
@@ -199,6 +203,10 @@ class PrivacyRequest < ApplicationRecord
     external_cleanup_lease_token.present? &&
       external_cleanup_lease_expires_at.present? &&
       external_cleanup_lease_expires_at > now
+  end
+
+  def initial_external_cleanup_lease?
+    external_cleanup_lease_token.to_s.start_with?(EXTERNAL_CLEANUP_INITIAL_LEASE_PREFIX)
   end
 
   def unresolved_external_cleanup?

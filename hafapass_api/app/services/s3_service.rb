@@ -6,6 +6,7 @@ class S3Service
   class UploadError < StandardError; end
   class UploadUnavailable < UploadError; end
   class BucketMismatchError < UploadError; end
+  class VersionRetainedError < UploadError; end
   UNSPECIFIED = Object.new.freeze
 
   class << self
@@ -136,7 +137,13 @@ class S3Service
       else
         s3_client
       end
-      client.delete_object(bucket: bucket_name, key: key)
+      response = client.delete_object(bucket: bucket_name, key: key)
+      # A versioned bucket answers an unversioned DELETE with a delete marker and keeps the object
+      # versions. Privacy cleanup only holds DeleteObject, so report the object as still stored.
+      if response.respond_to?(:delete_marker) && response.delete_marker
+        ctx[:outcome_code] = "storage_error" if ctx
+        raise VersionRetainedError, "Image storage kept prior object versions behind a delete marker"
+      end
       ctx[:outcome_code] ||= "verified_deleted" if ctx
       nil
     rescue Aws::S3::Errors::NoSuchKey, Aws::S3::Errors::NotFound

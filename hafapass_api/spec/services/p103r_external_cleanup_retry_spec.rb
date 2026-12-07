@@ -28,6 +28,7 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
   before do
     allow(ENV).to receive(:[]).and_call_original
     allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
+    allow(ENV).to receive(:[]).with("AWS_BUCKET").and_return("bucket")
     SiteSetting.instance.update_columns(retention_purge_enabled: true)
     allow(EmailService).to receive(:configured?).and_return(false)
     allow(ClerkIdentity).to receive(:delete_user).and_return(true)
@@ -352,8 +353,11 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       allow(ClerkIdentity).to receive(:delete_user).and_return(false)
       PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
       expect(privacy_request.reload.unresolved_external_cleanup?).to be(true)
+      # Local erasure scrubbed the first case's requester email. Restore it so the case stays inside
+      # related_privacy_requests' requester_email match when the second deletion scrubs related cases.
+      privacy_request.update_columns(requester_email: buyer_email)
 
-      # A second deletion request for the same user (e.g. guest order) must NOT scrub the unresolved case!
+      # A second deletion request for the same buyer email (e.g. guest order) must NOT scrub the unresolved case!
       other_guest_order = create(:order, user: nil, buyer_email: buyer_email, event: create(:event, :past))
       second_req = PrivacyRequest.create!(
         kind: "deletion",
@@ -367,7 +371,8 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       allow(ClerkIdentity).to receive(:delete_user).and_return(true)
       PrivacyRequestProcessor.new(second_req).execute!(actor: admin)
 
-      expect(privacy_request.reload.result["manual_steps"]).to eq(["Clerk user deletion"])
+      expect(privacy_request.reload.requester_email).to eq(buyer_email)
+      expect(privacy_request.result["manual_steps"]).to eq(["Clerk user deletion"])
       expect(privacy_request.external_cleanup_targets.sole.reload.status).to eq("failed")
       expect(privacy_request.external_cleanup_targets.sole.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
     end
@@ -692,6 +697,357 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       expect(s3_target.status).to eq("uncertain")
       expect(s3_target.last_outcome_code).to eq("transport_timeout")
       expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+    end
+
+    it "gives a second S3 key that starts with two seconds left a timeout budget inside those two seconds" do
+      create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      monotonic_now = 1000.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_now }
+
+      observed_contexts = []
+      called_keys = []
+      allow(S3Service).to receive(:with_deletion_context).and_wrap_original do |orig, **kwargs, &block|
+        observed_contexts << kwargs
+        orig.call(**kwargs, &block)
+      end
+      allow(S3Service).to receive(:delete_upload!) do |key|
+        called_keys << key
+        # The first key takes 28s of the 30s lease, leaving exactly 2s for the second key.
+        monotonic_now += 28.0 if key == final_key
+        nil
+      end
+
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+
+      expect(called_keys).to eq([final_key, source_key])
+      expect(observed_contexts.size).to eq(2)
+      second = observed_contexts.last
+      expect(second[:open_timeout]).to be > 0
+      expect(second[:read_timeout]).to be > 0
+      expect(second[:open_timeout] + second[:read_timeout]).to be <= 2.0
+      expect(privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload").status).to eq("settled")
+    end
+  end
+
+  describe "provider deadlines, retry rotation, handoff ownership, and recoverable finalization" do
+    it "stops a provider call that keeps the connection open past its elapsed-time deadline and records it as uncertain" do
+      create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(false)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      allow_any_instance_of(PrivacyExternalCleanupSettler).to receive(:provider_timeout_budget)
+        .and_return({ total: 0.3, open_timeout: 0.1, read_timeout: 0.2 })
+      # Slow progress never trips a per-read timeout, so only an enclosing deadline ends these calls.
+      allow(ClerkIdentity).to receive(:delete_user) { sleep 3; true }
+      allow(S3Service).to receive(:delete_upload!) { sleep 3 }
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(response).to have_http_status(:ok)
+      expect(elapsed).to be < 2.5
+      privacy_request.external_cleanup_targets.each do |target|
+        expect(target.status).to eq("uncertain")
+        expect(target.last_outcome_code).to eq("transport_timeout")
+        expect(target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      end
+      expect(privacy_request.reload.status).to eq("partially_completed")
+    end
+
+    it "rotates retries past targets that keep exhausting the run budget so a later Clerk target is reached" do
+      create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(false)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      initial_time = Time.zone.parse("2026-12-01T10:00:00Z")
+      travel_to(initial_time) { PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin) }
+
+      monotonic_now = 1000.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_now }
+      # Every S3 attempt stalls for 29.5s of the 30s lease and then times out, on both clicks.
+      allow(S3Service).to receive(:delete_upload!) do |_key|
+        monotonic_now += 29.5
+        raise Net::ReadTimeout
+      end
+      clerk_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) { clerk_calls += 1; true }
+      clerk_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "clerk_user")
+      s3_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload")
+
+      travel_to(initial_time + 1.hour) do
+        post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      end
+      expect(response).to have_http_status(:ok)
+      expect(clerk_calls).to eq(0)
+      expect(clerk_target.reload.status).to eq("failed")
+      expect(s3_target.reload.status).to eq("uncertain")
+
+      travel_to(initial_time + 2.hours) do
+        post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      end
+      expect(response).to have_http_status(:ok)
+      expect(clerk_calls).to eq(1)
+      expect(clerk_target.reload.status).to eq("settled")
+      expect(s3_target.reload.status).to eq("uncertain")
+      expect(s3_target.last_outcome_code).to eq("transport_timeout")
+      expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+    end
+
+    it "starts the dispatch deadline before claim work so it never outlives the persisted lease" do
+      allow(ClerkIdentity).to receive(:delete_user).and_return(false)
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      monotonic_now = 5000.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_now }
+      # Claim work after the lease's wall-clock start takes 1.5 seconds.
+      allow_any_instance_of(PrivacyRequest).to receive(:external_cleanup_lease_active?).and_wrap_original do |orig, **kwargs|
+        monotonic_now += 1.5
+        orig.call(**kwargs)
+      end
+
+      claim = PrivacyExternalCleanupSettler.new(privacy_request.reload, mode: :manual_retry, actor: admin).send(:claim_lease!)
+
+      expect(claim[:claimed]).to be(true)
+      expect(claim[:deadline]).to eq(5000.0 + PrivacyRequest::EXTERNAL_CLEANUP_LEASE_DURATION.to_f)
+      expect(privacy_request.reload.external_cleanup_lease_token).to start_with(PrivacyRequest::EXTERNAL_CLEANUP_MANUAL_LEASE_PREFIX)
+    end
+
+    it "continues the confirmation handoff when the initial run only runs out of provider budget" do
+      create_upload_for_buyer!
+      monotonic_now = 1000.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_now }
+      allow(S3Service).to receive(:delete_upload!) do |key|
+        monotonic_now += 29.5 if key == final_key
+        raise Net::ReadTimeout
+      end
+      clerk_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) { clerk_calls += 1; true }
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      privacy_request.reload
+
+      expect(clerk_calls).to eq(0)
+      expect(privacy_request.result["confirmation_handoff_pending"]).to be_nil
+      expect(privacy_request.result["manual_steps"]).to include("S3 upload deletion", "Clerk user deletion")
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.external_cleanup_lease_token).to be_nil
+      clerk_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "clerk_user")
+      expect(clerk_target.status).to eq("pending")
+      expect(clerk_target.attempt_count).to eq(0)
+      expect(privacy_request.external_cleanup_summary[:retry_eligible]).to be(true)
+    end
+
+    it "does not claim provider work after confirmation recovery took over the initial handoff, and keeps manual retry available" do
+      provider_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) { provider_calls += 1; true }
+      allow(PrivacyExternalCleanupSettler).to receive(:settle_initial!).and_wrap_original do |orig, **kwargs|
+        # The initial worker pauses before claiming; its handoff lease expires and recovery takes over.
+        stalled = PrivacyRequest.find(privacy_request.id)
+        stalled.update_columns(result: stalled.result.merge("confirmation_handoff_lease_expires_at" => 1.minute.ago.iso8601))
+        PrivacyRequestProcessor.new(stalled).finish_confirmation_cleanup!
+        orig.call(**kwargs)
+      end
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      target = privacy_request.external_cleanup_targets.sole
+      expect(provider_calls).to eq(0)
+      expect(target.reload.status).to eq("pending")
+      expect(target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      privacy_request.reload
+      expect(privacy_request.external_cleanup_lease_token).to be_nil
+      expect(privacy_request.result["confirmation_handoff_pending"]).to be_nil
+      expect(privacy_request.result["manual_steps"]).to include("Clerk user deletion")
+
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      expect(provider_calls).to eq(1)
+      expect(target.reload.status).to eq("settled")
+    end
+
+    it "keeps an operator's manual retry lease when confirmation recovery takes over an abandoned initial handoff" do
+      allow(ClerkIdentity).to receive(:delete_user).and_raise(RuntimeError, "simulated crash during initial clerk call")
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      end.to raise_error(RuntimeError, /simulated crash/)
+      expect(privacy_request.reload.result["confirmation_handoff_pending"]).to be(true)
+
+      lease_during_recovery = nil
+      allow(ClerkIdentity).to receive(:delete_user) do |_id|
+        # Confirmation recovery runs while the operator's provider call is in flight.
+        PrivacyRequestProcessor.new(PrivacyRequest.find(privacy_request.id)).finish_confirmation_cleanup!
+        lease_during_recovery = PrivacyRequest.find(privacy_request.id).external_cleanup_lease_token
+        true
+      end
+
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+
+      expect(response).to have_http_status(:ok)
+      expect(lease_during_recovery).to start_with(PrivacyRequest::EXTERNAL_CLEANUP_MANUAL_LEASE_PREFIX)
+      expect(privacy_request.external_cleanup_targets.sole.reload.status).to eq("settled")
+      privacy_request.reload
+      expect(privacy_request.result["confirmation_handoff_pending"]).to be_nil
+      expect(privacy_request.external_cleanup_lease_token).to be_nil
+    end
+
+    it "commits the last target's settlement with the request status and retry audit so a failed finalization stays retryable" do
+      allow(ClerkIdentity).to receive(:delete_user).and_return(false)
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      target = privacy_request.external_cleanup_targets.sole
+
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(AuditLogger).to receive(:record!).and_call_original
+      allow(AuditLogger).to receive(:record!)
+        .with(hash_including(action: "privacy_request.external_cleanup_retried"))
+        .and_raise(RuntimeError, "audit insert failed")
+
+      expect do
+        PrivacyRequestProcessor.new(privacy_request).retry_external_cleanup!(actor: admin)
+      end.to raise_error(RuntimeError, /audit insert failed/)
+
+      expect(target.reload.status).not_to eq("settled")
+      expect(target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      expect(privacy_request.reload.status).to eq("partially_completed")
+      expect(AuditLog.where(action: "privacy_request.external_cleanup_retried", auditable: privacy_request)).to be_empty
+
+      # Once audits work again and the stalled lease expires, a retry finishes the request and audit.
+      allow(AuditLogger).to receive(:record!).and_call_original
+      travel_to(1.minute.from_now) do
+        post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      end
+      expect(response).to have_http_status(:ok)
+      expect(target.reload.status).to eq("settled")
+      expect(privacy_request.reload.status).to eq("completed")
+      expect(AuditLog.where(action: "privacy_request.external_cleanup_retried", auditable: privacy_request).count).to eq(1)
+    end
+
+    it "reconciles a URL filled in by an authorized upload completion and keeps the target when completion races the deletes" do
+      upload = ImageUploadReceipt.create!(
+        user: buyer,
+        organization: event.organization,
+        event: event,
+        final_key: final_key,
+        source_key: source_key,
+        public_url: nil
+      )
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      s3_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload")
+      expect(s3_target.decrypted_reference["public_url"]).to be_nil
+      expect(s3_target.decrypted_reference["bucket"]).to eq("bucket")
+
+      # The paused completion commits while the first retry's deletes are in flight.
+      allow(S3Service).to receive(:delete_upload!) do |key|
+        if key == final_key && upload.reload.public_url.nil?
+          upload.update_columns(public_url: public_url, completed_at: Time.current)
+          event.update_columns(cover_image_url: public_url)
+        end
+        nil
+      end
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      expect(s3_target.reload.status).to eq("uncertain")
+      expect(s3_target.last_outcome_code).to eq("storage_uncertain")
+      expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      expect(ImageUploadReceipt.exists?(upload.id)).to be(true)
+
+      # The next retry accepts the completed URL, deletes both keys again, and clears the matching cover.
+      deleted_keys = []
+      allow(S3Service).to receive(:delete_upload!) { |key| deleted_keys << key }
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      expect(deleted_keys).to eq([final_key, source_key])
+      expect(s3_target.reload.status).to eq("settled")
+      expect(ImageUploadReceipt.exists?(upload.id)).to be(false)
+      expect(event.reload.cover_image_url).to be_nil
+      expect(privacy_request.reload.status).to eq("completed")
+    end
+
+    it "still rejects a completed receipt URL outside the bound bucket or final key" do
+      upload = ImageUploadReceipt.create!(
+        user: buyer,
+        organization: event.organization,
+        event: event,
+        final_key: final_key,
+        source_key: source_key,
+        public_url: nil
+      )
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      s3_calls = 0
+      allow(S3Service).to receive(:delete_upload!) { s3_calls += 1 }
+
+      [
+        "https://other-bucket.s3.us-west-2.amazonaws.com/#{final_key}",
+        "https://bucket.s3.us-west-2.amazonaws.com/uploads/events/#{event.id}/#{SecureRandom.uuid}.jpg"
+      ].each do |url|
+        upload.update_columns(public_url: url, completed_at: Time.current)
+        post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+        expect(response).to have_http_status(:conflict)
+      end
+      expect(s3_calls).to eq(0)
+    end
+
+    it "keeps the encrypted reference when a versioned bucket leaves object versions behind a delete marker" do
+      upload = create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::VersionRetainedError, "delete marker")
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      s3_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload")
+      expect(s3_target.status).to eq("failed")
+      expect(s3_target.last_outcome_code).to eq("storage_error")
+      expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      expect(ImageUploadReceipt.exists?(upload.id)).to be(true)
+      expect(privacy_request.reload.result["manual_steps"]).to eq(["S3 upload deletion"])
+    end
+
+    it "sets the review date in the erasure transaction that creates the first unresolved targets" do
+      erasure_time = Time.zone.parse("2026-12-02T09:00:00Z")
+      allow(PrivacyExternalCleanupSettler).to receive(:settle_initial!).and_raise(RuntimeError, "worker stopped after local erasure")
+
+      travel_to(erasure_time) do
+        expect do
+          PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+        end.to raise_error(RuntimeError, /worker stopped/)
+      end
+
+      privacy_request.reload
+      expect(privacy_request.executed_at).to be_present
+      expect(privacy_request.external_cleanup_targets.unresolved.count).to eq(1)
+      expect(privacy_request.external_cleanup_review_at).to eq(erasure_time + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW)
+    end
+
+    it "leaves the review date unset for a deletion without external cleanup targets" do
+      guest_order = create(:order, user: nil, buyer_email: "p103r-guest@example.test", event: create(:event, :past))
+      guest_request = PrivacyRequest.create!(
+        kind: "deletion",
+        order: guest_order,
+        requester_email: "p103r-guest@example.test",
+        status: "verified",
+        verified_at: Time.current,
+        verified_by: admin,
+        guest_challenge_passed_at: Time.current
+      )
+
+      PrivacyRequestProcessor.new(guest_request).execute!(actor: admin)
+
+      expect(guest_request.reload.executed_at).to be_present
+      expect(guest_request.external_cleanup_targets).to be_empty
+      expect(guest_request.external_cleanup_review_at).to be_nil
     end
   end
 end

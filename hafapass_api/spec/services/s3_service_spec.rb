@@ -152,6 +152,25 @@ RSpec.describe S3Service do
       expect(Thread.current[:s3_deletion_context]).to be_nil
     end
 
+    it "raises VersionRetainedError instead of reporting verified_deleted when S3 answers with a delete marker" do
+      stub_deletion_s3_responses({ delete_marker: true, version_id: "marker-version" })
+      outcome_code = nil
+
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do |ctx|
+          begin
+            described_class.delete_upload!(valid_key)
+          ensure
+            outcome_code = ctx[:outcome_code]
+          end
+        end
+      end.to raise_error(described_class::VersionRetainedError, /delete marker/i)
+
+      expect(outcome_code).to eq("storage_error")
+      expect(captured_clients.first.api_requests.last[:params]).to include(bucket: "fixture-bucket", key: valid_key)
+      expect(Thread.current[:s3_deletion_context]).to be_nil
+    end
+
     it "maps NoSuchKey and NotFound (404) responses to verified_absent when bucket matches" do
       ["NoSuchKey", "NotFound"].each do |error_code|
         stub_deletion_s3_responses(error_code)

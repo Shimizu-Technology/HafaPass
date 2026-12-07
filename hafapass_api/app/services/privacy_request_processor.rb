@@ -759,15 +759,18 @@ class PrivacyRequestProcessor
       end
 
       # Keep persisted executed state partially_completed until the final
-      # settlement and audit commit atomically together. Also invalidate any
+      # settlement and audit commit atomically together. Also invalidate a
       # stalled initial external cleanup lease so a delayed synchronous worker
-      # cannot overwrite recovery or settle after handoff takeover.
+      # cannot overwrite recovery or settle after handoff takeover. An
+      # operator's manual retry lease is left running.
       recovery_attrs = {
         status: "partially_completed",
-        result: updated_result,
-        external_cleanup_lease_token: nil,
-        external_cleanup_lease_expires_at: nil
+        result: updated_result
       }
+      if @request.initial_external_cleanup_lease?
+        recovery_attrs[:external_cleanup_lease_token] = nil
+        recovery_attrs[:external_cleanup_lease_expires_at] = nil
+      end
       if targets.any?(&:unresolved?) && @request.external_cleanup_review_at.nil?
         recovery_attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
       end
@@ -1787,12 +1790,17 @@ class PrivacyRequestProcessor
             commit_result["manual_steps"] = [UNREADABLE_RECIPIENT_DELIVERY_MANUAL_STEP]
             commit_result["unreadable_recipient_delivery_ids"] = unreadable_recipient_delivery_ids
           end
-          update_request_unless_protected!(
+          commit_attrs = {
             status: "partially_completed",
             executed_by: actor,
             executed_at: now,
             result: commit_result
-          )
+          }
+          # The case is unresolved as soon as its cleanup targets commit, so it gets its review date here.
+          if uploads.any? || clerk_id.present?
+            commit_attrs[:external_cleanup_review_at] = now + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+          end
+          update_request_unless_protected!(**commit_attrs)
         end
       end
     end

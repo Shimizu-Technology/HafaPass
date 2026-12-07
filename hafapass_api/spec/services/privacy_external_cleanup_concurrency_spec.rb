@@ -10,6 +10,8 @@ RSpec.describe "Privacy external cleanup two-connection concurrency", :non_trans
     clean_test_data
     allow(ENV).to receive(:[]).and_call_original
     allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
+    # Upload fixtures bind cleanup targets to the bucket named in their public URL.
+    allow(ENV).to receive(:[]).with("AWS_BUCKET").and_return("bucket")
     SiteSetting.instance.update_columns(retention_purge_enabled: true)
     allow(EmailService).to receive(:configured?).and_return(false)
   end
@@ -213,8 +215,10 @@ RSpec.describe "Privacy external cleanup two-connection concurrency", :non_trans
     transport_release = Queue.new
     entered_once = false
     mutex = Mutex.new
-    allow(S3Service).to receive(:delete_upload!) do |_key|
+    dispatched_keys = []
+    allow(S3Service).to receive(:delete_upload!) do |key|
       should_pause = mutex.synchronize do
+        dispatched_keys << key
         first = !entered_once
         entered_once = true
         first
@@ -253,6 +257,8 @@ RSpec.describe "Privacy external cleanup two-connection concurrency", :non_trans
 
     expect(result).to be_a(PrivacyRequestProcessor::Blocked)
     expect(result.message).to match(/legal hold/i)
+    # The hold committed while the first key was in flight, so the second DELETE never starts.
+    expect(mutex.synchronize { dispatched_keys.dup }).to eq([upload.final_key])
 
     s3_target = PrivacyRequest.find(req.id).external_cleanup_targets.find_by!(target_kind: "s3_upload")
     expect(s3_target.status).to eq("uncertain")
@@ -263,8 +269,11 @@ RSpec.describe "Privacy external cleanup two-connection concurrency", :non_trans
 
     # After the legal hold is released, an authorized operator can retry and settle cleanly!
     hold.release!(actor: admin)
-    allow(S3Service).to receive(:delete_upload!)
+    retry_keys = []
+    allow(S3Service).to receive(:delete_upload!) { |key| retry_keys << key }
     PrivacyRequestProcessor.new(PrivacyRequest.find(req.id)).retry_external_cleanup!(actor: admin)
+
+    expect(retry_keys).to eq([upload.final_key, upload.source_key])
 
     expect(PrivacyRequest.find(req.id).status).to eq("completed")
     expect(s3_target.reload.status).to eq("settled")
