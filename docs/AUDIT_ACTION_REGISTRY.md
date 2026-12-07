@@ -179,6 +179,7 @@ entries are described above and defined in the registry's audience variants.
 | `connected_account.readiness_recomputed` | yes | payout_settings | A | yes | no | — | — | Recomputed payout account readiness. |
 | `connected_account.readiness_revoked` | yes | payout_settings | A | yes | no | — | — | Revoked payout account readiness approval. |
 | `connected_account.synced` | yes | payout_settings | A | yes | no | — | — | Synchronized payout account provider data. |
+| `dispute.evidence_packet_exported` | yes | disputes | A | yes | yes | — | — | Exported a dispute evidence packet. |
 | `dispute.lost` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Lost a payment dispute. |
 | `dispute.loss_reversed` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Recorded that a lost payment dispute was later won. |
 | `dispute.opened` | yes | disputes | O/F | yes | yes | `status`, `amount_cents`, `currency` | `order_id`, `payment_id`, `event_title`, `order_reference`, `amount_cents`, `currency` | Opened a payment dispute. |
@@ -347,6 +348,7 @@ entries are described above and defined in the registry's audience variants.
 | `pricing_tier.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `price_cents`, `tier_type`, `quantity_limit`, `starts_at`, `ends_at`, `position` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `subject_label` | Deleted a pricing tier. |
 | `pricing_tier.updated` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `price_cents`, `tier_type`, `quantity_limit`, `starts_at`, `ends_at`, `position` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title`, `subject_label` | Updated a pricing tier. |
 | `privacy_request.executed` | yes | privacy | A | no | no | — | — | Executed a privacy request. |
+| `privacy_request.external_cleanup_retried` | yes | privacy | A | no | no | — | — | Retried external privacy cleanup. |
 | `privacy_request.submitted` | yes | privacy | A | no | no | — | — | Submitted a privacy request. |
 | `roster_import.no_email_resolved` | yes | attendees | O/M | yes | yes | — | `source_scope`, `total_rows`, `ready_count`, `repeated_count`, `already_issued_count`, `excluded_count`, `review_count`, `invalid_count`, `choice`, `updated_count`, `revision`, `without_contact_count`, `cleared_row_count` | Updated no-email resolution choices on a roster preview. |
 | `roster_import.preview_created` | yes | attendees | O/M | yes | yes | — | `source_scope`, `total_rows`, `ready_count`, `repeated_count`, `already_issued_count`, `excluded_count`, `review_count`, `invalid_count`, `choice`, `updated_count`, `revision`, `without_contact_count`, `cleared_row_count` | Previewed a private participant CSV. |

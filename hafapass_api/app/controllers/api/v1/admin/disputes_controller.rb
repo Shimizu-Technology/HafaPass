@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
-# Read-only view of payment disputes recorded from provider webhooks.
+# Admin view of payment disputes recorded from provider webhooks, plus
+# audited one-click evidence packet exports for Stripe dispute responses.
 class Api::V1::Admin::DisputesController < Api::V1::Admin::BaseController
   include AdminListing
+
+  EVIDENCE_PACKET_FORMATS = %w[json pdf].freeze
 
   # GET /api/v1/admin/disputes
   def index
@@ -25,7 +28,54 @@ class Api::V1::Admin::DisputesController < Api::V1::Admin::BaseController
     }
   end
 
+  # GET /api/v1/admin/disputes/:id/evidence_packet?format=pdf|json
+  def evidence_packet
+    export_format = resolve_export_format
+    unless export_format
+      return render json: { error: "Unsupported format. Supported formats are json and pdf." },
+        status: :unprocessable_entity
+    end
+
+    dispute = Dispute.includes(:payment, order: { event: [:organization, :organizer_profile] }).find_by(id: params[:id])
+    return render json: { error: "Dispute not found" }, status: :not_found unless dispute
+
+    packet = DisputeEvidencePacket.new(dispute)
+    payload = export_format == "pdf" ? packet.to_pdf : JSON.pretty_generate(packet.to_h)
+
+    AuditLogger.record!(
+      action: "dispute.evidence_packet_exported",
+      auditable: dispute,
+      actor: current_user,
+      organization: dispute.order.event.organization,
+      event: dispute.order.event,
+      metadata: {
+        dispute_id: dispute.id,
+        order_id: dispute.order_id,
+        format: export_format
+      },
+      request: request
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+    content_type = export_format == "pdf" ? "application/pdf" : "application/json"
+    send_data payload,
+      filename: evidence_packet_filename(dispute, export_format),
+      type: content_type,
+      disposition: "attachment"
+  end
+
   private
+
+  def resolve_export_format
+    raw = params[:format].to_s.strip.downcase
+    candidate = raw.empty? ? "json" : raw
+    EVIDENCE_PACKET_FORMATS.include?(candidate) ? candidate : nil
+  end
+
+  def evidence_packet_filename(dispute, export_format)
+    safe_ref = dispute.provider_dispute_id.to_s.gsub(/[^a-zA-Z0-9_-]/, "").presence || "dispute-#{dispute.id}"
+    "hafapass-dispute-evidence-#{safe_ref}.#{export_format}"
+  end
 
   def dispute_json(dispute)
     order = dispute.order

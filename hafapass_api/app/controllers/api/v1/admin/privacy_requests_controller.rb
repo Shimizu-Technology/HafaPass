@@ -5,9 +5,8 @@ class Api::V1::Admin::PrivacyRequestsController < Api::V1::Admin::BaseController
 
   def index
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { requests: PrivacyRequest.order(created_at: :desc).limit(200)
-      .as_json(only: [:id, :kind, :status, :requester_email, :user_id, :order_id, :created_at, :verified_at,
-        :executed_at, :result]) }
+    items = PrivacyRequest.includes(:external_cleanup_targets).order(created_at: :desc).limit(200)
+    render json: { requests: items.map { |item| serialize_request(item) } }
   end
 
   def show
@@ -40,6 +39,15 @@ class Api::V1::Admin::PrivacyRequestsController < Api::V1::Admin::BaseController
     render json: { error: error.message }, status: :conflict
   end
 
+  def retry_external_cleanup
+    response.headers["Cache-Control"] = "private, no-store"
+    PrivacyRequestProcessor.new(@item).retry_external_cleanup!(actor: current_user, request: request)
+    @item.reload
+    render json: { request: serialized }
+  rescue PrivacyRequestProcessor::Blocked, DataRetention::DestructiveDisabled => error
+    render json: { error: error.message }, status: :conflict
+  end
+
   def export
     return render json: { error: "Verify an access request first" }, status: :forbidden unless @item.kind == "access" && @item.verified?
 
@@ -51,11 +59,17 @@ class Api::V1::Admin::PrivacyRequestsController < Api::V1::Admin::BaseController
   private
 
   def set_item
-    @item = PrivacyRequest.find(params[:id])
+    @item = PrivacyRequest.includes(:external_cleanup_targets).find(params[:id])
   end
 
   def serialized
-    @item.as_json(only: [:id, :kind, :status, :requester_email, :user_id, :order_id, :created_at,
-      :verified_at, :executed_at, :result])
+    serialize_request(@item)
+  end
+
+  def serialize_request(item)
+    item.as_json(only: [:id, :kind, :status, :requester_email, :user_id, :order_id, :created_at,
+      :verified_at, :executed_at, :result]).merge(
+        "external_cleanup" => item.external_cleanup_summary
+      )
   end
 end

@@ -50,6 +50,7 @@ class MessageDeliveryJob < ApplicationJob
     event_change
     pass_event_change
     event_reminder
+    ticket_reminder
   ].freeze
   GUEST_ORDER_URL_PATTERN = %r{/orders/(\d+)/confirmation#guest_token=([^"&'\s<>]+)}
 
@@ -150,8 +151,16 @@ class MessageDeliveryJob < ApplicationJob
         next if terminal?(delivery)
 
         effective_unknown = previously_unknown.nil? ? delivery.unconfirmed_provider_result? : (previously_unknown == true)
-        delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
-          provider_outcome_unknown: effective_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+        now = Time.current
+        attrs = {
+          status: :cancelled,
+          last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
+          provider_outcome_unknown: effective_unknown,
+          send_lease_token: nil,
+          send_lease_expires_at: nil
+        }
+        attrs[:replay_requested_at] = nil unless effective_unknown
+        delivery.update_with_finalization!(attrs, now: now)
       end
       delivery.communication_campaign&.with_lock do
         campaign = delivery.communication_campaign
@@ -186,6 +195,7 @@ class MessageDeliveryJob < ApplicationJob
     end
     delivery = MessageDelivery.find(delivery_id)
     @current_delivery = delivery
+    delivery.dispatch_current_job_ids = { current_active_job_id: job_id, current_provider_job_id: provider_job_id }
     delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
     paced_transport = false
@@ -206,6 +216,9 @@ class MessageDeliveryJob < ApplicationJob
 
         paced_transport = true
       end
+    elsif ticket_reminder_paused?(delivery) && !terminal?(delivery)
+      log_ticket_reminder_paused(delivery, stage: :pre_lock)
+      return
     end
     ensure_guest_order_access_before_lock!(delivery)
     lease_token = SecureRandom.uuid
@@ -221,6 +234,12 @@ class MessageDeliveryJob < ApplicationJob
       if delivery.content_replay_blocked?
         block_delivery!(delivery, status: :cancelled,
           reason: "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if delivery.content_finalized?
+        block_delivery!(delivery, status: :cancelled,
+          reason: "Delivery content is already finalized and cannot be replayed",
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -243,6 +262,15 @@ class MessageDeliveryJob < ApplicationJob
       end
       if obsolete_reminder?(delivery)
         block_delivery!(delivery, status: :cancelled, reason: "Reminder was cancelled or rescheduled",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if ticket_reminder_paused?(delivery)
+        log_ticket_reminder_paused(delivery, stage: :prepare)
+        next :paused
+      end
+      if (ticket_reminder_reason = obsolete_ticket_reminder_reason(delivery))
+        block_delivery!(delivery, status: :cancelled, reason: ticket_reminder_reason,
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -527,9 +555,16 @@ class MessageDeliveryJob < ApplicationJob
       unless delivery.send_lease_token == lease_token
         raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
       end
-      delivery.update!(status: :sent, provider_id: id, sent_at: Time.current,
-        failed_at: nil, last_error: nil, provider_outcome_unknown: false,
-        send_lease_token: nil, send_lease_expires_at: nil)
+      now = Time.current
+      delivery.update_with_finalization!(
+        {
+          status: :sent, provider_id: id, sent_at: now,
+          failed_at: nil, last_error: nil, provider_outcome_unknown: false,
+          send_lease_token: nil, send_lease_expires_at: nil,
+          replay_requested_at: nil
+        },
+        now: now
+      )
       mark_reminder_sent!(delivery)
     end
     MessageProviderEventProcessor.reconcile_for!(delivery)
@@ -556,13 +591,18 @@ class MessageDeliveryJob < ApplicationJob
         no_provider_io = lease_claimed && delivery.send_lease_token == lease_token && delivery.dispatch_provider_io_started == false
         unknown = false if !previously_unknown && (known_rejection?(error) || no_provider_io)
         invalid_recipient = MessageAddressFailure.synchronous?(error)
-        delivery.update!(status: invalid_recipient ? :suppressed : :failed,
-          failed_at: invalid_recipient ? nil : Time.current,
-          suppressed_at: invalid_recipient ? Time.current : delivery.suppressed_at,
+        now = Time.current
+        attrs = {
+          status: invalid_recipient ? :suppressed : :failed,
+          failed_at: invalid_recipient ? nil : now,
+          suppressed_at: invalid_recipient ? now : delivery.suppressed_at,
           provider_outcome_unknown: unknown, last_error: "#{error.class}: #{error.message}".first(1000),
           metadata: invalid_recipient ? delivery.metadata.merge("provider_address_invalid" => true) : delivery.metadata,
           reconciled_at: nil,
-          send_lease_token: nil, send_lease_expires_at: nil)
+          send_lease_token: nil, send_lease_expires_at: nil
+        }
+        attrs[:replay_requested_at] = nil if invalid_recipient && !unknown
+        delivery.update_with_finalization!(attrs, now: now)
       end
     end if delivery
     WaitlistDelivery.reconcile_failure!(delivery) if delivery
@@ -575,6 +615,7 @@ class MessageDeliveryJob < ApplicationJob
       delivery.dispatch_previously_unknown = nil
       delivery.dispatch_expected_attempts = nil
       delivery.dispatch_provider_io_started = nil
+      delivery.dispatch_current_job_ids = nil
     end
   end
 
@@ -698,12 +739,20 @@ class MessageDeliveryJob < ApplicationJob
     return unless order && order.user_id.nil? && order.guest_access_revoked_at.nil? &&
       order.retention_anonymized_at.nil?
     return if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+    if delivery.template == TicketReminders::Eligibility::TEMPLATE && order.roster_order? &&
+        !TicketReminders::Eligibility.roster_confirmation_sent?(order.roster_participant_ticket, buyer_email: order.buyer_email)
+      return
+    end
     return unless guest_access_extension_needed?(order)
 
     order.with_lock do
       next unless order.user_id.nil? && order.guest_access_revoked_at.nil? &&
         order.retention_anonymized_at.nil?
       next if order.roster_order? && (order.roster_no_email? || order.roster_confirmation_held?)
+      if delivery.template == TicketReminders::Eligibility::TEMPLATE && order.roster_order? &&
+          !TicketReminders::Eligibility.roster_confirmation_sent?(order.roster_participant_ticket, buyer_email: order.buyer_email)
+        next
+      end
       next unless guest_access_extension_needed?(order)
 
       # Computed under the lock so an event edit committed before it was
@@ -757,6 +806,10 @@ class MessageDeliveryJob < ApplicationJob
     delivery.bulk_transactional? && !RosterImports::Config.mail_release_enabled?
   end
 
+  def ticket_reminder_paused?(delivery)
+    TicketReminders::Eligibility.paused_for_delivery?(delivery)
+  end
+
   def log_bulk_mail_release_paused(delivery, stage:)
     Rails.logger.warn(
       "[MessageDeliveryJob] Paused bulk_transactional delivery #{delivery.id} " \
@@ -764,8 +817,20 @@ class MessageDeliveryJob < ApplicationJob
     )
   end
 
+  def log_ticket_reminder_paused(delivery, stage:)
+    reason = TicketReminders::Eligibility.enabled? ? "roster_mail_release_disabled" : "ticket_reminders_disabled"
+    Rails.logger.warn(
+      "[MessageDeliveryJob] Paused ticket_reminder delivery #{delivery.id} " \
+      "(stage=#{stage} status=#{delivery.status} reason=#{reason})"
+    )
+  end
+
   def pause_delivery_for_kill_switch!(delivery, previously_unknown:, clear_lease:)
-    log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    if delivery.template == TicketReminders::Eligibility::TEMPLATE
+      log_ticket_reminder_paused(delivery, stage: :dispatch)
+    else
+      log_bulk_mail_release_paused(delivery, stage: :dispatch)
+    end
     return unless clear_lease
 
     release_unsent_attempt!(delivery, previously_unknown: previously_unknown)
@@ -796,14 +861,16 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
+    now = Time.current
     attrs = { status: status, last_error: reason }
-    attrs[:suppressed_at] = Time.current if status == :suppressed
+    attrs[:suppressed_at] = now if status == :suppressed
     if clear_lease
       attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     elsif previously_unknown
       attrs[:provider_outcome_unknown] = true
     end
-    delivery.update!(attrs)
+    attrs[:replay_requested_at] = nil unless previously_unknown == true
+    delivery.update_with_finalization!(attrs, now: now)
   end
 
   def evaluate_dispatch_gate(delivery)
@@ -818,6 +885,19 @@ class MessageDeliveryJob < ApplicationJob
     end
     if obsolete_reminder?(delivery)
       return { status: :cancelled, reason: "Reminder was cancelled or rescheduled" }
+    end
+    if ticket_reminder_paused?(delivery)
+      reason = TicketReminders::Eligibility.enabled? ?
+        "Roster confirmation mail release is disabled" :
+        "Pre-event ticket reminder emails are disabled"
+      return {
+        pause_for_kill_switch: true,
+        status: :queued,
+        reason: reason
+      }
+    end
+    if (ticket_reminder_reason = obsolete_ticket_reminder_reason(delivery))
+      return { status: :cancelled, reason: ticket_reminder_reason }
     end
     if obsolete_invitation?(delivery)
       return { status: :cancelled, reason: "Invitation was accepted, revoked, expired or resent" }
@@ -952,13 +1032,15 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def release_closed_waitlist_offer!(delivery, reason:, clear_lease: false, previously_unknown: nil)
-    attrs = { status: :cancelled, last_error: reason, reconciled_at: Time.current }
+    now = Time.current
+    attrs = { status: :cancelled, last_error: reason, reconciled_at: now }
     if clear_lease
       attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     elsif previously_unknown
       attrs[:provider_outcome_unknown] = true
     end
-    delivery.update!(attrs)
+    attrs[:replay_requested_at] = nil unless previously_unknown == true
+    delivery.update_with_finalization!(attrs, now: now)
 
     offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
     return unless offer&.offered? && offer.order_id.nil?
@@ -998,6 +1080,10 @@ class MessageDeliveryJob < ApplicationJob
     reminder = EventReminder.find_by(id: delivery.metadata["event_reminder_id"])
     scheduled_for = delivery.metadata["scheduled_for"]
     reminder.nil? || !reminder.pending? || scheduled_for.blank? || reminder.remind_at.iso8601(6) != scheduled_for
+  end
+
+  def obsolete_ticket_reminder_reason(delivery)
+    TicketReminders::Eligibility.delivery_ineligibility_reason(delivery)
   end
 
   # An invitation email whose link is no longer active or current must never go

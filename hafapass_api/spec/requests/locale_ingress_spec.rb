@@ -64,8 +64,8 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
       SiteSetting.instance
       path = "/api/v1/events/#{event.slug}"
       admin_headers = auth_headers(create(:user, :admin))
-      public_en_key = ["public_events/v4/show", event.slug, "en", "en", {}]
-      public_ja_key = ["public_events/v4/show", event.slug, "ja", "ja", {}]
+      public_en_key = ["public_events/v4/show", event.slug, "en", "en", VenueMapPreviewService.available?, {}]
+      public_ja_key = ["public_events/v4/show", event.slug, "ja", "ja", VenueMapPreviewService.available?, {}]
 
       allow(memory_cache).to receive(:read).and_call_original
       allow(memory_cache).to receive(:write).and_call_original
