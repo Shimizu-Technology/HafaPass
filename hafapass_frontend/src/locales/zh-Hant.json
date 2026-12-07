@@ -285,5 +285,32 @@
     "corruptMarker": "無法在此分頁中驗證先前申領嘗試的狀態。再次嘗試前，請聯絡主辦單位確認是否已發放票券。",
     "recipientNameRequired": "請為第 {{n}} 位領取人填寫姓名。",
     "recipientEmailRequired": "請為第 {{n}} 位領取人填寫有效的電子郵件地址。"
+  },
+  "sponsorReport": {
+    "title": "Reconciliation report",
+    "loadButton": "Reconciliation report",
+    "refreshButton": "Refresh report",
+    "loading": "Loading report…",
+    "loadError": "Could not load report.",
+    "retry": "Retry",
+    "held": "Held",
+    "assigned": "Assigned",
+    "claimed": "Claimed",
+    "grossIssued": "Gross issued",
+    "corrections": "Corrections",
+    "returned": "Returned",
+    "netIssued": "Net issued",
+    "unclaimed": "Unclaimed",
+    "released": "Released",
+    "faceValue": "Face value",
+    "faceValueNote": "Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.",
+    "admissionsByNight": "Admissions by night (totals)",
+    "night": "Night",
+    "scannable": "Scannable",
+    "checkedIn": "Checked in",
+    "noShow": "No-show",
+    "recipients": "Recipients",
+    "namedComp": "Named comp",
+    "claim": "Claim"
   }
 }

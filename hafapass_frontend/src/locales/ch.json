@@ -254,5 +254,32 @@
     "corruptMarker": "Ti siña in chek i istådu i ma'pos na chagi chule' gi este na tab. Pot fabot kontåkta i otganisadot para u konfitma kao esta mana'huyong i tikét siha antes di un chagi ta'lo.",
     "recipientNameRequired": "I risibiente {{n}} ha nesesita un nå'an.",
     "recipientEmailRequired": "I risibiente {{n}} ha nesesita un balidu na email."
+  },
+  "sponsorReport": {
+    "title": "Reconciliation report",
+    "loadButton": "Reconciliation report",
+    "refreshButton": "Refresh report",
+    "loading": "Loading report…",
+    "loadError": "Could not load report.",
+    "retry": "Retry",
+    "held": "Held",
+    "assigned": "Assigned",
+    "claimed": "Claimed",
+    "grossIssued": "Gross issued",
+    "corrections": "Corrections",
+    "returned": "Returned",
+    "netIssued": "Net issued",
+    "unclaimed": "Unclaimed",
+    "released": "Released",
+    "faceValue": "Face value",
+    "faceValueNote": "Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.",
+    "admissionsByNight": "Admissions by night (totals)",
+    "night": "Night",
+    "scannable": "Scannable",
+    "checkedIn": "Checked in",
+    "noShow": "No-show",
+    "recipients": "Recipients",
+    "namedComp": "Named comp",
+    "claim": "Claim"
   }
 }

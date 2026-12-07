@@ -285,5 +285,32 @@
     "corruptMarker": "Hindi namin maberipika ang status ng nakaraang pagsubok sa pag-claim sa tab na ito. Makipag-ugnayan sa organizer upang kumpirmahin kung na-issue na ang mga tiket bago subukan muli.",
     "recipientNameRequired": "Kailangan ng pangalan para sa tatanggap {{n}}.",
     "recipientEmailRequired": "Kailangan ng wastong email address para sa tatanggap {{n}}."
+  },
+  "sponsorReport": {
+    "title": "Reconciliation report",
+    "loadButton": "Reconciliation report",
+    "refreshButton": "Refresh report",
+    "loading": "Loading report…",
+    "loadError": "Could not load report.",
+    "retry": "Retry",
+    "held": "Held",
+    "assigned": "Assigned",
+    "claimed": "Claimed",
+    "grossIssued": "Gross issued",
+    "corrections": "Corrections",
+    "returned": "Returned",
+    "netIssued": "Net issued",
+    "unclaimed": "Unclaimed",
+    "released": "Released",
+    "faceValue": "Face value",
+    "faceValueNote": "Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.",
+    "admissionsByNight": "Admissions by night (totals)",
+    "night": "Night",
+    "scannable": "Scannable",
+    "checkedIn": "Checked in",
+    "noShow": "No-show",
+    "recipients": "Recipients",
+    "namedComp": "Named comp",
+    "claim": "Claim"
   }
 }

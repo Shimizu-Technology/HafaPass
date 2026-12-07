@@ -199,6 +199,7 @@ Rails.application.routes.draw do
             delete :claim_link, action: :revoke_claim_link
             get :claim_link, action: :reveal_claim_link
             post "comps/:ticket_id/correct", action: :correct_comp
+            get :report
           end
         end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do

@@ -207,5 +207,32 @@
     "corruptMarker": "Não é possível verificar o status de uma tentativa anterior de resgate nesta aba. Entre em contato com o organizador para confirmar se os ingressos já foram emitidos antes de tentar novamente.",
     "recipientNameRequired": "O destinatário {{n}} precisa de um nome.",
     "recipientEmailRequired": "O destinatário {{n}} precisa de um endereço de e-mail válido."
+  },
+  "sponsorReport": {
+    "title": "Reconciliation report",
+    "loadButton": "Reconciliation report",
+    "refreshButton": "Refresh report",
+    "loading": "Loading report…",
+    "loadError": "Could not load report.",
+    "retry": "Retry",
+    "held": "Held",
+    "assigned": "Assigned",
+    "claimed": "Claimed",
+    "grossIssued": "Gross issued",
+    "corrections": "Corrections",
+    "returned": "Returned",
+    "netIssued": "Net issued",
+    "unclaimed": "Unclaimed",
+    "released": "Released",
+    "faceValue": "Face value",
+    "faceValueNote": "Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.",
+    "admissionsByNight": "Admissions by night (totals)",
+    "night": "Night",
+    "scannable": "Scannable",
+    "checkedIn": "Checked in",
+    "noShow": "No-show",
+    "recipients": "Recipients",
+    "namedComp": "Named comp",
+    "claim": "Claim"
   }
 }
