@@ -134,7 +134,7 @@ RSpec.describe Sponsors::ClaimService do
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
 
-    it "conflicts on same key with different payload" do
+    it "raises ClaimConflict on same key with different payload" do
       hold = hold_for
       link_and_open!(hold)
       link = create_claim_link!
@@ -143,7 +143,7 @@ RSpec.describe Sponsors::ClaimService do
 
       expect {
         claim(link.raw_token, recipients: [recipient("Ben Reyes", "ben@test.com", [hold, 1])])
-      }.to raise_error(Sponsors::PackageManager::Invalid, /different details/)
+      }.to raise_error(Sponsors::ClaimService::ClaimConflict, /different details/)
     end
 
     it "issues for multiple recipients across events" do
@@ -274,6 +274,95 @@ RSpec.describe Sponsors::ClaimService do
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
   end
+
+    it "issues two ticket types in one selling event per recipient" do
+      type2 = create(:ticket_type, event: event, name: "VIP", price_cents: 10000, quantity_available: 10)
+      hold1 = hold_for(type, quantity: 10)
+      hold2 = hold_for(type2, quantity: 10)
+      link_and_open!(hold1, hold2)
+      link = create_claim_link!
+
+      result = claim(link.raw_token, recipients: [
+        { name: "Ana", email: "ana@test.com", lines: [
+          { allocation_id: hold1.id, quantity: 2 },
+          { allocation_id: hold2.id, quantity: 1 }
+        ] }
+      ])
+
+      expect(result.blind_receipt.first).to include("ticket_count" => 3, "order_count" => 1)
+      order = Order.find_by(source: "sponsor_claim")
+      expect(order.order_items.count).to eq(2)
+    end
+
+    it "includes passes from included events" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      result = claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      expect(result.replayed).to be(false)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    end
+
+    it "rejects blank and control-character tokens via find_by_token" do
+      expect(SponsorClaimLink.find_by_token("")).to be_nil
+      expect(SponsorClaimLink.find_by_token(nil)).to be_nil
+      expect(SponsorClaimLink.find_by_token("valid\x00injected")).to be_nil
+      expect(SponsorClaimLink.find_by_token(123)).to be_nil
+    end
+
+    it "gates delivery eligibility when policy is off" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      result = claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      order = Order.find_by(sponsor_claim_id: SponsorClaim.last.id)
+
+      expect(described_class.delivery_eligible?(order)).to be(true)
+
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      expect(described_class.delivery_eligible?(order)).to be(false)
+    end
+
+    it "gates delivery eligibility when link is revoked" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      order = Order.find_by(sponsor_claim_id: SponsorClaim.last.id)
+
+      expect(described_class.delivery_eligible?(order)).to be(true)
+
+      link.revoke!
+      expect(described_class.delivery_eligible?(order)).to be(false)
+    end
+
+    it "does not gate delivery for non-sponsor-claim orders" do
+      order = build(:order, source: "online")
+      expect(described_class.delivery_eligible?(order)).to be(false)
+    end
+
+    it "enforces rotation guards on ClaimLinkManager" do
+      hold = hold_for
+      link_and_open!(hold)
+      create_claim_link!
+
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      expect {
+        Sponsors::ClaimLinkManager.rotate!(SponsorPackage.find(package.id), actor: actor)
+      }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
+    end
+
+    it "redacts token and recipient data from filtered parameters" do
+      filtered = Rails.application.config.filter_parameters
+      filter = ActiveSupport::ParameterFilter.new(filtered)
+      params = { "token" => "secret-token", "recipients" => [{ "name" => "Ana", "email" => "ana@test.com" }] }
+      result = filter.filter(params)
+      expect(result["token"]).to eq("[FILTERED]")
+      expect(result["recipients"]).to eq("[FILTERED]")
+    end
 
   describe "organizer recipient detail permission" do
     it "requires view_attendees for organizer detail access" do

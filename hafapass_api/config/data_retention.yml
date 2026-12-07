@@ -1156,6 +1156,27 @@
       "action": "keep",
       "pii_columns": []
     },
+    "sponsor_claim_links": {
+      "category": "operational",
+      "period": "7_years_after_year_end",
+      "trigger": "expires_at",
+      "action": "anonymize",
+      "pii_columns": [
+        "token_digest",
+        "token_salt"
+      ]
+    },
+    "sponsor_claims": {
+      "category": "operational",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "anonymize",
+      "pii_columns": [
+        "claim_key_digest",
+        "request_digest",
+        "lease_owner_digest"
+      ]
+    },
     "support_notes": {
       "category": "organizer PII",
       "period": "7_years_after_year_end",
@@ -2737,7 +2758,9 @@
       "platform_opt_in_at": "pii",
       "never_fulfilled_at": "non-personal",
       "fulfilled_by_payment_id": "non-personal",
-      "sales_location": "non-personal"
+      "sales_location": "non-personal",
+      "sponsor_claim_id": "system",
+      "sponsor_claim_recipient_ordinal": "non-personal"
     },
     "organization_invitation_dispatches": {
       "id": "system",
@@ -3659,6 +3682,33 @@
       "ticket_type_id": "system",
       "inventory_allocation_id": "system",
       "per_type_cap": "non-personal",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsor_claim_links": {
+      "id": "system",
+      "sponsor_package_id": "system",
+      "token_digest": "pii",
+      "token_salt": "pii",
+      "secret_version": "system",
+      "generation": "system",
+      "expires_at": "system",
+      "revoked_at": "system",
+      "created_by_user_id": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsor_claims": {
+      "id": "system",
+      "sponsor_package_id": "system",
+      "sponsor_claim_link_id": "system",
+      "claim_key_digest": "pii",
+      "request_digest": "pii",
+      "status": "system",
+      "lease_owner_digest": "pii",
+      "lease_expires_at": "system",
+      "recipient_count": "non-personal",
+      "blind_receipt": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },
