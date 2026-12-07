@@ -54,7 +54,7 @@ module AgeRuleCutoffs
 
     def active_orders
       Order.where(status: %i[completed partially_refunded])
-        .then { |scope| @cutoff ? scope.where(created_at: ..@cutoff) : scope }
+        .then { |scope| @cutoff ? scope.where(completed_at: ..@cutoff) : scope }
     end
 
     def active_tickets(scope)

@@ -85,7 +85,9 @@ class MessageDelivery < ApplicationRecord
     "platform_invitation" => :transactional, "fee_change_notice" => :transactional,
     "waitlist_notification" => :commercial,
     "audience_mailing" => :commercial, "audience_test" => :commercial,
-    "platform_confirmation" => :transactional, "waitlist_offer" => :commercial, "communication_campaign" => :commercial
+    "platform_confirmation" => :transactional, "waitlist_offer" => :commercial, "communication_campaign" => :commercial,
+    "age_restriction_notice" => :transactional,
+    "pass_age_restriction_notice" => :transactional
   }.freeze
   EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update age_restriction_notice pass_age_restriction_notice].freeze
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze

@@ -13,6 +13,8 @@ Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its emai
 | `order_recovery` | Transactional | Restores access to an existing order. |
 | `event_change` | Transactional | Reports a material change to a purchased event. |
 | `pass_event_change` | Transactional | Notifies multi-night pass holders of a schedule, venue, or cancellation change to an included night. |
+| `age_restriction_notice` | Transactional | Notifies a ticket holder that the age restriction for their event has been tightened. |
+| `pass_age_restriction_notice` | Transactional | Notifies a multi-night pass holder that the age restriction for an included night has been tightened. |
 | `event_update` | Transactional | Conveys a short, organizer-authored operational change to a ticketed event. |
 | `refund_notification` | Transactional | Reports an actual refund. |
 | `refund_reconciliation_digest` | Transactional/relationship | Gives platform staff a refund operations digest. |

@@ -39,7 +39,7 @@ module Commerce
       paid_out = order.event.paid_out_to_organizer?
       remaining = payment ? RefundCreator.remaining_cents(order: order, payment: payment) : 0
       blocked = unavailable_reason(captured, cash_order: cash_order, paid_out: paid_out, free_order: free_order, remaining: remaining)
-      tickets = order.tickets.includes(:ticket_type, :order_item).order(:id).to_a
+      tickets = order.tickets.includes(:ticket_type, :order_item, :event, :admission_actions, parent_ticket: :ticket_type).order(:id).to_a
       children = tickets.select(&:pass_child?).group_by(&:parent_ticket_id)
       {
         order_id: order.id, currency: order.currency, refundable_cents: remaining,
@@ -89,7 +89,7 @@ module Commerce
     def id_denial_refund_exception(ticket, children)
       tickets_to_check = ticket.pass_parent? ? children : [ticket]
       tickets_to_check.filter_map do |t|
-        denial = t.admission_actions.where(kind: :id_denied).order(received_at: :desc).first
+        denial = t.admission_actions.where(kind: :id_denied).result_accepted.where(retention_anonymized_at: nil).order(received_at: :desc).first
         next unless denial
 
         selling_type = t.pass_child? ? t.parent_ticket&.ticket_type : t.ticket_type
