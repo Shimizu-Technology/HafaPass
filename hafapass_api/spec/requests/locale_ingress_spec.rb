@@ -64,8 +64,11 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
       SiteSetting.instance
       path = "/api/v1/events/#{event.slug}"
       admin_headers = auth_headers(create(:user, :admin))
-      public_en_key = ["public_events/v4/show", event.slug, "en", "en", {}]
-      public_ja_key = ["public_events/v4/show", event.slug, "ja", "ja", {}]
+      age_cache_key = AgeRestrictions::Resolver.public_cache_state(
+        policy_approval: AgeRestrictions::Resolver.read_only_policy_approval
+      )[:key]
+      public_en_key = ["public_events/v5/show", event.slug, "en", "en", age_cache_key, VenueMapPreviewService.available?, {}]
+      public_ja_key = ["public_events/v5/show", event.slug, "ja", "ja", age_cache_key, VenueMapPreviewService.available?, {}]
 
       allow(memory_cache).to receive(:read).and_call_original
       allow(memory_cache).to receive(:write).and_call_original
@@ -76,8 +79,8 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
       expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
       expect(memory_cache.exist?(public_en_key)).to be(false)
       expect(memory_cache.exist?(public_ja_key)).to be(false)
-      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v4/show"))
-      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v4/show"), any_args)
+      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v5/show"))
+      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v5/show"), any_args)
 
       # Ordinary public request warms the shared show cache with English.
       get path, params: { locale: "ja" }, headers: { "Accept-Language" => "ja" }
@@ -98,8 +101,8 @@ RSpec.describe "Japanese rehearsal locale ingress", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to include("content_locale" => "ja", "title" => "夕日の祭り")
       expect(response.parsed_body.fetch("ticket_types").first).to include("name" => "一般入場")
-      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v4/show"))
-      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v4/show"), any_args)
+      expect(memory_cache).not_to have_received(:read).with(array_including("public_events/v5/show"))
+      expect(memory_cache).not_to have_received(:write).with(array_including("public_events/v5/show"), any_args)
 
       # Subsequent public read still hits the unpoisoned English cache entry.
       get path, params: { locale: "ja" }, headers: { "Accept-Language" => "ja" }

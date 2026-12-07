@@ -64,6 +64,8 @@ describe('Netlify response headers', () => {
       'https://us.i.posthog.com', 'https://us-assets.i.posthog.com', 'https://hafapass-api.onrender.com', '.s3.ap-southeast-2.amazonaws.com']) {
       expect(policy).toContain(source)
     }
+    const imgSrc = policy.split(';').map(directive => directive.trim()).find(directive => directive.startsWith('img-src '))
+    expect(imgSrc).toContain('https://hafapass-api.onrender.com')
     expect(policy).not.toMatch(/fonts\.googleapis|fonts\.gstatic/)
   })
 })

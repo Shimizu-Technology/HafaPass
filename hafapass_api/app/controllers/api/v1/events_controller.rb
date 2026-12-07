@@ -260,6 +260,7 @@ module Api
           request_locale.to_s,
           I18n.locale.to_s,
           age_disclosure_cache_state[:key],
+          VenueMapPreviewService.available?,
           normalized_show_cache_params
         ]
       end
@@ -500,6 +501,7 @@ module Api
       def show_json(event, at: Time.current, unlocked_ticket_type_ids: [], allow_live_money_proof: false)
         json = event_json(event, include_ticket_types: true, include_design: true, at: at,
           unlocked_ticket_type_ids: unlocked_ticket_type_ids, allow_live_money_proof: allow_live_money_proof)
+        json[:map_preview] = VenueMapPreviewService.metadata_for(event)
         json[:accepts_codes] = event.promo_codes.active_codes.exists?
         json[:checkout_waiting_room_enabled] = event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
         json[:pricing_as_of] = at.utc.iso8601(3)
