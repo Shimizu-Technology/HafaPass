@@ -1,5 +1,11 @@
 import { formatMoneyCents } from './money'
 
+export const TICKET_SELECTION_UNAVAILABLE = 'ticket_selection_unavailable'
+
+export function isTicketSaleUnavailable(ticket) {
+  return ticket?.sale_unavailable_reason === TICKET_SELECTION_UNAVAILABLE
+}
+
 // Discovery is a snapshot. Checkout still obtains the authoritative server quote.
 //
 // Prices lead with the all-in amount: the ticket price plus the mandatory
@@ -16,7 +22,7 @@ export function remainingTickets(ticket) {
 
 export function isTicketPurchasable(ticket) {
   const remaining = remainingTickets(ticket)
-  return ticket.on_sale !== false && (remaining === null || remaining > 0)
+  return !isTicketSaleUnavailable(ticket) && ticket.on_sale !== false && (remaining === null || remaining > 0)
 }
 
 export function ticketPriceCents(ticket) {

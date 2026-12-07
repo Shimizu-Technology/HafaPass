@@ -11,7 +11,10 @@ import apiClient from '../api/client'
 import { clearWaitingRoomAdmission, clearWaitingRoomBestPosition } from '../utils/checkoutWaitingRoom'
 import { resetMemoryAttribution, saveValidatedPromoterRef } from '../utils/marketplaceAttribution'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', async importOriginal => ({
+  ...(await importOriginal()),
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+}))
 
 const deferred = () => {
   let resolve, reject

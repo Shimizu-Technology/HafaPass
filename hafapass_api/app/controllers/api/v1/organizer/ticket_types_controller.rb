@@ -308,8 +308,12 @@ module Api
             admissions_per_night: tt.admissions_for_pass,
             pass_transfer_cap: tt.pass_transfer_cap,
             included_event_ids: tt.ticket_type_included_events.map(&:included_event_id),
-            included_events: tt.ticket_type_included_events.includes(:included_event).filter_map { |link|
-              link.included_event && Passes::TicketPayload.included_event_json(link.included_event)
+            included_events: included_event_links(tt).filter_map { |link|
+              link.included_event && Passes::TicketPayload.included_event_json(
+                link.included_event,
+                ticket_type: tt,
+                policy_approval: age_policy_approval
+              )
             },
             pricing_tiers: tt.pricing_tiers.ordered.map { |t|
               {
@@ -328,6 +332,19 @@ module Api
             created_at: tt.created_at,
             updated_at: tt.updated_at
           }
+        end
+        # Loads the links once and batch-loads their included events, skipping
+        # whichever level a caller (index) has already preloaded. Checking only
+        # the link association would leave one event query per night on show
+        # and reload, where included_event_ids has already loaded the links.
+        def included_event_links(tt)
+          links = tt.ticket_type_included_events.to_a
+          ActiveRecord::Associations::Preloader.new(records: links, associations: :included_event).call
+          links
+        end
+
+        def age_policy_approval
+          @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
         end
       end
     end

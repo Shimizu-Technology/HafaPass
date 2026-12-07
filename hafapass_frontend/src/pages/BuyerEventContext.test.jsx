@@ -8,7 +8,10 @@ import CheckoutPage from './CheckoutPage'
 import apiClient from '../api/client'
 import { getActiveCheckout, getCheckoutAttempt } from '../utils/orderAccess'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', async importOriginal => ({
+  ...(await importOriginal()),
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+}))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 // Layout reads the setting directly; keep the real layout in reduced motion too.
 window.matchMedia = query => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} })
@@ -93,8 +96,9 @@ describe('buyer event selection across the real reduced-motion layout', () => {
     await user.type(screen.getByLabelText("Email address"), 'buyer@example.invalid')
     await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
     await user.click(screen.getByRole('button', { name: /Reserve tickets|Place order/ }))
-    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.anything()))
+    expect(apiClient.post).not.toHaveBeenCalledWith('/orders', expect.anything())
     await act(async () => finishB())
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.anything()))
     expect(apiClient.post.mock.calls.find(([url]) => url === '/orders')[1]).toMatchObject({
       event_id: b.id, line_items: [{ ticket_type_id: 222, quantity: 1 }],
     })
@@ -155,7 +159,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
   })
 
   it('resets the old checkout form and inventory on a different checkout route', async () => {
-    apiClient.get.mockResolvedValue({ data: config })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url === '/events/event-a' ? a : b }))
     render(view({ pathname: '/checkout/event-a', state: { event: a, lineItems: [{ ticket_type_id: 111, quantity: 2 }] } }))
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText("Full name"), 'Old A Buyer')
@@ -182,7 +186,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
   it.each([[222, '222'], ['222', 222]])('prices the same selected ticket with event ID %s and selection ID %s', async (typeId, selectedId) => {
     const pricedB = { ...b, buyer_fee_percent: 0,
       ticket_types: [{ ...b.ticket_types[0], id: typeId, price_cents: 2500 }] }
-    apiClient.get.mockResolvedValue({ data: config })
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : pricedB }))
     apiClient.post.mockImplementation(url => url === '/promo_codes/validate'
       ? Promise.resolve({ data: { valid: true, code: 'SAVE', discount_cents: 500 } })
       : Promise.reject({ response: { status: 503, data: { checkout_recovery_required: true } } }))

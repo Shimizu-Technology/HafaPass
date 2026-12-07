@@ -187,8 +187,16 @@ describe('Offline public venue directions cache on My Tickets and TicketPage', (
     expect(serialized).not.toContain('qr-secret-token')
     expect(serialized).not.toContain('Maria Santos')
     expect(serialized).not.toContain('maria@example.invalid')
-    expect(serialized).not.toContain('500')
-    expect(serialized).not.toContain('99')
+    // Numeric ticket/order ids can't be checked by substring: saved_at is Date.now(),
+    // whose digits can coincidentally contain "99" or "500". Assert the stored
+    // keys instead so only the public venue whitelist can ever be persisted.
+    const record = JSON.parse(serialized)
+    expect(Object.keys(record).sort()).toEqual([
+      'expires_at', 'getting_there_notes', 'latitude', 'longitude', 'saved_at',
+      'venue_address', 'venue_city', 'venue_name',
+    ])
+    expect(record).not.toHaveProperty('id')
+    expect(record).not.toHaveProperty('order_id')
     unmount()
 
     // Now reload offline: error alert MUST still show, no QR is invented, and public venue directions remain accessible.

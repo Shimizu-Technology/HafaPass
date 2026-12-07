@@ -3,7 +3,8 @@ class Event < ApplicationRecord
   include PublicEventCacheBuster
 
   PUBLIC_AVAILABILITY_ATTRIBUTES = %w[status max_capacity published_at starts_at ends_at sales_suspended_at
-    organizer_sales_suspended_at policy_hold_at policy_hold_scope].freeze
+    organizer_sales_suspended_at policy_hold_at policy_hold_scope age_restriction age_rule_version
+    organizer_profile_id live_money_proof_candidate].freeze
   busts_public_event_cache on: :update, condition: -> { saved_changes.keys.intersect?(PUBLIC_AVAILABILITY_ATTRIBUTES) }
 
   # Source identity is transient, supplied by the clone operation before save.
@@ -627,6 +628,15 @@ class Event < ApplicationRecord
   def publicly_visible?
     !live_money_proof_candidate? && %w[published completed].include?(status) &&
       policy_hold_scope != "hidden" && organizer_sales_verified?
+  end
+
+  # Shared public-visibility/proof-event gate for pass-night metadata and
+  # public age-disclosure entries. Authorized live-money proof reads opt in
+  # explicitly via allow_live_money_proof: true.
+  def publicly_showable_pass_night?(allow_live_money_proof: false)
+    !draft? && !archived? && policy_hold_scope != "hidden" &&
+      (allow_live_money_proof || !live_money_proof_candidate?) &&
+      organizer_sales_verified?
   end
 
   def publicly_showable?
