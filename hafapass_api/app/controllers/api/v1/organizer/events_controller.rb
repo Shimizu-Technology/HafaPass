@@ -261,27 +261,31 @@ module Api
 
                 actually_changed_ids = all_type_ids.select do |type_id|
                   override = type_overrides[type_id]
-                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
-                    OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
-                  )
+                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for_enum(previous_enum, override)
                   curr_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override)
                   prev_eff != curr_eff
                 end
 
                 if actually_changed_ids.any?
-                  AgeRuleCutoffs::Recorder.record_locked_edit!(
-                    event: @event,
-                    previous_min_age: previous_enum,
-                    current_min_age: current_enum,
-                    selling_ticket_type_ids: actually_changed_ids
-                  )
+                  now_cutoff = Time.current
+                  actually_changed_ids.each do |type_id|
+                    override = type_overrides[type_id]
+                    AgeRuleCutoff.create!(
+                      admission_event_id: @event.id,
+                      selling_ticket_type_id: type_id,
+                      revision: @event.age_rule_version,
+                      previous_min_age: AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for_enum(previous_enum, override),
+                      current_min_age: AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override),
+                      provenance: "locked_edit",
+                      effective_at: now_cutoff,
+                      observed_at: now_cutoff
+                    )
+                  end
                 end
 
                 tightened_ids = actually_changed_ids.select do |type_id|
                   override = type_overrides[type_id]
-                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
-                    OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
-                  )
+                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for_enum(previous_enum, override)
                   curr_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override)
                   curr_eff > prev_eff
                 end
@@ -291,9 +295,7 @@ module Api
                   tightened_rules_before = tightened_ids.map do |tid|
                     override = type_overrides[tid]
                     { "selling_ticket_type_id" => tid, "admission_event_id" => @event.id,
-                      "min_age" => AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
-                        OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
-                      ),
+                      "min_age" => AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for_enum(previous_enum, override),
                       "rule_version" => @event.age_rule_version - 1 }
                   end.sort_by { |r| [r["selling_ticket_type_id"], r["admission_event_id"]] }
 

@@ -164,15 +164,16 @@ RSpec.describe AgeRuleCutoffs::TypeOverrideTightening do
       expect(cutoff.current_min_age).to eq(21)
     end
 
-    it "skips cutoffs and version bumps for draft (unpublished) admission events" do
+    it "skips cutoffs, EventChange, and version bumps for draft (unpublished) admission events" do
       draft_event = create(:event, organizer_profile: organizer, age_restriction: :all_ages, status: :draft)
       draft_type = create(:ticket_type, event: draft_event)
-      result = described_class.call(
-        ticket_type: draft_type, previous_override: nil,
-        new_override: 1, actor: actor
-      )
-      expect(result.changed).to be true
-      expect(AgeRuleCutoff.where(selling_ticket_type_id: draft_type.id).count).to eq(0)
+      expect {
+        described_class.call(
+          ticket_type: draft_type, previous_override: nil,
+          new_override: 1, actor: actor
+        )
+      }.to change(EventChange, :count).by(0)
+        .and change(AgeRuleCutoff, :count).by(0)
     end
 
     context "with a pass type" do

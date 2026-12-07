@@ -11,7 +11,11 @@ module AgeRuleCutoffs
       end
 
       def effective_min_age_for(admission_event, override)
-        event_age = AgeRuleCutoffs.min_age_for_enum(admission_event.age_restriction_before_type_cast) || 0
+        effective_min_age_for_enum(admission_event.age_restriction_before_type_cast, override)
+      end
+
+      def effective_min_age_for_enum(event_enum, override)
+        event_age = (AgeRuleCutoffs.min_age_for_enum(Integer(event_enum)) rescue 0) || 0
         override_age = override ? (AgeRestrictions::Resolver::MIN_AGES[override] || 0) : 0
         [event_age, override_age].max
       end
@@ -54,9 +58,10 @@ module AgeRuleCutoffs
         @ticket_type.ticket_type_included_events
           .includes(:included_event)
           .filter_map(&:included_event)
-          .select(&:eligible_pass_night?)
+          .select { |e| e.eligible_pass_night? && e.ever_published? }
       else
-        [@ticket_type.event].compact
+        event = @ticket_type.event
+        event&.ever_published? ? [event] : []
       end
     end
 

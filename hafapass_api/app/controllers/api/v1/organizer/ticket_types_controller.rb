@@ -101,6 +101,11 @@ module Api
               else
                 previous_override
               end
+
+              if new_override == :invalid
+                return render json: { errors: ["age_restriction_override is invalid"] }, status: :unprocessable_entity
+              end
+
               tt_params["age_restriction_override"] = new_override if age_override_param
 
               if age_override_param && previous_override != new_override
