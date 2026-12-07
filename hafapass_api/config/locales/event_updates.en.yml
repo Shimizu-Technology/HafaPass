@@ -19,8 +19,3 @@ en:
       no_recipients: "No eligible ticket holders can receive this update."
       preview_required: "Preview the update again before sending. The message changed or the confirmation expired."
       rate_limit: "This event has reached its five-update limit for the last 24 hours."
-  emails:
-    event_update:
-      subject: "Event update: %{event}"
-      from: "From %{organizer}"
-      view_event: "View event"
