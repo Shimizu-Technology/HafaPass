@@ -633,7 +633,12 @@
       ],
       "reviewed_non_pii_columns": [
         "payload_digest"
-      ]
+      ],
+      "content_purge_rule": {
+        "period": "30_days",
+        "trigger": "content_finalized_at",
+        "action": "purge_content"
+      }
     },
     "message_provider_events": {
       "category": "marketing consent",
@@ -903,6 +908,16 @@
       "action": "keep",
       "pii_columns": [
         "name"
+      ]
+    },
+    "privacy_external_cleanup_targets": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": [
+        "encrypted_hold_scope",
+        "encrypted_reference"
       ]
     },
     "privacy_requests": {
@@ -1219,6 +1234,14 @@
       "period": "7_years_after_year_end",
       "trigger": "created_at",
       "action": "keep",
+      "pii_columns": []
+    },
+    "venue_map_previews": {
+      "category": "cache",
+      "period": "kept_until_refreshed",
+      "trigger": "fetched_at",
+      "action": "keep",
+      "reason": "Public OSM static map cache with no personal data; rows are overwritten in place on refresh after 30 days rather than purged. Rows for coordinates no longer in use stay in the table, small and non-personal.",
       "pii_columns": []
     },
     "venues": {
@@ -2488,6 +2511,8 @@
       "encrypted_outbound_wire_body": "pii",
       "content_replay_blocked_at": "system",
       "content_replay_block_reason": "non-personal",
+      "content_finalized_at": "system",
+      "content_purged_at": "system",
       "delivery_lane": "non-personal",
       "roster_participant_ticket_id": "system",
       "supersedes_message_delivery_id": "system",
@@ -3014,6 +3039,21 @@
       "created_at": "system",
       "updated_at": "system"
     },
+    "privacy_external_cleanup_targets": {
+      "id": "system",
+      "privacy_request_id": "system",
+      "target_kind": "non-personal",
+      "target_slot": "system",
+      "status": "system",
+      "encrypted_reference": "pii",
+      "encrypted_hold_scope": "pii",
+      "attempt_count": "non-personal",
+      "last_attempted_at": "system",
+      "last_outcome_code": "non-personal",
+      "settled_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "privacy_requests": {
       "id": "system",
       "guest_challenge_digest": "pii",
@@ -3033,7 +3073,10 @@
       "created_at": "system",
       "updated_at": "system",
       "retention_anonymized_at": "system",
-      "verified_emails": "pii"
+      "verified_emails": "pii",
+      "external_cleanup_review_at": "system",
+      "external_cleanup_lease_token": "system",
+      "external_cleanup_lease_expires_at": "system"
     },
     "promo_code_ticket_types": {
       "id": "system",
@@ -3687,6 +3730,19 @@
       "view_note": "pii",
       "x": "non-personal",
       "y": "non-personal"
+    },
+    "venue_map_previews": {
+      "id": "system",
+      "byte_size": "non-personal",
+      "lookup_key": "non-personal",
+      "content_type": "non-personal",
+      "created_at": "system",
+      "expires_at": "system",
+      "fetched_at": "system",
+      "height": "non-personal",
+      "image_data": "non-personal",
+      "updated_at": "system",
+      "width": "non-personal"
     },
     "venue_slug_redirects": {
       "id": "system",

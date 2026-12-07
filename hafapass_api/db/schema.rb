@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1526,9 +1526,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.string "correction_reference", limit: 128
     t.datetime "superseded_at"
     t.string "superseded_reason", limit: 64
+    t.datetime "content_finalized_at"
+    t.datetime "content_purged_at"
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
+    t.index ["content_finalized_at", "id"], name: "idx_message_deliveries_content_purge_candidates", where: "((content_finalized_at IS NOT NULL) AND (content_purged_at IS NULL))"
     t.index ["created_at", "id"], name: "idx_waitlist_deliveries_pending_reconciliation", where: "((reconciled_at IS NULL) AND ((template)::text = ANY (ARRAY[('waitlist_notification'::character varying)::text, ('waitlist_offer'::character varying)::text])) AND (status = ANY (ARRAY[2, 3, 6, 7])))"
     t.index ["event_id", "delivery_lane"], name: "index_message_deliveries_on_event_id_and_delivery_lane"
     t.index ["event_id"], name: "index_message_deliveries_on_event_id"
@@ -1548,6 +1551,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
     t.check_constraint "NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_payload IS NOT NULL) AND NOT (outbound_payload <> '{}'::jsonb AND encrypted_outbound_wire_body IS NOT NULL) AND NOT (encrypted_outbound_payload IS NOT NULL AND outbound_wire_body IS NOT NULL)", name: "message_deliveries_single_content_format"
     t.check_constraint "attempts >= 0", name: "message_deliveries_attempts_nonnegative"
+    t.check_constraint "content_purged_at IS NULL OR content_finalized_at IS NOT NULL AND content_purged_at >= content_finalized_at", name: "message_deliveries_content_purge_requires_finalized"
+    t.check_constraint "content_purged_at IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND outbound_payload = '{}'::jsonb AND encrypted_outbound_payload IS NULL AND outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL", name: "message_deliveries_content_purge_clears_content"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "delivery_lane::text = ANY (ARRAY['standard'::character varying::text, 'bulk_transactional'::character varying::text])", name: "message_deliveries_delivery_lane_valid"
     t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
@@ -2272,6 +2277,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.index ["email_digest"], name: "index_privacy_email_suppressions_on_email_digest", unique: true
   end
 
+  create_table "privacy_external_cleanup_targets", force: :cascade do |t|
+    t.bigint "privacy_request_id", null: false
+    t.string "target_kind", limit: 32, null: false
+    t.string "target_slot", limit: 64, null: false
+    t.string "status", limit: 32, default: "pending", null: false
+    t.text "encrypted_reference"
+    t.text "encrypted_hold_scope"
+    t.integer "attempt_count", default: 0, null: false
+    t.datetime "last_attempted_at"
+    t.string "last_outcome_code", limit: 64
+    t.datetime "settled_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["privacy_request_id", "status"], name: "index_privacy_ext_cleanup_targets_on_request_and_status"
+    t.index ["privacy_request_id", "target_slot"], name: "index_privacy_ext_cleanup_targets_on_request_and_slot", unique: true
+    t.check_constraint "attempt_count >= 0", name: "privacy_external_cleanup_targets_attempt_count_non_negative"
+    t.check_constraint "status::text = 'settled'::text AND encrypted_reference IS NULL AND encrypted_hold_scope IS NULL AND settled_at IS NOT NULL OR status::text <> 'settled'::text AND encrypted_reference IS NOT NULL AND encrypted_reference <> ''::text AND encrypted_hold_scope IS NOT NULL AND encrypted_hold_scope <> ''::text AND settled_at IS NULL", name: "privacy_external_cleanup_targets_reference_consistency"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::text, 'failed'::text, 'uncertain'::text, 'held'::text, 'settled'::text])", name: "privacy_external_cleanup_targets_status_valid"
+    t.check_constraint "target_kind::text = ANY (ARRAY['clerk_user'::text, 's3_upload'::text])", name: "privacy_external_cleanup_targets_kind_valid"
+  end
+
   create_table "privacy_requests", force: :cascade do |t|
     t.string "guest_challenge_digest"
     t.datetime "guest_challenge_expires_at"
@@ -2291,12 +2317,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.datetime "updated_at", null: false
     t.datetime "retention_anonymized_at"
     t.jsonb "verified_emails", default: [], null: false
+    t.datetime "external_cleanup_review_at"
+    t.string "external_cleanup_lease_token", limit: 64
+    t.datetime "external_cleanup_lease_expires_at"
     t.index ["executed_by_id"], name: "index_privacy_requests_on_executed_by_id"
+    t.index ["external_cleanup_review_at"], name: "index_privacy_requests_on_external_cleanup_review_at", where: "(external_cleanup_review_at IS NOT NULL)"
     t.index ["order_id"], name: "index_privacy_requests_on_order_id"
     t.index ["retention_anonymized_at"], name: "index_privacy_requests_on_retention_anonymized_at"
     t.index ["status", "created_at"], name: "index_privacy_requests_on_status_and_created_at"
     t.index ["user_id"], name: "index_privacy_requests_on_user_id"
     t.index ["verified_by_id"], name: "index_privacy_requests_on_verified_by_id"
+    t.check_constraint "external_cleanup_lease_token IS NULL AND external_cleanup_lease_expires_at IS NULL OR external_cleanup_lease_token IS NOT NULL AND external_cleanup_lease_token::text <> ''::text AND external_cleanup_lease_expires_at IS NOT NULL", name: "privacy_requests_external_cleanup_lease_consistency"
   end
 
   create_table "promo_code_ticket_types", force: :cascade do |t|
@@ -3517,6 +3548,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
     t.check_constraint "version > 0", name: "venue_layouts_version_positive"
   end
 
+  create_table "venue_map_previews", force: :cascade do |t|
+    t.string "lookup_key", null: false
+    t.string "content_type", default: "image/jpeg", null: false
+    t.binary "image_data", null: false
+    t.integer "byte_size", null: false
+    t.integer "width", null: false
+    t.integer "height", null: false
+    t.datetime "fetched_at", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["lookup_key"], name: "index_venue_map_previews_on_lookup_key", unique: true
+    t.check_constraint "byte_size > 0", name: "venue_map_previews_byte_size_positive"
+    t.check_constraint "width > 0 AND height > 0", name: "venue_map_previews_dimensions_positive"
+  end
+
   create_table "venue_seats", force: :cascade do |t|
     t.integer "accessibility_kind", default: 0, null: false
     t.boolean "active", default: true, null: false
@@ -4007,6 +4054,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_180100) do
   add_foreign_key "platform_invitations", "users", column: "accepted_by_user_id"
   add_foreign_key "platform_invitations", "users", column: "invited_by_user_id"
   add_foreign_key "pricing_tiers", "ticket_types"
+  add_foreign_key "privacy_external_cleanup_targets", "privacy_requests", on_delete: :restrict
   add_foreign_key "privacy_requests", "orders", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", column: "executed_by_id", on_delete: :restrict
   add_foreign_key "privacy_requests", "users", column: "verified_by_id", on_delete: :restrict

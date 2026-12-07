@@ -437,6 +437,27 @@ RSpec.describe TranslateRecordJob, type: :job do
       expect(observed_open_transactions).to eq([0, 0])
     end
 
+    it "enqueues WalletPassFanoutJob for persisted partial locales when a later locale raises TranslationError" do
+      with_locales_enabled(%w[en ja ko], machine_translation: true)
+      create_saved_wallet_pass(locale: "ja", provider: "apple")
+      clear_enqueued_jobs
+
+      allow(service).to receive(:translate) do |fields, locales:, **|
+        raise GtTranslationService::TranslationError, "HTTP 503" if locales == ["ko"]
+
+        fake_translations(fields, locales)
+      end
+
+      expect do
+        expect do
+          described_class.new.perform("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+        end.to raise_error(GtTranslationService::TranslationError, "HTTP 503")
+      end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+      expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+      expect(event.translations["title"]).not_to have_key("ko")
+    end
+
     it "does not enqueue WalletPassFanoutJob when the surrounding transaction rolls back" do
       with_locales_enabled(%w[en ja], machine_translation: true)
       create_saved_wallet_pass(locale: "ja", provider: "apple")
@@ -514,5 +535,139 @@ RSpec.describe TranslateRecordJob, type: :job do
         .not_to have_enqueued_job(WalletPassFanoutJob)
       expect(event.reload.translations.dig("title", "ja")).to eq("[ja] Sunset Fiesta")
     end
+  end
+
+  it "restricts outbound GT requests to the bounded locales argument and preserves existing translations" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "Reviewed JA Title" } })
+    event.update_columns(
+      translations: {
+        "title" => { "_digest" => Translatable.digest(event.title), "ja" => "Curated JA Title" },
+        "short_description" => { "_digest" => Translatable.digest(event.short_description), "ja" => "Curated JA Short" }
+      },
+      translation_status: "translated"
+    )
+
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ko"])
+
+    expect(service).to have_received(:translate).once.with(
+      { "title" => "Sunset Fiesta", "short_description" => "Music by the bay" },
+      context: Event.translation_context,
+      locales: ["ko"]
+    )
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ja"])
+    expect(event.reload.translations["title"]).to include("ja" => "Curated JA Title", "ko" => "[ko] Sunset Fiesta")
+    expect(event.localized_content).to eq("ja" => { "title" => "Reviewed JA Title" })
+    expect(event.translation_status).to eq("translated")
+  end
+
+  it "settles a bounded single-locale job as untranslated (not failed or translated) when another enabled locale is still missing" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ja"])
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+    expect(event.reload.translations["title"].keys).to contain_exactly("_digest", "ja")
+    expect(event.translation_complete?(locales: ["ja"])).to be(true)
+    expect(event.translation_complete?).to be(false)
+    expect(event.translation_status).to eq("untranslated")
+  end
+
+  it "preserves bounded locales across retries and skips disallowed requested locales" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    calls = 0
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      calls += 1
+      raise GtTranslationService::TranslationError, "HTTP 503" if calls == 1
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, nil, nil, ["ja"])
+    end
+
+    expect(service).to have_received(:translate).twice.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+    expect(event.reload.translations["title"].keys).to contain_exactly("_digest", "ja")
+
+    with_locales_enabled(%w[en ja], machine_translation: true)
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, ["ko"])
+    expect(service).not_to have_received(:translate).with(anything, context: anything, locales: ["ko"])
+  end
+
+  it "persists already-paid locale results before re-raising TranslationError and skips them on retry" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    ko_calls = 0
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      if locales == ["ko"]
+        ko_calls += 1
+        raise GtTranslationService::TranslationError, "HTTP 503" if ko_calls == 1
+      end
+
+      fake_translations(fields, locales)
+    end
+
+    # Direct perform call simulates backfill/worker catching TranslationError:
+    expect {
+      described_class.new.perform("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    }.to raise_error(GtTranslationService::TranslationError, "HTTP 503")
+
+    event.reload
+    expect(event.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translations["short_description"]).to include("ja" => "[ja] Music by the bay")
+    expect(event.translation_status).to eq("pending")
+
+    # Retry only requests ko because ja is already persisted and current:
+    described_class.perform_now("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).twice.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translation_status).to eq("translated")
+    expect(event.translations["title"]).to include("ja" => "[ja] Sunset Fiesta", "ko" => "[ko] Sunset Fiesta")
+  end
+
+  it "persists already-paid locale results and settles as failed when retries exhaust on a later locale" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      raise GtTranslationService::TranslationError, "HTTP 503" if locales == ["ko"]
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    end
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).exactly(4).times.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translation_status).to eq("failed")
+  end
+
+  it "persists already-paid locale results and settles as unavailable when a later locale raises Unavailable" do
+    with_locales_enabled(%w[en ja ko], machine_translation: true)
+    event
+    allow(service).to receive(:translate) do |fields, locales:, **|
+      raise GtTranslationService::Unavailable, "HTTP 402" if locales == ["ko"]
+
+      fake_translations(fields, locales)
+    end
+
+    perform_enqueued_jobs(only: described_class) do
+      described_class.perform_later("Event", event.id, nil, false, event.translation_requested_at, nil, %w[ja ko])
+    end
+
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ja"])
+    expect(service).to have_received(:translate).once.with(anything, context: Event.translation_context, locales: ["ko"])
+    expect(event.reload.translations["title"]).to include("ja" => "[ja] Sunset Fiesta")
+    expect(event.translations["title"]).not_to have_key("ko")
+    expect(event.translation_status).to eq("unavailable")
   end
 end

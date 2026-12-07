@@ -123,3 +123,12 @@ emails:
       context: 'HåfaPass sells tickets to local events on Guam: concerts, festivals, nightlife, food and drink, classes and community gatherings. ''Event'' means a public event or happening, never a sports tournament, match or competition.'
     cta:
       context: 'HåfaPass sells tickets to local events on Guam: concerts, festivals, nightlife, food and drink, classes and community gatherings. ''Event'' means a public event or happening, never a sports tournament, match or competition.'
+  ticket_reminder:
+    subject:
+      context: Transactional pre-event reminder sent 24–48 hours before an upcoming event. Keep %{event} unchanged.
+    intro:
+      context: "%{name} is the buyer's name; %{event} is the event title."
+    my_tickets_note:
+      context: "%{tickets_link} becomes a link to the buyer's My Tickets page."
+    recover_note:
+      context: "%{recover_link} becomes a link to the guest order recovery page."
