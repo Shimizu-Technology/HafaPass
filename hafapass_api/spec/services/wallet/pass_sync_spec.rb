@@ -64,6 +64,109 @@ RSpec.describe Wallet::PassSync do
     it "ignores changes a pass does not show" do
       expect { ticket.update!(holder_email: "same-holder@example.com") }.not_to have_enqueued_job(WalletPassSyncJob)
     end
+
+    describe "localized event title changes" do
+      let(:event) { ticket.event }
+      let(:ja_order) { create(:order, event: event, locale: "ja") }
+      let(:ja_item) { create(:order_item, order: ja_order, ticket_type: ticket.ticket_type) }
+      let(:ja_ticket) { create(:ticket, order: ja_order, event: event, ticket_type: ticket.ticket_type, order_item: ja_item) }
+      let!(:ja_apple_pass) do
+        WalletPass.create!(ticket: ja_ticket, provider: "apple", serial_number: "ticket-#{ja_ticket.id}-v0",
+          scan_credential_version: ja_ticket.scan_credential_version)
+      end
+
+      it "queues a localized fan-out for organizer title override additions, edits, supported_locales toggles, and removals" do
+        with_locales_enabled(%w[en ja])
+        google_pass = WalletPass.create!(ticket: ticket, provider: "google",
+          serial_number: "issuer.hafapass_ticket_#{ticket.id}_v1", scan_credential_version: ticket.scan_credential_version)
+
+        expect do
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+        clear_enqueued_jobs
+        expect { WalletPassFanoutJob.perform_now(event.id, locales: ["ja"]) }.to have_enqueued_job(WalletPassSyncJob).exactly(:twice)
+        queued_ids = enqueued_jobs.filter_map { |job| job["arguments"].first if job["job_class"] == "WalletPassSyncJob" }
+        expect(queued_ids).to contain_exactly(ja_apple_pass.id, google_pass.id)
+        expect(queued_ids).not_to include(wallet_pass.id)
+
+        expect do
+          event.update!(localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE_UPDATED]" } })
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+        expect do
+          event.update!(supported_locales: ["en"])
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+        expect do
+          event.update!(supported_locales: %w[en ja])
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+        expect do
+          event.update!(localized_content: {})
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+      end
+
+      it "avoids fan-out for unrelated localized fields, disabled locales, rollout flags off, or unchanged effective titles" do
+        expect do
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        with_locales_enabled(%w[en ja])
+
+        expect do
+          event.update!(localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]", "description" => "[JA_DESCRIPTION_ONLY]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        expect do
+          event.update!(supported_locales: %w[en ja ko], localized_content: {
+            "ja" => { "title" => "[JA_EVENT_TITLE]", "description" => "[JA_DESCRIPTION_ONLY]" },
+            "ko" => { "title" => "[KO_EVENT_TITLE]" }
+          })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        event.update_columns(supported_locales: ["en"], localized_content: {})
+        expect do
+          event.update!(localized_content: { "ja" => { "title" => "[JA_UNPUBLISHED_TITLE]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        expect do
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => event.title } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+      end
+
+      it "skips fan-out when only English Apple passes exist for a non-English localized title change" do
+        with_locales_enabled(%w[en ja])
+        ja_apple_pass.destroy!
+
+        expect do
+          event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+      end
+
+      it "refreshes only when AR machine title updates actually change the effective localized title" do
+        digest = Translatable.digest(event.title)
+        with_locales_enabled(%w[en ja], machine_translation: false)
+        expect do
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        event.update_columns(translations: {})
+        with_locales_enabled(%w[en ja], machine_translation: true)
+        expect do
+          event.update!(translations: { "description" => { "_digest" => Translatable.digest(event.description), "ja" => "[JA_MACHINE_DESCRIPTION]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+
+        expect do
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE]" } })
+        end.to have_enqueued_job(WalletPassFanoutJob).with(event.id, locales: ["ja"]).exactly(:once)
+
+        event.update_columns(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_ORGANIZER_TITLE]" } })
+        expect do
+          event.update!(translations: { "title" => { "_digest" => digest, "ja" => "[JA_MACHINE_TITLE_ALT]" } })
+        end.not_to have_enqueued_job(WalletPassFanoutJob)
+      end
+    end
   end
 
   describe "Apple" do
@@ -123,6 +226,33 @@ RSpec.describe Wallet::PassSync do
       allow(PlatformCapabilities).to receive(:enabled?).with("apple_wallet").and_return(false)
       expect(described_class.call(wallet_pass)).to eq(:disabled)
       expect(apns.calls).to be_empty
+    end
+
+    it "pushes a saved Japanese Apple pass when the localized event title override changes without pushing English passes" do
+      with_locales_enabled(%w[en ja])
+      configure_apple_wallet
+      en_pass = wallet_pass
+      ja_order = create(:order, event: ticket.event, locale: "ja")
+      ja_item = create(:order_item, order: ja_order, ticket_type: ticket.ticket_type)
+      ja_ticket = create(:ticket, order: ja_order, event: ticket.event, ticket_type: ticket.ticket_type, order_item: ja_item)
+      ja_token = pass_json(Wallet::ApplePassGenerator.call(ja_ticket))["authenticationToken"]
+      ja_pass = WalletPass.apple.find_by!(ticket: ja_ticket)
+      ja_pass.apple_wallet_registrations.create!(device_library_identifier: "ja-device", push_token: "cc" * 32)
+
+      apns = fake_apns
+      expect(described_class.call(en_pass)).to eq(:pushed)
+      expect(described_class.call(ja_pass)).to eq(:pushed)
+      apns.calls.clear
+
+      ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
+      expect(described_class.call(ja_pass.reload)).to eq(:pushed)
+      expect(described_class.call(en_pass.reload)).to eq(:current)
+      expect(apns.calls.sole).to eq(tokens: ["cc" * 32], topic: "pass.com.hafapass.ticket")
+
+      refreshed = pass_json(Wallet::ApplePassGenerator.latest(ja_pass.reload, authentication_token: ja_token))
+      expect(refreshed["description"]).to eq(I18n.t("ticket_documents.wallet.description", locale: :ja, event: "[JA_EVENT_TITLE]"))
+      expect(refreshed.dig("eventTicket", "primaryFields", 0, "value")).to eq("[JA_EVENT_TITLE]")
+      expect(refreshed.dig("barcode", "message")).to eq(ja_ticket.scan_credential)
     end
   end
 
@@ -238,6 +368,66 @@ RSpec.describe Wallet::PassSync do
       allow(PlatformCapabilities).to receive(:enabled?).with("google_wallet").and_return(false)
       expect(described_class.call(wallet_pass)).to eq(:disabled)
       expect(a_request(:any, /googleapis/)).not_to have_been_made
+    end
+
+    it "pushes localized Japanese status updates cleanly on credential rotation and marks the pass current" do
+      with_locales_enabled(%w[en ja])
+      ja_ticket = wallet_ticket(locale: "ja")
+      configure_google_wallet
+      Wallet::GoogleSaveLink.call(ja_ticket)
+      ja_pass = WalletPass.google.find_by!(ticket: ja_ticket)
+      ja_url = %r{\Ahttps://walletobjects\.googleapis\.com/walletobjects/v1/eventTicketObject/3388000000000000000\.hafapass_ticket_#{ja_ticket.id}_v1\z}
+      body = nil
+      update = stub_request(:put, ja_url)
+        .with { |request| body = JSON.parse(request.body) }
+        .to_return(status: 200, body: "{}")
+
+      ja_ticket.rotate_scan_credential!
+
+      expect(described_class.call(ja_pass.reload)).to eq(:updated)
+      expect(update).to have_been_requested.once
+      expect(body).to include("state" => "INACTIVE")
+      expect(body).not_to have_key("barcode")
+      status_module = body.fetch("textModulesData").find { |entry| entry["id"] == "status" }
+      expect(status_module.dig("localizedHeader", "defaultValue")).to eq(
+        "language" => "ja",
+        "value" => I18n.t("ticket_documents.wallet.status_header", locale: :ja)
+      )
+      expect(status_module.dig("localizedBody", "defaultValue")).to eq(
+        "language" => "ja",
+        "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
+      )
+      expect(described_class.call(ja_pass.reload)).to eq(:current)
+      expect(update).to have_been_requested.once
+    end
+
+    it "pushes localized event title overrides to the shared Google class and refreshes saved objects while preserving en-US ticketType and QR" do
+      with_locales_enabled(%w[en ja])
+      ja_ticket = wallet_ticket(locale: "ja")
+      configure_google_wallet
+      Wallet::GoogleSaveLink.call(ja_ticket)
+      ja_pass = WalletPass.google.find_by!(ticket: ja_ticket)
+      ja_url = %r{\Ahttps://walletobjects\.googleapis\.com/walletobjects/v1/eventTicketObject/3388000000000000000\.hafapass_ticket_#{ja_ticket.id}_v1\z}
+      class_body = nil
+      object_body = nil
+      class_update = stub_request(:put, %r{/eventTicketClass/3388000000000000000\.hafapass_event_#{ja_ticket.event_id}\z})
+        .with { |request| class_body = JSON.parse(request.body) }
+        .to_return(status: 200, body: "{}")
+      object_update = stub_request(:put, ja_url)
+        .with { |request| object_body = JSON.parse(request.body) }
+        .to_return(status: 200, body: "{}")
+
+      ja_ticket.event.update!(supported_locales: %w[en ja], localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } })
+      WalletPassFanoutJob.perform_now(ja_ticket.event_id, locales: ["ja"])
+
+      expect(class_update).to have_been_requested.once
+      expect(class_body.dig("eventName", "translatedValues")).to eq([{ "language" => "ja", "value" => "[JA_EVENT_TITLE]" }])
+      expect(described_class.call(ja_pass.reload)).to eq(:updated)
+      expect(object_update).to have_been_requested.once
+      expect(object_body.dig("ticketType", "defaultValue")).to eq("language" => "en-US", "value" => ja_ticket.ticket_type.name)
+      expect(object_body.dig("barcode", "value")).to eq(ja_ticket.scan_credential)
+      expect(described_class.call(ja_pass.reload)).to eq(:current)
+      expect(object_update).to have_been_requested.once
     end
   end
 end

@@ -117,4 +117,65 @@ RSpec.describe "Event translated content" do
         .to have_enqueued_job(TranslateRecordJob).with("TicketType", ticket.id, %w[name description], false, anything, kind_of(Hash))
     end
   end
+
+  describe "#effective_wallet_localized_titles parity with #content_for" do
+    let(:enabled_targets) { %w[ja ko] }
+
+    def assert_wallet_title_parity!(expected_titles)
+      expect(event.effective_wallet_localized_titles).to eq(expected_titles)
+      expect(event.effective_wallet_localized_titles).to eq(
+        enabled_targets.index_with { |code| event.content_for(code)[:title] }
+      )
+    end
+
+    before { with_locales_enabled(["en", *enabled_targets], machine_translation: true) }
+
+    it "matches content_for across organizer override, current machine translation, stale digest, and withheld cases" do
+      # Current machine translation + organizer override on ja (only supported locale ja uses override).
+      machine_translate!(event, %w[title], enabled_targets)
+      event.update!(
+        supported_locales: %w[en ja],
+        localized_content: {
+          "ja" => { "title" => "サンセット・フィエスタ" },
+          "ko" => { "title" => "선셋 피에스타" }
+        }
+      )
+      assert_wallet_title_parity!("ja" => "サンセット・フィエスタ", "ko" => "ko:Sunset Fiesta")
+
+      # Stale digest falls back to English for machine-only locales while keeping organizer override.
+      event.update_columns(
+        translations: {
+          "title" => {
+            Translatable::DIGEST_KEY => Translatable.digest("Outdated English Title"),
+            "ja" => "ja:Outdated",
+            "ko" => "ko:Outdated"
+          }
+        }
+      )
+      assert_wallet_title_parity!("ja" => "サンセット・フィエスタ", "ko" => "Sunset Fiesta")
+
+      # Withheld entry falls back to English even with matching digest and locale strings present.
+      event.update_columns(
+        translations: {
+          "title" => {
+            Translatable::DIGEST_KEY => Translatable.digest(event.title),
+            Translatable::WITHHELD_KEY => true,
+            "ja" => "ja:Withheld",
+            "ko" => "ko:Withheld"
+          }
+        }
+      )
+      assert_wallet_title_parity!("ja" => "サンセット・フィエスタ", "ko" => "Sunset Fiesta")
+
+      # Without organizer override, withheld and disabled machine translation both fall back to English.
+      event.update!(supported_locales: ["en"], localized_content: {})
+      assert_wallet_title_parity!("ja" => "Sunset Fiesta", "ko" => "Sunset Fiesta")
+
+      machine_translate!(event, %w[title], enabled_targets)
+      assert_wallet_title_parity!("ja" => "ja:Sunset Fiesta", "ko" => "ko:Sunset Fiesta")
+
+      with_locales_enabled(["en", *enabled_targets], machine_translation: false)
+      assert_wallet_title_parity!("ja" => "Sunset Fiesta", "ko" => "Sunset Fiesta")
+    end
+  end
 end

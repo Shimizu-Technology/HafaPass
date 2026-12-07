@@ -65,7 +65,9 @@ default:
 
 To turn a language on: set it in both `VITE_ENABLED_LOCALES` and
 `HAFAPASS_ENABLED_LOCALES`; set `HAFAPASS_MACHINE_TRANSLATION=true` once the GT
-account has credit, then run `bin/rails translations:backfill`.
+account has credit, run `bin/rails translations:backfill`, and refresh
+already-saved Apple/Google Wallet passes with
+`bundle exec rails wallet:refresh_passes` (see **Turning on and rolling back languages** below).
 
 Without the GT variables nothing is sent to GT: builds use the committed locale
 files, event text stays English in every language, and the organizer page says
@@ -628,12 +630,40 @@ CHamoru should be translated by people, not machine translation. The plan:
 4. Organizers can already enter their own CHamoru wording for events that had
    it enabled; that content stays valid and is shown once `ch` is offered.
 
-## Turning on languages
+## Turning on and rolling back languages
+
+### Activation
 
 After translation credit is restored:
 
 - Set `VITE_ENABLED_LOCALES` and `HAFAPASS_ENABLED_LOCALES` to the same language list.
 - Set `HAFAPASS_MACHINE_TRANSLATION=true` on the API and worker.
 - In `hafapass_frontend`, run `npm run translate -- --force`, review the generated files, and commit them with `gt-lock.json`.
-- In `hafapass_api`, run `bin/rails translations:backfill`.
-- Spot-check discovery, event details, checkout, ticket recovery, confirmation, and ticket transfers in each language on desktop and mobile.
+- In `hafapass_api`, dry-run and execute the organizer-text backfill (defaults to non-English `HAFAPASS_ENABLED_LOCALES`, or scope with `LOCALES=ja`, `EVENT_IDS=1,2`, `LIMIT=N`):
+  ```bash
+  cd hafapass_api
+  DRY_RUN=true LOCALES=ja bin/rails translations:backfill
+  LOCALES=ja bin/rails translations:backfill
+  ```
+- Refresh already-saved Apple and Google Wallet passes (toggling `HAFAPASS_ENABLED_LOCALES` or `HAFAPASS_MACHINE_TRANSLATION` changes the effective labels/titles rendered for existing passes without touching event rows):
+  ```bash
+  cd hafapass_api
+  DRY_RUN=true bundle exec rails wallet:refresh_passes
+  bundle exec rails wallet:refresh_passes
+  ```
+  You can optionally narrow the fan-out with positive integer `EVENT_IDS=1,2` and/or supported non-English `LOCALES=ja,ko` (blank or invalid values for `DRY_RUN`, `EVENT_IDS`, or `LOCALES` abort without enqueuing jobs).
+- Spot-check discovery, event details, checkout, ticket recovery, confirmation, wallet passes, and ticket transfers in each language on desktop and mobile.
+
+### Rollback
+
+When disabling a locale in `VITE_ENABLED_LOCALES` / `HAFAPASS_ENABLED_LOCALES` or turning off `HAFAPASS_MACHINE_TRANSLATION=false`:
+
+- Update the environment flags with a fresh `HAFAPASS_ROLLOUT_ID`, deploy both hosts, and confirm both hosts match via `scripts/verify-release-revisions.mjs`.
+- Refresh already-saved Apple and Google Wallet passes so passes issued before the rollback revert to English labels/titles (or organizer-entered wording):
+  ```bash
+  cd hafapass_api
+  DRY_RUN=true bundle exec rails wallet:refresh_passes
+  bundle exec rails wallet:refresh_passes
+  # Or scope to specific rolled-back locales / events:
+  # LOCALES=ja EVENT_IDS=1,2 bundle exec rails wallet:refresh_passes
+  ```

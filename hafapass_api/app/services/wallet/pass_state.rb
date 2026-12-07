@@ -30,12 +30,34 @@ module Wallet
       ending.present? && ending < at
     end
 
-    def label(key, **options)
-      I18n.t("ticket_documents.wallet.#{key}", locale: AppLocale.enabled_i18n_locale(ticket.order.locale), **options)
+    def locale
+      AppLocale.enabled_i18n_locale(AppLocale.normalize(ticket.order&.locale))
     end
 
-    def status_label
-      label(status_key)
+    def event_title(locale: self.locale)
+      ticket.event.content_for(locale.to_s)[:title]
+    end
+
+    def label(key, locale: self.locale, **options)
+      I18n.t("ticket_documents.wallet.#{key}", locale: locale, **options)
+    end
+
+    def label_locale(key, locale: self.locale)
+      I18n.exists?("ticket_documents.wallet.#{key}", locale, fallback: false) ? locale : AppLocale::DEFAULT.to_sym
+    end
+
+    def status_label(locale: self.locale)
+      label(status_key, locale: locale)
+    end
+
+    def status_label_locale(locale: self.locale)
+      label_locale(status_key, locale: locale)
+    end
+
+    def english_details_notice?(locale: self.locale)
+      locale != AppLocale::DEFAULT.to_sym &&
+        label_locale(:english_details_notice_header, locale: locale) == locale &&
+        label_locale(:english_details_notice_body, locale: locale) == locale
     end
 
     def google_state(at: Time.current)
