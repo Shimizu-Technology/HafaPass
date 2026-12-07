@@ -279,7 +279,6 @@ emails:
     entry: "Present your name at the door for entry. No ticket purchase required."
   event_update:
     subject: "Event update: %{event}"
-    title: "Event update"
     from: "From %{organizer}"
     view_event: "View event"
   privacy:

@@ -115,9 +115,12 @@ class EmailService
         offer = WaitlistOffer.find(delivery.metadata.fetch("waitlist_offer_id"))
         send_waitlist_offer(offer, delivery: delivery)
       when "platform_confirmation"
-        link = "#{frontend_url}/email-confirm/#{ERB::Util.url_encode(delivery.metadata.fetch('token'))}"
-        html = email_wrapper(t("alerts.confirm_title")) { %(<p>#{ht("alerts.confirm_intro")}</p><p><a href="#{h(link)}">#{ht("alerts.confirm_title")}</a></p><p>#{ht("alerts.confirm_expiry")}</p>) }
-        deliver(to: delivery.recipient, subject: t("alerts.confirm_subject"), html: html, delivery: delivery)
+        html, subject = in_locale(AppLocale::DEFAULT) do
+          link = "#{frontend_url}/email-confirm/#{ERB::Util.url_encode(delivery.metadata.fetch('token'))}"
+          body = email_wrapper(t("alerts.confirm_title")) { %(<p>#{ht("alerts.confirm_intro")}</p><p><a href="#{h(link)}">#{ht("alerts.confirm_title")}</a></p><p>#{ht("alerts.confirm_expiry")}</p>) }
+          [body, safe_subject(t("alerts.confirm_subject"))]
+        end
+        deliver(to: delivery.recipient, subject: subject, html: html, delivery: delivery)
       when "audience_mailing", "audience_test"
         send_audience_mailing(delivery)
       when "communication_campaign"
@@ -389,7 +392,7 @@ class EmailService
 
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)
       html, subject = in_locale(privacy_request_locale(privacy_request)) do
-        subject = t("privacy.challenge_subject")
+        subject = safe_subject(t("privacy.challenge_subject"))
         body = email_wrapper(subject) do
           "<p>#{ht('privacy.challenge_body', links: { code: "<strong>#{h(code)}</strong>" })}</p>"
         end
@@ -417,10 +420,10 @@ class EmailService
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
       html, subject = in_locale(privacy_request_locale(privacy_request)) do
-        subject = t("privacy.complete_subject")
+        subject = safe_subject(t("privacy.complete_subject"))
         text = privacy_request.kind == "access" ? t("privacy.access_ready") : t("privacy.deletion_done")
         if privacy_confirmation_partial?(privacy_request)
-          subject = t("privacy.partial_subject")
+          subject = safe_subject(t("privacy.partial_subject"))
           text += " #{t('privacy.partial_note')}"
         end
         link = privacy_request.kind == "access" ?
@@ -1285,8 +1288,10 @@ class EmailService
         "#{api}/api/v1/platform_subscriptions/unsubscribe/#{ERB::Util.url_encode(token)}"
       visible = mailing.organization ? "#{frontend_url}/unsubscribe/#{ERB::Util.url_encode(token)}" :
         "#{frontend_url}/email-preferences/#{ERB::Util.url_encode(EmailPreferences.token(delivery.recipient))}"
-      html = email_wrapper(delivery.metadata.fetch("subject")) do
-        %(<h2>#{h(delivery.metadata.fetch('subject'))}</h2><div style="white-space:pre-wrap">#{h(delivery.metadata.fetch('body'))}</div><p>#{ht("alerts.sender", name: delivery.metadata.fetch("organizer_name"))}</p><p>#{h(delivery.metadata.fetch('mailing_address'))}</p><p><a href="#{h(visible)}">#{ht("alerts.unsubscribe")}</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">#{ht("alerts.preferences")}</a></p>)
+      html = in_locale(AppLocale::DEFAULT) do
+        email_wrapper(delivery.metadata.fetch("subject")) do
+          %(<h2>#{h(delivery.metadata.fetch('subject'))}</h2><div style="white-space:pre-wrap">#{h(delivery.metadata.fetch('body'))}</div><p>#{ht("alerts.sender", name: delivery.metadata.fetch("organizer_name"))}</p><p>#{h(delivery.metadata.fetch('mailing_address'))}</p><p><a href="#{h(visible)}">#{ht("alerts.unsubscribe")}</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">#{ht("alerts.preferences")}</a></p>)
+        end
       end
       deliver(to: delivery.recipient, subject: delivery.metadata.fetch("subject"), html: html, delivery: delivery,
         tag: delivery.template, unsubscribe_url: one_click, sender_name: delivery.metadata.fetch("organizer_name"))

@@ -177,6 +177,60 @@ RSpec.describe "Buyer email envelopes in the recorded buyer language" do
       expect(payload.fetch("subject")).to eq("Your HåfaPass privacy request is complete")
       expect(payload.fetch("html")).to include('<html lang="en">', "We have processed your deletion request.")
     end
+
+    it "localizes access export links and partial-completion privacy notices in the order language" do
+      I18n.backend.store_translations(:ja, emails: { privacy: {
+        access_ready: "データエクスポートの準備ができました。",
+        download_export: "JSONエクスポートをダウンロード",
+        partial_subject: "プライバシーリクエストの更新",
+        partial_note: "一部の連携サービスでは引き続き対応が必要です。"
+      } })
+      access_request = PrivacyRequest.create!(kind: "access", order: ja_order, requester_email: ja_order.buyer_email,
+        status: "completed")
+      access_payload = payload_for(create(:message_delivery, order: ja_order, privacy_request: access_request,
+        template: "privacy_request_confirmation", recipient: ja_order.buyer_email))
+      expect(access_payload.fetch("html")).to include('<html lang="ja">', "データエクスポートの準備ができました。",
+        "JSONエクスポートをダウンロード", "/api/v1/privacy_export?token=")
+
+      partial_request = PrivacyRequest.create!(kind: "deletion", order: ja_order, requester_email: ja_order.buyer_email,
+        status: "partially_completed")
+      partial_payload = payload_for(create(:message_delivery, order: ja_order, privacy_request: partial_request,
+        template: "privacy_request_confirmation", recipient: ja_order.buyer_email))
+      expect(partial_payload.fetch("subject")).to eq("プライバシーリクエストの更新")
+      expect(partial_payload.fetch("html")).to include('<html lang="ja">', "一部の連携サービスでは引き続き対応が必要です。")
+    end
+  end
+
+  it "keeps platform confirmation and audience mailings in English even under an ambient :ja thread locale" do
+    I18n.backend.store_translations(:ja, emails: { alerts: {
+      confirm_subject: "アラート確認",
+      confirm_title: "確認する",
+      confirm_intro: "イベント通知を確認してください。",
+      confirm_expiry: "期限があります。",
+      sender: "%{name}より",
+      unsubscribe: "配信停止",
+      preferences: "メール設定"
+    } })
+
+    I18n.with_locale(:ja) do
+      subscriber = PlatformSubscriber.create!(email: "alert-buyer@example.com", source: "footer")
+      confirm_delivery = create(:message_delivery, order: nil, platform_subscriber: subscriber,
+        template: "platform_confirmation", recipient: subscriber.email, metadata: { token: "tok-123" })
+      confirm_payload = payload_for(confirm_delivery)
+      expect(confirm_payload.fetch("subject")).to eq("Confirm your HåfaPass event alerts")
+      expect(confirm_payload.fetch("html")).to include('<html lang="en">', "Confirm event alerts")
+      expect(confirm_payload.fetch("html")).not_to include("アラート確認")
+
+      admin = create(:user, role: :admin)
+      mailing = AudienceMailing.create!(created_by: admin, subject: "Upcoming show", body: "See you Friday!",
+        audience: "platform", status: "scheduled", scheduled_at: Time.current)
+      mailing_delivery = create(:message_delivery, order: nil, audience_mailing: mailing,
+        template: "audience_mailing", recipient: "marketing-buyer@example.com",
+        metadata: { subject: "Upcoming show", body: "See you Friday!", organizer_name: "Island Sounds LLC", mailing_address: "Tumon, GU" })
+      mailing_payload = payload_for(mailing_delivery)
+      expect(mailing_payload.fetch("html")).to include('<html lang="en">', "Unsubscribe", "Email preferences")
+      expect(mailing_payload.fetch("html")).not_to include("配信停止")
+    end
   end
 
   it "keeps staff-added guest list emails in English" do

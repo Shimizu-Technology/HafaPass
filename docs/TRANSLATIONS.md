@@ -457,13 +457,17 @@ and use English whenever no reliable buyer language exists:
 | --- | --- |
 | Order recovery (one order) | That order's `locale`. |
 | Order recovery (several orders) | The `locale` every listed order shares; English if they differ, so one email never mixes languages. |
-| Event reminder | The account's latest completed order for that event; English if there is none (accounts have no saved language). |
+| Event reminder | The account's latest order (`completed`, `partially_refunded`, or `refunded`) for that event; English if there is none (accounts have no saved language). |
 | Event update | The order's `locale` when the email goes to that order's buyer; English for other ticket holders. |
 | Privacy request code and confirmation | The linked order's `locale` while the requester is still its buyer; English for account requests or after anonymization. |
 | Guest list | English: organizer staff add guests, who never choose a language. |
 | Event alert confirmation | English: alert sign-ups record no language. |
 
-Background jobs never read request headers to pick a language.
+Background jobs never read request headers to pick a language. Non-email Rails
+API error strings (`config/locales/en.yml` waiting-room admission message and
+`config/locales/passes.en.yml` checkout/transfer error strings) remain outside
+the email catalog and are mapped to buyer UI copy via structured frontend error
+codes (`T5b`/`T6b`).
 
 Existing rows were given `en`, so emails about earlier purchases are unchanged.
 Event titles in these emails use the record's language too. Transfer emails
