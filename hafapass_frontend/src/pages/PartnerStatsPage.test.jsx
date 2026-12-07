@@ -94,6 +94,10 @@ describe('PartnerStatsPage', () => {
 
     renderPage('#rp-token')
     await screen.findByRole('heading', { name: 'RP' })
+    const url = fetchSpy.mock.calls[0][0]
+    expect(url).not.toContain('#')
+    expect(url).not.toContain('?')
+    expect(url).not.toContain('rp-token')
     expect(fetchSpy).toHaveBeenCalledWith(
       expect.not.stringContaining('#'),
       expect.objectContaining({

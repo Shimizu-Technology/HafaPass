@@ -97,7 +97,9 @@ export function sanitizeUrlForAnalytics(
     // The /partner-stats page uses the entire hash fragment as the credential
     // token — not a key=value pair. Strip the whole fragment so it never
     // reaches PostHog analytics, regardless of its format.
-    if (parsed.pathname === '/partner-stats' || parsed.pathname.startsWith('/partner-stats/')) {
+    // Compare case-insensitively: React Router matches /Partner-Stats too.
+    const lowerPath = parsed.pathname.toLowerCase()
+    if (lowerPath === '/partner-stats' || lowerPath.startsWith('/partner-stats/')) {
       parsed.hash = ''
     }
 

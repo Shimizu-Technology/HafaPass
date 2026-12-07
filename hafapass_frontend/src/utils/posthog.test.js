@@ -104,6 +104,10 @@ describe('PostHog configuration and gating', () => {
     expect(sanitizeUrlForAnalytics('https://hafapass.app/partner-stats#abc123xyz')).toBe(
       'https://hafapass.app/partner-stats',
     )
+    // Case-insensitive: React Router matches /Partner-Stats too
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/Partner-Stats#secret-token')).toBe(
+      'https://hafapass.app/Partner-Stats',
+    )
     // Other pages with bare fragments should NOT have them stripped
     expect(sanitizeUrlForAnalytics('https://hafapass.app/events/guam-fest#tickets')).toBe(
       'https://hafapass.app/events/guam-fest#tickets',

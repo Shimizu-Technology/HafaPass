@@ -426,6 +426,7 @@ function StatsLinkSection({ eventId, partners }) {
   const [links, setLinks] = useState({})
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
@@ -438,7 +439,11 @@ function StatsLinkSection({ eventId, partners }) {
         setLinks(map)
       })
       .catch(err => {
-        if (err.response?.status !== 404) setLoadError(true)
+        if (err.response?.status === 404) {
+          setUnavailable(true)
+        } else {
+          setLoadError(true)
+        }
       })
       .finally(() => setLoaded(true))
   }, [eventId, retryCount])
@@ -447,7 +452,7 @@ function StatsLinkSection({ eventId, partners }) {
     setLinks(prev => ({ ...prev, [promoterId]: linkData }))
   }, [])
 
-  if (!loaded || partners.length === 0) return null
+  if (!loaded || partners.length === 0 || unavailable) return null
 
   if (loadError) {
     return <section className="mt-6 space-y-2">

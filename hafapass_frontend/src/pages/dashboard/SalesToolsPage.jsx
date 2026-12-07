@@ -716,7 +716,7 @@ function SalesToolsSession({ eventId, identity }) {
               <input readOnly className="input mt-1 text-xs" value={shareUrl} onFocus={e => e.target.select()} />
             </label>
           )}
-          {hasFinance && (
+          {hasFinance && Object.hasOwn(statsLinks, item.id) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-neutral-100 pt-2" data-testid={`stats-link-${item.id}`}>
               {statsLinkBusy[item.id] ? (
                 <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />
