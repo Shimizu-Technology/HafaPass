@@ -461,6 +461,7 @@ class DataRetention
     if record.executed_at.nil?
       return !record.abandoned_guest_challenge?(at: at)
     end
+    return true if record.unresolved_external_cleanup? || record.external_cleanup_lease_active?
 
     result = record.result
     return false unless result.is_a?(Hash)
@@ -767,6 +768,11 @@ class DataRetention
         updated_at: Time.current
       )
     else
+      if record.is_a?(PrivacyRequest) && (record.unresolved_external_cleanup? || record.external_cleanup_lease_active?)
+        Rails.logger.info("[DataRetention] skipped privacy_requests record with unresolved external cleanup")
+        return false
+      end
+
       fields = schedule.fetch(record.class.table_name).fetch("pii_columns")
       attrs = fields.to_h do |field|
         column = record.class.columns_hash.fetch(field)

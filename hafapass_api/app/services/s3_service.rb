@@ -3,12 +3,32 @@
 class S3Service
   CONTENT_TYPES = { "image/jpeg" => "jpg", "image/png" => "png", "image/webp" => "webp" }.freeze
   MAX_BYTES = 5.megabytes
+  MAX_VERSION_LISTING_PAGES = 10
   class UploadError < StandardError; end
   class UploadUnavailable < UploadError; end
+  class BucketMismatchError < UploadError; end
+  class VersionRetainedError < UploadError; end
+  UNSPECIFIED = Object.new.freeze
 
   class << self
     def configured?
       ENV["AWS_ACCESS_KEY_ID"].present? && ENV["AWS_SECRET_ACCESS_KEY"].present? && ENV["AWS_BUCKET"].present?
+    end
+
+    def bucket
+      ENV["AWS_BUCKET"].to_s.strip.presence
+    end
+
+    def bucket_from_public_url(url)
+      return nil if url.blank?
+
+      uri = URI.parse(url.to_s)
+      return nil unless uri.scheme == "https" && uri.host.present?
+
+      match = uri.host.match(/\A([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com\z/i)
+      match ? match[1].downcase : nil
+    rescue URI::InvalidURIError
+      nil
     end
 
     def public_asset_host
@@ -66,12 +86,72 @@ class S3Service
       Rails.logger.warn("Pending image cleanup deferred to bucket lifecycle (#{error.class})")
     end
 
+    # Bounds S3 deletion timeouts to remaining lease time and optionally verifies
+    # the configured bucket without changing the single-argument delete_upload!(key) signature.
+    def with_deletion_context(timeout: 10.0, open_timeout: nil, read_timeout: nil, expected_bucket: UNSPECIFIED)
+      previous = Thread.current[:s3_deletion_context]
+      effective_timeout = [[timeout.to_f, 10.0].min, 0.2].max
+      effective_open = if open_timeout
+        [[open_timeout.to_f, [effective_timeout - 0.1, 0.1].max].min, 0.1].max
+      else
+        [effective_timeout * 0.25, 3.0].min
+      end
+      max_read = [effective_timeout - effective_open, 0.1].max
+      effective_read = read_timeout ? [[read_timeout.to_f, max_read].min, 0.1].max : max_read
+      ctx = {
+        timeout: effective_timeout,
+        open_timeout: effective_open,
+        read_timeout: effective_read,
+        outcome_code: nil
+      }
+      unless expected_bucket.equal?(UNSPECIFIED)
+        ctx[:verify_bucket] = true
+        ctx[:expected_bucket] = expected_bucket.to_s.strip.presence
+      end
+      Thread.current[:s3_deletion_context] = ctx
+      yield ctx
+    ensure
+      Thread.current[:s3_deletion_context] = previous
+    end
+
     # Only keys recorded by our upload flow may be removed by a privacy request.
     def delete_upload!(key)
       raise UploadError, "Image storage is not configured" unless configured?
       raise UploadError, "Invalid upload key" unless key.to_s.match?(%r{\A(?:pending|uploads)/(?:events|organizations)/\d+/[0-9a-f-]+\.(?:jpg|jpeg|png|webp)\z})
 
-      s3_client.delete_object(bucket: bucket_name, key: key)
+      ctx = Thread.current[:s3_deletion_context]
+      if ctx && ctx[:verify_bucket]
+        if ctx[:expected_bucket].blank? || bucket_name != ctx[:expected_bucket]
+          ctx[:outcome_code] = "bucket_mismatch"
+          raise BucketMismatchError, "Configured image storage bucket does not match the original upload bucket"
+        end
+      end
+
+      client = if ctx && ctx[:open_timeout] && ctx[:read_timeout]
+        Aws::S3::Client.new(
+          region: ENV.fetch("AWS_REGION", "us-west-2"),
+          credentials: Aws::Credentials.new(ENV["AWS_ACCESS_KEY_ID"], ENV["AWS_SECRET_ACCESS_KEY"], ENV["AWS_SESSION_TOKEN"]),
+          http_open_timeout: ctx[:open_timeout],
+          http_read_timeout: ctx[:read_timeout],
+          retry_limit: 0
+        )
+      else
+        s3_client
+      end
+      response = client.delete_object(bucket: bucket_name, key: key)
+      # A versioned bucket answers an unversioned DELETE with a delete marker and keeps the object
+      # versions. Report the object as still stored unless S3 lists no data version for the key,
+      # for example after an operator purged the retained versions.
+      if response.respond_to?(:delete_marker) && response.delete_marker &&
+          !only_delete_markers_remain?(client, key, marker_version_id: response.version_id)
+        ctx[:outcome_code] = "storage_error" if ctx
+        raise VersionRetainedError, "Image storage kept prior object versions behind a delete marker"
+      end
+      ctx[:outcome_code] ||= "verified_deleted" if ctx
+      nil
+    rescue Aws::S3::Errors::NoSuchKey, Aws::S3::Errors::NotFound
+      ctx[:outcome_code] = "verified_absent" if ctx
+      nil
     end
 
     def delete_private_export!(key)
@@ -91,6 +171,42 @@ class S3Service
     end
 
     private
+
+    # True only when S3 lists no data version of the exact key. Delete markers are then removed
+    # best effort, since they hold no image data. Any listing failure (including AccessDenied when
+    # the credentials lack ListBucketVersions) fails closed so the cleanup reference is kept.
+    def only_delete_markers_remain?(client, key, marker_version_id:)
+      listing = exact_key_versions(client, key)
+      return false if listing.nil? || listing[:versions].any?
+
+      (listing[:delete_markers] | [marker_version_id]).compact.each do |version_id|
+        client.delete_object(bucket: bucket_name, key: key, version_id: version_id)
+      rescue Aws::S3::Errors::ServiceError => error
+        Rails.logger.warn("Delete marker cleanup skipped (#{error.class})")
+      end
+
+      relisted = exact_key_versions(client, key)
+      !relisted.nil? && relisted[:versions].empty?
+    rescue StandardError => error
+      Rails.logger.warn("Object version check failed after delete marker (#{error.class})")
+      false
+    end
+
+    # Returns nil when the listing does not finish within MAX_VERSION_LISTING_PAGES pages.
+    def exact_key_versions(client, key)
+      versions = []
+      delete_markers = []
+      params = { bucket: bucket_name, prefix: key }
+      MAX_VERSION_LISTING_PAGES.times do
+        page = client.list_object_versions(**params)
+        versions.concat(Array(page.versions).select { |v| v.key == key }.map(&:version_id))
+        delete_markers.concat(Array(page.delete_markers).select { |m| m.key == key }.map(&:version_id))
+        return { versions: versions, delete_markers: delete_markers.compact.uniq } unless page.is_truncated
+
+        params = params.merge(key_marker: page.next_key_marker, version_id_marker: page.next_version_id_marker)
+      end
+      nil
+    end
 
     def validate_upload!(filename, content_type, byte_size)
       raise UploadError, "Choose an image file" if filename.blank?

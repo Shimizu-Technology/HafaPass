@@ -42,6 +42,22 @@ class PrivacyRequestProcessor
     protected_delivery_ids
     unreadable_recipient_delivery_ids
   ].freeze
+  EXPORT_PRIVACY_REQUEST_FIELDS = %w[
+    id
+    kind
+    status
+    user_id
+    order_id
+    requester_email
+    verified_by_id
+    verified_at
+    executed_by_id
+    executed_at
+    created_at
+    updated_at
+    retention_anonymized_at
+    verified_emails
+  ].freeze
   CONFIRMATION_HANDOFF_LEASE = 2.minutes
   # MessageDeliveryJob uses `retry_on StandardError, wait: :polynomially_longer, attempts: 5`
   # (~6 minutes of total backoff plus jitter and execution time). Bound deferral on
@@ -406,12 +422,19 @@ class PrivacyRequestProcessor
       saved_events: @request.user ? EventFavorite.where(user_id: @request.user_id).map(&:attributes) : [],
       organizer_follows: @request.user ? OrganizerFollow.where(user_id: @request.user_id).map(&:attributes) : [],
       event_reminders: @request.user ? EventReminder.where(user_id: @request.user_id).map(&:attributes) : [],
-      image_uploads: @request.user ? ImageUploadReceipt.where(user_id: @request.user_id).map(&:attributes) : [],
+      image_uploads: @request.user && !@request.user.clerk_id.to_s.start_with?("deleted-user-") ?
+        ImageUploadReceipt.where(user_id: @request.user_id).map do |upload|
+          export_fields(upload, "id", "organization_id", "event_id", "public_url", "completed_at", "created_at")
+        end : [],
       marketing_withdrawals: MarketingUnsubscribe.where(email: buyer_emails).map(&:attributes),
       privacy_requests: @request.user ? PrivacyRequest.where(user_id: @request.user_id).map do |item|
-        item.attributes.except("result")
-      end : [@request.attributes.except("result")]
+        item.attributes.slice(*EXPORT_PRIVACY_REQUEST_FIELDS)
+      end : [@request.attributes.slice(*EXPORT_PRIVACY_REQUEST_FIELDS)]
     }
+  end
+
+  def retry_external_cleanup!(actor:, request: nil)
+    PrivacyExternalCleanupSettler.retry!(privacy_request: @request, actor: actor, request: request)
   end
 
   def execute!(actor:, request: nil, confirm_dry_run: false)
@@ -630,11 +653,21 @@ class PrivacyRequestProcessor
       end
 
       delivery = EmailService.send_privacy_request_confirmation_async(@request)
+      targets = @request.external_cleanup_targets.order(:id).to_a
+      merged_manual = PrivacyExternalCleanupSettler.recompute_manual_steps(
+        current_result: current_result,
+        targets: targets
+      )
       current_result = current_result.except(
         "confirmation_handoff_pending",
         "confirmation_handoff_lease_expires_at",
         "pending_external_cleanup_steps"
       )
+      if merged_manual.any?
+        current_result["manual_steps"] = merged_manual
+      else
+        current_result = current_result.except("manual_steps")
+      end
       current_result["confirmation_cleanup_pending"] = true
       current_result["execution_audit_pending"] = true
       current_result["order_count"] = order_count
@@ -642,7 +675,11 @@ class PrivacyRequestProcessor
         current_result["pending_confirmation_redaction_delivery_ids"] =
           (Array(current_result["pending_confirmation_redaction_delivery_ids"]).map(&:to_i) | [delivery.id]).sort
       end
-      @request.update!(result: current_result)
+      handoff_attrs = { result: current_result }
+      if targets.any?(&:unresolved?) && @request.external_cleanup_review_at.nil?
+        handoff_attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+      end
+      @request.update!(handoff_attrs)
     end
     return handoff_state unless handoff_state == :ok
 
@@ -683,8 +720,15 @@ class PrivacyRequestProcessor
         next
       end
 
-      pending_external_steps = Array(current_result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?).uniq
-      manual_steps = Array(current_result["manual_steps"]) | pending_external_steps
+      targets = @request.external_cleanup_targets.order(:id).to_a
+      pending_external_steps = PrivacyExternalCleanupSettler.recompute_pending_external_steps(
+        current_result: current_result,
+        targets: targets
+      )
+      manual_steps = PrivacyExternalCleanupSettler.recompute_manual_steps(
+        current_result: current_result.merge("manual_steps" => Array(current_result["manual_steps"]) | pending_external_steps),
+        targets: targets
+      )
 
       existing_delivery = MessageDelivery.find_by(idempotency_key: "privacy-confirmation/#{@request.id}")
       if existing_delivery
@@ -715,8 +759,22 @@ class PrivacyRequestProcessor
       end
 
       # Keep persisted executed state partially_completed until the final
-      # settlement and audit commit atomically together.
-      @request.update!(status: "partially_completed", result: updated_result)
+      # settlement and audit commit atomically together. Also invalidate a
+      # stalled initial external cleanup lease so a delayed synchronous worker
+      # cannot overwrite recovery or settle after handoff takeover. An
+      # operator's manual retry lease is left running.
+      recovery_attrs = {
+        status: "partially_completed",
+        result: updated_result
+      }
+      if @request.initial_external_cleanup_lease?
+        recovery_attrs[:external_cleanup_lease_token] = nil
+        recovery_attrs[:external_cleanup_lease_expires_at] = nil
+      end
+      if targets.any?(&:unresolved?) && @request.external_cleanup_review_at.nil?
+        recovery_attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+      end
+      @request.update!(recovery_attrs)
       outcome = :handed_off
     end
 
@@ -801,14 +859,21 @@ class PrivacyRequestProcessor
         outcome = :handoff_lost
         next
       end
-      promoted_external_steps = Array(current_result["pending_external_cleanup_steps"]).map(&:to_s).reject(&:blank?)
+      targets = @request.kind == "deletion" ? @request.external_cleanup_targets.order(:id).to_a : []
+      promoted_external_steps = PrivacyExternalCleanupSettler.recompute_pending_external_steps(
+        current_result: current_result,
+        targets: targets
+      )
+      reconciled_manual = PrivacyExternalCleanupSettler.recompute_manual_steps(
+        current_result: current_result.merge("manual_steps" => Array(current_result["manual_steps"]) | promoted_external_steps),
+        targets: targets
+      )
       current_result = current_result.except(
         "confirmation_handoff_pending",
         "confirmation_handoff_lease_expires_at",
         "pending_external_cleanup_steps"
       )
-      current_result["manual_steps"] =
-        Array(current_result["manual_steps"]) | promoted_external_steps | ["Confirmation email"]
+      current_result["manual_steps"] = (reconciled_manual | ["Confirmation email"]).uniq
       if mark_cleanup_pending
         live = inspect_live_confirmations
         merged_redacted = merged_redacted_confirmation_ids(
@@ -837,7 +902,14 @@ class PrivacyRequestProcessor
           current_result = current_result.except("redacted_confirmation_delivery_ids")
         end
       end
-      @request.update!(status: "partially_completed", result: current_result)
+      # Clearing the confirmation handoff ends the initial worker's ownership, so also invalidate
+      # a stalled initial external cleanup lease. An operator's manual retry lease is left running.
+      manual_step_attrs = { status: "partially_completed", result: current_result }
+      if @request.initial_external_cleanup_lease?
+        manual_step_attrs[:external_cleanup_lease_token] = nil
+        manual_step_attrs[:external_cleanup_lease_expires_at] = nil
+      end
+      @request.update!(manual_step_attrs)
     end
     outcome
   end
@@ -892,6 +964,7 @@ class PrivacyRequestProcessor
 
   def active_deletion_lifecycle?(item)
     return false unless item.kind == "deletion" && item.executed_at.present?
+    return true if item.unresolved_external_cleanup? || item.external_cleanup_lease_active?
 
     item_result = item.result.is_a?(Hash) ? item.result : {}
     item_result["confirmation_handoff_pending"] == true ||
@@ -1313,12 +1386,19 @@ class PrivacyRequestProcessor
         exempted_waivers = current_result["retained_waiver_acceptances"].to_i
         resolved_order_count = order_count.nil? ? current_result["order_count"] : order_count
         unreadable_ids = current_unreadable_recipient_delivery_ids(current_result)
+        external_targets = @request.external_cleanup_targets.order(:id).to_a
+        has_unresolved_external = external_targets.any?(&:unresolved?)
+        reconciled_external_manual = PrivacyExternalCleanupSettler.recompute_manual_steps(
+          current_result: current_result,
+          targets: external_targets
+        )
 
         if settled_cleanup
           scrub_locked_related_privacy_requests!(related_rows)
-          remaining_manual = Array(current_result["manual_steps"]) -
+          remaining_manual = reconciled_external_manual -
             [CONFIRMATION_CLEANUP_MANUAL_STEP, PROTECTED_CONFIRMATION_MANUAL_STEP]
-          final_status = (remaining_manual.any? || unreadable_ids.any?) ? "partially_completed" : "completed"
+          final_status = (has_unresolved_external || remaining_manual.any? || unreadable_ids.any?) ?
+            "partially_completed" : "completed"
           settled_result = {}
           settled_result["manual_steps"] = remaining_manual if remaining_manual.any?
           settled_result["unreadable_recipient_delivery_ids"] = unreadable_ids if unreadable_ids.any?
@@ -1326,6 +1406,9 @@ class PrivacyRequestProcessor
             status: final_status,
             result: settled_result
           }
+          if has_unresolved_external && @request.external_cleanup_review_at.nil?
+            attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+          end
           if @request.requester_email != scrubbed_email
             attrs.merge!(
               requester_email: scrubbed_email,
@@ -1362,7 +1445,7 @@ class PrivacyRequestProcessor
             redacted_ids: all_redacted_ids
           }
         elsif pending_ids.any? || cleanup_failed
-          manual_steps = Array(current_result["manual_steps"]) | [CONFIRMATION_CLEANUP_MANUAL_STEP]
+          manual_steps = reconciled_external_manual | [CONFIRMATION_CLEANUP_MANUAL_STEP]
           manual_steps |= [PROTECTED_CONFIRMATION_MANUAL_STEP] if protected_ids.any?
           manual_steps -= [PROTECTED_CONFIRMATION_MANUAL_STEP] if protected_ids.empty?
           # Never restore stale IDs from current_result when live pending_ids is
@@ -1378,14 +1461,18 @@ class PrivacyRequestProcessor
             }
             scrubbed_result["pending_confirmation_redaction_delivery_ids"] = final_pending_ids if final_pending_ids.any?
             scrubbed_result["unreadable_recipient_delivery_ids"] = unreadable_ids if unreadable_ids.any?
-            @request.update!(
+            sync_attrs = {
               status: "partially_completed",
               requester_email: scrubbed_email,
               guest_challenge_digest: nil,
               guest_challenge_expires_at: nil,
               result: scrubbed_result,
               verified_emails: []
-            )
+            }
+            if has_unresolved_external && @request.external_cleanup_review_at.nil?
+              sync_attrs[:external_cleanup_review_at] = Time.current + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+            end
+            @request.update!(sync_attrs)
             audit_meta = build_execution_audit_metadata(
               synchronous: true,
               audit_pending: audit_pending,
@@ -1436,7 +1523,7 @@ class PrivacyRequestProcessor
           }
         else
           # Only legally protected confirmation deliveries remain; no in-flight work.
-          remaining_manual = (Array(current_result["manual_steps"]) - [CONFIRMATION_CLEANUP_MANUAL_STEP]) |
+          remaining_manual = (reconciled_external_manual - [CONFIRMATION_CLEANUP_MANUAL_STEP]) |
             [PROTECTED_CONFIRMATION_MANUAL_STEP]
           settled_result = { "manual_steps" => remaining_manual }
           settled_result["unreadable_recipient_delivery_ids"] = unreadable_ids if unreadable_ids.any?
@@ -1576,10 +1663,6 @@ class PrivacyRequestProcessor
         validate_locked_execution_eligibility!
         user = @request.user
         clerk_id = user&.clerk_id
-        uploads = user ? ImageUploadReceipt.where(user_id: user.id).to_a : []
-        pending_external_steps = []
-        pending_external_steps << "S3 upload deletion" if uploads.any?
-        pending_external_steps << "Clerk user deletion" if clerk_id.present?
         # Lock every address affected by erasure, including saved follow identities
         # that no longer match the account's current contact address.
         consent_emails = buyer_emails + [user&.email]
@@ -1594,9 +1677,27 @@ class PrivacyRequestProcessor
           Event.where(id: orders.map(&:event_id)).order(:id).lock("FOR UPDATE").load
           orders.each(&:lock!)
           Ticket.where(order_id: orders.map(&:id)).order(:id).lock("FOR UPDATE").load
+          uploads = user ? ImageUploadReceipt.where(user_id: user.id).order(:id).lock("FOR UPDATE").to_a : []
+          pending_external_steps = []
+          pending_external_steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if uploads.any?
+          pending_external_steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if clerk_id.present?
           raise Blocked, "A legal hold or money operation now blocks deletion" if blockers.any?
           raise Blocked, "A protected record now blocks deletion" if
             RetentionGuard.protected_batch?(orders).values.any?
+
+          if clerk_id.present? || uploads.any?
+            PrivacyExternalCleanupTarget.require_usable_encryption!
+          end
+
+          external_hold_scope = {
+            "privacy_request_id" => @request.id,
+            "user_id" => user&.id,
+            "order_ids" => orders.map(&:id).uniq.sort,
+            "event_ids" => orders.map(&:event_id).compact.uniq.sort,
+            "organization_ids" => organization_ids.compact.uniq.sort,
+            "buyer_emails" => (buyer_emails + [user&.email]).compact
+              .map { |email| email.to_s.strip.downcase }.reject(&:blank?).uniq.sort
+          }
 
           current_plan = plan
           owned_orders = current_plan.orders.select { |order| buyer_owned?(order) }
@@ -1637,6 +1738,21 @@ class PrivacyRequestProcessor
             end
           end
           unreadable_recipient_delivery_ids = redact_references!(current_plan, user, owned_references, personal_values)
+          uploads.each do |upload|
+            PrivacyExternalCleanupTarget.create_s3_target!(
+              privacy_request: @request,
+              upload: upload,
+              hold_scope: external_hold_scope
+            )
+          end
+          if clerk_id.present?
+            PrivacyExternalCleanupTarget.create_clerk_target!(
+              privacy_request: @request,
+              clerk_id: clerk_id,
+              user_id: user.id,
+              hold_scope: external_hold_scope
+            )
+          end
           if user
             [EventFavorite, OrganizerFollow, EventReminder].each do |model|
               model.where(user_id: user.id).find_each do |record|
@@ -1681,86 +1797,51 @@ class PrivacyRequestProcessor
             commit_result["manual_steps"] = [UNREADABLE_RECIPIENT_DELIVERY_MANUAL_STEP]
             commit_result["unreadable_recipient_delivery_ids"] = unreadable_recipient_delivery_ids
           end
-          update_request_unless_protected!(
+          commit_attrs = {
             status: "partially_completed",
             executed_by: actor,
             executed_at: now,
             result: commit_result
-          )
+          }
+          # The case is unresolved as soon as its cleanup targets commit, so it gets its review date here.
+          if uploads.any? || clerk_id.present?
+            commit_attrs[:external_cleanup_review_at] = now + PrivacyRequest::EXTERNAL_CLEANUP_REVIEW_WINDOW
+          end
+          update_request_unless_protected!(**commit_attrs)
         end
       end
     end
     committed = true
 
-    manual = []
-    remaining_external_steps = pending_external_steps.dup
     begin
-      uploads.each do |upload|
-        begin
-          upload.with_lock do
-            LegalHold.with_retention_lock(organization_id: upload.event&.organization_id) do
-              if RetentionGuard.protected?(upload)
-                Rails.logger.info("[PrivacyRequest] skipped protected image_upload_receipts record")
-                manual << "Protected S3 upload"
-                next
-              end
-              S3Service.delete_upload!(upload.final_key)
-              S3Service.delete_upload!(upload.source_key)
-              DataRetention.update_unheld(Event.where(id: upload.event_id, cover_image_url: upload.public_url),
-                cover_image_url: nil) if upload.event_id
-              upload.destroy!
-            end
-          end
-        rescue S3Service::UploadError, Aws::S3::Errors::ServiceError, Seahorse::Client::NetworkingError
-          manual << "S3 upload deletion"
-        end
+      settlement = PrivacyExternalCleanupSettler.settle_initial!(privacy_request: @request, actor: actor)
+      if settlement[:post_commit_state] == :protected
+        @post_erasure_external_manual_steps = Array(settlement[:manual_steps]).uniq
       end
-      remaining_external_steps -= ["S3 upload deletion"]
-      if clerk_id
-        manual << "Clerk user deletion" unless ClerkIdentity.delete_user(clerk_id)
-      end
-      remaining_external_steps -= ["Clerk user deletion"]
-      deleted_uploads_count = uploads.count - ImageUploadReceipt.where(id: uploads.map(&:id)).count
-      post_commit_state = :ok
-      with_locked_request_and_retention do
-        if RetentionGuard.protected?(@request)
-          Rails.logger.info("[PrivacyRequest] skipped protected privacy_requests record")
-          @post_erasure_external_manual_steps = manual.uniq
-          post_commit_state = :protected
-          next
-        end
-        current_result = @request.result.is_a?(Hash) ? @request.result.deep_dup : {}
-        unless current_result["confirmation_handoff_pending"] == true
-          post_commit_state = :handoff_lost
-          next
-        end
-        updated_result = current_result.except("pending_external_cleanup_steps").merge(
-          "deleted_uploads" => deleted_uploads_count
-        )
-        merged_manual = Array(current_result["manual_steps"]) | manual.uniq
-        if merged_manual.any?
-          updated_result["manual_steps"] = merged_manual
-        else
-          updated_result = updated_result.except("manual_steps")
-        end
-        # Keep persisted executed state partially_completed until final audit commits.
-        @request.update!(
-          status: "partially_completed",
-          result: updated_result
-        )
-      end
-      post_commit_state
+      settlement[:post_commit_state]
     rescue Blocked
       raise
     rescue StandardError
+      remaining_steps = remaining_external_cleanup_steps_fallback(pending_external_steps)
       release_confirmation_handoff_lease!(
-        manual: manual,
-        remaining_external_steps: remaining_external_steps
+        manual: [],
+        remaining_external_steps: remaining_steps
       ) if committed
       raise
     end
-  rescue DataRetention::InFlightDelivery => error
+  rescue DataRetention::InFlightDelivery, PrivacyExternalCleanupTarget::EncryptionUnavailable => error
     raise Blocked, error.message
+  end
+
+  def remaining_external_cleanup_steps_fallback(default_steps)
+    unresolved = @request.external_cleanup_targets.unresolved.to_a
+    steps = []
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_PROTECTED_S3_STEP if unresolved.any? { |t| t.target_kind == "s3_upload" && t.status == "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_S3_STEP if unresolved.any? { |t| t.target_kind == "s3_upload" && t.status != "held" }
+    steps << PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP if unresolved.any? { |t| t.target_kind == "clerk_user" }
+    steps
+  rescue StandardError
+    default_steps
   end
 
   def redact_references!(current_plan, _user, owned_references, personal_values)

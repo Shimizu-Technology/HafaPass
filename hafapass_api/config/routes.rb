@@ -377,6 +377,7 @@ Rails.application.routes.draw do
           member do
             post :verify
             post :execute
+            post :retry_external_cleanup
             get :export
           end
         end
