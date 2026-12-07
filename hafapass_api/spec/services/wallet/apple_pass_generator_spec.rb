@@ -22,16 +22,118 @@ RSpec.describe Wallet::ApplePassGenerator do
     expect(pass.dig("eventTicket", "headerFields", 0, "value")).to eq("Valid")
   end
 
-  it "writes localized wallet labels without changing admission data" do
+  it "writes localized wallet labels, event title, and valid signature while omitting a missing notice without changing admission data" do
     configure_apple_wallet
-    ticket = wallet_ticket
+    ticket = wallet_ticket(locale: "ja")
+    ticket.event.update!(
+      title: "Sunset Fiesta",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
+    )
+    ticket.ticket_type.update!(name: "General Admission")
     with_locales_enabled(%w[en ja])
-    ticket.order.update!(locale: "ja")
 
-    pass = pass_json(described_class.call(ticket))
+    pkpass = described_class.call(ticket)
+    archive = Zip::File.open_buffer(pkpass)
+    pass_bytes = archive.read("pass.json")
+    manifest = JSON.parse(archive.read("manifest.json"))
+    pass = JSON.parse(pass_bytes)
 
-    expect(pass.dig("eventTicket", "headerFields", 0)).to include("label" => "状態", "value" => "有効")
+    expect(manifest.fetch("pass.json")).to eq(Digest::SHA1.hexdigest(pass_bytes))
+    expect(archive.read("signature")).not_to be_empty
+    expect(pass["description"]).to eq(I18n.t("ticket_documents.wallet.description", locale: :ja, event: "[JA_EVENT_TITLE]"))
+    expect(pass.dig("eventTicket", "headerFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.status", locale: :ja),
+      "value" => I18n.t("ticket_documents.wallet.valid", locale: :ja),
+      "changeMessage" => I18n.t("ticket_documents.wallet.status_change", locale: :ja)
+    )
+    expect(pass.dig("eventTicket", "primaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.event", locale: :ja),
+      "value" => "[JA_EVENT_TITLE]"
+    )
+    expect(pass.dig("eventTicket", "secondaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.date", locale: :ja),
+      "changeMessage" => I18n.t("ticket_documents.wallet.date_change", locale: :ja)
+    )
+    expect(pass.dig("eventTicket", "auxiliaryFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.ticket", locale: :ja),
+      "value" => "General Admission"
+    )
+    expect(pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
     expect(pass.dig("barcode", "message")).to eq(ticket.scan_credential)
+    expect(pass.dig("barcodes", 0, "message")).to eq(ticket.scan_credential)
+  end
+
+  it "includes a localized language notice in backFields only when both target notice keys exist" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+
+    allow(I18n).to receive(:exists?).and_call_original
+    allow(I18n).to receive(:t).and_call_original
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_header", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_header", locale: :ja).and_return("[JA_NOTICE_HEADER]")
+
+    partial_pass = pass_json(described_class.call(ticket))
+    expect(partial_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_body", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_body", locale: :ja).and_return("[JA_NOTICE_BODY]")
+
+    complete_pass = pass_json(described_class.call(ticket))
+    notice_field = complete_pass.dig("eventTicket", "backFields").find { |field| field["key"] == "language_notice" }
+    expect(notice_field).to include(
+      "label" => "[JA_NOTICE_HEADER]",
+      "value" => "[JA_NOTICE_BODY]"
+    )
+    expect(complete_pass.dig("barcode", "message")).to eq(ticket.scan_credential)
+  end
+
+  it "falls back to English labels without a language notice when the buyer locale is disabled or lacks document copy" do
+    configure_apple_wallet
+    ja_ticket = wallet_ticket(locale: "ja")
+    ja_ticket.event.update!(
+      title: "Sunset Fiesta",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
+    )
+
+    disabled_pass = pass_json(described_class.call(ja_ticket))
+    expect(disabled_pass["description"]).to eq("Ticket for Sunset Fiesta")
+    expect(disabled_pass.dig("eventTicket", "primaryFields", 0, "value")).to eq("Sunset Fiesta")
+    expect(disabled_pass.dig("eventTicket", "headerFields", 0)).to include("label" => "STATUS", "value" => "Valid")
+    expect(disabled_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+    expect(disabled_pass.dig("barcode", "message")).to eq(ja_ticket.scan_credential)
+
+    with_locales_enabled(%w[en zh])
+    zh_ticket = wallet_ticket(locale: "zh")
+    zh_pass = pass_json(described_class.call(zh_ticket))
+    expect(zh_pass.dig("eventTicket", "headerFields", 0)).to include("label" => "STATUS", "value" => "Valid")
+    expect(zh_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("language_notice")
+    expect(zh_pass.dig("barcode", "message")).to eq(zh_ticket.scan_credential)
+  end
+
+  it "keeps localized Japanese status and hides new holder details when a Japanese pass is refreshed after rotation" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+    token = pass_json(described_class.call(ticket))["authenticationToken"]
+    wallet_pass = WalletPass.apple.sole
+    before_digest = wallet_pass.content_digest
+
+    ticket.update!(attendee_name: "New Holder", scan_credential_version: ticket.scan_credential_version + 1)
+    refreshed = pass_json(described_class.latest(wallet_pass.reload, authentication_token: token))
+
+    expect(described_class.content_digest(wallet_pass)).not_to eq(before_digest)
+    expect(refreshed["voided"]).to be(true)
+    expect(refreshed).not_to include("barcode", "barcodes")
+    expect(refreshed.to_json).not_to include("New Holder")
+    expect(refreshed.dig("eventTicket", "headerFields", 0)).to include(
+      "label" => I18n.t("ticket_documents.wallet.status", locale: :ja),
+      "value" => I18n.t("ticket_documents.wallet.replaced", locale: :ja)
+    )
+    expect(refreshed.dig("eventTicket", "backFields").map { |field| field["key"] }).to eq(["address"])
+    expect(refreshed["authenticationToken"]).to eq(token)
   end
 
   it "uses the bundled icon and its retina variants from a path relative to the app root" do
@@ -158,5 +260,39 @@ RSpec.describe Wallet::ApplePassGenerator do
     tba_pass = pass_json(described_class.latest(WalletPass.apple.sole, authentication_token: nil))
     expect(tba_pass).not_to have_key("locations")
     expect(tba_pass.dig("eventTicket", "backFields").map { |field| field["key"] }).not_to include("getting_there")
+  end
+
+  it "preserves venue directions and getting_there backField alongside localized titles and language notice" do
+    configure_apple_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+    ticket.event.update!(
+      title: "Sunset Fiesta",
+      venue_name: "Tumon Bay",
+      latitude: 13.514321,
+      longitude: 144.806543,
+      getting_there_notes: "Park near Gate B.",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
+    )
+    allow(I18n).to receive(:exists?).and_call_original
+    allow(I18n).to receive(:t).and_call_original
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_header", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:exists?).with("ticket_documents.wallet.english_details_notice_body", :ja, fallback: false).and_return(true)
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_header", locale: :ja).and_return("[JA_NOTICE_HEADER]")
+    allow(I18n).to receive(:t).with("ticket_documents.wallet.english_details_notice_body", locale: :ja).and_return("[JA_NOTICE_BODY]")
+
+    pass = pass_json(described_class.call(ticket))
+
+    expect(pass["locations"]).to eq([{
+      "latitude" => 13.514321,
+      "longitude" => 144.806543,
+      "relevantText" => "Tumon Bay — [JA_EVENT_TITLE]"
+    }])
+    expect(pass.dig("eventTicket", "backFields")).to include(
+      include("key" => "getting_there", "value" => "Park near Gate B."),
+      include("key" => "language_notice", "label" => "[JA_NOTICE_HEADER]", "value" => "[JA_NOTICE_BODY]")
+    )
+    expect(pass.dig("barcode", "message")).to eq(ticket.scan_credential)
   end
 end
