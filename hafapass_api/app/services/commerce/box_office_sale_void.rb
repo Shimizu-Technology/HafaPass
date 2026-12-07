@@ -7,7 +7,7 @@ module Commerce
   # door cash sale for this event within WINDOW of selling it, for example
   # after choosing the wrong ticket type or count. Anything else (an older
   # sale, someone else's sale, a ticket scanned again, any refund) goes to a
-  # manager through the normal refund flow.
+  # Owner or Finance login through the normal refund flow.
   #
   # The void reuses the existing machinery instead of deleting anything:
   # the sale's immediate admissions are reversed with append-only admission
@@ -98,7 +98,7 @@ module Commerce
         # sees any removal that committed while this request waited.
         unless OrganizationAuthorization.allowed?(user: user, organization: event.organization, permission: :box_office,
             event: event)
-          raise Refused, "Your box office access for this event has ended. Ask a manager to use Refunds."
+          raise Refused, "Your box office access for this event has ended. Ask an Owner or Finance user to use Refunds."
         end
         order = event.orders.lock.find_by(id: order_id)
         raise Refused, "This sale was not found for this event." unless order
@@ -180,24 +180,24 @@ module Commerce
         return I18n.t(:undo_pass_unavailable, scope: :box_office)
       end
       if self.class.offline_cash?(order)
-        return "This sale was recorded offline, so it can't be undone here. Ask a manager to use Refunds."
+        return "This sale was recorded offline, so it can't be undone here. Ask an Owner or Finance user to use Refunds."
       end
       unless order.completed? && order.refunds.none?
-        return "This sale has a refund or another change. Ask a manager to use Refunds."
+        return "This sale has a refund or another change. Ask an Owner or Finance user to use Refunds."
       end
       if order.completed_at.nil? || order.completed_at < at - WINDOW
-        return "Undo is available for 5 minutes after a sale. Ask a manager to use Refunds."
+        return "Undo is available for 5 minutes after a sale. Ask an Owner or Finance user to use Refunds."
       end
       if assignment_changed_since?(order)
-        return "Your event assignment changed after this sale. Ask a manager to use Refunds."
+        return "Your event assignment changed after this sale. Ask an Owner or Finance user to use Refunds."
       end
       if shift_ended_since?(order)
-        return "You ended your shift at this location after this sale. Ask a manager to use Refunds."
+        return "You ended your shift at this location after this sale. Ask an Owner or Finance user to use Refunds."
       end
       if self.class.latest_cash_sale(event, user)&.id != order.id
-        return "Only your most recent cash sale can be undone. Ask a manager to use Refunds."
+        return "Only your most recent cash sale can be undone. Ask an Owner or Finance user to use Refunds."
       end
-      return "This sale needs a manager's review. Ask a manager to use Refunds." if order.ticket_access_blocked?
+      return "This sale needs review. Ask an Owner or Finance user to use Refunds." if order.ticket_access_blocked?
 
       nil
     end
@@ -222,14 +222,14 @@ module Commerce
     # since the sale is never voided here.
     def ticket_unavailable_reason(tickets)
       tickets.each do |ticket|
-        return "A ticket from this sale has changed. Ask a manager to use Refunds." if
+        return "A ticket from this sale has changed. Ask an Owner or Finance user to use Refunds." if
           ticket.cancelled? || ticket.transferred? || ticket.holder_user_id.present? || ticket.inventory_retained?
 
         others = ticket.admission_actions.reject { |action| sale_admission?(action) }
-        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if others.any?
-        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if
+        return "A ticket from this sale has been scanned since. Ask an Owner or Finance user to use Refunds." if others.any?
+        return "A ticket from this sale has been scanned since. Ask an Owner or Finance user to use Refunds." if
           ticket.checked_in? && ticket.admission_actions.none? { |action| sale_admission?(action) }
-        return "A ticket from this sale has been scanned since. Ask a manager to use Refunds." if
+        return "A ticket from this sale has been scanned since. Ask an Owner or Finance user to use Refunds." if
           ticket.re_entry_count.to_i.positive? || ticket.last_exit_at.present?
       end
       nil
@@ -295,7 +295,7 @@ module Commerce
         organizer_initiated: true,
         cash_return: { reference: "Undo of #{order.reference}", returned_at: Time.current.utc.iso8601(6) }
       )
-      raise Refused, "The sale could not be undone. Ask a manager to use Refunds." unless refund.succeeded?
+      raise Refused, "The sale could not be undone. Ask an Owner or Finance user to use Refunds." unless refund.succeeded?
 
       refund
     end

@@ -1,7 +1,7 @@
 # Copa de Marianas 2027 — Box Office Card (1 Double-Sided Letter Sheet)
 
 **Saturday, Jan 30, 2027 · UOG Calvo Field House** *(Print [PRINT_BOX_OFFICE_CARD.html](PRINT_BOX_OFFICE_CARD.html) double-sided on Letter paper — 1 copy per station)*  
-*Screens from the Nov 24 builds — refresh before printing.*
+*Button names checked against the app code on Dec 7, 2026. Re-check on the real build before printing.*
 
 ---
 
@@ -37,6 +37,24 @@
 6. *Reloaded by mistake?* Refreshing the **same tab** brings back the last completed cash sale.
 7. *Network dropped mid-sale?* If you see **"A saved sale needs confirmation"**, tap **Retry saved sale** — never ring up a second sale.
 
+### Wrong tickets? Undo last sale
+
+Within **5 minutes**, in the **Last cash sale** panel (above **Recent sales**): tap **Undo last sale** → **Yes, undo sale**. Hand back **only** the cash the screen says (**Hand back $X**). If the phone loses signal, tap **Check** before handing back any cash.
+
+- Only **your own** most recent cash sale, before anyone scans its tickets. Not for passes or sales made offline.
+- **You can't refund.** Anything else: send the buyer to the **Door lead**. Refunds need an **Owner or Finance** login, not a Manager.
+
+### If signal drops — offline cash
+
+- **Before doors, while online:** pick your location → **Prepare this device** → enter quantities → **Download allotment**. If it says to ask your event manager for a hold, tell the Door lead.
+- **Offline:** the page switches to **Offline mode · Cash only** (or tap **Use offline cash**). Tap **+**, take cash, then tap **Sell and admit**. Admit them after the screen shows the change. Fixed-price general admission only; **no undo**; cards don't work.
+- **Back online:** tap **Sync saved sales** until nothing is unsynced, then **End offline shift** *before* handing over cash.
+- **Never** sign out or clear browser data with unsynced sales.
+
+### "Buy here" sign (line helper)
+
+The Door lead opens the event's **Door kit** page → **Print sign** (or **Show on this phone**). People in line scan it, pay by card on their own phone, then show their ticket at the scanner.
+
 ---
 
 ## BACK (Page 2) — Pay by Card, Recovery & End of Night
@@ -64,13 +82,16 @@
 - [ ] Starting cash float counted with Door lead; small bills ready.
 - [ ] Signed into your own HåfaPass account; **Box office** open on Copa event.
 - [ ] Confirmed whether pay-by-card options are live; printer paper/battery tested (if printing).
+- [ ] Offline cash: **Prepare this device** done *(only if the Door lead says offline cash is on today)*. **Buy here** sign printed or on a phone.
 
 ### End-of-Night Cash & Card Count (Two People)
 
 - [ ] Tap **Open card checkouts** — verify **zero** orders stuck in `Waiting for payment…` or `Paid — waiting for confirmation`.
-- [ ] Count physical cash minus starting float: **`$__________`**
-- [ ] Copy totals from **Box office → Door sales summary**:
-  - **Cash:** `$__________` *(difference, if any: `$______`)*
+- [ ] Offline phones: **Sync saved sales** to zero, then **End offline shift**.
+- [ ] Count physical cash minus starting float: **`$__________`** *(the app doesn't record a float; subtract it by hand)*
+- [ ] Open **Drawer report** (bottom of Box office) and read your row's **Cash**: `$__________` *(difference, if any: `$______`)*
+- [ ] Door lead opens **End-of-night summary** (event sidebar → Reports) and checks it says it **matches the drawer report**. If it doesn't, **stop** and call HåfaPass on-call. *(Amounts show only on an Owner, Manager or Finance login.)*
+- [ ] Other lines to note from **Box office → Door sales summary**:
   - **Card (reader):** `$__________` *(should be **$0** unless the Door lead says otherwise)*
   - **Phone checkout:** `$__________` · **Staff-keyed checkout:** `$__________` · **Total revenue:** `$__________`
 - [ ] Hand cash, variance note, and logs to Door lead; plug phone/tablet/printer in to charge.
