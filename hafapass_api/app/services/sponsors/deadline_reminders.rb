@@ -42,12 +42,13 @@ module Sponsors
     end
 
     # Standalone packages use their event. A series package uses its earliest
-    # linked selling event, breaking ties by event ID.
+    # linked selling event, breaking ties by event ID. Undated events sort last.
     def reminder_event(package, events)
       return events.find { |event| event.id == package.event_id } if package.event_id
 
       line_event_ids = package.lines.map(&:event_id)
-      events.select { |event| line_event_ids.include?(event.id) }.min_by { |event| [event.starts_at, event.id] }
+      events.select { |event| line_event_ids.include?(event.id) }
+        .min_by { |event| [event.starts_at ? 0 : 1, event.starts_at || Time.at(0), event.id] }
     end
 
     def skip_reason(package, at:)
@@ -85,9 +86,12 @@ module Sponsors
           delivery = EmailService.journal_sponsor_deadline_reminder(package, event: event,
             recipient: contact_email(package.sponsor), key: idempotency_key(package))
           package.update!(reminder_24h_sent_at: at)
-          AuditLogger.record!(action: AUDIT_ACTION, auditable: package, event: event, source: "system",
-            after_data: { claim_deadline_at: package.claim_deadline_at },
-            metadata: { message_delivery_id: delivery.id, event_id: event.id })
+          # A lost stamp reuses the journaled delivery, which already has its audit.
+          if delivery.previously_new_record?
+            AuditLogger.record!(action: AUDIT_ACTION, auditable: package, event: event, source: "system",
+              after_data: { claim_deadline_at: package.claim_deadline_at },
+              metadata: { message_delivery_id: delivery.id, event_id: event.id })
+          end
           [:journaled, delivery]
         end
       end

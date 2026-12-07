@@ -29,6 +29,9 @@ class SendSponsorDeadlineRemindersJob < ApplicationJob
       if delivery.previously_new_record? && delivery.queued?
         MessageDeliveryJob.perform_later(delivery.id)
         enqueued += 1
+      else
+        # A reused journal entry or a privacy-suppressed row sends nothing new.
+        skipped += 1
       end
     rescue StandardError => e
       failed += 1

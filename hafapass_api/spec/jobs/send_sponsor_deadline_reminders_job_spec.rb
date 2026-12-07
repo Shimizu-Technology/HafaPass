@@ -130,10 +130,27 @@ RSpec.describe SendSponsorDeadlineRemindersJob do
     package.update_columns(reminder_24h_sent_at: nil)
     clear_enqueued_jobs
 
-    described_class.perform_now(at: run_at + 1.hour)
+    result = described_class.perform_now(at: run_at + 1.hour)
 
+    expect(result).to have_attributes(packages_checked: 1, enqueued: 0, skipped: 1, failed: 0)
     expect(reminders.count).to eq(1)
     expect(reminder_jobs).to be_empty
+    expect(AuditLog.where(action: "sponsor_package.deadline_reminder_queued").count).to eq(1)
+    expect(package.reload.reminder_24h_sent_at).to eq(run_at + 1.hour)
+  end
+
+  it "counts a privacy-suppressed reminder as skipped and does not enqueue it" do
+    enable!
+    package = open_package(holds: [hold_for(event)])
+    allow(PrivacyEmailSuppression).to receive(:for?).and_return(true)
+
+    result = described_class.perform_now(at: run_at)
+
+    expect(result).to have_attributes(packages_checked: 1, enqueued: 0, skipped: 1, failed: 0)
+    expect(reminders.sole).to have_attributes(status: "suppressed", sponsor_package_id: package.id)
+    expect(reminder_jobs).to be_empty
+    expect(package.reload.reminder_24h_sent_at).to eq(run_at)
+    expect(AuditLog.where(action: "sponsor_package.deadline_reminder_queued").count).to eq(1)
   end
 
   it "skips a package without a contact email until a contact is added" do
@@ -240,6 +257,21 @@ RSpec.describe SendSponsorDeadlineRemindersJob do
     delivery = reminders.sole
     expect(delivery).to have_attributes(event_id: [tie_a.id, tie_b.id].min, sponsor_package_id: package.id)
     expect(package.event_id).to be_nil
+  end
+
+  it "puts undated linked series events after dated ones when choosing the reminder event" do
+    enable!
+    series = create(:event_series, organization: organization)
+    undated = create(:event, :published, organizer_profile: event.organizer_profile, starts_at: deadline + 1.day)
+    dated = create(:event, :published, organizer_profile: event.organizer_profile, starts_at: deadline + 6.days)
+    [undated, dated].each_with_index do |night, position|
+      series.event_series_memberships.create!(event: night, role: :regular_night, position: position)
+    end
+    package = open_package(holds: [hold_for(undated), hold_for(dated)], event_series: series)
+    undated.update_columns(starts_at: nil, ends_at: nil, doors_open_at: nil)
+
+    expect(described_class.perform_now(at: run_at)).to have_attributes(enqueued: 1, failed: 0)
+    expect(reminders.sole).to have_attributes(event_id: dated.id, sponsor_package_id: package.id)
   end
 
   it "rolls back the stamp and delivery together when journaling fails" do
