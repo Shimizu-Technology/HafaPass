@@ -373,4 +373,49 @@ RSpec.describe "Organizer TicketTypes pass configuration, sync_pass_holders, sta
       )
     end
   end
+
+  describe "included_events query count" do
+    def pass_with_nights(name, nights)
+      create(:ticket_type, event: pass_event, name: name, price_cents: 0, is_pass: true, quantity_available: 20).tap do |tt|
+        nights.each_with_index do |night, index|
+          TicketTypeIncludedEvent.create!(ticket_type: tt, included_event: night, position: index)
+        end
+      end
+    end
+
+    def event_queries
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        queries << payload[:sql] if payload[:sql].match?(/FROM "events"/) && !payload[:name].to_s.match?(/SCHEMA/)
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+      queries.size
+    end
+
+    it "loads included events in one batch on show regardless of how many nights the pass has" do
+      one = pass_with_nights("One Night Pass", [night_1])
+      three = pass_with_nights("Three Night Pass", [night_1, night_2, night_3])
+      base = "/api/v1/organizer/events/#{pass_event.id}/ticket_types"
+
+      get "#{base}/#{one.id}", headers: headers # warm shared per-request lookups
+      one_night_queries = event_queries { get "#{base}/#{one.id}", headers: headers }
+      three_night_queries = event_queries { get "#{base}/#{three.id}", headers: headers }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("included_events").map { |row| row["title"] }).to eq(["Night 1", "Night 2", "Championship Night"])
+      expect(three_night_queries).to eq(one_night_queries)
+    end
+
+    it "keeps the index preload and does not add a per-night query" do
+      pass_with_nights("Three Night Pass", [night_1, night_2, night_3])
+      base = "/api/v1/organizer/events/#{pass_event.id}/ticket_types"
+      get base, headers: headers
+      three_night_queries = event_queries { get base, headers: headers }
+      pass_with_nights("Another Pass", [night_1, night_2])
+      more_queries = event_queries { get base, headers: headers }
+
+      expect(response.parsed_body.sum { |row| row.fetch("included_events").size }).to eq(5)
+      expect(more_queries).to eq(three_night_queries)
+    end
+  end
 end

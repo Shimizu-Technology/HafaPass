@@ -66,6 +66,33 @@ RSpec.describe "Public event cache inventory freshness", type: :request do
     expect(show_ticket_type).to include("quantity_remaining" => 3)
   end
 
+  it "reads the cache version before the approval key so a fee activation between them invalidates the key" do
+    approval_reads = 0
+    allow(AgeRestrictions::Resolver).to receive(:public_cache_state) do
+      approval_reads += 1
+      if approval_reads == 1
+        # A due fee change activates right after the first approval key is read.
+        SiteSetting.order(:id).first.update_columns(updated_at: 1.second.from_now)
+        { key: ["approved-before-fee-change"], expires_at: nil }
+      else
+        { key: ["revoked-after-fee-change"], expires_at: nil }
+      end
+    end
+    fills = 0
+    allow_any_instance_of(Api::V1::EventsController).to receive(:prepare_show_json).and_wrap_original do |render, *args, **kwargs|
+      fills += 1
+      render.call(*args, **kwargs)
+    end
+
+    show_ticket_type
+    # The first fill must land under the post-activation approval key. Stamped
+    # with the stale approval key instead, the next reader (who sees the
+    # revoked approval) misses and the whole page is rebuilt.
+    show_ticket_type
+
+    expect(fills).to eq(1)
+  end
+
   it "keeps serving the cached page for ordinary sales and shows sold out as soon as the last ticket goes" do
     expect(show_ticket_type).to include("quantity_remaining" => 2, "sold_out" => false)
     expect(listed_event.fetch("sold_out")).to be(false)

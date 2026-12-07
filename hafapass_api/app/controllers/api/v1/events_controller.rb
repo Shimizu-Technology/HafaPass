@@ -307,8 +307,12 @@ module Api
       # already passed by write time skips caching (a non-positive TTL raises
       # ArgumentError in Rails 8).
       def fetch_with_deadline(cache_key_builder)
-        initial_key = cache_key_builder.call
+        # Observe the version before the key: a due fee change that activates
+        # between the two reads then leaves an older version beside a newer
+        # approval key, which a fresh reader rejects, instead of stamping a
+        # stale approval key with the newer version.
         initial_version = public_cache_version
+        initial_key = cache_key_builder.call
         cached = read_versioned_cache(initial_key, initial_version)
         return cached unless cached.nil?
 
@@ -320,8 +324,8 @@ module Api
 
             started = Time.current
             payload, deadline = yield(true)
-            final_key = cache_key_builder.call
             final_version = public_cache_version
+            final_key = cache_key_builder.call
             write_versioned_cache(final_key, final_version, payload, [deadline, started + PUBLIC_CACHE_TTL].compact.min)
             payload
           ensure
@@ -839,6 +843,7 @@ module Api
             Passes::TicketPayload.included_event_json(
               included,
               title: included.content_for(request_locale)[:title],
+              locale: request_locale,
               ticket_type: ticket_type,
               policy_approval: age_policy_approval
             )

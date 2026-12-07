@@ -80,7 +80,7 @@ module Passes
       }
     end
 
-    def included_event_json(event, title: event.title, ticket_type: nil, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
+    def included_event_json(event, title: event.title, ticket_type: nil, locale: AppLocale::DEFAULT, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
       {
         id: event.id,
         title: title,
@@ -92,6 +92,7 @@ module Passes
         age_disclosure: AgeRestrictions::Presenter.for_pass_night(
           included_event: event,
           ticket_type: ticket_type,
+          locale: locale,
           policy_approval: policy_approval
         )
       }

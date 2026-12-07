@@ -93,6 +93,23 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     expect(response.parsed_body.dig("age_disclosure", "copy", "no_refund_notice")).to include("non-refundable")
   end
 
+  it "localizes included-night age badges with the request locale and falls back to English" do
+    with_locales_enabled(%w[en ja])
+    I18n.backend.store_translations(:ja, emails: { age_disclosure: { badge: "%{age}歳以上 · 写真付きID必須" } })
+
+    night_badge = lambda do |params|
+      get "/api/v1/events/#{pass_event.slug}", params: params
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("ticket_types").sole.fetch("included_events")
+        .find { |night| night["id"] == night_two.id }.dig("age_disclosure", "badge")
+    end
+
+    expect(night_badge.call(locale: "ja")).to eq("21歳以上 · 写真付きID必須")
+    expect(night_badge.call({})).to eq("21+ · photo ID required")
+  ensure
+    I18n.backend.reload!
+  end
+
   it "records exact checked mixed-night scope through direct and waiting-room checkout and rejects spoofed or stale disclosure versions" do
     # 1. Direct checkout with baseline disclosure.
     get "/api/v1/events/#{pass_event.slug}"

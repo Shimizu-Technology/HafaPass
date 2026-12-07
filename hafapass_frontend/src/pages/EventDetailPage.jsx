@@ -144,6 +144,7 @@ function EventDetailContent() {
   const directionsReturnFocusRef = useRef(null)
   const resumedAction = useRef(false)
   const [waitlistOfferResult, setWaitlistOfferResult] = useState(null)
+  const [offerRefreshes, setOfferRefreshes] = useState(0)
   useEffect(() => {
     if (!legacyPreviewToken) return
     const remaining = new URLSearchParams(location.search)
@@ -327,7 +328,18 @@ function EventDetailContent() {
           : translation.current('buyer.EventDetail.offerUnavailable') } })
       })
     return () => { active = false }
-  }, [waitlistOfferToken, slug])
+  }, [waitlistOfferToken, slug, offerRefreshes])
+
+  // A paused offer stays paused in the offer response itself. When a pricing or
+  // availability refresh shows its ticket type is no longer paused (a restricted
+  // night republished), fetch the offer again so the claim button can return.
+  const offeredType = event?.ticket_types?.find(type => type.id === waitlistOffer?.ticket_type_id)
+  const offeredTypePaused = isTicketSaleUnavailable(offeredType)
+  const offeredTypeWasPaused = useRef(false)
+  useEffect(() => {
+    if (offeredTypeWasPaused.current && !offeredTypePaused && waitlistOfferToken) setOfferRefreshes(count => count + 1)
+    offeredTypeWasPaused.current = offeredTypePaused
+  }, [offeredTypePaused, waitlistOfferToken])
 
   // Only a code the server accepted travels on; a rejected one stays here with its message.
   const checkoutSearch = () => checkoutCarrySearch({

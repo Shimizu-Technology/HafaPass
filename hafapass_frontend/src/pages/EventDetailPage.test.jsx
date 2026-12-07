@@ -149,6 +149,34 @@ describe('EventDetailPage buyer polish', () => {
     expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
   })
 
+  it('refetches the offer when a refresh republishes its paused night so the claim button returns', async () => {
+    const paused = { id: 9, name: 'Weekend Pass', price_cents: 0, on_sale: false, quantity_remaining: 3,
+      sale_unavailable_reason: 'ticket_selection_unavailable', pricing_schedule: { sales_end_at: '2099-10-19T08:00:00Z' } }
+    let liveEvent = { ...baseEvent, server_now: '2026-10-01T00:00:00Z', ticket_types: [paused] }
+    let offer = { event_slug: 'reef-night', ticket_type_id: 9, ticket_type_name: 'Weekend Pass', quantity: 1,
+      expires_at: '2099-10-01T09:00:00Z', sale_unavailable_reason: 'ticket_selection_unavailable' }
+    apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
+      ? Promise.resolve({ data: offer })
+      : Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate' } : liveEvent }))
+    render(<MemoryRouter initialEntries={['/events/reef-night?waitlist_offer=signed-offer']}><Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+    </Routes></MemoryRouter>)
+
+    expect(await screen.findByText('A selected ticket option is currently unavailable.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).not.toBeInTheDocument()
+    const offerFetches = () => apiClient.get.mock.calls.filter(([url]) => url === '/waitlist_offers/signed-offer').length
+    expect(offerFetches()).toBe(1)
+
+    // The night is republished: the next refresh returns the type without its pause and the offer without its reason.
+    liveEvent = { ...liveEvent, ticket_types: [{ ...paused, on_sale: true, sale_unavailable_reason: undefined }] }
+    offer = { ...offer, sale_unavailable_reason: undefined }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+
+    expect(await screen.findByRole('button', { name: 'Claim waitlist offer' })).toBeInTheDocument()
+    expect(screen.queryByText('A selected ticket option is currently unavailable.')).not.toBeInTheDocument()
+    expect(offerFetches()).toBe(2)
+  })
+
   it.each([{ status: 'cancelled' }, { private_preview: true }])('omits the paused offer notice when %j', async (eventState) => {
     const offer = { event_slug: 'reef-night', ticket_type_id: 9, quantity: 1, sale_unavailable_reason: 'ticket_selection_unavailable' }
     apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
