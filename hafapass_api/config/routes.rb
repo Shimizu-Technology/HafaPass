@@ -190,6 +190,7 @@ Rails.application.routes.draw do
             post "lines/:allocation_id/assignments", action: :assign
             patch "lines/:allocation_id/assignments/:entry_id", action: :update_assignment
             delete "lines/:allocation_id/assignments/:entry_id", action: :cancel_assignment
+            post :comps, action: :issue_comps
           end
         end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do

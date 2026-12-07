@@ -1692,12 +1692,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.integer "unit_price_cents", null: false
     t.datetime "updated_at", null: false
     t.jsonb "metadata", default: {}, null: false
+    t.integer "face_value_cents"
     t.index ["catalog_item_id"], name: "index_order_items_on_catalog_item_id"
     t.index ["order_id"], name: "index_order_items_on_order_id"
     t.index ["pricing_tier_id"], name: "index_order_items_on_pricing_tier_id"
     t.index ["ticket_type_id"], name: "index_order_items_on_ticket_type_id"
     t.check_constraint "char_length(currency::text) = 3", name: "order_items_currency_length"
     t.check_constraint "discount_cents >= 0", name: "order_items_discount_nonnegative"
+    t.check_constraint "face_value_cents IS NULL OR face_value_cents >= 0", name: "order_items_face_value_nonnegative"
     t.check_constraint "fee_cents >= 0", name: "order_items_fee_nonnegative"
     t.check_constraint "item_kind = 0 AND ticket_type_id IS NOT NULL AND catalog_item_id IS NULL OR item_kind <> 0 AND ticket_type_id IS NULL AND catalog_item_id IS NOT NULL", name: "order_items_catalog_or_ticket"
     t.check_constraint "item_kind = ANY (ARRAY[0, 1, 2, 3, 4])", name: "order_items_kind_valid"
@@ -3574,6 +3576,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "pass_night_event_ids", array: true
     t.integer "pass_admission_number", default: 1, null: false
     t.integer "waiver_generation", default: 0, null: false
+    t.integer "face_value_cents"
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
@@ -3591,6 +3594,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["retention_anonymized_at"], name: "index_tickets_on_retention_anonymized_at"
     t.index ["ticket_type_id"], name: "index_tickets_on_ticket_type_id"
     t.check_constraint "display_credential_version > 0", name: "tickets_display_version_positive"
+    t.check_constraint "face_value_cents IS NULL OR face_value_cents >= 0", name: "tickets_face_value_nonnegative"
     t.check_constraint "occupancy_state::text = ANY (ARRAY['outside'::character varying::text, 'inside'::character varying::text])", name: "tickets_occupancy_state_valid"
     t.check_constraint "parent_ticket_id IS NULL OR order_item_id IS NULL", name: "chk_tickets_pass_child_no_order_item"
     t.check_constraint "re_entry_count >= 0", name: "tickets_re_entry_count_non_negative"
