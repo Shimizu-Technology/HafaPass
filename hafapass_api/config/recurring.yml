@@ -32,6 +32,9 @@ default: &default
   ticket_reminders:
     class: SendTicketRemindersJob
     schedule: every hour
+  sponsor_deadline_reminders:
+    class: SendSponsorDeadlineRemindersJob
+    schedule: every hour
   marketplace_retention:
     class: PurgeMarketplaceAnalyticsJob
     schedule: every day at 00:00 UTC
