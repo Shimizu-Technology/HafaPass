@@ -476,10 +476,10 @@ function TicketTypeForm({
           </div>
           <div>
             <label htmlFor="ticket-type-age-override" className="block text-sm font-medium text-neutral-700 mb-1">Age restriction override</label>
-            <select id="ticket-type-age-override" value={form.age_restriction_override} onChange={e => setForm(f => ({ ...f, age_restriction_override: e.target.value }))} className="input" disabled={saving}>
+            <select id="ticket-type-age-override" aria-describedby="ticket-type-age-override-help" value={form.age_restriction_override} onChange={e => setForm(f => ({ ...f, age_restriction_override: e.target.value }))} className="input" disabled={saving}>
               {AGE_OVERRIDE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
-            <p className="mt-1 text-xs text-neutral-500">Set a stricter age rule for this ticket type. &quot;Inherit&quot; uses the event&apos;s setting.</p>
+            <p id="ticket-type-age-override-help" className="mt-1 text-xs text-neutral-500">Set a stricter age rule for this ticket type. &quot;Inherit&quot; uses the event&apos;s setting.</p>
           </div>
           <div>
             <label htmlFor="ticket-type-door-allocation" className="block text-sm font-medium text-neutral-700 mb-1">Door allocation</label>
@@ -545,6 +545,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
   const [resumedPauses, setResumedPauses] = useState({})
   const [expandedPassIds, setExpandedPassIds] = useState({})
   const [error, setError] = useState(null)
+  const [ageWarning, setAgeWarning] = useState(null)
 
   const locked = saving || deletingId !== null || syncingId !== null || resumingId !== null || Boolean(unconfirmed)
   const mutate = async (operation, send, onSuccess) => {
@@ -554,6 +555,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     busy.current = true
     setError(null)
     setSyncNotice(null)
+    setAgeWarning(null)
     if (operation === 'delete') setDeletingId(confirmDeleteId)
     else setSaving(true)
     let confirmed = false
@@ -561,9 +563,15 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     try {
       window.sessionStorage.setItem(storageKey, JSON.stringify({ operation }))
       sent = true
-      await send(request.config)
+      const response = await send(request.config)
       if (!request.current()) return
       confirmed = true
+      if (response?.data?.age_warnings?.length) {
+        const doorsOpen = response.data.age_warnings.some(w => w.startsWith('doors_open:'))
+        setAgeWarning(doorsOpen
+          ? 'Age rule tightened. Refresh every online scanner device now. Follow the manual outgoing re-entry ID check procedure for the rest of the service day.'
+          : 'Age rule tightened. Refresh every online scanner device before the next scan.')
+      }
       onSuccess()
       window.sessionStorage.removeItem(storageKey)
       if (request.current()) await onRefresh?.()
@@ -578,7 +586,13 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
         setError('The ticket change was saved, but the latest list could not be refreshed. Check the ticket list before making another change.')
       } else {
         window.sessionStorage.removeItem(storageKey)
-        setError(error.response?.data?.errors?.join(', ') || error.response?.data?.error || 'The ticket change was rejected. Your draft is still here.')
+        const data = error.response?.data
+        if (data?.code === 'offline_cash_pack_blocking') {
+          const packIds = (data.blocking_pack_ids || []).join(', ')
+          setError(`${data.error} Blocking pack IDs: ${packIds}`)
+        } else {
+          setError(data?.errors?.join(', ') || data?.error || 'The ticket change was rejected. Your draft is still here.')
+        }
       }
     } finally {
       request.release()
@@ -697,6 +711,9 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
       )}
       {syncNotice && (
         <div role="status" className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-sm">{syncNotice}</div>
+      )}
+      {ageWarning && (
+        <div role="alert" data-testid="age-warning-banner" className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-sm font-medium">{ageWarning}</div>
       )}
 
       {unconfirmed && <section aria-label="Unconfirmed ticket change" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><p>A previous ticket change is not confirmed. Changes are paused to prevent repetition.</p><button type="button" disabled={!onRefresh} onClick={refreshList} className="min-h-11 font-semibold underline">Refresh ticket list</button><SupportLink subject="Verify an unconfirmed ticket change" className="ml-3 inline-flex min-h-11 items-center font-semibold underline">Contact support</SupportLink></section>}

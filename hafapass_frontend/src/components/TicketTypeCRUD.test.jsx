@@ -372,6 +372,61 @@ describe('organizer ticket setup', () => {
     await waitFor(() => expect(screen.queryByTestId('ticket-type-paused-9')).not.toBeInTheDocument())
     expect(screen.getByRole('alert')).toHaveTextContent('Sales resumed for Tourney Pass, but the ticket list could not be refreshed.')
   })
+  it('displays age warning banner after saving with age_warnings in response', async () => {
+    apiClient.put.mockResolvedValue({ data: { age_warnings: ['doors_near:42'] } })
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 7, name: 'GA', price_cents: 1000, quantity_available: 50, quantity_sold: 0,
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit GA' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(screen.getByTestId('age-warning-banner')).toHaveTextContent('Refresh every online scanner device before the next scan'))
+  })
+
+  it('displays doors-open warning with re-entry procedure when doors are open', async () => {
+    apiClient.put.mockResolvedValue({ data: { age_warnings: ['doors_open:42'] } })
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 7, name: 'GA', price_cents: 1000, quantity_available: 50, quantity_sold: 0,
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit GA' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(screen.getByTestId('age-warning-banner')).toHaveTextContent('manual outgoing re-entry ID check procedure'))
+  })
+
+  it('displays blocking pack IDs on offline_cash_pack_blocking 422', async () => {
+    apiClient.put.mockRejectedValue({
+      response: { status: 422, data: { error: 'Signed cash packs must be stopped.', code: 'offline_cash_pack_blocking', blocking_pack_ids: [101, 202] } }
+    })
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={onRefresh} ticketTypes={[{
+      id: 7, name: 'GA', price_cents: 1000, quantity_available: 50, quantity_sold: 0,
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit GA' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => {
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('Signed cash packs must be stopped.')
+      expect(alert).toHaveTextContent('101, 202')
+    })
+  })
+
+  it('preserves door_check_mode instant on save', async () => {
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={vi.fn()} ticketTypes={[{
+      id: 7, name: 'GA', price_cents: 1000, quantity_available: 50, quantity_sold: 0,
+      door_check_mode: 'instant', door_alert_label: 'VIP CHECK', age_restriction_override: null,
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit GA' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/organizer/events/42/ticket_types/7',
+      expect.objectContaining({ door_check_mode: 'instant', door_alert_label: 'VIP CHECK' }),
+      expect.any(Object)))
+  })
+
   it('clears the paused banner when another tab already resumed the pass, and keeps it for other failures', async () => {
     const pausedPass = { id: 9, name: 'Tourney Pass', price_cents: 5000, quantity_available: 50, quantity_sold: 3, is_pass: true,
       included_event_ids: [1, 2], included_events: [], sales_paused_at: '2026-12-02T00:00:00Z',
