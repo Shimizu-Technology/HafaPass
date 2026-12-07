@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CheckCircle, Mail, Search } from 'lucide-react'
 import apiClient from '../api/client'
-import { isTimeoutError, slowConnectionMessage } from '../api/errors'
+import { isOfflineError, isTimeoutError, offlineConnectionMessage, slowConnectionMessage } from '../api/errors'
 import SEO from '../components/SEO'
 import { DEFAULT_SUPPORT_EMAIL, useSupportContact } from '../utils/supportContact'
 
@@ -27,14 +27,16 @@ export default function OrderRecoveryPage() {
       setSubmitted(true)
     } catch (requestError) {
       setError(requestError.response?.status === 429 ? t('buyerAccount.orderRecoveryPage.pleaseWaitBeforeRequestingAnotherAccessLink')
-        : isTimeoutError(requestError) ? slowConnectionMessage() : t('buyerAccount.orderRecoveryPage.weCouldNotRequestTheLinkRightNow'))
+        : isTimeoutError(requestError) ? slowConnectionMessage(t)
+          : isOfflineError(requestError) ? offlineConnectionMessage(t)
+            : t('buyerAccount.orderRecoveryPage.weCouldNotRequestTheLinkRightNow'))
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <div className="min-h-[70vh] bg-neutral-50 px-4 py-12">
+    <div translate="no" className="notranslate min-h-[70vh] bg-neutral-50 px-4 py-12">
       <SEO title={t('buyerAccount.orderRecoveryPage.findYourOrder')} noIndex />
       <div className="mx-auto max-w-md">
         <div className="mb-6 text-center">

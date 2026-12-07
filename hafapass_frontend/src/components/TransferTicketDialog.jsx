@@ -1,6 +1,7 @@
 import { Trans, useTranslation } from 'react-i18next'
 import { useRef, useState } from 'react'
 import Dialog from './Dialog'
+import { apiErrorMessage } from '../api/errors'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -27,7 +28,7 @@ export default function TransferTicketDialog({ ticketLabel, wholePass = false, o
       await onSend({ recipient_email: recipient, recipient_name: name.trim() || undefined })
       setSentTo(recipient)
     } catch (err) {
-      setError(err.response?.data?.error || t('buyerAccount.transferTicketDialog.weCouldNotSendThisTransferCheckYour'))
+      setError(apiErrorMessage(err, t('buyerAccount.transferTicketDialog.weCouldNotSendThisTransferCheckYour'), t))
       // The address is the only field the server rejects; return focus to it
       // once the inputs are enabled again.
       setTimeout(() => emailRef.current?.focus(), 0)
@@ -39,14 +40,14 @@ export default function TransferTicketDialog({ ticketLabel, wholePass = false, o
   if (sentTo) {
     // A separate Dialog instance (key) so focus moves into the confirmation
     // and the focus trap restarts instead of falling back to the page.
-    return <Dialog key="sent" labelledBy="transfer-ticket-title" onClose={onClose} className="max-w-md">
+    return <Dialog key="sent" labelledBy="transfer-ticket-title" onClose={onClose} className="max-w-md" noTranslate>
       <h2 id="transfer-ticket-title" className="text-lg font-semibold text-neutral-900">{t('buyerAccount.transferTicketDialog.transferSent')}</h2>
       <p className="mt-2 text-sm text-neutral-600"><Trans t={t} i18nKey="buyerAccount.transferTicketDialog.sentMessage" values={{ email: sentTo, ticket: ticketLabel }} components={{ recipient: <strong className="break-all text-neutral-900" /> }} /></p>
       <div className="mt-6 flex justify-end"><button type="button" className="btn-primary min-h-11 px-5" onClick={onClose}>{t('buyerAccount.transferTicketDialog.done')}</button></div>
     </Dialog>
   }
 
-  return <Dialog key="form" labelledBy="transfer-ticket-title" onClose={onClose} busy={sending} className="max-w-md">
+  return <Dialog key="form" labelledBy="transfer-ticket-title" onClose={onClose} busy={sending} className="max-w-md" noTranslate>
     <form onSubmit={submit} noValidate>
       <h2 id="transfer-ticket-title" className="text-lg font-semibold text-neutral-900">{wholePass ? t('familyPass.transferPass') : t('buyerAccount.transferTicketDialog.transfer', { ticketLabel })}</h2>
       <p className="mt-1 text-sm text-neutral-600">{t('buyerAccount.transferTicketDialog.theRecipientSignsInWithThisEmailTo')}</p>

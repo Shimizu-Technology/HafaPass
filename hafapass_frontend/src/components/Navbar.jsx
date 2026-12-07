@@ -7,6 +7,7 @@ import { Menu, X, Ticket, LayoutDashboard, Users, Layers, ScanLine, CalendarDays
 import { useTranslation } from 'react-i18next'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../api/client'
 import LanguageSwitcher from './LanguageSwitcher'
+import NoTranslate from './NoTranslate'
 import { isWorkspacePath, publishAccountRole } from '../utils/workspace'
 import { useCanManageOrganizationSettings, useCanManageOrganizationSponsors, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
 import { clerkPublishableKey } from '../utils/demoMode'
@@ -274,7 +275,9 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             <LanguageSwitcher isDarkMode={isDarkMode} />
             {clerkEnabled && isSignedIn ? (
               <SignedIn>
-                <UserButton afterSignOutUrl="/" />
+                <NoTranslate as="span" className="inline-flex">
+                  <UserButton afterSignOutUrl="/" />
+                </NoTranslate>
               </SignedIn>
             ) : (
               <>
@@ -362,7 +365,9 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             {clerkEnabled && isSignedIn && (
               <SignedIn>
               <div className={`pt-3 border-t px-4 py-3 ${isDarkMode ? 'border-white/10' : 'border-neutral-200/50'}`}>
-                <UserButton afterSignOutUrl="/" />
+                <NoTranslate as="span" className="inline-flex">
+                  <UserButton afterSignOutUrl="/" />
+                </NoTranslate>
               </div>
               </SignedIn>
             )}
@@ -425,7 +430,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
 
           <div className="hidden shrink-0 items-center gap-2 lg:flex">
             <Link to="/" className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-sm font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">{publicSite}</Link>
-            {clerkEnabled && isSignedIn && <SignedIn><UserButton afterSignOutUrl="/" /></SignedIn>}
+            {clerkEnabled && isSignedIn && <SignedIn><NoTranslate as="span" className="inline-flex"><UserButton afterSignOutUrl="/" /></NoTranslate></SignedIn>}
           </div>
 
           <div className="flex items-center gap-1 lg:hidden">
@@ -465,7 +470,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
             })}
             <div className="space-y-1 border-t border-neutral-200 pt-3">
               <Link to="/" className="flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium text-neutral-600 transition-colors hover:bg-neutral-50 hover:text-neutral-900">{publicSite}</Link>
-              {clerkEnabled && isSignedIn && <SignedIn><div className="px-4 py-3"><UserButton afterSignOutUrl="/" /></div></SignedIn>}
+              {clerkEnabled && isSignedIn && <SignedIn><div className="px-4 py-3"><NoTranslate as="span" className="inline-flex"><UserButton afterSignOutUrl="/" /></NoTranslate></div></SignedIn>}
             </div>
           </div>
         </nav>
