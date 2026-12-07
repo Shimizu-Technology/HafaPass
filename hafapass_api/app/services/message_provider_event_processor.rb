@@ -275,7 +275,12 @@ class MessageProviderEventProcessor
     end
     attributes[:metadata] = metadata if metadata != delivery.metadata
     attributes[timestamp_column(status)] = receipt.occurred_at if timestamp_column(status)
-    delivery.update!(attributes)
+    if delivery.content_finalized_at.nil? && status != :delayed && !(status == :bounced && !definitive)
+      attributes[:replay_requested_at] = nil
+      delivery.update_with_finalization!(attributes, now: Time.current)
+    else
+      delivery.update!(attributes)
+    end
     if !redacted && %w[bounced complained].include?(delivery.status) &&
         (delivery.complained? || classification_payload.dig("bounce", "type") != "Transient")
       PlatformSubscriber.where(email: delivery.recipient.to_s.strip.downcase).update_all(status: delivery.status, updated_at: Time.current)

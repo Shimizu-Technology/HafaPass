@@ -628,6 +628,11 @@ class Event < ApplicationRecord
       policy_hold_scope != "hidden" && organizer_sales_verified?
   end
 
+  def publicly_showable?
+    !live_money_proof_candidate? && %w[published completed postponed cancelled].include?(status) &&
+      policy_hold_scope != "hidden" && organizer_sales_verified?
+  end
+
   def private_preview_eligible?
     published? && !organizer_profile.verification_status_suspended? &&
       policy_hold_scope != "hidden" && !live_money_proof_candidate?

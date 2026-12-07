@@ -120,3 +120,40 @@ export function buildGoogleMapsCheckUrl(latitude, longitude) {
   if (!coords) return null
   return `https://www.google.com/maps/search/?api=1&query=${coords.formatted}`
 }
+
+const DEFAULT_API_BASE_URL = 'http://localhost:3000/api/v1'
+const MAP_PREVIEW_PATH_PATTERN = /^\/api\/v1\/events\/[^/]+\/map_preview$/
+
+export function resolveMapPreviewUrl(rawUrl, apiBaseUrl = import.meta.env?.VITE_API_URL || DEFAULT_API_BASE_URL) {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed || trimmed.startsWith('//')) return null
+
+  const fallbackOrigin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'http://localhost:3000'
+
+  try {
+    const apiBase = new URL(apiBaseUrl || DEFAULT_API_BASE_URL, fallbackOrigin)
+    const resolved = new URL(trimmed, apiBase.origin)
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null
+    if (resolved.origin !== apiBase.origin) return null
+    if (!MAP_PREVIEW_PATH_PATTERN.test(resolved.pathname)) return null
+    return resolved.toString()
+  } catch {
+    return null
+  }
+}
+
+export function getMapPreview(location, apiBaseUrl) {
+  if (!location || !hasDirections(location)) return null
+  const preview = location.map_preview
+  if (!preview || typeof preview !== 'object') return null
+
+  const url = resolveMapPreviewUrl(preview.url, apiBaseUrl)
+  if (!url) return null
+
+  const width = Number.isInteger(preview.width) && preview.width > 0 ? preview.width : 1200
+  const height = Number.isInteger(preview.height) && preview.height > 0 ? preview.height : 600
+  return { url, width, height }
+}
