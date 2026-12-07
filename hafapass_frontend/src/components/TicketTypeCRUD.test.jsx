@@ -46,7 +46,7 @@ describe('organizer ticket setup', () => {
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/42/ticket_types', {
       name: 'General Admission', description: null, price_cents: 0, quantity_available: 18,
       door_allocation: null, max_per_order: null, max_per_buyer: null, attendee_info_mode: 'none', visibility: 'public', sales_start_at: null, sales_end_at: null,
-      door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
+      age_restriction_override: null, door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
     }, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   })
 
@@ -76,7 +76,7 @@ describe('organizer ticket setup', () => {
       name: 'Early admission', description: 'Existing terms', price_cents: 3995, quantity_available: 25,
       door_allocation: 0, max_per_order: 3, max_per_buyer: 6, attendee_info_mode: 'name_and_email', visibility: 'hidden',
       sales_start_at: '2026-10-20T08:00:00Z', sales_end_at: '2026-10-21T08:00:00Z',
-      door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
+      age_restriction_override: null, door_check_mode: 'instant', door_alert_label: null, door_instructions: null, scanner_show_buyer: false,
     }, expect.objectContaining({ signal: expect.any(AbortSignal) })))
   })
 
