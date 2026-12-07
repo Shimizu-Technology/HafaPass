@@ -123,9 +123,10 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       dispute = Dispute.create!(order: order, payment: stranger_payment, provider: "stripe",
         provider_dispute_id: "dp_other", amount_cents: 1_000, currency: "usd",
         status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
-      # The new cross-order bind guard fires first (`payment is not on this
-      # order`). Both branches are correct refusals.
-      refuse(/is not on this order|does not own this sale/) do
+      # The new cross-order bind guard fires first (the combined check
+      # `p.order_id = NEW.order_id AND p.status IN (1,4,5)` rejects an
+      # owning-payment mismatch). All three messages are correct refusals.
+      refuse(/is not a captured payment on this order|is not on this order|does not own this sale/) do
         PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :dispute_reversal,
           amount_cents: -100, currency: "usd", idempotency_key: "d:nonown", occurred_at: Time.current,
           dispute_id: dispute.id)
@@ -389,12 +390,14 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       end
     end
 
-    it "refuses TRUNCATE without the audit opt-in on all three journals" do
+    it "refuses TRUNCATE without the audit opt-in on all three journals and names the table in the error" do
       entry
       # TRUNCATE with CASCADE because the three journals reference one another
       # via FKs; the BEFORE TRUNCATE guard still fires on each statement.
+      # Each guard raises the *specific* table name so a stray TRUNCATE on a
+      # different journal cannot be absorbed by a generic matcher.
       %w[promoter_commission_entries promoter_commission_sale_effects promoter_commission_adjustments].each do |table|
-        refuse(/cannot be truncated/) do
+        refuse(/#{Regexp.escape(table)} cannot be truncated/) do
           ActiveRecord::Base.connection.execute("TRUNCATE TABLE #{table} CASCADE")
         end
       end
@@ -423,10 +426,94 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       dispute.payment_id = other_payment.id
       dispute.save!(validate: false)
 
-      refuse(/is not on this order/) do
+      refuse(/is not a captured payment on this order|is not on this order/) do
         PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :dispute_reversal,
           amount_cents: -100, currency: "usd", idempotency_key: "d:cross", occurred_at: Time.current,
           dispute_id: dispute.id)
+      end
+    end
+  end
+
+  describe "defense-in-depth: dispute reversal payment status gate" do
+    it "refuses a dispute whose owning payment is pending (not captured)" do
+      # The v2 guard's payment-status branch (`p.status IN (1, 4, 5)`)
+      # rejects pending/failed payments even when they otherwise belong to
+      # the order. Stripe's dispute flow guarantees succeeded, but the DB
+      # backstops operator-supplied cash disputes and buggy webhooks.
+      pending_payment = order.payments.create!(provider: "stripe", provider_environment: "live",
+        provider_platform_account_id: "acct", provider_payment_id: "pi_pending_#{SecureRandom.hex(3)}",
+        idempotency_key: "p:pending:#{SecureRandom.hex(3)}", amount_cents: 10_000,
+        currency: "usd", status: :pending)
+      dispute = Dispute.create!(order: order, payment: pending_payment, provider: "stripe",
+        provider_dispute_id: "dp_pending_#{SecureRandom.hex(3)}", amount_cents: 1_000,
+        currency: "usd", status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+      refuse(/is not a captured payment on this order/) do
+        PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :dispute_reversal,
+          amount_cents: -100, currency: "usd", idempotency_key: "d:pending",
+          occurred_at: Time.current, dispute_id: dispute.id)
+      end
+    end
+  end
+
+  describe "defense-in-depth: dispute reversal promoter must match attribution" do
+    it "refuses a kind-3 whose promoter is not the order's attribution promoter" do
+      # The v2 guard validates NEW.promoter_id against the order's
+      # `referral_attributions.promoter_id` (same check kind-4 performs).
+      # A raw-SQL writer that walks the wrong attribution row is refused.
+      other_promoter = create(:promoter, event: event, code: "P-WRONG", commission_bps: 500)
+      payment = owning_payment
+      dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+        provider_dispute_id: "dp_wrong_p_#{SecureRandom.hex(3)}", amount_cents: 1_000,
+        currency: "usd", status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+      refuse(/promoter does not match this order's attribution/) do
+        PromoterCommissionEntry.create!(promoter: other_promoter, order: order, kind: :dispute_reversal,
+          amount_cents: -100, currency: "usd", idempotency_key: "d:wrong_p",
+          occurred_at: Time.current, dispute_id: dispute.id)
+      end
+    end
+  end
+
+  describe "defense-in-depth: sale-effect journal same-order guard" do
+    it "refuses a sale-effect row whose refund_id belongs to a different order" do
+      # `hafapass_commission_sale_effect_same_order_guard` rejects cross-order
+      # refund sources on the journal. The v2 entry guard catches it on the
+      # ledger; the journal guard catches direct writers (reconciliation
+      # recorders, admin tools).
+      other_event = create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100)
+      other_type = create(:ticket_type, event: other_event, price_cents: 10_000, quantity_available: 10)
+      other_order = Commerce::OrderCreator.call(event: other_event,
+        line_items: [{ ticket_type_id: other_type.id, quantity: 1 }],
+        buyer_email: "ocr@x", buyer_name: "OCR", payment_required: false).order
+      cross_refund = Refund.create!(order: other_order, status: :succeeded, amount_cents: 1,
+        currency: "usd", provider: "cash", idempotency_key: "cash:cross_so",
+        succeeded_at: Time.current, reason: "buyer_requested")
+      refuse(/sale-effect: refund .* does not belong to order/) do
+        PromoterCommissionSaleEffect.create!(order: order,
+          referral_attribution: order.referral_attribution, promoter: promoter,
+          refund_id: cross_refund.id, reversed_cents: 0, applied_at: Time.current)
+      end
+    end
+  end
+
+  describe "defense-in-depth: adjustment same-order guard" do
+    it "refuses an adjustment whose reconciliation_exception belongs to a different order" do
+      # `hafapass_commission_adjustment_same_order_guard` rejects a
+      # finance-authored adjustment pointed at another order's exception.
+      other_event = create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100)
+      other_type = create(:ticket_type, event: other_event, price_cents: 10_000, quantity_available: 10)
+      other_order = Commerce::OrderCreator.call(event: other_event,
+        line_items: [{ ticket_type_id: other_type.id, quantity: 1 }],
+        buyer_email: "oadj@x", buyer_name: "OADJ", payment_required: false).order
+      cross_excp = ReconciliationException.create!(order: other_order,
+        code: Commerce::CommissionReversalException::CODE)
+      finance = create(:organization_membership, organization: event.organization,
+        user: create(:user), role: :finance).user
+      refuse(/adjustment: exception .* does not belong to order/) do
+        PromoterCommissionAdjustment.create!(order: order,
+          referral_attribution: order.referral_attribution, authorized_by_user: finance,
+          reconciliation_exception: cross_excp, request_key: "k-cross-#{SecureRandom.hex(3)}",
+          request_digest: "digest-cross-#{SecureRandom.hex(3)}", approved_reason: "r",
+          authorized_credit_cents: 100, approved_at: Time.current)
       end
     end
   end

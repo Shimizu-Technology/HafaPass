@@ -240,12 +240,18 @@ RSpec.describe Commerce::CommissionCreditAuthorization do
         dispute: dispute.reload)
       # After resolving the dispute the remaining 300¢ over-reversal is not
       # covered by the late-win approval; `commission_over_reversed` opens or
-      # stays open to signal finance.
+      # stays open to signal finance. The 300¢ extra refund_reversal row above
+      # has nothing on the organizer side to justify it (there was no
+      # organizer_proceeds_cents on the 1¢ refund item), so live excess sits
+      # at exactly 300¢.
       issue = ReconciliationException.where(order_id: order.id,
         code: Commerce::CommissionReversalException::CODE,
         status: :open).first
       expect(issue).not_to be_nil
-      expect(issue.actual_amount_cents).to be > 0
+      expect(issue.actual_amount_cents).to eq(300)
+      expect(issue.details["excess_cents"]).to eq(300)
+      summary = PartnerLinks::CommissionSummary.call(ReferralAttribution.where(order_id: order.id))
+      expect(summary[promoter.id][:open_review_cents]).to eq(300)
     end
   end
 end

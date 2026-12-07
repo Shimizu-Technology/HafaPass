@@ -47,7 +47,11 @@ class InstallCommissionEntryV2Guard < ActiveRecord::Migration[8.1]
         DROP TRIGGER IF EXISTS promoter_commission_entries_no_truncate ON promoter_commission_entries;
         DROP TRIGGER IF EXISTS promoter_commission_sale_effects_no_truncate ON promoter_commission_sale_effects;
         DROP TRIGGER IF EXISTS promoter_commission_adjustments_no_truncate ON promoter_commission_adjustments;
+        DROP TRIGGER IF EXISTS promoter_commission_sale_effects_same_order ON promoter_commission_sale_effects;
+        DROP TRIGGER IF EXISTS promoter_commission_adjustments_same_order ON promoter_commission_adjustments;
         DROP FUNCTION IF EXISTS hafapass_commission_entry_v2_guard();
+        DROP FUNCTION IF EXISTS hafapass_commission_sale_effect_same_order_guard();
+        DROP FUNCTION IF EXISTS hafapass_commission_adjustment_same_order_guard();
       SQL
       # Restore the v1 trigger (refund-only, shared `hafapass_sale_effect_guard`).
       execute <<~SQL

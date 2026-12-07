@@ -204,13 +204,26 @@ module Commerce
       direct = PromoterCommissionSaleEffect.exists?(order_id: order.id, dispute_id: dispute.id) ||
         PromoterCommissionEntry.exists?(order_id: order.id, kind: PromoterCommissionEntry.kinds[:dispute_reversal],
           dispute_id: dispute.id)
-      # Pre-p1.14 refunds absorbed the dispute loss into their `commission:refund:<id>`
-      # ledger row; the shared evaluator now also records those disputes in
-      # `covered_dispute_ids` on the refund's sale-effect journal row.
+      # p1.14 refunds record covered disputes on the sale-effect journal row.
       covered = PromoterCommissionSaleEffect.where(order_id: order.id)
         .where.not(refund_id: nil)
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", [dispute.id]).exists?
-      direct || covered
+      # Pre-p1.14 refund writers absorbed the dispute loss into a
+      # `commission:refund:<id>` ledger row without creating a sale-effect
+      # journal row. Recognize that shape when the refund_reversal was
+      # recorded on or after the dispute closed.
+      legacy = legacy_refund_absorbed_dispute?
+      direct || covered || legacy
+    end
+
+    def legacy_refund_absorbed_dispute?
+      journal_refund_ids = PromoterCommissionSaleEffect.where(order_id: order.id)
+        .where.not(refund_id: nil).pluck(:refund_id)
+      scope = PromoterCommissionEntry.where(order_id: order.id,
+        kind: PromoterCommissionEntry.kinds[:refund_reversal])
+      scope = scope.where.not(refund_id: journal_refund_ids) if journal_refund_ids.any?
+      threshold = dispute.closed_at || dispute.created_at
+      threshold.present? && scope.where("occurred_at >= ?", threshold).exists?
     end
 
 

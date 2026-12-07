@@ -142,7 +142,7 @@ RSpec.describe "p1.14 commission reversal paths for disputes and held release" d
   end
 
   describe "replayed refund does not touch the open finance exception" do
-    it "skips resolve_if_excess_cleared! when the shared evaluator short-circuits as replayed" do
+    it "RefundCreator#record_promoter_commission_reversal! short-circuits on a replayed result" do
       # Seed one applied refund with 700 excess open on the exception.
       refund = Refund.create!(order: order, status: :succeeded, amount_cents: 10_000, currency: "usd",
         provider: "cash", idempotency_key: "cash:replay_seed", succeeded_at: Time.current,
@@ -159,21 +159,23 @@ RSpec.describe "p1.14 commission reversal paths for disputes and held release" d
         code: Commerce::CommissionReversalException::CODE,
         status: :open).first!
       expect(issue.actual_amount_cents).to eq(1_000)
-      journal_count = PromoterCommissionSaleEffect.where(order_id: order.id).count
-
-      # A replayed call (same refund source, already journaled) must not
-      # touch the open exception or write another journal row.
+      # Seed the sale-effect journal row that marks this refund already
+      # journaled; the next RefundCreator pass must treat it as replayed.
       PromoterCommissionSaleEffect.create!(order: order, referral_attribution: order.referral_attribution,
         promoter: promoter, refund_id: refund.id, reversed_cents: 0, applied_at: Time.current)
-      # The receiving RefundCreator entry point delegates through the
-      # shared evaluator; make sure the result is marked replayed.
-      result = Commerce::CommissionReversal.call(order: order.reload, source: refund.reload)
-      expect(result.replayed?).to be(true)
+      journal_count = PromoterCommissionSaleEffect.where(order_id: order.id).count
+
+      # Drive the real caller: RefundCreator#record_promoter_commission_reversal!
+      # is where the `return result if result.replayed?` gate lives. If the
+      # guard ever regresses the exception snapshot will change here.
+      creator = Commerce::RefundCreator.allocate
+      result = nil
       expect {
-        Commerce::CommissionReversalException.resolve_if_excess_cleared!(order, source: refund) if !result.replayed?
+        result = creator.send(:record_promoter_commission_reversal!, refund.reload)
       }.not_to change { issue.reload.actual_amount_cents }
+      expect(result.replayed?).to be(true)
       expect(issue.reload.status).to eq("open")
-      expect(PromoterCommissionSaleEffect.where(order_id: order.id).count).to eq(journal_count + 1)
+      expect(PromoterCommissionSaleEffect.where(order_id: order.id).count).to eq(journal_count)
     end
   end
 end

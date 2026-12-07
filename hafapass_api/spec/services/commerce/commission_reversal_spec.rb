@@ -192,18 +192,33 @@ RSpec.describe Commerce::CommissionReversal do
     let(:ticket_type) { create(:ticket_type, event: event, price_cents: 10_000, quantity_available: 10) }
     let(:promoter) { create(:promoter, event: event, code: "PRE", commission_bps: 1_000) }
 
-    it "earns at the sale-time snapshot even when the promoter rate changes before capture/fulfillment" do
-      # Capture the attribution snapshot at 1000 bps via OrderCreator.
+    it "earns at the sale-time snapshot even when the promoter rate changes between order creation and capture" do
+      # A real pending order: payment_required creates a pending Payment row
+      # and leaves the order unfulfilled. Commission earn runs at completion,
+      # not at creation, so this exercises the actual pre-capture window.
+      allow(StripeService).to receive(:payment_enabled?).and_return(true)
+      allow(StripeService).to receive(:create_payment_intent)
+        .and_return(OpenStruct.new(id: "pi_rate_edit_#{SecureRandom.hex(3)}",
+          client_secret: "secret_#{SecureRandom.hex(3)}"))
       result = Commerce::OrderCreator.call(event: event,
         line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
         referral_code: promoter.code, buyer_email: "pre@x", buyer_name: "Pre",
-        payment_required: false)
-      new_order = result.order.reload
-      expect(new_order.referral_attribution.commission_bps_snapshot).to eq(1_000)
-      # Rate edit BEFORE first earning writes would otherwise stick if we
-      # didn't snapshot. Earned at the snapshot is 1,000¢, not 5,000¢.
+        payment_required: true)
+      pending_order = result.order.reload
+      pending_payment = result.payment
+      expect(pending_order).to be_pending
+      expect(pending_order.referral_attribution.commission_bps_snapshot).to eq(1_000)
+      expect(pending_order.promoter_commission_entries.earned.count).to eq(0)
+
+      # Rate edit BEFORE capture. If we didn't snapshot, the earning that
+      # runs at completion would read the new 5,000 bps rate. The snapshot
+      # keeps it at 1,000 bps.
       promoter.update!(commission_bps: 5_000)
-      expect(new_order.reload.promoter_commission_entries.earned.sum(:amount_cents)).to eq(1_000)
+      Commerce::OrderLifecycle.complete!(pending_order, payment: pending_payment)
+
+      earned = pending_order.reload.promoter_commission_entries.earned
+      expect(earned.sum(:amount_cents)).to eq(1_000)
+      expect(earned.count).to eq(1)
     end
   end
 

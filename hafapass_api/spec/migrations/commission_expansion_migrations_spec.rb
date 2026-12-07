@@ -20,6 +20,24 @@ RSpec.describe "commission expansion migrations", :non_transactional do
 
   let(:connection) { ActiveRecord::Base.connection }
 
+  # Real on-disk migration timestamps. The migration class names do NOT carry
+  # their timestamp (`ExpandCommissionEntriesAndAdjustmentJournals` is not
+  # suffixed), so `klass.name[/\d+/]` would silently return nil and pass
+  # version=0 into `ActiveRecord::Migration.new`, leaving `schema_migrations`
+  # untouched and letting the round-trip run migrations twice. Bind each
+  # class explicitly to the file-system version.
+  MIGRATION_VERSIONS = {
+    ExpandCommissionEntriesAndAdjustmentJournals: 20_261_204_041_000,
+    IndexCommissionExpansion: 20_261_204_041_100,
+    ValidateCommissionExpansion: 20_261_204_041_200,
+    InstallCommissionEntryV2Guard: 20_261_204_041_300,
+    SwapCommissionEntryKindCheck: 20_261_204_041_400
+  }.freeze
+
+  def version_for(klass)
+    MIGRATION_VERSIONS.fetch(klass.name.to_sym)
+  end
+
   around do |example|
     raise "Migration specs must only run in test" unless Rails.env.test?
 
@@ -38,13 +56,50 @@ RSpec.describe "commission expansion migrations", :non_transactional do
     [ExpandCommissionEntriesAndAdjustmentJournals, IndexCommissionExpansion,
       ValidateCommissionExpansion, InstallCommissionEntryV2Guard,
       SwapCommissionEntryKindCheck].each do |klass|
-      version = klass.name[/\d+/].to_i
+      version = version_for(klass)
       next if connection.column_exists?("promoter_commission_entries", "dispute_id") && klass == ExpandCommissionEntriesAndAdjustmentJournals
       next if connection.select_value("SELECT 1 FROM schema_migrations WHERE version = '#{version}'")
 
       migration = klass.new(klass.name, version)
       migration.migrate(:up)
     end
+  end
+
+  def trigger_bindings
+    connection.select_all(<<~SQL).rows.to_h
+      SELECT tgname, c.relname FROM pg_trigger t
+        INNER JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE tgname LIKE 'promoter_commission_%'
+    SQL
+  end
+
+  def expected_trigger_bindings
+    {
+      "promoter_commission_entries_v2_guard" => "promoter_commission_entries",
+      "promoter_commission_entries_append_only" => "promoter_commission_entries",
+      "promoter_commission_sale_effects_append_only" => "promoter_commission_sale_effects",
+      "promoter_commission_adjustments_append_only" => "promoter_commission_adjustments",
+      "promoter_commission_entries_no_truncate" => "promoter_commission_entries",
+      "promoter_commission_sale_effects_no_truncate" => "promoter_commission_sale_effects",
+      "promoter_commission_adjustments_no_truncate" => "promoter_commission_adjustments",
+      "promoter_commission_sale_effects_same_order" => "promoter_commission_sale_effects",
+      "promoter_commission_adjustments_same_order" => "promoter_commission_adjustments"
+    }
+  end
+
+  def index_defs_for(*indexes)
+    rows = connection.select_all(<<~SQL)
+      SELECT indexname, indexdef FROM pg_indexes
+        WHERE indexname IN (#{indexes.map { |i| connection.quote(i) }.join(",")})
+    SQL
+    rows.rows.to_h
+  end
+
+  def expected_commission_indexes
+    [
+      "index_promoter_commission_adjustments_on_order_request_key",
+      "index_promoter_commission_entries_one_dispute_reversal"
+    ]
   end
 
   describe "the v2 guard" do
@@ -107,43 +162,35 @@ RSpec.describe "commission expansion migrations", :non_transactional do
     end
 
     it "binds triggers to the correct tables (schema-loaded and post-migrate parity)" do
-      expected = {
-        "promoter_commission_entries_v2_guard" => "promoter_commission_entries",
-        "promoter_commission_entries_append_only" => "promoter_commission_entries",
-        "promoter_commission_sale_effects_append_only" => "promoter_commission_sale_effects",
-        "promoter_commission_adjustments_append_only" => "promoter_commission_adjustments",
-        "promoter_commission_entries_no_truncate" => "promoter_commission_entries",
-        "promoter_commission_sale_effects_no_truncate" => "promoter_commission_sale_effects",
-        "promoter_commission_adjustments_no_truncate" => "promoter_commission_adjustments"
-      }
-      actual = connection.select_all(<<~SQL).rows.to_h
-        SELECT tgname, c.relname FROM pg_trigger t
-          INNER JOIN pg_class c ON c.oid = t.tgrelid
-          WHERE tgname LIKE 'promoter_commission_%'
-      SQL
-      expect(actual).to include(expected)
+      expect(trigger_bindings).to include(expected_trigger_bindings)
     end
   end
 
   describe "down + up round-trip" do
-    it "reverts all 5 migrations, re-applies them, and leaves the v2 guard body intact" do
+    it "reverts all 5 migrations, re-applies them, and leaves triggers, indexes and the v2 guard body intact" do
       body_before = connection.select_value(<<~SQL)
         SELECT pg_get_functiondef(p.oid)
           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE n.nspname = current_schema() AND p.proname = 'hafapass_commission_entry_v2_guard'
       SQL
+      triggers_before = trigger_bindings
+      indexes_before = index_defs_for(*expected_commission_indexes)
+      # Sanity: the pre-round-trip state matches the invariants.
+      expect(triggers_before).to include(expected_trigger_bindings)
+      expect(indexes_before.keys).to match_array(expected_commission_indexes)
+
       begin
         [SwapCommissionEntryKindCheck, InstallCommissionEntryV2Guard,
           ValidateCommissionExpansion, IndexCommissionExpansion,
           ExpandCommissionEntriesAndAdjustmentJournals].each do |klass|
-          migration = klass.new(klass.name, klass.name[/\d+/].to_i)
+          migration = klass.new(klass.name, version_for(klass))
           migration.migrate(:down)
         end
         expect(connection.column_exists?("promoter_commission_entries", "dispute_id")).to be(false)
         [ExpandCommissionEntriesAndAdjustmentJournals, IndexCommissionExpansion,
           ValidateCommissionExpansion, InstallCommissionEntryV2Guard,
           SwapCommissionEntryKindCheck].each do |klass|
-          migration = klass.new(klass.name, klass.name[/\d+/].to_i)
+          migration = klass.new(klass.name, version_for(klass))
           migration.migrate(:up)
         end
         body_after = connection.select_value(<<~SQL)
@@ -152,6 +199,8 @@ RSpec.describe "commission expansion migrations", :non_transactional do
             WHERE n.nspname = current_schema() AND p.proname = 'hafapass_commission_entry_v2_guard'
         SQL
         expect(body_after).to eq(body_before)
+        expect(trigger_bindings).to eq(triggers_before)
+        expect(index_defs_for(*expected_commission_indexes)).to eq(indexes_before)
       ensure
         restore_fully_migrated_state!
       end
@@ -179,7 +228,8 @@ RSpec.describe "commission expansion migrations", :non_transactional do
         idempotency_key: "commission:dispute:#{dispute.id}", occurred_at: Time.current,
         dispute_id: dispute.id)
 
-      migration = SwapCommissionEntryKindCheck.new("SwapCommissionEntryKindCheck", 20_261_204_041_400)
+      migration = SwapCommissionEntryKindCheck.new("SwapCommissionEntryKindCheck",
+        version_for(SwapCommissionEntryKindCheck))
       expect { migration.migrate(:down) }.to raise_error(ActiveRecord::IrreversibleMigration)
     end
   end

@@ -1455,16 +1455,26 @@ module FinancialIntegrity
           RAISE EXCEPTION 'Commission guard: a new dispute reversal needs a non-null owning payment'
             USING ERRCODE = '23514';
         END IF;
-        -- Bind the dispute's owning payment to THIS order so a fulfilling
-        -- payment of another order can never pass `hafapass_sale_owner_payment`
-        -- for a dispute recorded against our order (defense in depth:
-        -- `Dispute#payment_id` is also readonly through the Rails model).
-        IF NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = dis.payment_id AND p.order_id = NEW.order_id) THEN
-          RAISE EXCEPTION 'Commission guard: dispute %''s payment is not on this order', NEW.dispute_id
+        -- Bind the dispute's owning payment to THIS order AND require the
+        -- payment to be captured/partially-refunded/refunded (never pending
+        -- or failed). Defense in depth: `Dispute#payment_id` is also readonly
+        -- in the Rails model.
+        IF NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = dis.payment_id
+            AND p.order_id = NEW.order_id
+            AND p.status IN (1, 4, 5)) THEN
+          RAISE EXCEPTION 'Commission guard: dispute %''s payment is not a captured payment on this order', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;
         IF NOT hafapass_sale_owner_payment(dis.payment_id) THEN
           RAISE EXCEPTION 'Commission guard: dispute %''s payment does not own this sale', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        -- Verify the write's promoter matches the attribution on this order
+        -- (same check kind-4 performs). A kind-3 row for a wrong promoter
+        -- on the same order cannot post.
+        SELECT * INTO atr FROM referral_attributions WHERE order_id = NEW.order_id;
+        IF NOT FOUND OR atr.promoter_id <> NEW.promoter_id THEN
+          RAISE EXCEPTION 'Commission guard: dispute reversal promoter does not match this order''s attribution'
             USING ERRCODE = '23514';
         END IF;
         IF dis.status <> #{DISPUTE_STATUS_LOST} THEN
@@ -1570,6 +1580,61 @@ module FinancialIntegrity
     DROP TRIGGER IF EXISTS promoter_commission_entries_v2_guard ON promoter_commission_entries;
     CREATE TRIGGER promoter_commission_entries_v2_guard BEFORE INSERT ON promoter_commission_entries
       FOR EACH ROW EXECUTE FUNCTION hafapass_commission_entry_v2_guard();
+    -- p1.14 same-order integrity: refuse a sale-effect journal row whose
+    -- refund/dispute/attribution/promoter crosses orders.
+    CREATE OR REPLACE FUNCTION hafapass_commission_sale_effect_same_order_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      atr referral_attributions%ROWTYPE;
+      ref_order bigint;
+      dis_order bigint;
+    BEGIN
+      IF NEW.refund_id IS NOT NULL THEN
+        SELECT order_id INTO ref_order FROM refunds WHERE id = NEW.refund_id;
+        IF ref_order IS NULL OR ref_order <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission sale-effect: refund % does not belong to order %', NEW.refund_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      IF NEW.dispute_id IS NOT NULL THEN
+        SELECT order_id INTO dis_order FROM disputes WHERE id = NEW.dispute_id;
+        IF dis_order IS NULL OR dis_order <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission sale-effect: dispute % does not belong to order %', NEW.dispute_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      SELECT * INTO atr FROM referral_attributions WHERE id = NEW.referral_attribution_id;
+      IF NOT FOUND OR atr.order_id <> NEW.order_id OR atr.promoter_id <> NEW.promoter_id THEN
+        RAISE EXCEPTION 'Commission sale-effect: attribution/promoter does not match this order'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_same_order ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_same_order BEFORE INSERT ON promoter_commission_sale_effects
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_sale_effect_same_order_guard();
+    -- p1.14 same-order integrity on adjustments: the scoped
+    -- `reconciliation_exception_id` must belong to the same order (when
+    -- carrying an order link).
+    CREATE OR REPLACE FUNCTION hafapass_commission_adjustment_same_order_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      excp_order bigint;
+    BEGIN
+      IF NEW.reconciliation_exception_id IS NOT NULL THEN
+        SELECT order_id INTO excp_order FROM reconciliation_exceptions WHERE id = NEW.reconciliation_exception_id;
+        IF excp_order IS NOT NULL AND excp_order <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission adjustment: exception % does not belong to order %', NEW.reconciliation_exception_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_same_order ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_same_order BEFORE INSERT ON promoter_commission_adjustments
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_adjustment_same_order_guard();
     -- p1.14 append-only enforcement at the database level. The AppendOnlyRecord
     -- mixin only covers Rails callbacks; these triggers refuse every UPDATE
     -- and DELETE for every writer, including raw SQL and `update_all`.

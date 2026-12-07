@@ -145,9 +145,18 @@ module Commerce
     # p1.14. Dispute reversal under the same held-release prefix. The hold is
     # already resolved in the same transaction by `release_one!` before this
     # call, so the v2 guard's open-hold check lets the write through.
+    # Mirrors `RefundCreator`: replayed = no exception mutation, applied +
+    # excess records/updates the exception, applied + zero excess resolves
+    # any open one so it stops gating event closeout and payouts.
     def self.apply_dispute_commission_reversal!(dispute)
       result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
-      Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?
+      return result if result.replayed?
+
+      if result.applied? && result.excess?
+        Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute)
+      elsif result.applied?
+        Commerce::CommissionReversalException.resolve_if_excess_cleared!(dispute.order, source: dispute)
+      end
       result
     end
 

@@ -102,6 +102,11 @@ module Commerce
       # A NULL-payment dispute cannot be booked under the v2 guard; the
       # held path records it only once the fulfilling payment is proven.
       return skip_result if source.is_a?(Dispute) && source.payment_id.nil?
+      # A dispute that lands before the order is fulfilled or earns any
+      # commission has nothing to reverse yet. Skipping without writing a
+      # journal row keeps the identity available so a later re-evaluation
+      # (after completion/earning) can book the reversal cleanly.
+      return skip_result if source.is_a?(Dispute) && !ready_to_evaluate_dispute?
 
       journal = existing_journal_for_source
       # A matching journal row means this source was already evaluated; the
@@ -119,6 +124,10 @@ module Commerce
       effect = post_effect!(posted_amount)
       SaleEffectResult.new(posted_amount, target, base_cents, net_booked, excess, effect,
         earn, bps, legacy_base, base_rational, false)
+    end
+
+    def ready_to_evaluate_dispute?
+      order.completed_at.present? && earned_cents.positive?
     end
 
     # Pure recompute used by the finance credit path. Never writes.
@@ -390,7 +399,13 @@ module Commerce
     # the target pool so no later refund re-collects it.
     def sale_disputes_for_losses
       @sale_disputes_for_losses ||= begin
+        # A new dispute reversal needs a non-null owning payment (v2 guard
+        # kind-3 refuses NULL `dis.payment_id`). The `owned_by_sale` scope
+        # allows `payment_id IS NULL` for legacy refund-sharing writers, but
+        # it cannot apply here: a payment-less dispute cannot be booked and
+        # must not contribute to the cumulative target of refund reversals.
         scope = order.disputes.lost.on_sale.owned_by_sale.excluding_repayment_fenced
+          .where.not(payment_id: nil)
         held_ids = held_source_ids(:dispute) - [current_dispute_id].compact
         scope = scope.where.not(id: held_ids) if held_ids.any?
         unapplied_late_win = unapplied_late_win_dispute_ids
@@ -400,7 +415,7 @@ module Commerce
         excluded = (approved_exclusion_dispute_ids + @extra_exclude_dispute_ids).uniq
         scope = scope.where.not(id: excluded) if excluded.any?
         if self.class.live_only?
-          scope.where.not(payment_id: Payment.nonlive_stripe.select(:id)).or(scope.where(payment_id: nil))
+          scope.where.not(payment_id: Payment.nonlive_stripe.select(:id))
         else
           scope
         end
@@ -429,7 +444,32 @@ module Commerce
         .where.not(refund_id: nil)
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", dispute_ids)
         .pluck(Arel.sql("unnest(covered_dispute_ids)"))
-      (booked + direct_journal + covered).uniq & dispute_ids
+      legacy = legacy_refund_absorbed_dispute_ids(dispute_ids)
+      (booked + direct_journal + covered + legacy).uniq & dispute_ids
+    end
+
+    # Pre-p1.14 refund writers absorbed a lost dispute's share into a
+    # `commission:refund:<id>` ledger row without creating a sale-effects
+    # journal row. Those rows look like "legacy no-journal refund reversals
+    # whose timestamp is on or after the dispute was closed" and must count
+    # as applied so finance can approve a late-win credit cleanly.
+    def legacy_refund_absorbed_dispute_ids(dispute_ids)
+      return [] if dispute_ids.empty?
+
+      journal_refund_ids = PromoterCommissionSaleEffect.where(order_id: order.id)
+        .where.not(refund_id: nil).pluck(:refund_id)
+      legacy_reversals = PromoterCommissionEntry.where(order_id: order.id,
+        kind: PromoterCommissionEntry.kinds[:refund_reversal])
+      legacy_reversals = legacy_reversals.where.not(refund_id: journal_refund_ids) if journal_refund_ids.any?
+      return [] unless legacy_reversals.exists?
+
+      disputes = order.disputes.where(id: dispute_ids)
+      disputes.filter_map do |dispute|
+        threshold = dispute.closed_at || dispute.created_at
+        next unless threshold
+
+        dispute.id if legacy_reversals.where("occurred_at >= ?", threshold).exists?
+      end
     end
 
     def current_refund_id

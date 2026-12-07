@@ -776,7 +776,15 @@ class StripeWebhookProcessor
     return if dispute.payment_id.nil?
 
     result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
-    Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?
+    # A replayed dispute (already-journaled source) never retroactively
+    # mutates the open finance exception; mirror `RefundCreator`.
+    return if result.replayed?
+
+    if result.applied? && result.excess?
+      Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute)
+    elsif result.applied?
+      Commerce::CommissionReversalException.resolve_if_excess_cleared!(dispute.order, source: dispute)
+    end
   end
 
   def normalized_event_data(object)
