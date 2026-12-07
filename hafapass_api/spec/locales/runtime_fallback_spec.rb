@@ -331,6 +331,65 @@ RSpec.describe "API runtime locale fallback" do
       end
     end
 
+    it "rejects Unicode-only whitespace in compatible_string?, sanitize_tree, and target document catalogs" do
+      unicode_blanks = ["\u3000", "\u00A0", " \u3000\u00A0\t\n "]
+
+      unicode_blanks.each do |blank_value|
+        expect(I18nTargetFallback.compatible_string?("EVENT TICKET", blank_value)).to be(false)
+        expect(I18nTargetFallback.sanitize_tree(blank_value)).to be_nil
+        expect(I18nTargetFallback.sanitize_tree(["Valid", blank_value])).to be_nil
+      end
+
+      expect(I18nTargetFallback.compatible_string?("EVENT TICKET", "\u3000SYN_TITLE\u00A0")).to be(true)
+      expect(I18nTargetFallback.sanitize_tree(" \u3000Keep\u00A0 ")).to eq(" \u3000Keep\u00A0 ")
+      expect(I18nTargetFallback.sanitize_tree(["Valid", "\u3000Keep\u00A0"])).to eq(["Valid", "\u3000Keep\u00A0"])
+
+      sanitized_without_en = I18nTargetFallback.sanitize_non_english_roots(
+        ja: {
+          ideographic: "\u3000",
+          nbsp: "\u00A0",
+          mixed: " \u3000\u00A0\t\n ",
+          blank_array: ["Jan", "\u3000"],
+          nbsp_array: ["Jan", "\u00A0"],
+          mixed_array: ["Jan", " \u3000\u00A0\t\n "],
+          valid_string: "\u3000Keep\u00A0",
+          valid_array: ["Jan", "\u3000Feb\u00A0"]
+        }
+      )
+      expect(sanitized_without_en).to eq(
+        ja: {
+          valid_string: "\u3000Keep\u00A0",
+          valid_array: ["Jan", "\u3000Feb\u00A0"]
+        }
+      )
+
+      Dir.mktmpdir do |dir|
+        english_path = File.join(dir, "ticket_documents.en.yml")
+        FileUtils.cp(english_ticket_docs_source, english_path)
+        ja_path = File.join(dir, "ticket_documents.ja.yml")
+        File.write(ja_path, {
+          "ja" => {
+            "ticket_documents" => {
+              "pdf" => {
+                "production_title" => "\u3000",
+                "rehearsal_title" => "\u00A0"
+              },
+              "wallet" => {
+                "valid" => " \u3000\u00A0\t\n ",
+                "status" => "\u3000SYN_STATUS\u00A0"
+              }
+            }
+          }
+        }.to_yaml)
+
+        backend = build_isolated_backend(english_path, ja_path)
+        expect(backend.translate(:ja, "ticket_documents.pdf.production_title")).to eq("EVENT TICKET")
+        expect(backend.translate(:ja, "ticket_documents.pdf.rehearsal_title")).to eq("TEST TICKET - REHEARSAL ONLY")
+        expect(backend.translate(:ja, "ticket_documents.wallet.valid")).to eq("Valid")
+        expect(backend.translate(:ja, "ticket_documents.wallet.status")).to eq("\u3000SYN_STATUS\u00A0")
+      end
+    end
+
     it "ignores misfiled en or foreign locale roots inside ticket_documents target files" do
       Dir.mktmpdir do |dir|
         english_path = File.join(dir, "ticket_documents.en.yml")
@@ -447,7 +506,8 @@ RSpec.describe "API runtime locale fallback" do
     end
 
     it "guards TicketPdfGenerator and ReceiptPdfGenerator against blank or broken in-memory target resources" do
-      order = create(:order, event: event, locale: "ja")
+      purchased_at = Time.utc(2026, 10, 15, 4, 30)
+      order = create(:order, event: event, locale: "ja", completed_at: purchased_at)
       ticket = create(:ticket, order: order, event: event, ticket_type: ticket_type)
 
       I18n.backend.eager_load!
@@ -476,9 +536,10 @@ RSpec.describe "API runtime locale fallback" do
       pdf_text = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(ticket).generate)).pages.map(&:text).join("\n")
       expect(pdf_text).to include("[TARGET] HåfaPass / #{event.organizer_profile.business_name}")
 
-      receipt_lines = ReceiptPdfGenerator.new(order).send(:receipt_lines)
-      order_date_line = receipt_lines.find { |line| line.include?("2026") }
-      expect(order_date_line).to be_present
+      receipt_lines = I18n.with_locale(:ja) { ReceiptPdfGenerator.new(order).send(:receipt_lines) }
+      expected_order_date = I18n.l(purchased_at.in_time_zone(event.timezone), format: :receipt, locale: :en)
+      expect(expected_order_date).to eq("October 15, 2026 2:30 PM ChST")
+      expect(receipt_lines).to include(I18n.t("emails.receipt.order_date", date: expected_order_date, locale: :ja))
     ensure
       I18n.reload!
     end

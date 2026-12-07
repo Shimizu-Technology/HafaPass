@@ -22,6 +22,7 @@ module I18nTargetFallback
   RECEIPT_DATES_FILENAME = /\Areceipt_dates\.ya?ml\z/
   DEFAULT_TICKET_DOCUMENTS_EN_PATH = File.expand_path("../config/locales/ticket_documents.en.yml", __dir__)
   PLACEHOLDER_PATTERN = /%%|(%\{[\w|]+\}|%<\w+>(?:[^\d]*?\d*\.?\d*[bBdiouxXeEfgGcps])?|%@)/
+  BLANK_STRING_PATTERN = /\A[[:space:]]*\z/
 
   module SafeYamlLoader
     private
@@ -71,9 +72,13 @@ module I18nTargetFallback
     end
   end
 
+  def blank_string?(text)
+    !text.is_a?(String) || text.match?(BLANK_STRING_PATTERN)
+  end
+
   def compatible_string?(english, translated)
     return false unless english.is_a?(String) && translated.is_a?(String)
-    return false if translated.strip.empty?
+    return false if blank_string?(translated)
     return false if reserved_placeholder?(translated)
 
     extract_placeholders(translated) == extract_placeholders(english)
@@ -149,9 +154,9 @@ module I18nTargetFallback
         clean[key] = sanitized unless sanitized.nil? || sanitized == {}
       end
     when String
-      value unless value.strip.empty? || reserved_placeholder?(value)
+      value unless blank_string?(value) || reserved_placeholder?(value)
     when Array
-      value if value.any? && value.all? { |item| item.is_a?(String) && !item.strip.empty? && !reserved_placeholder?(item) }
+      value if value.any? && value.all? { |item| item.is_a?(String) && !blank_string?(item) && !reserved_placeholder?(item) }
     end
   end
 
