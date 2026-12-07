@@ -27,12 +27,12 @@ export function navigationFor(event, capabilities) {
     { label: 'Sales & messages', icon: Megaphone, links: [
       { label: 'Promo codes', to: `${base}/promo-codes`, allowed: has('manage_marketing') },
       {
-        // Questions and waivers need event management; marketers there see promoters and campaigns.
-        label: has('manage_events') ? 'Questions & Waivers' : 'Promoters & Messages',
+        // Questions and waivers need event management; marketers manage partner links (plus campaigns when enabled).
+        label: has('manage_events')
+          ? 'Questions & Waivers'
+          : (capabilities.advanced_sales_tools === true ? 'Partner links & Messages' : 'Partner links'),
         to: `${base}/sales-tools`,
-        allowed: capabilities.advanced_sales_tools === true
-          ? (has('manage_marketing') || has('manage_events'))
-          : has('manage_events'),
+        allowed: has('manage_marketing') || has('manage_events'),
       },
     ] },
     { label: 'Team', icon: UserRoundCog, links: [{ label: 'Event team', to: `${base}/team`, allowed: has('manage_staff') || has('manage_scanner_invites') }] },

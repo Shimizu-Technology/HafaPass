@@ -177,7 +177,7 @@ it('refreshing sales resources preserves an unsaved language setting and another
 
 it('loads only marketing resources and does not expose attendee export or inventory forms to a marketer', async () => {
   rows[11] = { ...rows[11], permissions: { manage_marketing: true } }
-  mount(tools[1]); await screen.findByRole('heading', { name: 'Promoters and referral commission' })
+  mount(tools[1]); await screen.findByRole('heading', { name: 'Partner links' })
   expect(screen.queryByRole('heading', { name: 'Extras, merchandise and donations' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Save languages' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled()
@@ -280,11 +280,11 @@ it('gives every sales tool input a visible label and keeps add actions secondary
   mount(tools[1])
   await screen.findByRole('button', { name: 'Save languages' })
   for (const label of ['Item name', 'Type', 'Price ($)', 'Inventory', 'Question', 'Answer type', 'Choices (comma separated)', 'Waiver title', 'Version', 'Waiver text',
-    'Promoter name', 'Promoter email', 'Referral code', 'Commission (%)', 'Internal campaign name', 'Email subject', 'Recipients', 'Send at (optional)', 'Message']) {
+    'Partner name', 'Category (optional)', 'Partner email', 'Referral code', 'Commission (%)', 'Internal campaign name', 'Email subject', 'Recipients', 'Send at (optional)', 'Message']) {
     expect(screen.getByLabelText(label)).toBeVisible()
   }
   expect(screen.getByLabelText('Item name')).toHaveAttribute('placeholder', 'e.g. Event T-shirt')
-  for (const name of ['Add item', 'Add question', 'Add waiver', 'Add promoter']) {
+  for (const name of ['Add item', 'Add question', 'Add waiver', 'Add partner link']) {
     const button = screen.getByRole('button', { name })
     expect(button).toHaveClass('btn-secondary')
     expect(button).not.toHaveClass('btn-primary')
@@ -401,18 +401,20 @@ it('hides campaign recovery and send actions from members without marketing perm
   expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
 })
 
-it('allows registration questions and waivers in general admission while hiding advanced sales tools', async () => {
+it('allows registration questions, waivers, and partner links in general admission while hiding advanced sales tools', async () => {
   caps.advanced_sales_tools = false
   mount(tools[1])
-  await screen.findByRole('heading', { name: 'Registration & waivers', level: 2 })
+  await screen.findByRole('heading', { name: 'Registration, waivers & partner links', level: 2 })
+  expect(screen.getByRole('heading', { name: 'Partner links' })).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Extras, merchandise and donations' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('heading', { name: 'Promoters and referral commission' })).not.toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'CRM and attendee communication' })).not.toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Public languages' })).not.toBeInTheDocument()
   expect(apiClient.get.mock.calls.map(([path]) => path)).toEqual([
     '/organizer/events/11',
     '/organizer/events/11/registration_questions',
     '/organizer/events/11/event_waivers',
+    '/organizer/events/11/promoters',
+    '/organizer/events/11/promo_codes',
   ])
 
   const user = userEvent.setup()
@@ -490,7 +492,7 @@ it('builds scoped questions with plain controls: field type, help text, number l
   caps.advanced_sales_tools = false
   rows[11] = { ...rows[11], ticket_types: [{ id: 17, name: 'General', price_cents: 1000 }, { id: 18, name: 'Free Alumni', price_cents: 0 }] }
   mount(tools[1])
-  await screen.findByRole('heading', { name: 'Registration & waivers', level: 2 })
+  await screen.findByRole('heading', { name: 'Registration, waivers & partner links', level: 2 })
   const user = userEvent.setup()
   const kinds = within(screen.getByLabelText('Answer type')).getAllByRole('option').map(option => option.value)
   expect(kinds).toEqual(['short_text', 'long_text', 'selection', 'multi_select', 'checkbox', 'number', 'phone', 'email'])
