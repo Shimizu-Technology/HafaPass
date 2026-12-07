@@ -46,6 +46,7 @@ class Event < ApplicationRecord
   has_many :tickets, dependent: :restrict_with_error
   has_many :inventory_allocations, through: :ticket_types
   has_many :inventory_holds, dependent: :restrict_with_error
+  has_many :sponsor_packages, dependent: :restrict_with_error
   has_many :guest_list_entries, dependent: :destroy
   has_many :roster_import_previews, dependent: :restrict_with_error
   has_many :roster_import_rows, dependent: :restrict_with_error
@@ -185,7 +186,7 @@ class Event < ApplicationRecord
   end
   before_save :record_localized_content_sources, if: :will_save_change_to_localized_content?
   before_validation :copy_venue_details, if: -> { venue_id_changed? && venue.present? }
-  after_update -> { Wallet::PassSync.event_changed(self) }, if: :wallet_visible_change?
+  after_update :refresh_wallet_passes
 
   scope :published, -> { where(status: :published) }
   scope :upcoming, -> { where("starts_at > ?", Time.current) }
@@ -824,6 +825,49 @@ class Event < ApplicationRecord
     end
   end
 
+  # Effective localized event titles shown on saved wallet passes for enabled
+  # non-default locales. Mirrors content_for(code)[:title] without mutating the
+  # record so callbacks and out-of-band translation writes can compare
+  # before/after snapshots without triggering unrelated refresh fan-out.
+  def effective_wallet_localized_titles(
+    title: self.title,
+    supported_locales: self.supported_locales,
+    localized_content: self.localized_content,
+    translations: self.translations
+  )
+    targets = AppLocale.enabled - [AppLocale::DEFAULT]
+    return {} if targets.empty?
+
+    supported = Array(supported_locales)
+    overrides = localized_content.is_a?(Hash) ? localized_content : {}
+    machine_entry = wallet_machine_title_entry(title: title, translations: translations)
+
+    targets.index_with do |code|
+      entry = supported.include?(code) ? overrides[code] : nil
+      override = entry.is_a?(Hash) ? entry["title"] : nil
+      if override.present?
+        override
+      elsif machine_entry && machine_entry[code].present?
+        machine_entry[code]
+      else
+        title
+      end
+    end
+  end
+
+  # Enabled non-default locales whose effective wallet pass title changed
+  # between two `translations` snapshots (used by out-of-band machine
+  # translation writes that bypass Active Record update callbacks).
+  def wallet_localized_title_change_locales_for(previous_translations:, new_translations:)
+    return [] if previous_translations == new_translations
+
+    before_titles = effective_wallet_localized_titles(translations: previous_translations)
+    return [] if before_titles.empty?
+
+    after_titles = effective_wallet_localized_titles(translations: new_translations)
+    after_titles.keys.select { |code| before_titles[code] != after_titles[code] }.sort
+  end
+
   def has_available_inventory?(at: Time.current)
     return false unless sales_open?(at: at)
     return false unless remaining_capacity(at: at).positive?
@@ -1271,6 +1315,16 @@ class Event < ApplicationRecord
     end
   end
 
+  def refresh_wallet_passes
+    if wallet_visible_change?
+      Wallet::PassSync.event_changed(self)
+      return
+    end
+
+    changed_locales = wallet_localized_title_change_locales
+    Wallet::PassSync.event_changed(self, locales: changed_locales) if changed_locales.any?
+  end
+
   def wallet_visible_change?
     %w[status title starts_at ends_at venue_id venue_name venue_address latitude longitude getting_there_notes].any? do |attribute|
       saved_change_to_attribute?(attribute)
@@ -1279,6 +1333,29 @@ class Event < ApplicationRecord
 
   def normalize_getting_there_notes
     self.getting_there_notes = getting_there_notes.to_s.strip.presence if getting_there_notes.is_a?(String)
+  end
+
+  def wallet_localized_title_change_locales
+    return [] unless %w[localized_content supported_locales translations].any? { |attribute| saved_change_to_attribute?(attribute) }
+
+    previous_value = ->(attribute) { saved_change_to_attribute?(attribute) ? attribute_before_last_save(attribute) : self[attribute] }
+    before_titles = effective_wallet_localized_titles(
+      title: previous_value.call("title"),
+      supported_locales: previous_value.call("supported_locales"),
+      localized_content: previous_value.call("localized_content"),
+      translations: previous_value.call("translations")
+    )
+    after_titles = effective_wallet_localized_titles
+    after_titles.keys.select { |code| before_titles[code] != after_titles[code] }
+  end
+
+  def wallet_machine_title_entry(title:, translations:)
+    return nil unless AppLocale.machine_translation_enabled? && title.present? && translations.is_a?(Hash)
+
+    entry = translations["title"]
+    return nil unless entry.is_a?(Hash) && entry[Translatable::WITHHELD_KEY] != true && entry[Translatable::DIGEST_KEY] == Translatable.digest(title)
+
+    entry
   end
 
   def copy_venue_details

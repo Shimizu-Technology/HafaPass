@@ -3,12 +3,12 @@ import HafaPassMark from './HafaPassMark'
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { UserButton, SignedIn, useAuth } from '@clerk/clerk-react'
-import { Menu, X, Ticket, LayoutDashboard, Layers, ScanLine, CalendarDays, Shield, Search, Compass, Heart, Settings, LifeBuoy, Globe, CalendarPlus, WalletCards } from 'lucide-react'
+import { Menu, X, Ticket, LayoutDashboard, Users, Layers, ScanLine, CalendarDays, Shield, Search, Compass, Heart, Settings, LifeBuoy, Globe, CalendarPlus, WalletCards } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../api/client'
 import LanguageSwitcher from './LanguageSwitcher'
 import { isWorkspacePath, publishAccountRole } from '../utils/workspace'
-import { useCanManageOrganizationSettings, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
+import { useCanManageOrganizationSettings, useCanManageOrganizationSponsors, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
 import { clerkPublishableKey } from '../utils/demoMode'
 
 const clerkPubKey = clerkPublishableKey()
@@ -382,6 +382,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
   const { pathname } = location
   const canManageSettings = useCanManageOrganizationSettings(authContext, Boolean(authContext))
   const canViewSeries = useCanViewOrganizationSeries(authContext, Boolean(authContext))
+  const canManageSponsors = useCanManageOrganizationSponsors(authContext, Boolean(authContext))
   const canViewFinances = useCanViewOrganizationFinances(authContext, Boolean(authContext))
   const canViewActivity = useCanViewOrganizationActivity(authContext, Boolean(authContext))
   const showDashboard = !workspace || workspace.organizer === true || role === 'admin'
@@ -389,6 +390,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
     ...(showDashboard ? [{ to: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard,
       active: pathname === '/dashboard' || pathname.startsWith('/dashboard/events') }] : []),
     ...(showDashboard ? [{ to: role === 'admin' ? '/dashboard/email?scope=platform' : '/dashboard/email', label: t('emailBase.audiences'), icon: LayoutDashboard, active: pathname === '/dashboard/email' }] : []),
+    ...(canManageSponsors ? [{ to: '/dashboard/sponsors', label: 'Sponsors', icon: Users }] : []),
     ...(canViewSeries ? [{ to: '/dashboard/series', label: t('nav.series'), icon: Layers }] : []),
     ...(!workspace || workspace.scanner === true ? [{ to: '/dashboard/scanner', label: t('nav.scanner'), icon: ScanLine }] : []),
     ...(canViewFinances ? [{ to: '/dashboard/finances', label: t('nav.finances'), icon: WalletCards }] : []),

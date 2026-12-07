@@ -61,6 +61,37 @@ RSpec.describe Wallet::GoogleSaveLink do
     expect(object[:state]).to eq("INACTIVE")
   end
 
+  it "embeds buyer-localized fields and translated event names in the signed save link while omitting a missing notice and preserving the QR payload" do
+    key = configure_google_wallet
+    with_locales_enabled(%w[en ja])
+    ticket = wallet_ticket(locale: "ja")
+    ticket.event.update!(
+      title: "Sunset Fiesta",
+      supported_locales: %w[en ja],
+      localized_content: { "ja" => { "title" => "[JA_EVENT_TITLE]" } }
+    )
+
+    url = described_class.call(ticket)
+    token = url.delete_prefix("https://pay.google.com/gp/v/save/")
+    payload, = JWT.decode(token, key.public_key, true, algorithm: "RS256")
+    event_class = payload.dig("payload", "eventTicketClasses", 0)
+    ticket_object = payload.dig("payload", "eventTicketObjects", 0)
+
+    expect(event_class.dig("eventName", "defaultValue")).to eq("language" => "en-US", "value" => "Sunset Fiesta")
+    expect(event_class.dig("eventName", "translatedValues")).to eq([{ "language" => "ja", "value" => "[JA_EVENT_TITLE]" }])
+    expect(ticket_object.dig("ticketType", "defaultValue")).to eq("language" => "en-US", "value" => ticket.ticket_type.name)
+    expect(ticket_object.dig("textModulesData", 0, "localizedHeader", "defaultValue")).to eq(
+      "language" => "ja",
+      "value" => I18n.t("ticket_documents.wallet.status_header", locale: :ja)
+    )
+    expect(ticket_object.dig("textModulesData", 0, "localizedBody", "defaultValue")).to eq(
+      "language" => "ja",
+      "value" => I18n.t("ticket_documents.wallet.valid", locale: :ja)
+    )
+    expect(ticket_object.fetch("textModulesData").map { |entry| entry["id"] }).to eq(["status"])
+    expect(ticket_object.dig("barcode", "value")).to eq(ticket.scan_credential)
+  end
+
   it "includes Google Wallet locations when event or venue coordinates exist" do
     configure_google_wallet
     venue = create(:venue, latitude: 13.514321, longitude: 144.806543)
