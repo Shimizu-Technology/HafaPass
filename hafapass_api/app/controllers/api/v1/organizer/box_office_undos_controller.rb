@@ -5,7 +5,7 @@ module Api
     module Organizer
       # "Undo last sale" for the signed-in box office seller. Only their own
       # most recent cash sale for this event, for a few minutes after it was
-      # made; managers refund anything else through the refund flow.
+      # made; an Owner or Finance login refunds anything else through the refund flow.
       class BoxOfficeUndosController < BaseController
         before_action :set_event
 

@@ -81,6 +81,7 @@ class Api::V1::TicketsController < ApplicationController
   end
 
   def ticket_json(ticket)
+    policy_approval = @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
     json = {
       id: ticket.id,
       scan_credential: downloadable?(ticket) && admission_access?(ticket) ? ticket.scan_credential : nil,
@@ -133,24 +134,35 @@ class Api::V1::TicketsController < ApplicationController
       }
     }
 
+    authorized = admission_access?(ticket)
     if ticket.pass_parent?
       sorted_children = Passes::TicketPayload.sort_children(ticket.child_tickets)
       expose_via_parent = parent_display_exposes_children?(ticket)
+      visible_children = sorted_children.reject { |child| child_transferred_away?(ticket, child) }
       json.merge!(
         is_pass: true,
         pass_parent: true,
         pass_child: false,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: sorted_children.map(&:event_id).uniq.size,
+        age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
+          ticket,
+          children: visible_children,
+          policy_approval: policy_approval,
+          include_order_evidence: authorized
+        ),
         child_tickets: sorted_children.map { |child|
-          transferred_away = child.transferred? || (child.transferred_away_from?(ticket.order) && !admission_access?(child))
+          transferred_away = child_transferred_away?(ticket, child)
+          child_authorized = !transferred_away && (admission_access?(child) || (authorized && expose_via_parent))
           Passes::TicketPayload.child_json(
             child,
             expose_credential: !transferred_away && (
               admission_access?(child) ||
               (expose_via_parent && !child.cancelled? && !child.refund_pending? && !child.inventory_retained?)
             ),
-            transferred_away: transferred_away
+            transferred_away: transferred_away,
+            policy_approval: policy_approval,
+            include_order_evidence: child_authorized
           )
         }
       )
@@ -160,8 +172,19 @@ class Api::V1::TicketsController < ApplicationController
         pass_parent: false,
         pass_child: true,
         **Passes::TicketPayload.child_admission_json(ticket),
+        age_disclosure: AgeRestrictions::Presenter.for_ticket(
+          ticket,
+          policy_approval: policy_approval,
+          include_order_evidence: authorized
+        ),
         parent_ticket_id: ticket.parent_ticket_id,
         parent_pass: Passes::TicketPayload.parent_pass_summary(ticket)
+      )
+    else
+      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(
+        ticket,
+        policy_approval: policy_approval,
+        include_order_evidence: authorized
       )
     end
 
@@ -189,6 +212,10 @@ class Api::V1::TicketsController < ApplicationController
     change = ticket.event.event_changes.buyer_visible.order(:occurred_at, :id).last
     eligibility = EventChangeRefundEligibility.call(order: ticket.order, change: change)
     eligibility.eligible? || eligibility.reason == "no_tickets"
+  end
+
+  def child_transferred_away?(parent_ticket, child)
+    child.transferred? || (child.transferred_away_from?(parent_ticket.order) && !admission_access?(child))
   end
 
   def parent_display_exposes_children?(ticket)

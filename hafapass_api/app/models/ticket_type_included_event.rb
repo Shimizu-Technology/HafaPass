@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 class TicketTypeIncludedEvent < ApplicationRecord
+  include PublicEventCacheBuster
+
+  busts_public_event_cache
+
   belongs_to :ticket_type
   belongs_to :included_event, class_name: "Event"
 

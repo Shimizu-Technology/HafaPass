@@ -10,6 +10,7 @@ class OrderPresenter
     @include_tickets = include_tickets
     @guest_access_token = guest_access_token
     @include_event_update = include_event_update
+    @policy_approval = AgeRestrictions::Resolver.read_only_policy_approval
   end
 
   def call
@@ -52,6 +53,11 @@ class OrderPresenter
       promo_code: order.promo_code ? { id: order.promo_code.id, code: order.promo_code.code } : nil,
       event: event_json,
       seller: SellerIdentity.for_event(order.event).as_json,
+      age_disclosure: AgeRestrictions::Presenter.for_order(
+        order,
+        tickets: presented_tickets.presence,
+        policy_approval: @policy_approval
+      ),
       latest_event_change: latest_event_change_json,
       latest_event_update: latest_event_update_json,
       cancellation_refund: cancellation_refund_json,
@@ -206,17 +212,31 @@ class OrderPresenter
 
     if ticket.pass_parent?
       children = Passes::TicketPayload.sort_children(pass_children_by_parent_id.fetch(ticket.id, []))
+      held_children = transferred_away ? [] : children.reject { |child| child.transferred_away_from?(order) }
       json.merge!(
         is_pass: true,
         pass_parent: true,
         pass_child: false,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: children.map(&:event_id).uniq.size,
+        age_disclosure: transferred_away ? nil : AgeRestrictions::Presenter.for_pass_parent(
+          ticket,
+          children: held_children,
+          order: order,
+          policy_approval: @policy_approval
+        ),
         child_tickets: children.map { |child|
           child_transferred = transferred_away || child.transferred_away_from?(order)
-          Passes::TicketPayload.child_json(child, expose_credential: !child_transferred, transferred_away: child_transferred)
+          Passes::TicketPayload.child_json(
+            child,
+            expose_credential: !child_transferred,
+            transferred_away: child_transferred,
+            policy_approval: @policy_approval
+          )
         }
       )
+    else
+      json[:age_disclosure] = transferred_away ? nil : AgeRestrictions::Presenter.for_ticket(ticket, order: order, policy_approval: @policy_approval)
     end
 
     json

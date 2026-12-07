@@ -341,4 +341,117 @@ describe('multi-night pass tickets on TicketPage', () => {
     expect(screen.getByText('Entry QR')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Download PDF' })).toBeEnabled()
   })
+
+  it('renders presenter-approved no-refund copy on standalone tickets and omits it when not covered', async () => {
+    const noRefundText = 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.'
+    api.get.mockResolvedValueOnce({
+      data: {
+        ...usableTicket,
+        age_disclosure: {
+          min_age: 21,
+          badge: '21+ · photo ID required',
+          no_refund_disclosed: true,
+          no_refund_notice: noRefundText,
+        },
+      },
+    })
+
+    const { unmount } = showTicket()
+    expect(await screen.findByTestId('age-disclosure-badge')).toHaveTextContent('21+ · photo ID required')
+    expect(screen.getByTestId('ticket-age-no-refund-notice')).toHaveTextContent(noRefundText)
+    unmount()
+
+    api.get.mockResolvedValueOnce({
+      data: {
+        ...usableTicket,
+        age_disclosure: {
+          min_age: 21,
+          badge: '21+ · photo ID required',
+          no_refund_disclosed: false,
+          no_refund_notice: null,
+        },
+      },
+    })
+    showTicket()
+    expect(await screen.findByTestId('age-disclosure-badge')).toHaveTextContent('21+ · photo ID required')
+    expect(screen.queryByTestId('ticket-age-no-refund-notice')).not.toBeInTheDocument()
+  })
+
+  it('renders per-night no-refund terms on a standalone pass parent when only some nights qualify', async () => {
+    const noRefundText = 'Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable.'
+    api.get.mockResolvedValue({
+      data: {
+        id: 700,
+        status: 'issued',
+        admission_allowed: false,
+        scan_credential: null,
+        is_pass: true,
+        pass_parent: true,
+        pass_child: false,
+        pass_nights_count: 2,
+        event: { id: 1, title: 'FD Season Pass', slug: 'fd-season-pass', status: 'published', starts_at: '2099-11-21T08:00:00Z', timezone: 'Pacific/Guam' },
+        ticket_type: { id: 9, name: 'All-Access Pass' },
+        age_disclosure: {
+          is_pass: true,
+          total_nights_count: 2,
+          restricted_nights_count: 2,
+          all_nights_restricted: true,
+          summary_badge: '21+ · photo ID required',
+          no_refund_disclosed: false,
+          no_refund_notice: null,
+          entries: [
+            {
+              selling_ticket_type_id: 9,
+              admission_event_id: 11,
+              admission_event_title: 'Night 1: Tightened',
+              min_age: 21,
+              badge: '21+ · photo ID required',
+              no_refund_disclosed: false,
+              no_refund_notice: null,
+            },
+            {
+              selling_ticket_type_id: 9,
+              admission_event_id: 12,
+              admission_event_title: 'Night 2: Original Covered',
+              min_age: 21,
+              badge: '21+ · photo ID required',
+              no_refund_disclosed: true,
+              no_refund_notice: noRefundText,
+            },
+          ],
+        },
+        child_tickets: [
+          {
+            id: 701,
+            parent_ticket_id: 700,
+            status: 'issued',
+            admission_allowed: true,
+            display_credential: 'night-1-cred',
+            ticket_url: '/tickets/night-1-cred',
+            age_disclosure: { min_age: 21, badge: '21+ · photo ID required', no_refund_disclosed: false, no_refund_notice: null },
+            event: { id: 11, title: 'Night 1: Tightened', slug: 'night-1', starts_at: '2099-11-21T08:00:00Z', timezone: 'Pacific/Guam', status: 'published' },
+          },
+          {
+            id: 702,
+            parent_ticket_id: 700,
+            status: 'issued',
+            admission_allowed: true,
+            display_credential: 'night-2-cred',
+            ticket_url: '/tickets/night-2-cred',
+            age_disclosure: { min_age: 21, badge: '21+ · photo ID required', no_refund_disclosed: true, no_refund_notice: noRefundText },
+            event: { id: 12, title: 'Night 2: Original Covered', slug: 'night-2', starts_at: '2099-11-22T08:00:00Z', timezone: 'Pacific/Guam', status: 'published' },
+          },
+        ],
+      },
+    })
+
+    render(<MemoryRouter initialEntries={['/tickets/parent-cred?order=88']}><Routes>
+      <Route path="/tickets/:credential" element={<TicketPage />} />
+    </Routes></MemoryRouter>)
+
+    await screen.findByTestId('pass-age-disclosure')
+    expect(screen.queryByTestId('pass-age-no-refund-notice')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pass-age-entry-no-refund-9-11')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pass-age-entry-no-refund-9-12')).toHaveTextContent(noRefundText)
+  })
 })

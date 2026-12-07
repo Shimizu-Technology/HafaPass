@@ -142,6 +142,24 @@ RSpec.describe "AgeRestrictions reservation compatibility (p1.01)" do
     end
   end
 
+  it "replays an attached checkout attempt without activating scheduled fees" do
+    event = create(:event, :published)
+    ticket_type = create(:ticket_type, :free, event: event)
+    args = {
+      event: event, line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+      buyer_email: "replay@example.invalid", buyer_name: "Replay Buyer",
+      checkout_key_digest: "7" * 64, checkout_request_digest: "8" * 64
+    }
+    original = Commerce::OrderCreator.call(**args).order
+    attempt = CheckoutAttempt.find_by!(checkout_key_digest: args.fetch(:checkout_key_digest))
+    expect(attempt.order).to eq(original)
+
+    expect(FeeChange).not_to receive(:activate_due!)
+    replay = Commerce::OrderCreator.call(**args, checkout_attempt: attempt).order
+
+    expect(replay).to eq(original)
+  end
+
   describe "exempt, catalog-only, and sponsor claim checkout paths" do
     around do |example|
       original = ENV["HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT"]

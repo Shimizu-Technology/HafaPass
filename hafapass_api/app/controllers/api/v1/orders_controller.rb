@@ -151,6 +151,8 @@ class Api::V1::OrdersController < ApplicationController
     render_checkout_rejection(e.message, status: :conflict, code: "sales_closed", **e.details)
   rescue Commerce::OrderCreator::AttendeeGroupingChanged => e
     render_checkout_rejection(e.message, status: :unprocessable_entity, code: "attendee_grouping_changed")
+  rescue Commerce::PublicPassAvailability::Unavailable => e
+    render_checkout_rejection(e.message, status: :unprocessable_entity, code: Commerce::PublicPassAvailability::CODE)
   rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired => e
     render_checkout_rejection(e.message, status: :unprocessable_entity, code: AgeRestrictions::Resolver::REFRESH_REQUIRED_CODE)
   rescue AgeRestrictions::Acknowledgement::InvalidError => e
