@@ -155,7 +155,6 @@ function defaultScannerEvent(events, now = Date.now()) {
 const SCANNER_DEFAULT_LOOKUP_DEADLINE_MS = 4000
 const SCAN_PREVIEW_TIMEOUT_MS = 3000
 const UNKNOWN_REFRESH_INTERVAL_MS = 5000
-const HARD_INVALID_TICKET_STATES = ['cancelled', 'transferred', 'payment_blocked', 'refund_pending']
 const REAR_CAMERA_CONSTRAINTS = { video: { facingMode: { ideal: 'environment' } } }
 const scannerPolicyMessages = {
   refused: 'Reconnect and verify scanner access before scanning.',
@@ -1552,23 +1551,27 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     }
 
     // Per-device lane filter. It runs after access and duplicate checks and
-    // skips hard-invalid tickets (they keep their red refusal), exit scans and
-    // an already-confirmed verification. A wrong-lane ticket is held in amber
-    // and is never previewed, admitted, queued or burned, online or offline.
-    const activeFilter = gateFilterRef.current
-    const lane = ticketLane(ticket)
-    if (effectiveKind === 'admit' && !confirmed && !HARD_INVALID_TICKET_STATES.includes(ticket.state)
-      && filterIsActive(activeFilter) && !isAllowedLane(activeFilter, lane)) {
+    // skips tickets the list does not mark admissible (they keep their refusal),
+    // exit scans and an already-confirmed verification. A wrong-lane ticket is
+    // held in amber and is never admitted, queued or burned, online or offline.
+    // It is checked again against the server's ticket after an online preview,
+    // because a hold that cleared there may have skipped the first check.
+    const holdWrongGate = candidate => {
+      const activeFilter = gateFilterRef.current
+      const lane = ticketLane(candidate)
+      if (effectiveKind !== 'admit' || confirmed || !filterIsActive(activeFilter) || isAllowedLane(activeFilter, lane)) return false
       showResult({
         type: 'warning',
         headline: 'Wrong gate',
         message: `Ticket type: ${lane}. This phone admits ${activeFilter.lanes.join(', ')}.`,
         detail: 'Do not admit here. Send the guest to the correct lane, or change this phone’s gate filter.',
-        ticket,
+        ticket: candidate,
         latency: performance.now() - startedAt,
       })
-      return
+      return true
     }
+    const nonAdmissibleState = Boolean(ticket.state && !['valid', 'admitted'].includes(ticket.state))
+    if (!nonAdmissibleState && holdWrongGate(ticket)) return
 
     const scanTime = held?.scanTime ?? observedScanTime(readAgeStatus(eventId))
     let doorTicket = ticket
@@ -1623,6 +1626,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       const mode = modeByStatus[preview?.status]
       if (mode && preview.ticket?.ticket_id === ticket.ticket_id && (effectiveKind === 'exit' || preview.ticket.door_check_mode === mode)) {
         doorTicket = preview.ticket
+        if (holdWrongGate({ ...ticket, ...preview.ticket })) return
         needsManifestState = false
         isReEntry = preview.re_entry === true
         reEntryNumber = Number(preview.re_entry_number || 0)

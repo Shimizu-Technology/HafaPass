@@ -92,7 +92,6 @@ beforeEach(async () => {
   window.localStorage.clear()
   window.sessionStorage.clear()
   window.localStorage.setItem('hafapass_scanner_user_id', OWNER)
-  window.confirm = vi.fn(() => true)
   await clearAllAdmissionData()
   await clearEventAdmissionData(EVENT_ID)
   await clearEventAdmissionData(OTHER_EVENT_ID)
@@ -202,6 +201,7 @@ describe('gate filter – offline', () => {
   })
 
   it('clears an active filter only after an inline two-step confirmation', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await prepareOffline([await athlete(), await spectator()])
     const user = userEvent.setup()
     await chooseLane(user, 'Athlete Check-In')
@@ -219,7 +219,7 @@ describe('gate filter – offline', () => {
     await user.click(screen.getByTestId('scanner-gate-filter-clear'))
     await user.click(screen.getByTestId('scanner-gate-filter-clear-confirm'))
     await waitFor(() => expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('All lanes'))
-    expect(window.confirm).not.toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(loadGateFilter(OWNER, EVENT_ID)).toBeNull()
     await enterCode('spectator-qr')
     expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
@@ -382,7 +382,7 @@ describe('gate filter – offline', () => {
     await waitFor(async () => expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(1))
   })
 
-  it.each(['cancelled', 'transferred', 'payment_blocked', 'refund_pending'])(
+  it.each(['cancelled', 'transferred', 'payment_blocked', 'refund_pending', 'invalid', 'inventory_retained'])(
     'keeps the red refusal for a %s ticket outside the filter instead of Wrong gate', async state => {
       const bad = await makeTicket(1320, 'bad-qr', { ticket_type: 'Spectator', ticket_type_name: 'Spectator', state })
       await prepareOffline([bad, await athlete()])
@@ -499,6 +499,25 @@ describe('gate filter – online', () => {
     expect(overlay()).toHaveTextContent('Wrong gate')
     expect(posts('/scan')).toHaveLength(0)
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+  })
+
+  it('re-checks the gate on the server ticket when a cached hold has cleared', async () => {
+    const held = await makeTicket(1003, 'held-vip-qr', { ticket_type: 'VIP', ticket_type_name: 'VIP', state: 'refund_pending', attendee_name: 'Ana Taitano' })
+    await prepareOnline([await online1(), held])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    // The server no longer holds this ticket, though the saved list still does.
+    const base = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, payload) => url.endsWith('/scan')
+      ? Promise.resolve({ data: { status: 'ready', ticket: { ...held, state: 'valid', door_check_mode: 'instant' } } })
+      : base(url, payload))
+    await enterCode('held-vip-qr')
+    await waitFor(() => expect(posts('/scan')).toHaveLength(1))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(overlay()).toHaveTextContent('Wrong gate')
+    expect(overlay()).toHaveTextContent('Ticket type: VIP. This phone admits Athlete Check-In.')
+    expect(screen.queryByRole('dialog', { name: /CHECK/ })).not.toBeInTheDocument()
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+    expect(posts('/sync')).toHaveLength(0)
   })
 
   it('refuses a wrong-lane ticket that only appears after the ticket list refreshes mid-scan', async () => {
