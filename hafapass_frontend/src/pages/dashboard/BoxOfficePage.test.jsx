@@ -271,6 +271,78 @@ describe('uncertain box office sale', () => {
   })
 })
 
+describe('admission context and age alerts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.sessionStorage.clear()
+  })
+
+  it('shows age alert for restricted types from admission context', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data:
+      url === '/config' ? { launch_capabilities: { door_card: true } }
+      : url === '/organizer/card_present_account' ? { payment_ready: true }
+      : url.endsWith('/summary') ? {}
+      : url.endsWith('/admission_context') ? { rows: [
+        { ticket_type_id: 7, ticket_type_name: 'VIP', admission_event_id: 37, restricted: true,
+          door_check_mode: 'verify', door_alert_label: 'CHECK ID · 18+ — VIP only', min_age: 18,
+          stored_door_check_mode: 'instant' }
+      ] }
+      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+          ticket_types: [{ id: 7, name: 'VIP', price_cents: 2000, current_price_cents: 2000,
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+    }))
+    mountBoxOffice()
+    expect(await screen.findByText('CHECK ID · 18+ — VIP only')).toBeInTheDocument()
+  })
+
+  it('disables admit-now for types restricted via admission context even when stored as instant', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data:
+      url === '/config' ? { launch_capabilities: { door_card: true } }
+      : url === '/organizer/card_present_account' ? { payment_ready: true }
+      : url.endsWith('/summary') ? {}
+      : url.endsWith('/admission_context') ? { rows: [
+        { ticket_type_id: 7, ticket_type_name: 'GA', admission_event_id: 37, restricted: true,
+          door_check_mode: 'verify', door_alert_label: 'CHECK ID · 21+', min_age: 21,
+          stored_door_check_mode: 'instant' }
+      ] }
+      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+          ticket_types: [{ id: 7, name: 'GA', price_cents: 1000, current_price_cents: 1000,
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+    }))
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add GA' }))
+    const checkbox = screen.getByLabelText(/Sell and admit now/)
+    expect(checkbox).toBeDisabled()
+  })
+
+  it('displays scan_now directive after a restricted cash sale completes unadmitted', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data:
+      url === '/config' ? { launch_capabilities: { door_card: true } }
+      : url === '/organizer/card_present_account' ? { payment_ready: true }
+      : url.endsWith('/summary') ? {}
+      : url.endsWith('/admission_context') ? { rows: [] }
+      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+          ticket_types: [{ id: 7, name: 'VIP', price_cents: 2000, current_price_cents: 2000,
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+    }))
+    apiClient.post.mockResolvedValueOnce({ data: {
+      id: 922, status: 'completed', total_cents: 2000, admitted_count: 0,
+      receipt: { id: 922, reference: 'HP-922', status: 'completed', total_cents: 2000,
+        event_title: 'Door Event', admissions: [], email_available: true },
+      scan_now: { message: 'Scan now · check ID',
+        restricted_types: [{ ticket_type_id: 7, name: 'VIP', min_age: 18 }],
+        admission_event_id: 37 }
+    } })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add VIP' }))
+    await user.click(screen.getByRole('button', { name: /Process sale/ }))
+    expect(await screen.findByText('Scan now · check ID')).toBeInTheDocument()
+    expect(screen.getByText(/VIP — CHECK ID · 18\+/)).toBeInTheDocument()
+  })
+})
+
 it.each([
   [false, true, "Clover reader payments are unavailable. Use cash. Never record a card payment manually."],
   [false, false, "Clover reader payments are unavailable. Use cash. Never record a card payment manually."],
