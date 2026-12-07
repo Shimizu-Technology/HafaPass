@@ -291,6 +291,21 @@ function BoxOfficePageSession({ id, identity }) {
     }
   }, [id, requestApi, current, identity.organizationId, legacyStorageKey, saleStorageKey, locationStorageKey])
 
+  const [admissionContext, setAdmissionContext] = useState(null)
+  const admissionContextGeneration = useRef(0)
+  const fetchAdmissionContext = useCallback(async () => {
+    const generation = ++admissionContextGeneration.current
+    const canApply = () => current() && generation === admissionContextGeneration.current
+    if (!current()) return
+    try {
+      const res = await requestApi('get', `/organizer/events/${id}/box_office/admission_context`)
+      if (!canApply()) return
+      setAdmissionContext(res.data?.rows || [])
+    } catch {
+      // Admission context is advisory — a failure does not block sales.
+    }
+  }, [id, requestApi, current])
+
   const fetchSummary = useCallback(async () => {
     const generation = ++summaryLoadGeneration.current
     const canApply = () => current() && generation === summaryLoadGeneration.current
@@ -340,7 +355,7 @@ function BoxOfficePageSession({ id, identity }) {
     resetTender()
   }
 
-  useEffect(() => { fetchEvent(); fetchSummary(); fetchCardAccount() }, [fetchCardAccount, fetchEvent, fetchSummary])
+  useEffect(() => { fetchEvent(); fetchSummary(); fetchCardAccount(); fetchAdmissionContext() }, [fetchAdmissionContext, fetchCardAccount, fetchEvent, fetchSummary])
 
   // Refresh the local clock every minute (and when returning to the tab) so a
   // box-office page left open across doors-open or event-end updates the
@@ -405,8 +420,15 @@ function BoxOfficePageSession({ id, identity }) {
   const passTypes = cartTypes.filter(type => type.is_pass)
   const hasPassInCart = passTypes.length > 0
   const mustSelectPass = !cartTypes.length && event?.ticket_types?.length > 0 && event.ticket_types.every(type => type.is_pass)
-  const hasVerifyInCart = Boolean(event?.ticket_types?.some(tt => tt.door_check_mode === 'verify' && (quantities[tt.id] || 0) > 0))
-  const verifyOnlyEvent = Boolean(event?.ticket_types?.length && event.ticket_types.every(tt => tt.door_check_mode === 'verify'))
+  const isTypeRestricted = (typeId) => {
+    if (admissionContext) {
+      return admissionContext.some(row => row.ticket_type_id === typeId && row.restricted)
+    }
+    const tt = event?.ticket_types?.find(t => t.id === typeId)
+    return tt?.door_check_mode === 'verify'
+  }
+  const hasVerifyInCart = Boolean(event?.ticket_types?.some(tt => isTypeRestricted(tt.id) && (quantities[tt.id] || 0) > 0))
+  const verifyOnlyEvent = Boolean(event?.ticket_types?.length && event.ticket_types.every(tt => isTypeRestricted(tt.id)))
   const admitWindow = event?.box_office_admit_window
   const hasAdmitWindow = Boolean(event && Object.prototype.hasOwnProperty.call(event, 'box_office_admit_window'))
   const admitWindowOpensAtMs = admitWindow?.opens_at ? Date.parse(admitWindow.opens_at) : Number.NaN
@@ -509,9 +531,9 @@ function BoxOfficePageSession({ id, identity }) {
     setSalesRefreshToken(value => value + 1)
   }
 
-  const clearPendingAndReset = (completedOrder, tenderSummary = null) => {
+  const clearPendingAndReset = (completedOrder, tenderSummary = null, scanNow = null) => {
     if (['completed', 'partially_refunded', 'refunded'].includes(completedOrder.status)) {
-      setLastOrder({ id: completedOrder.id, receipt: completedOrder.receipt, fresh: true, tenderSummary })
+      setLastOrder({ id: completedOrder.id, receipt: completedOrder.receipt, fresh: true, tenderSummary, scanNow })
       try {
         window.sessionStorage.setItem(receiptStorageKey, String(completedOrder.id))
       } catch {
@@ -683,7 +705,7 @@ function BoxOfficePageSession({ id, identity }) {
         })
         return
       }
-      clearPendingAndReset(res.data, capturedTender)
+      clearPendingAndReset(res.data, capturedTender, res.data?.scan_now)
     } catch (err) {
       if (!current()) return
       if (isCheckoutBusy(err)) {
@@ -799,8 +821,18 @@ function BoxOfficePageSession({ id, identity }) {
         <button type="button" onClick={fetchEvent} disabled={accessRefreshing} className="min-h-11 font-semibold underline disabled:opacity-50">Retry</button>
       </div>}
 
-      {lastOrder && !pendingSale && <BoxOfficeReceipt key={lastOrder.id} eventId={id} order={lastOrder}
-        requestApi={requestApi} current={current} onReceiptChange={updateReceipt} />}
+      {lastOrder && !pendingSale && <>
+        {lastOrder.scanNow && <div className="mb-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4" role="alert">
+          <p className="text-base font-bold text-amber-900">{lastOrder.scanNow.message}</p>
+          {lastOrder.scanNow.restricted_types?.map(rt => (
+            <p key={rt.ticket_type_id} className="mt-1 text-sm font-semibold text-amber-800">
+              {rt.name} — CHECK ID · {rt.min_age}+
+            </p>
+          ))}
+        </div>}
+        <BoxOfficeReceipt key={lastOrder.id} eventId={id} order={lastOrder}
+          requestApi={requestApi} current={current} onReceiptChange={updateReceipt} />
+      </>}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Left: Ticket Selection */}
@@ -859,6 +891,7 @@ function BoxOfficePageSession({ id, identity }) {
           ) : event.ticket_types?.map(tt => {
             const available = availableAtLocation(event, tt, salesLocation)
             const held = heldAtLocation(event, tt.id, salesLocation)
+            const ageAlert = admissionContext?.find(row => row.ticket_type_id === tt.id && row.restricted)
             return (
               <div key={tt.id} className="flex items-center justify-between p-4 sm:p-5 bg-white border border-neutral-200 rounded-xl">
                 <div className="min-w-0 mr-4">
@@ -866,6 +899,7 @@ function BoxOfficePageSession({ id, identity }) {
                   <p className="text-sm text-neutral-500">
                     ${((tt.current_price_cents ?? tt.price_cents) / 100).toFixed(2)} · {available === Number.MAX_SAFE_INTEGER ? 'Unlimited' : `${available} at door`}
                   </p>
+                  {ageAlert && <p className="text-sm font-semibold text-amber-700">{ageAlert.door_alert_label}</p>}
                   {held !== null && <p className="text-sm font-medium text-neutral-700">{t('inventoryHolds.heldAtLocation', { count: held })}</p>}
                 </div>
                 <div className="flex items-center gap-3 shrink-0">

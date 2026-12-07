@@ -4,7 +4,11 @@ module Commerce
   class CashSaleCreator
     class Conflict < StandardError; end
 
-    Result = Data.define(:order, :replayed)
+    Result = Data.define(:order, :replayed, :scan_now_directive) do
+      def initialize(order:, replayed:, scan_now_directive: nil)
+        super
+      end
+    end
 
     DUPLICATE_WAIT_SECONDS = 1
     DUPLICATE_POLL_SECONDS = 0.02
@@ -68,7 +72,6 @@ module Commerce
 
           admitted_at = Time.current if admit_now?
           admission_event = validate_admit_now!(location_entry, locked_events, admitted_at) if admit_now?
-
           order = OrderCreator.call(
             event: event,
             user: nil,
@@ -92,11 +95,22 @@ module Commerce
           ).order
 
           admitted_actions = []
+          scan_now_directive = nil
           if admit_now?
+            id_checks = build_id_checks_for_tickets(order, admission_event, admitted_at) if id_check_capable?
             begin
-              admitted_actions = Admissions::BoxOfficeAdmitter.call(order: order, actor: user, request: request, occurred_at: admitted_at, event: admission_event)
+              admitted_actions = Admissions::BoxOfficeAdmitter.call(
+                order: order, actor: user, request: request, occurred_at: admitted_at,
+                event: admission_event, id_checks_by_ticket: id_checks || {}
+              )
+            rescue Admissions::IdEvidence::VerificationRequired
+              scan_now_directive = build_scan_now_directive(order, admission_event, admitted_at)
             rescue Ticket::AdmissionError => e
-              raise OrderCreator::CheckoutError, e.message
+              if id_check_capable? && e.message.include?("door verification")
+                scan_now_directive = build_scan_now_directive(order, admission_event, admitted_at)
+              else
+                raise OrderCreator::CheckoutError, e.message
+              end
             end
           end
 
@@ -117,7 +131,7 @@ module Commerce
             request: request
           )
           claim&.attempt&.reserve!(order)
-          Result.new(order: order, replayed: false)
+          Result.new(order: order, replayed: false, scan_now_directive: scan_now_directive)
         end
       end
 
@@ -179,7 +193,7 @@ module Commerce
       end
 
       selected = event.ticket_types.where(id: requested_ticket_type_ids).includes(:ticket_type_included_events).to_a
-      if selected.any? { |type| type.door_check_mode == "verify" }
+      if !id_check_capable? && selected.any? { |type| type.door_check_mode == "verify" }
         raise OrderCreator::CheckoutError,
           "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
       end
@@ -210,6 +224,60 @@ module Commerce
       end
 
       event
+    end
+
+    def id_check_capable?
+      @id_check_capable ||= ActiveModel::Type::Boolean.new.cast(parameters["id_check_capable"]) == true
+    end
+
+    def build_id_checks_for_tickets(order, admission_event, at)
+      scope_entries = Array(parameters["id_check_scope"])
+      checks_by_type = {}
+      scope_entries.each do |entry|
+        entry = entry.stringify_keys if entry.respond_to?(:stringify_keys)
+        next unless entry.is_a?(Hash)
+
+        type_id = entry["ticket_type_id"].to_i
+        next unless type_id.positive?
+
+        checks_by_type[type_id] = {
+          id_check_capable: true,
+          id_check_outcome: entry["outcome"].to_s,
+          id_check: entry.slice("min_age", "rule_version", "service_day", "credential_hash").transform_keys(&:to_s)
+        }
+      end
+
+      ticket_checks = {}
+      order.tickets.where(event_id: admission_event.id).includes(:ticket_type).each do |ticket|
+        next if ticket.pass_parent?
+        type_check = checks_by_type[ticket.ticket_type_id]
+        if type_check
+          scope = Admissions::IdEvidence.scope(ticket, event: admission_event, at: at)
+          ticket_checks[ticket.id] = type_check.merge(
+            id_check: (type_check[:id_check] || {}).merge(
+              "credential_hash" => scope&.fetch("credential_hash", nil)
+            ).compact
+          )
+        end
+      end
+      ticket_checks
+    end
+
+    def build_scan_now_directive(order, admission_event, at)
+      restricted_types = order.order_items.includes(:ticket_type).filter_map do |item|
+        type = item.ticket_type
+        min_age = AgeRestrictions::Resolver.effective_min_age(event: admission_event, ticket_type: type)
+        next unless min_age && [18, 21].include?(min_age)
+
+        { ticket_type_id: type.id, name: type.name, min_age: min_age }
+      end
+
+      {
+        message: "Scan now · check ID",
+        restricted_types: restricted_types,
+        admission_event_id: admission_event.id,
+        service_day: admission_event.occupancy_day_for(at).iso8601
+      }
     end
 
     def requested_ticket_type_ids
@@ -244,6 +312,13 @@ module Commerce
         # Preserve the legacy digest when neither new field is active so a
         # pre-deploy saved sale whose response was lost replays without 409.
         requested["admit_now"] = true if admit_now?
+        requested["id_check_capable"] = true if id_check_capable?
+        if id_check_capable? && parameters["id_check_scope"].present?
+          requested["id_check_scope"] = Admissions::IdEvidence.fingerprint(
+            id_check_capable: true,
+            id_check: parameters["id_check_scope"]
+          )
+        end
         location = parameters["sales_location"].to_s.strip.presence
         requested["sales_location"] = location if location
         requested["seat_hold_digest"] = Digest::SHA256.hexdigest(parameters["seat_hold_token"].to_s)

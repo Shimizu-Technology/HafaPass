@@ -186,13 +186,16 @@ module Api
             event: @event,
             user: current_user,
             parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token,
-              :expected_total_cents, :admit_now, :sales_location,
-              line_items: [:ticket_type_id, :quantity], registration_answers: {}),
+              :expected_total_cents, :admit_now, :sales_location, :id_check_capable,
+              line_items: [:ticket_type_id, :quantity], registration_answers: {},
+              id_check_scope: [:ticket_type_id, :outcome, :min_age, :rule_version, :service_day, :credential_hash]),
             idempotency_key: request.headers["Idempotency-Key"],
             request: request
           )
 
-          render json: order_json(result.order), status: result.replayed ? :ok : :created
+          json = order_json(result.order)
+          json[:scan_now] = result.scan_now_directive if result.scan_now_directive
+          render json: json, status: result.replayed ? :ok : :created
         rescue CheckoutAttempt::Conflict => e
           payload = { error: e.message, reconciliation_required: e.recovery_required }
           payload[:terminal_state] = "failed" unless e.recovery_required
@@ -223,6 +226,13 @@ module Api
           }
           payload[:terminal_state] = "failed" if attempt&.status_failed? && !reconciliation_required
           render json: payload, status: status
+        end
+
+        # GET /api/v1/organizer/events/:event_id/box_office/admission_context
+        def admission_context
+          response.headers["Cache-Control"] = "private, no-store"
+          rows = Admissions::BoxOfficeContext.call(event: @event)
+          render json: { rows: rows }
         end
 
         # GET /api/v1/organizer/events/:event_id/box_office/summary

@@ -279,6 +279,7 @@ Rails.application.routes.draw do
           end
           # Box Office (door sales)
           resource :box_office, only: [:create], controller: "box_office" do
+            get :admission_context
             get :summary
             get :drawer_report
             post :issue_offline_pack

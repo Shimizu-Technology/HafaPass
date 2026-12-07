@@ -123,7 +123,23 @@ module Api
           state = sale_state(order, payment)
           state = "confirming" if provider_paid && %w[waiting failed expired cancelled].include?(state)
           paid = state == "paid" && tickets_available?(order)
-          {
+
+          order_type_ids = order.order_items.pluck(:ticket_type_id).uniq
+          context_rows = Admissions::BoxOfficeContext.call(event: @event)
+          relevant_restricted = context_rows.select { |r| r[:restricted] && order_type_ids.include?(r[:ticket_type_id]) }
+
+          scan_now = nil
+          if paid && relevant_restricted.any?
+            scan_now = {
+              message: "Scan now · check ID",
+              restricted_types: relevant_restricted.map { |r| { ticket_type_id: r[:ticket_type_id], name: r[:ticket_type_name], min_age: r[:min_age] } }.uniq,
+              admission_event_id: @event.id
+            }
+          end
+
+          age_alerts = relevant_restricted.map { |r| r[:door_alert_label] }.compact.uniq if relevant_restricted.any?
+
+          json = {
             id: order.id,
             reference: order.reference,
             status: state,
@@ -141,6 +157,9 @@ module Api
             link_email_status: order.message_deliveries.find_by(template: "door_payment_link")&.status,
             tickets: paid ? ticket_json(order) : []
           }
+          json[:scan_now] = scan_now if scan_now
+          json[:age_alerts] = age_alerts if age_alerts&.any?
+          json
         end
 
         def terminal_state(order, payment: order.payments.sole)
