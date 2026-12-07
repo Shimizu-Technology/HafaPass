@@ -169,7 +169,8 @@ module OrganizerFees
         end
 
         entry = post_entry!(agreement, kind: "invoice_void", source: "manual", amount_cents: amount,
-          invoice_delta_cents: -amount, invoice_reference: reference, reason: reason, key: key)
+          invoice_delta_cents: -amount, invoice_reference: reference, reason: reason, key: key,
+          metadata: amount_binding)
         audit!("organizer_fees.invoice_voided", agreement, entry: entry)
         Account.new(event, agreement: agreement)
       end
@@ -212,7 +213,7 @@ module OrganizerFees
         entry = post_entry!(agreement, kind: "collection", source: "manual", amount_cents: amount,
           invoice_delta_cents: -applied, reference: reference, invoice_reference: invoice_reference,
           balance_adjustment: adjustment, reason: note, key: key,
-          metadata: { applied_to_invoice_cents: applied, received_on: received_on }.compact)
+          metadata: { applied_to_invoice_cents: applied, received_on: received_on }.compact.merge(amount_binding))
         rebalanced = rebalance!(agreement, Account.new(event, agreement: agreement))
         audit!("organizer_fees.collection_recorded", agreement, entry: entry,
           metadata: { rebalance_entry_ids: rebalanced.map(&:id) })
@@ -255,7 +256,7 @@ module OrganizerFees
 
         delta = kind == "credit" ? -amount : amount
         entry = post_entry!(agreement, kind: kind, line: line, source: "manual", amount_cents: amount,
-          due_delta_cents: delta, reason: reason, key: key)
+          due_delta_cents: delta, reason: reason, key: key, metadata: amount_binding)
         rebalanced = rebalance!(agreement, Account.new(event, agreement: agreement))
         audit!("organizer_fees.corrected", agreement, entry: entry, metadata: { rebalance_entry_ids: rebalanced.map(&:id) })
         Account.new(event, agreement: agreement)
@@ -448,14 +449,17 @@ module OrganizerFees
     # A retry with the same key returns the account unchanged. The key binds
     # the whole request: the same key with a different action, line, cited
     # adjustment, invoice, reference, reason, receipt date or amount is
-    # refused, never answered with the earlier result. An omitted amount
-    # matches the amount first posted (the default it resolved to); amounts
-    # compare as parsed cents, so "0050" replays "50".
+    # refused, never answered with the earlier result. Whether an amount was
+    # supplied is part of the request: a void that omitted it (and so took what
+    # was open) replays only without one, and a request that named an amount
+    # never replays as "whatever is open". Amounts compare as parsed cents, so
+    # "0050" replays "50".
     def replayed?(account, key, kind:, metadata: {}, **expected)
       entry = account.entries.find { |candidate| candidate.idempotency_key == key }
       return false unless entry
 
-      if entry.kind == kind && amount_requested? && amount_option(default: nil) != entry.amount_cents
+      if entry.kind == kind && (entry.metadata.to_h["amount_supplied"] != amount_requested? ||
+          (amount_requested? && amount_option(default: nil) != entry.amount_cents))
         raise ConflictError, "Idempotency key was already used for a different amount"
       end
       if entry.kind != kind || expected.any? { |attribute, value| entry.public_send(attribute) != value } ||
@@ -468,6 +472,11 @@ module OrganizerFees
 
     def amount_requested?
       options[:amount_cents].to_s.strip.present?
+    end
+
+    # Stored on the entry so a retry can be matched to how the amount was given.
+    def amount_binding
+      { amount_supplied: amount_requested? }
     end
 
     def key_option

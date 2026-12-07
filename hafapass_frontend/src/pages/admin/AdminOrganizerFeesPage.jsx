@@ -21,6 +21,13 @@ const ENTRY_LABELS = {
 }
 
 const toCents = value => (/^\d+(\.\d{1,2})?$/.test(String(value).trim()) ? Math.round(Number(String(value).trim()) * 100) : null)
+// The request each form sends. A reset compares these, not the raw forms, so a
+// whitespace-only edit made while the request was pending still counts as what
+// was sent, while an edit that changes the request is kept.
+const paymentBodyOf = form => ({ amount_cents: toCents(form.amount), reference: form.reference.trim(), balance_adjustment_id: form.adjustment.trim() || undefined, invoice_reference: form.invoice || undefined })
+const voidBodyOf = form => ({ amount_cents: toCents(form.amount), reason: form.reason.trim(), invoice_reference: form.invoice || undefined })
+const correctionBodyOf = form => ({ kind: form.kind, line: form.kind === 'collection_refund' ? undefined : form.line, amount_cents: toCents(form.amount), reason: form.reason.trim() })
+const sameRequest = (current, sent) => JSON.stringify(current) === JSON.stringify(sent)
 const newKey = () => window.crypto.randomUUID()
 
 // One idempotency key per submission: a retry of the same fields (after a
@@ -254,19 +261,18 @@ function FinanceActions({ data, busy, send, currency }) {
   const openInvoices = (data.invoices || []).filter(invoice => invoice.open_cents > 0)
   const correctionCents = toCents(correction.amount)
   const voidCents = toCents(voidForm.amount)
-  const voidBody = { amount_cents: voidCents, reason: voidForm.reason.trim(), invoice_reference: voidForm.invoice || undefined }
-  const correctionBody = { kind: correction.kind, line: correction.kind === 'collection_refund' ? undefined : correction.line, amount_cents: correctionCents, reason: correction.reason.trim() }
+  const voidBody = voidBodyOf(voidForm)
+  const correctionBody = correctionBodyOf(correction)
   // A confirmed write clears its form, so a second click cannot post the same
   // amount again under a fresh idempotency key. Edits typed while the request
-  // was pending are kept: reset only clears a form that still holds what was
-  // sent.
+  // was pending are kept: reset only clears a form whose request is still the
+  // one that was sent.
   const keyed = async (submission, path, body, success, reset) => {
     if (await send('post', path, body, success, { 'Idempotency-Key': submission.keyFor(body) })) {
       submission.done()
       reset()
     }
   }
-  const unchanged = (current, sent) => JSON.stringify(current) === JSON.stringify(sent)
   // Cleared once recorded, so a later remainder is not sent under the old
   // number, which the API would answer as a replay of the first invoice.
   const recordInvoice = async () => {
@@ -288,7 +294,7 @@ function FinanceActions({ data, busy, send, currency }) {
           <InvoiceChoice invoices={openInvoices} value={voidForm.invoice} onChange={invoice => setVoidForm(previous => ({ ...previous, invoice }))} currency={currency} />
           <label className="mt-2 block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={voidForm.amount} onChange={changed => setVoidForm(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="mt-2 block font-medium">Reason<input value={voidForm.reason} onChange={changed => setVoidForm(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
-          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => { const sent = voidForm; keyed(voidKey, '/void_invoice', voidBody, 'Invoice reduced.', () => setVoidForm(current => (unchanged(current, sent) ? { amount: '', reason: '', invoice: '' } : current))) }} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
+          <button type="button" disabled={busy || !voidCents || voidForm.reason.trim().length < 10} onClick={() => { keyed(voidKey, '/void_invoice', voidBody, 'Invoice reduced.', () => setVoidForm(current => (sameRequest(voidBodyOf(current), voidBody) ? { amount: '', reason: '', invoice: '' } : current))) }} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Withdraw</button>
         </div>}
       </div>
       <CollectionForm busy={busy} send={send} invoices={openInvoices} currency={currency} hint="An invoice payment or a manual settlement. Cite the manual debit if one already took it from this event." embedded />
@@ -304,7 +310,7 @@ function FinanceActions({ data, busy, send, currency }) {
           <label className="block font-medium">Amount ($)<input type="number" inputMode="decimal" min="0.01" step="0.01" value={correction.amount} onChange={changed => setCorrection(previous => ({ ...previous, amount: changed.target.value }))} className="input mt-1" /></label>
           <label className="block font-medium">Reason<input value={correction.reason} onChange={changed => setCorrection(previous => ({ ...previous, reason: changed.target.value }))} maxLength={1000} className="input mt-1" /></label>
         </div>
-        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => { const sent = correction; keyed(correctionKey, '/corrections', correctionBody, 'Correction recorded.', () => setCorrection(current => (unchanged(current, sent) ? { ...current, amount: '', reason: '' } : current))) }} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
+        <button type="button" disabled={busy || !correctionCents || correction.reason.trim().length < 10} onClick={() => { keyed(correctionKey, '/corrections', correctionBody, 'Correction recorded.', () => setCorrection(current => (sameRequest(correctionBodyOf(current), correctionBody) ? { ...current, amount: '', reason: '' } : current))) }} className="btn-secondary mt-2 !px-4 !py-2 text-sm">Record correction</button>
       </div>
     </div>
   </section>
@@ -324,13 +330,12 @@ function CollectionForm({ busy, send, hint, invoices, currency = 'usd', embedded
   const [form, setForm] = useState({ amount: '', reference: '', adjustment: '', invoice: '' })
   const submission = useSubmissionKey()
   const cents = toCents(form.amount)
-  const payload = { amount_cents: cents, reference: form.reference.trim(), balance_adjustment_id: form.adjustment.trim() || undefined, invoice_reference: form.invoice || undefined }
-  // A confirmed write clears the form unless it was edited while pending.
+  const payload = paymentBodyOf(form)
+  // A confirmed write clears the form unless its request changed while pending.
   const record = async () => {
-    const sent = form
     if (await send('post', '/collections', payload, 'Payment recorded.', { 'Idempotency-Key': submission.keyFor(payload) })) {
       submission.done()
-      setForm(current => (JSON.stringify(current) === JSON.stringify(sent) ? { amount: '', reference: '', adjustment: '', invoice: '' } : current))
+      setForm(current => (sameRequest(paymentBodyOf(current), payload) ? { amount: '', reference: '', adjustment: '', invoice: '' } : current))
     }
   }
   const body = <>

@@ -710,7 +710,9 @@ RSpec.describe OrganizerFees::Settler do
       end
       void.call
       expect { void.call }.not_to change(OrganizerFeeEntry, :count)
-      expect { void.call(amount_cents: nil) }.not_to change(OrganizerFeeEntry, :count)
+      # The amount was named, so the same key without one is a different
+      # request (it would void whatever is open), not a replay.
+      expect { void.call(amount_cents: nil) }.to raise_error(described_class::ConflictError, /different amount/)
       expect { void.call(amount_cents: " 0100 ") }.not_to change(OrganizerFeeEntry, :count)
       expect { void.call(amount_cents: 50) }.to raise_error(described_class::ConflictError, /different amount/)
       expect { void.call(reason: "A different reason entirely") }.to raise_error(described_class::ConflictError, /different request/)
@@ -727,10 +729,39 @@ RSpec.describe OrganizerFees::Settler do
       described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 12",
         idempotency_key: "payment-key-0001")
       expect do
+        described_class.record_collection!(event: event, actor: admin, reference: "Check 12",
+          idempotency_key: "payment-key-0001")
+      end.to raise_error(described_class::ConflictError, /different amount/)
+      expect do
         described_class.record_collection!(event: event, actor: admin, amount_cents: 100, reference: "Check 13",
           idempotency_key: "payment-key-0001")
       end.to raise_error(described_class::ConflictError, /different request/)
       expect(account.entries.count { |entry| entry.source == "manual" && entry.kind != "invoice" }).to eq(2)
+    end
+
+    it "binds whether an amount was supplied to the key of a void or correction" do
+      agreement!(assisted_days: [])
+      cash_sale!(8)
+      complete_event!
+      settle!
+      described_class.invoice!(event: event, actor: admin, invoice_reference: "INV-A-001", amount_cents: 300)
+
+      void = ->(**changes) do
+        described_class.void_invoice!(event: event, actor: admin, reason: "Organizer disputed the invoice",
+          idempotency_key: "void-omit-0001", **changes)
+      end
+      void.call
+      expect(account.invoice_open_cents).to eq(0)
+      expect { void.call }.not_to change(OrganizerFeeEntry, :count)
+      expect { void.call(amount_cents: 300) }.to raise_error(described_class::ConflictError, /different amount/)
+
+      correct = ->(**changes) do
+        described_class.correct!(event: event, actor: admin, kind: "charge", line: "cash_ticket_fee",
+          reason: "Organizer asked for one more ticket", idempotency_key: "correct-key-0001", **changes)
+      end
+      correct.call(amount_cents: 50)
+      expect { correct.call(amount_cents: 50) }.not_to change(OrganizerFeeEntry, :count)
+      expect { correct.call }.to raise_error(described_class::ConflictError, /different amount/)
     end
 
     it "answers a key another event took at the same moment with a conflict, not a server error" do
@@ -954,6 +985,32 @@ RSpec.describe OrganizerFees::Settler do
       expect(payout).to have_attributes(status: "failed", failure_code: "organizer_fees_changed")
       expect(PayoutGateway).not_to have_received(:submit)
       expect(AuditLog.where(auditable: payout, action: "payout.submission_requested")).to be_empty
+      expect(PayoutSchedule.for(event).in_flight_cents).to eq(0)
+    end
+
+    it "counts the payout being submitted as proceeds when rechecking organizer fees" do
+      agreement!(assisted_days: [])
+      cash_sale!(4)
+      record_card_sale!(event, ticket_type: card_type, quantity: 10)
+      complete_event!
+      PayoutReserves.hold!(event: event, actor: admin)
+      settle!
+      settlement = finalize!
+      create(:connected_account, organization: organization)
+      # A manual charge after the reservation leaves assessments current and no
+      # blocker, but puts a fee due that is not invoiced. The reserved payout is
+      # no longer owed proceeds, so only its own amount keeps the guard shut.
+      allow_any_instance_of(PayoutCreator).to receive(:reserve!).and_wrap_original do |original, *args|
+        original.call(*args).tap do
+          described_class.correct!(event: event, actor: admin, kind: "charge", line: "cash_ticket_fee", amount_cents: 50,
+            reason: "Organizer asked for one more ticket", idempotency_key: "late-charge-0001")
+        end
+      end
+      expect { PayoutCreator.call(settlement: settlement, actor: admin, idempotency_key: "late-charge-1") }
+        .to raise_error(PayoutCreator::PayoutError, "Settle organizer fees before paying out this event")
+      expect(Payout.find_by!(idempotency_key: "late-charge-1"))
+        .to have_attributes(status: "failed", failure_code: "organizer_fees_changed")
+      expect(PayoutGateway).not_to have_received(:submit)
       expect(PayoutSchedule.for(event).in_flight_cents).to eq(0)
     end
 
