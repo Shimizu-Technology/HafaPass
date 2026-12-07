@@ -2432,28 +2432,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "units > 0", name: "promo_redemptions_units_positive"
   end
 
-  create_table "promoter_commission_adjustments", force: :cascade do |t|
-    t.bigint "order_id", null: false
-    t.bigint "referral_attribution_id", null: false
-    t.bigint "authorized_by_user_id", null: false
-    t.bigint "reconciliation_exception_id", null: false
-    t.bigint "dispute_id"
-    t.string "request_key", limit: 128, null: false
-    t.string "request_digest", limit: 128, null: false
-    t.string "approved_reason", limit: 500, null: false
-    t.integer "authorized_credit_cents", null: false
-    t.datetime "approved_at", null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["authorized_by_user_id"], name: "index_promoter_commission_adjustments_on_authorizer"
-    t.index ["dispute_id"], name: "index_promoter_commission_adjustments_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
-    t.index ["order_id", "request_key"], name: "index_promoter_commission_adjustments_on_order_request_key", unique: true
-    t.index ["order_id"], name: "index_promoter_commission_adjustments_on_order_id"
-    t.index ["reconciliation_exception_id"], name: "index_promoter_commission_adjustments_on_exception_id"
-    t.index ["referral_attribution_id"], name: "index_promoter_commission_adjustments_on_attribution_id"
-    t.check_constraint "authorized_credit_cents >= 0", name: "promoter_commission_adjustments_authorized_credit_nonnegative"
-  end
-
   create_table "promoter_commission_entries", force: :cascade do |t|
     t.integer "amount_cents", null: false
     t.datetime "created_at", null: false
@@ -2471,25 +2449,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["refund_id"], name: "index_promoter_commission_entries_on_refund_id"
     t.check_constraint "amount_cents <> 0", name: "promoter_commission_entries_amount_nonzero"
     t.check_constraint "kind = ANY (ARRAY[0, 1, 2])", name: "promoter_commission_entries_kind_valid"
-  end
-
-  create_table "promoter_commission_sale_effects", force: :cascade do |t|
-    t.bigint "order_id", null: false
-    t.bigint "referral_attribution_id", null: false
-    t.bigint "promoter_id", null: false
-    t.bigint "refund_id"
-    t.bigint "dispute_id"
-    t.integer "reversed_cents", null: false
-    t.datetime "applied_at", null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["dispute_id"], name: "index_promoter_commission_sale_effects_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
-    t.index ["order_id"], name: "index_promoter_commission_sale_effects_on_order_id"
-    t.index ["promoter_id"], name: "index_promoter_commission_sale_effects_on_promoter_id"
-    t.index ["referral_attribution_id"], name: "index_promoter_commission_sale_effects_on_attribution_id"
-    t.index ["refund_id"], name: "index_promoter_commission_sale_effects_on_refund_id", unique: true, where: "(refund_id IS NOT NULL)"
-    t.check_constraint "((refund_id IS NOT NULL)::integer + (dispute_id IS NOT NULL)::integer) = 1", name: "promoter_commission_sale_effects_source_exclusive"
-    t.check_constraint "reversed_cents >= 0", name: "promoter_commission_sale_effects_reversed_nonnegative"
   end
 
   create_table "promoters", force: :cascade do |t|
@@ -3406,7 +3365,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "updated_at", null: false
     t.index ["actor_id"], name: "index_sponsor_comp_corrections_on_actor_id"
     t.index ["inventory_allocation_id"], name: "index_sponsor_comp_corrections_on_inventory_allocation_id"
-    t.index ["old_ticket_id"], name: "index_sponsor_comp_corrections_on_old_ticket_id"
     t.index ["old_ticket_id"], name: "index_sponsor_comp_corrections_unique_old_ticket", unique: true
     t.index ["replacement_ticket_id"], name: "index_sponsor_comp_corrections_on_replacement_ticket_id"
     t.index ["sponsor_package_id", "request_key_digest"], name: "index_sponsor_comp_corrections_unique_package_key", unique: true

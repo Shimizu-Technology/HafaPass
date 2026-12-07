@@ -7,14 +7,14 @@ module Sponsors
   # context is bound to that transaction, so it cannot be replayed later or
   # passed in from a request.
   class CompContext
-    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest
+    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest, :correction_pass_basis
 
-    def self.build(correction: false, **)
-      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction, **)
+    def self.build(correction: false, correction_pass_basis: nil, **)
+      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction, correction_pass_basis: correction_pass_basis, **)
     end
 
     def initialize(transaction:, package:, events_by_id:, ticket_types_by_id:, allocations_by_type_id:, tiers_by_type_id:,
-      order_key_digest:, request_digest:, correction: false)
+      order_key_digest:, request_digest:, correction: false, correction_pass_basis: nil)
       @transaction = transaction
       @package = package
       @events_by_id = events_by_id.dup.freeze
@@ -24,6 +24,7 @@ module Sponsors
       @order_key_digest = order_key_digest
       @request_digest = request_digest
       @correction = correction
+      @correction_pass_basis = correction_pass_basis&.freeze
       freeze
     end
     private_class_method :new

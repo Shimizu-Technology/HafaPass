@@ -766,7 +766,11 @@ module Commerce
           if item.ticket_type.pass?
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
-            pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+            pass_basis, pass_missed = if order.correction_pass_basis.present?
+              [order.correction_pass_basis, []]
+            else
+              Passes::Issuance.basis(order, nights)
+            end
             # One query per line: with no published waiver on the pass event or
             # any night, no admission can need a signing link.
             pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *nights.map(&:id)]).exists?

@@ -195,8 +195,9 @@ module Sponsors
     end
 
     # Same-slot correction (Sponsors::CorrectComp). Attempt first, then
-    # organization FOR NO KEY UPDATE → selling and pass events → original
-    # order → root ticket + children → types → allocation → package → tiers.
+    # organization FOR NO KEY UPDATE → selling and pass events by ID →
+    # original order → root ticket + all children by ID → ticket type →
+    # allocation FOR NO KEY UPDATE → package FOR NO KEY UPDATE → tiers FOR SHARE.
     def lock_correction!(ticket, attempt, lease_token)
       Passes::Locking.with_lock_retry do
         SponsorPackage.transaction do
@@ -205,17 +206,23 @@ module Sponsors
           @package.organization.lock!("FOR NO KEY UPDATE")
 
           order = ticket.order
-          events = Passes::Locking.lock_events_for_order!(order)
-
-          order.lock!
-
           allocation = ticket.inventory_allocation
           raise Invalid, "Select an active sponsor comp ticket from this hold." unless allocation
 
+          pass_night_ids = Array(ticket.pass_night_event_ids)
+          type_night_ids = TicketTypeIncludedEvent.where(ticket_type_id: allocation.ticket_type_id).pluck(:included_event_id)
+          all_event_ids = ([order.event_id] + pass_night_ids + type_night_ids).uniq.sort
+          events = Event.where(id: all_event_ids).order(:id).lock("FOR NO KEY UPDATE").to_a
+
+          order.lock!
+
+          root = ticket.lock!
+          children = root.child_tickets.order(:id).lock.to_a
+
+          type = TicketType.lock.find(allocation.ticket_type_id)
           hold = InventoryAllocation.lock("FOR NO KEY UPDATE").find(allocation.id)
           raise Invalid, "This hold is not linked to the package." unless hold.sponsor_package_id == @package.id
 
-          type = TicketType.lock.find(hold.ticket_type_id)
           @package.lock!("FOR NO KEY UPDATE")
 
           tiers = lock_active_tiers!([type])
@@ -228,7 +235,7 @@ module Sponsors
           authorize_inventory!
           authorize!(:manage_attendees, event: @events.fetch(type.event_id))
 
-          yield @events, @types, hold, tiers
+          yield @events, @types, hold, tiers, root, children
         end
       end
     end

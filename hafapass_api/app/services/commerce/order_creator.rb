@@ -315,7 +315,10 @@ module Commerce
           expires_at: expires_at
         )
 
-        order.skip_allocation_stock_increment = true if @sponsor_comp_context&.correction?
+        if @sponsor_comp_context&.correction?
+          order.skip_allocation_stock_increment = true
+          order.correction_pass_basis = @sponsor_comp_context.correction_pass_basis
+        end
 
         if event.live_money_proof_candidate?
           LiveMoneyProofAuthorizations::Manager.claim!(
@@ -1262,6 +1265,7 @@ module Commerce
     # sums the same rows as committed_for/remaining_for, per event).
     def enforce_event_capacity!(selections, offer: nil, at:)
       return if selections.empty?
+      return if @sponsor_comp_context&.correction?
 
       requested_quantity = selections.sum { |selection| additional_capacity_demand(selection) }
 

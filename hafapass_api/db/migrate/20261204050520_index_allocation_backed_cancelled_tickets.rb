@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class IndexAllocationBackedCancelledTickets < ActiveRecord::Migration[7.2]
+class IndexAllocationBackedCancelledTickets < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 
   def change

@@ -415,5 +415,73 @@ describe('Sponsors workspace', () => {
       })
       expect(config.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/)
     })
+
+    const correctionSuccess = {
+      data: { replayed: false, correction_id: 1, old_ticket_id: 100,
+        replacement_order: { id: 10, recipient_name: 'New Guest', ticket_count: 1, face_value_cents: 4000 } }
+    }
+    const httpError = (status, data = {}) => ({ response: { status, data: { error: `Refused ${status}`, ...data } } })
+
+    it('preserves the idempotency key after an uncertain error and clears it on edit', async () => {
+      const user = userEvent.setup()
+      openWithComps()
+      apiClient.request
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValueOnce(correctionSuccess)
+      mount()
+      await user.click((await screen.findAllByRole('button', { name: 'Correct' }))[0])
+      await user.type(screen.getByLabelText('Replacement name'), 'New Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'new@example.test')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+
+      const firstKey = apiClient.request.mock.calls[0][0].headers['Idempotency-Key']
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Correct comp' })).toBeEnabled())
+
+      // Retry sends the same key
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(2))
+      expect(apiClient.request.mock.calls[1][0].headers['Idempotency-Key']).toBe(firstKey)
+    })
+
+    it('starts a new key when the recipient fields are edited after an uncertain error', async () => {
+      const user = userEvent.setup()
+      openWithComps()
+      apiClient.request
+        .mockRejectedValueOnce(httpError(502))
+        .mockResolvedValueOnce(correctionSuccess)
+      mount()
+      await user.click((await screen.findAllByRole('button', { name: 'Correct' }))[0])
+      await user.type(screen.getByLabelText('Replacement name'), 'Old Name')
+      await user.type(screen.getByLabelText('Replacement email'), 'old@example.test')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      const firstKey = apiClient.request.mock.calls[0][0].headers['Idempotency-Key']
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Correct comp' })).toBeEnabled())
+      await user.clear(screen.getByLabelText('Replacement name'))
+      await user.type(screen.getByLabelText('Replacement name'), 'New Name')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(2))
+      expect(apiClient.request.mock.calls[1][0].headers['Idempotency-Key']).not.toBe(firstKey)
+    })
+
+    it('disables correction fields while a request is in flight', async () => {
+      const user = userEvent.setup()
+      openWithComps()
+      let resolveRequest
+      apiClient.request.mockImplementation(() => new Promise(resolve => { resolveRequest = resolve }))
+      mount()
+      await user.click((await screen.findAllByRole('button', { name: 'Correct' }))[0])
+      await user.type(screen.getByLabelText('Replacement name'), 'New Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'new@example.test')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+
+      expect(screen.getByLabelText('Replacement name')).toBeDisabled()
+      expect(screen.getByLabelText('Replacement email')).toBeDisabled()
+
+      resolveRequest(correctionSuccess)
+    })
   })
 })

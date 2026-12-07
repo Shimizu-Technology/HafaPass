@@ -210,24 +210,40 @@ function CompIssuer({ line, packageData, busy, mutate, onDone, unresolved, onUnr
   </form>
 }
 
-function CompCorrector({ ticketId, packageData, busy, mutate, onDone }) {
-  const requestKey = useRef(null)
-  const [retrying, setRetrying] = useState(false)
-  const forgetAttempt = () => { requestKey.current = null; setRetrying(false) }
+function CompCorrector({ ticketId, packageData, busy, mutate, onDone, unresolved, onUnresolved }) {
+  const [fields, setFieldsState] = useState(unresolved?.fields ?? { name: '', email: '', phone: '' })
+  const [retrying, setRetrying] = useState(Boolean(unresolved))
+  const requestKey = useRef(unresolved?.key ?? null)
+  const forgetAttempt = () => {
+    requestKey.current = null
+    setRetrying(false)
+    onUnresolved(null)
+  }
+  const setFields = next => {
+    if (busy) return
+    forgetAttempt()
+    setFieldsState(next)
+  }
+  const update = (field, value) => setFields({ ...fields, [field]: value })
 
   return <form className="space-y-3 rounded-lg bg-amber-50 p-3" onSubmit={event => {
     event.preventDefault()
+    if (busy) return
     requestKey.current ||= crypto.randomUUID()
     const sentKey = requestKey.current
-    const data = Object.fromEntries(new FormData(event.currentTarget))
+    const data = { name: fields.name, email: fields.email, phone: fields.phone }
     mutate('post', `${PACKAGES}/${packageData.id}/comps/${ticketId}/correct`, data, response => {
       forgetAttempt()
+      setFieldsState({ name: '', email: '', phone: '' })
       onDone(response.data)
     }, {
       headers: { 'Idempotency-Key': sentKey },
       onError: error => {
         if (keyIsSpent(error)) return forgetAttempt()
-        if (requestKey.current === sentKey) setRetrying(true)
+        if (requestKey.current === sentKey) {
+          setRetrying(true)
+          onUnresolved({ key: sentKey, fields })
+        }
       },
     })
   }}>
@@ -237,9 +253,12 @@ function CompCorrector({ ticketId, packageData, busy, mutate, onDone }) {
         The last attempt may not have finished. Submit again to retry safely.
       </p>}
       <div className="mt-2 grid gap-3 sm:grid-cols-3">
-        <Field label="Replacement name"><input className="input" name="name" maxLength={160} required /></Field>
-        <Field label="Replacement email"><input className="input" type="email" name="email" maxLength={255} required /></Field>
-        <Field label="Phone (optional)"><input className="input" type="tel" name="phone" maxLength={40} /></Field>
+        <Field label="Replacement name"><input className="input" value={fields.name} maxLength={160} required
+          onChange={event => update('name', event.target.value)} /></Field>
+        <Field label="Replacement email"><input className="input" type="email" value={fields.email} maxLength={255} required
+          onChange={event => update('email', event.target.value)} /></Field>
+        <Field label="Phone (optional)"><input className="input" type="tel" value={fields.phone} maxLength={40}
+          onChange={event => update('phone', event.target.value)} /></Field>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button type="submit" className="btn-primary">Correct comp</button>
@@ -327,7 +346,9 @@ function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresol
             aria-expanded={editing === `correct-${ticket.id}`}
             onClick={() => setEditing(editing === `correct-${ticket.id}` ? null : `correct-${ticket.id}`)}>Correct</button>
           {editing === `correct-${ticket.id}` && <CompCorrector ticketId={ticket.id} packageData={packageData}
-            busy={busy} mutate={mutate} onDone={() => setEditing(null)} />}
+            busy={busy} mutate={mutate} onDone={() => setEditing(null)}
+            unresolved={unresolvedComps[`${packageData.id}:correct-${ticket.id}`]}
+            onUnresolved={attempt => onUnresolvedComps(`${packageData.id}:correct-${ticket.id}`, attempt)} />}
         </li>)}
       </ul>
     </div>}

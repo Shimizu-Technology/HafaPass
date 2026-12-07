@@ -111,7 +111,7 @@ RSpec.describe "Organizer sponsor comp corrections (p1.17c)", type: :request, we
     expect(line["issued_quantity"]).to eq(4)
     expect(line["released_quantity"]).to eq(0)
     expect(line["corrected_quantity"]).to eq(1)
-    # remaining = quantity(4) - issued(5) - released(0) - pending(0) - guests(0) - offline(0) => capped at 0
+    # remaining = quantity(4) - issued_quantity(4) - released(0) - pending(0) - guests(0) - offline(0) = 0
     expect(line["remaining_quantity"]).to eq(0)
     # 1 correction recorded
     expect(SponsorCompCorrection.count).to eq(1)

@@ -50,6 +50,17 @@ RSpec.describe "Sponsor comp correction locking (p1.17c)", :truncation do
       idempotency_key: "issue-#{count}-#{SecureRandom.hex(4)}", recipients: recipients).orders
   end
 
+  def pg_backend_pid(connection)
+    connection.execute("SELECT pg_backend_pid()").first["pg_backend_pid"]
+  end
+
+  def blocking_pids(observer_connection, blocked_pid)
+    rows = observer_connection.execute(
+      "SELECT pg_blocking_pids(#{blocked_pid.to_i}) AS blockers"
+    )
+    Array(rows.first["blockers"]).flatten.reject(&:zero?)
+  end
+
   it "serializes correction against a concurrent release on the same allocation" do
     orders = issue_comps!(2)
     root = orders.first.tickets.where(parent_ticket_id: nil).sole
@@ -90,14 +101,11 @@ RSpec.describe "Sponsor comp correction locking (p1.17c)", :truncation do
     results = 2.times.map { done.pop }
     [t1, t2].each(&:join)
 
-    # Both should complete (they serialize on the allocation lock), or one
-    # may get a lock timeout. Both completing is the expected path.
     errors = results.select { |r| r.is_a?(Exception) }
     successes = results.select { |r| r.is_a?(Symbol) }
     expect(successes).to include(:corrected) unless errors.any? { |e| e.message.include?("lock") }
 
     hold.reload
-    # Verify data integrity: at least the correction committed
     if successes.include?(:corrected)
       expect(hold.corrected_quantity).to eq(1)
       expect(SponsorCompCorrection.count).to eq(1)
@@ -152,14 +160,9 @@ RSpec.describe "Sponsor comp correction locking (p1.17c)", :truncation do
     results = 2.times.map { done.pop }
     [t1, t2].each(&:join)
 
-    errors = results.select { |r| r.is_a?(Exception) }
     successes = results.select { |r| r.is_a?(Symbol) }
 
-    # Exactly one of them should succeed, or both may succeed but in that case
-    # the correction should have been refused because the ticket was admitted.
-    # In practice, one waits on the other's lock.
     if successes.include?(:corrected) && successes.include?(:admitted)
-      # Both succeeded — the admit happened on the stale credential
       root.reload
       expect(root).to be_cancelled
     elsif successes.include?(:corrected)

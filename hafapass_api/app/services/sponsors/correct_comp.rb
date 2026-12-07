@@ -44,15 +44,10 @@ module Sponsors
       claim = CheckoutAttempt.claim!(key_digest: key_digest, request_digest: request_digest)
 
       if claim.attempt.order_id
-        correction = SponsorCompCorrection.find_by!(request_key_digest: key_digest)
-        return Result.new(
-          replacement_order: Order.find(claim.attempt.order_id),
-          correction: correction, replayed: true
-        )
+        replay!(claim, key_digest)
+      else
+        correct!(claim, key_digest, request_digest)
       end
-
-      result = correct!(claim, key_digest, request_digest)
-      result
     rescue PackageManager::Invalid, PackageManager::Forbidden, Commerce::OrderCreator::CheckoutError
       claim&.attempt&.reject!(claim.lease_token)
       raise
@@ -63,6 +58,25 @@ module Sponsors
 
     private
 
+    def replay!(claim, key_digest)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          org = @package.organization
+          org.lock!("FOR NO KEY UPDATE")
+          allocation = @ticket.inventory_allocation
+          raise PackageManager::Invalid, "Select an active sponsor comp ticket from this hold." unless allocation
+          event = TicketType.find(allocation.ticket_type_id).event
+          event.lock!("FOR NO KEY UPDATE")
+          verify_replay_permissions!(org, event)
+        end
+      end
+      correction = SponsorCompCorrection.find_by!(request_key_digest: key_digest)
+      Result.new(
+        replacement_order: Order.find(claim.attempt.order_id),
+        correction: correction, replayed: true
+      )
+    end
+
     def correct!(claim, key_digest, request_digest)
       raise PackageManager::Invalid, "Sponsor comp correction is currently unavailable." unless PackageManager.linking_enabled?
 
@@ -71,19 +85,18 @@ module Sponsors
       correction = nil
 
       manager = PackageManager.new(@package, actor: @actor)
-      manager.lock_correction!(@ticket, claim.attempt, claim.lease_token) do |events, types, hold, tiers_by_type_id|
+      manager.lock_correction!(@ticket, claim.attempt, claim.lease_token) do |events, types, hold, tiers_by_type_id, root, children|
         ticket_type = types.fetch(hold.ticket_type_id)
         event = events.fetch(ticket_type.event_id)
         at = Time.current
 
-        root = @ticket.lock!
-        children = root.child_tickets.order(:id).lock.to_a
         all_members = [root, *children]
 
         verify_no_admission!(all_members)
         verify_active_comp!(root, hold)
 
         old_face_value = root.face_value_cents
+        original_pass_basis = root.pass_night_event_ids
 
         cancel_original!(root, children, at)
 
@@ -93,7 +106,8 @@ module Sponsors
           package: @package, events_by_id: events, ticket_types_by_id: types,
           allocations_by_type_id: { ticket_type.id => hold },
           tiers_by_type_id: tiers_by_type_id,
-          order_key_digest: order_key, request_digest: request_digest
+          order_key_digest: order_key, request_digest: request_digest,
+          correction_pass_basis: original_pass_basis
         )
 
         replacement_order = Commerce::OrderCreator.call(
@@ -106,12 +120,13 @@ module Sponsors
 
         hold.increment!(:corrected_quantity)
 
+        replacement_root = replacement_order.tickets.where(parent_ticket_id: nil).sole
         correction = SponsorCompCorrection.create!(
           sponsor_package: @package, inventory_allocation: hold,
-          old_ticket: root, replacement_ticket: replacement_order.tickets.where(parent_ticket_id: nil).sole,
+          old_ticket: root, replacement_ticket: replacement_root,
           actor: @actor, request_key_digest: key_digest, request_digest: request_digest,
           old_face_value_cents: old_face_value,
-          replacement_face_value_cents: replacement_order.tickets.where(parent_ticket_id: nil).sole.face_value_cents
+          replacement_face_value_cents: replacement_root.face_value_cents
         )
 
         claim.attempt.reserve!(replacement_order)
@@ -157,11 +172,25 @@ module Sponsors
         scan_credential_version: root.scan_credential_version + 1)
 
       order = root.order
-      order.lock!
-      GuestOrderAccess.revoke!(order) if order.user_id.nil? && order.guest_access_expires_at.present?
+      if order.user_id.nil? && order.guest_access_expires_at.present? &&
+          !order.tickets.where.not(status: :cancelled).exists?
+        GuestOrderAccess.revoke!(order)
+      end
+
+      event_ids = [root.event_id, *children.map(&:event_id)].uniq
+      Event.where(id: event_ids).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+
       root.waiver_signing_links.where(used_at: nil, revoked_at: nil).update_all(revoked_at: at, updated_at: at)
       children.each do |child|
         child.waiver_signing_links.where(used_at: nil, revoked_at: nil).update_all(revoked_at: at, updated_at: at)
+      end
+    end
+
+    def verify_replay_permissions!(org, event)
+      %i[manage_inventory manage_attendees].each do |permission|
+        unless OrganizationAuthorization.allowed?(user: @actor, organization: org, permission: permission, event: event)
+          raise PackageManager::Forbidden, "You do not have permission to manage this sponsor package."
+        end
       end
     end
 

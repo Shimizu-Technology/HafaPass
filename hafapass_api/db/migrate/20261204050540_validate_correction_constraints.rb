@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class ValidateCorrectionConstraints < ActiveRecord::Migration[7.2]
+class ValidateCorrectionConstraints < ActiveRecord::Migration[8.1]
   def change
     validate_check_constraint :inventory_allocations, name: "inventory_allocations_corrected_quantity_nonnegative"
     validate_foreign_key :sponsor_comp_corrections, :sponsor_packages

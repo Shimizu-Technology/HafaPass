@@ -100,7 +100,7 @@ class InventoryAllocation < ApplicationRecord
   def report
     pending = pending_quantity
     guests = guest_quantity
-    returned = issued_quantity.zero? ? 0 : tickets.cancelled.count
+    returned = issued_quantity.zero? ? 0 : tickets.cancelled.where("cancellation_reason IS DISTINCT FROM 'comp_corrected'").count
     { id: id, ticket_type_id: ticket_type_id, name: name, purpose: purpose, sales_location: sales_location,
       auto_release_at: auto_release_at, sponsor_package_id: sponsor_package_id, quantity: quantity, issued_quantity: issued_quantity,
       returned_quantity: returned, net_issued_quantity: issued_quantity - returned,

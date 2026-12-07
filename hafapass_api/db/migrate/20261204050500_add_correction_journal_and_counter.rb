@@ -1,19 +1,15 @@
 # frozen_string_literal: true
 
-class AddCorrectionJournalAndCounter < ActiveRecord::Migration[7.2]
+class AddCorrectionJournalAndCounter < ActiveRecord::Migration[8.1]
   def up
-    safety_assured do
-      execute "LOCK TABLE sponsor_packages, inventory_allocations, tickets, users IN SHARE ROW EXCLUSIVE MODE NOWAIT"
-    end
-
     add_column :inventory_allocations, :corrected_quantity, :integer, null: false, default: 0
 
     create_table :sponsor_comp_corrections do |t|
-      t.references :sponsor_package, null: false, foreign_key: true
-      t.references :inventory_allocation, null: false, foreign_key: true
-      t.references :old_ticket, null: false, foreign_key: { to_table: :tickets }
-      t.references :replacement_ticket, null: false, foreign_key: { to_table: :tickets }
-      t.references :actor, null: false, foreign_key: { to_table: :users }
+      t.references :sponsor_package, null: false, index: true
+      t.references :inventory_allocation, null: false, index: true
+      t.references :old_ticket, null: false, index: false
+      t.references :replacement_ticket, null: false, index: true
+      t.references :actor, null: false, index: true
       t.string :request_key_digest, null: false, limit: 64
       t.string :request_digest, null: false, limit: 64
       t.integer :old_face_value_cents
@@ -28,6 +24,12 @@ class AddCorrectionJournalAndCounter < ActiveRecord::Migration[7.2]
 
     add_check_constraint :inventory_allocations, "corrected_quantity >= 0",
       name: "inventory_allocations_corrected_quantity_nonnegative", validate: false
+
+    add_foreign_key :sponsor_comp_corrections, :sponsor_packages, validate: false
+    add_foreign_key :sponsor_comp_corrections, :inventory_allocations, validate: false
+    add_foreign_key :sponsor_comp_corrections, :tickets, column: :old_ticket_id, validate: false
+    add_foreign_key :sponsor_comp_corrections, :tickets, column: :replacement_ticket_id, validate: false
+    add_foreign_key :sponsor_comp_corrections, :users, column: :actor_id, validate: false
   end
 
   def down

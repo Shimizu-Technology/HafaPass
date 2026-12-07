@@ -92,6 +92,8 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     end
   end
 
+  CORRECTION_ALLOWED_ROLES = %i[owner manager].freeze
+
   CONTRACT.each do |role, allowed|
     context role.to_s do
       before do
@@ -154,6 +156,33 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
           create(:organization_membership, organization: foreign_event.organization, user: actor, role: :owner)
           probe(capability, foreign_event)
           expect(response).to have_http_status(:not_found), response.body
+        end
+      end
+
+      it "#{CORRECTION_ALLOWED_ROLES.include?(role) ? 'allows' : 'denies'} sponsor comp correction (manage_inventory + manage_attendees)" do
+        allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+        sponsor = organization.sponsors.create!(name: "Contract Sponsor")
+        pkg = organization.sponsor_packages.create!(name: "Contract pkg", sponsor: sponsor, event: event,
+          claim_deadline_at: 2.days.from_now.change(usec: 0))
+        alloc = type.inventory_allocations.build
+        InventoryAllocationManager.new(alloc).save!(name: "Contract hold", purpose: "sponsor", quantity: 2)
+        Sponsors::PackageManager.new(pkg, actor: profile.user).link!(alloc)
+        Sponsors::PackageManager.new(pkg.reload, actor: profile.user).open!
+        comp = Sponsors::CompIssuer.call(package: pkg.reload, actor: profile.user,
+          idempotency_key: "contract-issue-#{role}", recipients: [{
+            name: "Guest", email: "contract-guest@example.test",
+            lines: [{ allocation_id: alloc.id, quantity: 1 }]
+          }])
+        ticket_id = comp.orders.sole.tickets.where(parent_ticket_id: nil).sole.id
+
+        post "/api/v1/organizer/sponsor_packages/#{pkg.id}/comps/#{ticket_id}/correct",
+          headers: headers.merge("Idempotency-Key" => "contract-correct-#{role}"),
+          params: { name: "New", email: "new@example.test" }, as: :json
+
+        if CORRECTION_ALLOWED_ROLES.include?(role)
+          expect(response).not_to have_http_status(:forbidden), "#{role} should be allowed: #{response.body}"
+        else
+          expect(response).to have_http_status(:forbidden), "#{role} should be denied: #{response.body}"
         end
       end
     end

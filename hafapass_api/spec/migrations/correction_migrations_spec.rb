@@ -34,4 +34,40 @@ RSpec.describe "Correction migrations (p1.17c)" do
     expect(index).to be_present
     expect(index.columns).to eq(["inventory_allocation_id", "cancellation_reason"])
   end
+
+  it "has validated foreign keys on sponsor_comp_corrections" do
+    fks = ActiveRecord::Base.connection.foreign_keys("sponsor_comp_corrections")
+    expect(fks.map(&:to_table)).to include("sponsor_packages", "inventory_allocations", "tickets", "users")
+    expect(fks.select { |fk| fk.to_table == "tickets" }.size).to eq(2)
+    fks.each { |fk| expect(fk.options[:validate]).not_to eq(false), "FK to #{fk.to_table} (#{fk.column}) should be validated" }
+  end
+
+  it "has the unique indexes on sponsor_comp_corrections" do
+    indexes = ActiveRecord::Base.connection.indexes("sponsor_comp_corrections")
+    old_ticket = indexes.find { |idx| idx.name == "index_sponsor_comp_corrections_unique_old_ticket" }
+    package_key = indexes.find { |idx| idx.name == "index_sponsor_comp_corrections_unique_package_key" }
+    expect(old_ticket).to be_present
+    expect(old_ticket.unique).to be true
+    expect(package_key).to be_present
+    expect(package_key.unique).to be true
+  end
+
+  it "round-trips the main migration (050500) down and verifies 050540 validates its deferred constraints" do
+    connection = ActiveRecord::Base.connection
+    context = ActiveRecord::MigrationContext.new(Rails.root.join("db/migrate"))
+
+    context.run(:down, 20261204050540)
+    context.run(:down, 20261204050500)
+
+    expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be false
+    expect(connection.table_exists?(:sponsor_comp_corrections)).to be false
+
+    context.run(:up, 20261204050500)
+
+    expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be true
+    expect(connection.table_exists?(:sponsor_comp_corrections)).to be true
+
+    unvalidated_fks = connection.foreign_keys("sponsor_comp_corrections").select { |fk| fk.options[:validate] == false }
+    expect(unvalidated_fks.size).to eq(5)
+  end
 end

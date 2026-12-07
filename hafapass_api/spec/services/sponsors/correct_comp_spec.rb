@@ -133,31 +133,30 @@ RSpec.describe Sponsors::CorrectComp do
       }])
     root = result.orders.sole.tickets.where(parent_ticket_id: nil).sole
     child = root.child_tickets.first
+    expect(child).to be_present
 
-    if child
-      scanner = create(:user)
-      create(:organization_membership, organization: organization, user: scanner, role: :scanner)
-      create(:event_staff_assignment, event: night_event, user: scanner, role: :scanner)
-      device = Admissions::DeviceRegistrar.call(event: night_event, user: scanner, identifier: "g2", name: "Gate")
-      manifest = Admissions::ManifestBuilder.call(event: night_event, actor: scanner)
-      admit_action = Admissions::Reconciler.call(device: device, actor: scanner, actions: [{
-        action_uuid: SecureRandom.uuid, sequence: 1, kind: "admit", source: "online",
-        ticket_id: child.id, credential_hash: Digest::SHA256.hexdigest(child.scan_credential),
-        manifest_version: manifest.version, occurred_at: Time.current.iso8601
-      }]).sole.action
+    scanner = create(:user)
+    create(:organization_membership, organization: organization, user: scanner, role: :scanner)
+    create(:event_staff_assignment, event: night_event, user: scanner, role: :scanner)
+    device = Admissions::DeviceRegistrar.call(event: night_event, user: scanner, identifier: "g2", name: "Gate")
+    manifest = Admissions::ManifestBuilder.call(event: night_event, actor: scanner)
+    admit_action = Admissions::Reconciler.call(device: device, actor: scanner, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: 1, kind: "admit", source: "online",
+      ticket_id: child.id, credential_hash: Digest::SHA256.hexdigest(child.scan_credential),
+      manifest_version: manifest.version, occurred_at: Time.current.iso8601
+    }]).sole.action
 
-      Admissions::Reconciler.call(device: device, actor: scanner, actions: [{
-        action_uuid: SecureRandom.uuid, sequence: 2, kind: "reverse", source: "online",
-        ticket_id: child.id, credential_hash: Digest::SHA256.hexdigest(child.scan_credential),
-        manifest_version: manifest.version, occurred_at: Time.current.iso8601,
-        reverses_action_uuid: admit_action.action_uuid
-      }])
+    Admissions::Reconciler.call(device: device, actor: scanner, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: 2, kind: "reverse", source: "online",
+      ticket_id: child.id, credential_hash: Digest::SHA256.hexdigest(child.scan_credential),
+      manifest_version: manifest.version, occurred_at: Time.current.iso8601,
+      reverses_action_uuid: admit_action.action_uuid
+    }])
 
-      expect {
-        described_class.call(package: pass_package.reload, ticket: root, actor: actor,
-          idempotency_key: "correct-pass", recipient: { name: "New", email: "new@example.test" })
-      }.to raise_error(Sponsors::PackageManager::Invalid, /admitted/)
-    end
+    expect {
+      described_class.call(package: pass_package.reload, ticket: root, actor: actor,
+        idempotency_key: "correct-pass", recipient: { name: "New", email: "new@example.test" })
+    }.to raise_error(Sponsors::PackageManager::Invalid, /admitted/)
   end
 
   it "issues all four units then corrects one — issued 4, released 0, net 4, remaining 0, 1 correction, no return" do
@@ -232,5 +231,48 @@ RSpec.describe Sponsors::CorrectComp do
       expect(result.replayed).to be false
       expect(result.replacement_order).to be_persisted
     end
+  end
+
+  it "retains guest access when the original order has other unaffected tickets" do
+    recipients = [{
+      name: "Guest A", email: "a@example.test",
+      lines: [{ allocation_id: hold.id, quantity: 2 }]
+    }]
+    result = Sponsors::CompIssuer.call(package: package.reload, actor: actor,
+      idempotency_key: "multi-ticket", recipients: recipients)
+    order = result.orders.sole
+    roots = order.tickets.where(parent_ticket_id: nil).order(:id).to_a
+    expect(roots.size).to eq(2)
+
+    correct!(roots.first, key: "multi-ticket-guest-access")
+
+    order.reload
+    expect(order.guest_access_revoked_at).to be_nil
+    expect(roots.first.reload).to be_cancelled
+    expect(roots.second.reload).to be_issued
+  end
+
+  it "succeeds when the event is at max capacity" do
+    event.update!(max_capacity: 4)
+    orders = issue_comps!(4)
+    root = orders.first.tickets.where(parent_ticket_id: nil).sole
+
+    result = correct!(root, key: "at-capacity")
+    expect(result.replayed).to be false
+    expect(result.replacement_order).to be_persisted
+  end
+
+  it "reports correct counters on InventoryAllocation#report after correction" do
+    orders = issue_comps!(4)
+    root = orders.first.tickets.where(parent_ticket_id: nil).sole
+    correct!(root, key: "report-counters")
+
+    report = hold.reload.report
+    expect(report[:issued_quantity]).to eq(4)
+    expect(report[:released_quantity]).to eq(0)
+    expect(report[:returned_quantity]).to eq(0)
+    expect(report[:net_issued_quantity]).to eq(4)
+    expect(report[:remaining_quantity]).to eq(0)
+    expect(report[:corrected_quantity]).to eq(1)
   end
 end
