@@ -132,7 +132,7 @@ module Commerce
 
         expected = Commerce::OfflineCash::Handoff.record_digest(
           pack_id: @pack.id, uuid: key_uuid,
-          occurred_at: @occurred_at.iso8601(6),
+          occurred_at: @occurred_at,
           tendered_cents: @tendered, change_cents: @change,
           line_items: @quantities.map { |ticket_type_id, quantity| { ticket_type_id: ticket_type_id, quantity: quantity } }
         )

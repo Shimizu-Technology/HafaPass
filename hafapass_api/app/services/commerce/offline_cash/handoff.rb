@@ -102,11 +102,20 @@ module Commerce
 
       # Per-record canonical SHA-256 shared with the device. Lines:
       #   pack_id|uuid|occurred_at|tendered_cents|change_cents|<sorted type:qty>
-      # The device computes the identical digest when it seals its journal.
+      # `occurred_at` is normalized to UTC millisecond ISO-8601
+      # (`2026-12-02T01:30:00.123Z`), the exact shape of JS
+      # `Date#toISOString`, and `uuid` is lowercased, so the browser and the
+      # server hash identical bytes.
       def self.record_digest(pack_id:, uuid:, occurred_at:, tendered_cents:, change_cents:, line_items:)
         lines = Array(line_items).map { |item| "#{item.fetch(:ticket_type_id)}:#{item.fetch(:quantity)}" }.sort
-        canonical = [pack_id, uuid, occurred_at, tendered_cents, change_cents, lines.join(",")].join("|")
+        canonical = [pack_id, uuid.to_s.downcase, normalize_occurred_at(occurred_at), tendered_cents, change_cents,
+          lines.join(",")].join("|")
         Digest::SHA256.hexdigest(canonical)
+      end
+
+      def self.normalize_occurred_at(value)
+        time = value.respond_to?(:utc) ? value : Time.iso8601(value.to_s)
+        time.utc.iso8601(3)
       end
 
       # The handoff releases reservations once. A manager void has already

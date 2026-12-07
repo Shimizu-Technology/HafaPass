@@ -23,6 +23,7 @@ module AgeRuleCutoffs
   #   events to keep each outer transaction short.
   class Backfill
     DEFAULT_BATCH = 25
+    MAX_BATCH_SIZE = 200
     PROVENANCE_UNKNOWN = "preexisting_unknown"
     PROVENANCE_HISTORICAL = "historical_evidence"
 
@@ -36,7 +37,7 @@ module AgeRuleCutoffs
     def initialize(organization:, starting_after:, batch_size:, historical_evidence:)
       @organization = organization
       @starting_after = Integer(starting_after || 0)
-      @batch_size = Integer(batch_size || DEFAULT_BATCH).clamp(1, 200)
+      @batch_size = Integer(batch_size || DEFAULT_BATCH).clamp(1, MAX_BATCH_SIZE)
       @historical_evidence = historical_evidence.is_a?(Hash) ? historical_evidence : {}
     end
 

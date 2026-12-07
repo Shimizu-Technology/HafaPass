@@ -35,6 +35,31 @@ RSpec.describe Commerce::OfflineCash::Handoff do
     { "uuid" => uuid, "digest" => digest }
   end
 
+  describe ".record_digest" do
+    # Shared fixed vector: the identical payload and hex digest are asserted
+    # in hafapass_frontend/src/hooks/useOfflineCash.test.jsx. A JS
+    # `Date#toISOString` emits 3 fractional digits, so Ruby must hash `.123Z`,
+    # never `.123000Z`.
+    let(:vector) do
+      { pack_id: 15, uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", tendered_cents: 2000, change_cents: 300,
+        line_items: [{ ticket_type_id: 31, quantity: 1 }] }
+    end
+    let(:expected) { "8959cfaf39ea0ed139ffd865076f71ef9c4eff01f706e4f4d8d3fcb7de18c41e" }
+
+    it "matches the shared browser vector for a millisecond ISO-8601 string" do
+      expect(described_class.record_digest(**vector, occurred_at: "2026-12-02T01:30:00.123Z")).to eq(expected)
+    end
+
+    it "normalizes microsecond strings and Time values to the same millisecond payload" do
+      expect(described_class.record_digest(**vector, occurred_at: "2026-12-02T01:30:00.123000Z")).to eq(expected)
+      expect(described_class.record_digest(**vector, occurred_at: Time.utc(2026, 12, 2, 1, 30, 0, 123_000))).to eq(expected)
+    end
+
+    it "lowercases the uuid" do
+      expect(described_class.record_digest(**vector.merge(uuid: vector[:uuid].upcase), occurred_at: "2026-12-02T01:30:00.123Z")).to eq(expected)
+    end
+  end
+
   it "stamps handoff_confirmed_at with the digest and bounded entries" do
     entries = [entry, entry]
     digest = canonical_digest(entries)

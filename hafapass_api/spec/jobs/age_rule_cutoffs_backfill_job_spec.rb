@@ -45,6 +45,23 @@ RSpec.describe AgeRuleCutoffsBackfillJob do
     }.not_to have_enqueued_job(described_class)
   end
 
+  it "clamps an oversized batch_size to the service maximum and passes the clamped size on" do
+    allow(AgeRuleCutoffs::Backfill).to receive(:run!).and_call_original
+
+    described_class.perform_now(organization_id: organization.id, batch_size: 10_000)
+
+    expect(AgeRuleCutoffs::Backfill).to have_received(:run!)
+      .with(hash_including(batch_size: AgeRuleCutoffs::Backfill::MAX_BATCH_SIZE))
+  end
+
+  it "clamps a zero or negative batch_size up to one" do
+    allow(AgeRuleCutoffs::Backfill).to receive(:run!).and_call_original
+
+    described_class.perform_now(organization_id: organization.id, batch_size: 0)
+
+    expect(AgeRuleCutoffs::Backfill).to have_received(:run!).with(hash_including(batch_size: 1))
+  end
+
   it "skips historical evidence rows without a valid previous_min_age instead of wedging" do
     event = restricted_event
     type = create(:ticket_type, event: event)

@@ -118,6 +118,35 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(details["pack_version"]).to eq(1)
   end
 
+  it "uploads from a real legacy-shaped v1 signed token resolved through find_pack" do
+    legacy = pack
+    # Strip the v2-only line evidence so the stored lines look like an
+    # outgoing (pre-p1.07) pack, then sign the legacy snapshot shape by hand
+    # (no pack_version key) rather than via signed_snapshot.
+    lines = legacy.lines.map { |line| line.except("min_age", "rule_version") }
+    legacy.update_columns(pack_version: 1, lines: lines)
+    legacy.reload
+    legacy_snapshot = {
+      "id" => legacy.id, "event_id" => legacy.event_id, "seller_id" => legacy.seller_id,
+      "device_id" => legacy.device_id, "sales_location" => legacy.sales_location,
+      "opens_at" => legacy.opens_at.iso8601(6), "expires_at" => legacy.expires_at.iso8601(6),
+      "lines" => lines.map { |line| line.except("remaining") }
+    }
+    token = OfflineCashPack.verifier.generate(legacy_snapshot, purpose: "offline_cash_pack")
+    expect(legacy_snapshot).not_to include("pack_version")
+
+    resolved = Commerce::OfflineCash.find_pack(event_id: event.id, seller: seller, token: token)
+    expect(resolved.id).to eq(legacy.id)
+    expect(resolved).to be_legacy_v1
+
+    # Event has no cutoff history and is all-ages: an unsealed v1 upload
+    # still classifies through the read-time fallback and admits.
+    result = described_class.call(pack: resolved, key: key, parameters: sale_params)
+    expect(result.order.offline_cash_details["pack_version"]).to eq(1)
+    expect(result.order.offline_cash_details["cart_decision"]).to eq("eligible")
+    expect(admitted_count(result.order)).to eq(1)
+  end
+
   it "replays an identical digest and returns the original disposition (no second admission)" do
     pack
     tighten!(previous: 0, current: 18, effective_at: 1.minute.ago)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { archiveOfflinePack, buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
+import { canonicalRecordLine, computeJournalDigest, sha256Hex } from '../utils/offlineCashDigest'
 import { retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 
 export default function useOfflineCash({ scope, eventId, current, requestApi, onChange, offlineOnly = false }) {
@@ -79,7 +80,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
         // (design-p1.md:122): a legacy `closing` close, a locally sealed
         // handoff (`handoffPending`), or a server-confirmed handoff.
         if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing ||
-            row.handoffPending || row.pack.handoff_confirmed_at) throw new Error('unavailable')
+            row.handoffPending?.packId === row.pack.id || row.pack.handoff_confirmed_at) throw new Error('unavailable')
 
         saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ??
           row.resolved?.find(sale => sale.key === key) ?? row.synced?.[key] ?? row.acknowledged[key] ??
@@ -286,26 +287,29 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
   const handoff = () => run('handoffError', async () => {
     let row = await store(latest => { if (!latest.pack) throw new Error('pending') })
 
-    if (!row.handoffPending || row.handoffPending.packId !== row.pack.id) {
+    // A seal from a different (or missing) pack is stale: overwrite it. The
+    // seal is computed from the journal as persisted, then written only if
+    // the set of records is still the one we hashed; a sale queued while we
+    // were hashing forces another pass so it is never left out of the seal.
+    for (let attempt = 0; attempt < 5 && row.handoffPending?.packId !== row.pack?.id; attempt += 1) {
       let entries
+      let digest
       try {
         entries = await buildHandoffEntries(row)
+        digest = await computeJournalDigest(entries)
       } catch {
-        // SHA-256 unavailable and the pure-JS fallback refused: fail cleanly
-        // BEFORE persisting a seal so the cashier can retry in a secure
-        // context without a stranded pack.
+        // SHA-256 unavailable: fail cleanly BEFORE persisting a seal.
         throw new Error('digest_unavailable')
       }
-      const digest = await computeJournalDigest(entries)
+      const sealedKeys = entries.map(entry => entry.uuid).sort().join(',')
       row = await store(latest => {
         if (!latest.pack) return
-        latest.handoffPending ??= {
-          packId: latest.pack.id,
-          digest, entries,
-          sealed_at: new Date().toISOString(),
-        }
+        if (latest.handoffPending?.packId === latest.pack.id) return
+        if (journalUuids(latest) !== sealedKeys) return
+        latest.handoffPending = { packId: latest.pack.id, digest, entries, sealed_at: new Date().toISOString() }
       })
     }
+    if (row.handoffPending?.packId !== row.pack?.id) throw new Error('journal_changed')
 
     const pending = row.handoffPending
 
@@ -352,14 +356,23 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
 // {uuid, digest} entry. Digest is a per-record SHA-256 over the canonical
 // content line the server can reproduce from the sale fields. Both sides
 // MUST emit the exact same canonical shape (hafapass_api SyncSale shares it).
+function recordUuid(record) {
+  const key = record.key ?? ''
+  return (key.startsWith('box-office-') ? key.slice('box-office-'.length) : key).toLowerCase()
+}
+
+function journalUuids(row) {
+  const records = [...(row.queue ?? []), ...(row.attention ?? []), ...(row.resolved ?? [])]
+  return [...new Set(records.map(recordUuid).filter(Boolean))].sort().join(',')
+}
+
 async function buildHandoffEntries(row) {
   const pack = row.pack
   const records = [...(row.queue ?? []), ...(row.attention ?? []), ...(row.resolved ?? [])]
   const seenUuids = new Set()
   const entries = []
   for (const record of records) {
-    const key = record.key ?? ''
-    const uuid = key.startsWith('box-office-') ? key.slice('box-office-'.length) : key
+    const uuid = recordUuid(record)
     if (!uuid || seenUuids.has(uuid)) continue
     seenUuids.add(uuid)
     const canonical = canonicalRecordLine(pack, record, uuid)
@@ -368,91 +381,4 @@ async function buildHandoffEntries(row) {
   // Canonical ordering so a retry after re-ordered records sends the same
   // bytes as the original seal.
   return entries.sort((a, b) => (a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : 0))
-}
-
-function canonicalRecordLine(pack, record, uuid) {
-  const lines = (record.line_items ?? [])
-    .map(item => `${item.ticket_type_id}:${item.quantity}`)
-    .sort()
-  return [
-    pack?.id ?? '',
-    uuid,
-    record.occurred_at ?? '',
-    String(record.tendered_cents ?? 0),
-    String(record.change_cents ?? 0),
-    lines.join(','),
-  ].join('|')
-}
-
-async function computeJournalDigest(entries) {
-  // Server canonical: sorted "uuid|digest" lines joined by "\n", then SHA-256
-  // (Handoff.canonical_digest in Ruby).
-  const lines = entries.map(entry => `${entry.uuid}|${entry.digest}`).sort().join('\n')
-  return sha256Hex(lines)
-}
-
-// Real SHA-256: prefer the browser's SubtleCrypto; fall back to a tiny
-// pure-JS implementation when SubtleCrypto is unavailable (insecure contexts,
-// some embedded WebViews). The output byte-for-byte matches crypto.subtle.
-async function sha256Hex(text) {
-  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
-    try {
-      const buffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-      return [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
-    } catch {
-      /* fall through to pure JS */
-    }
-  }
-  return pureSha256Hex(text)
-}
-
-// Pure-JS SHA-256 (RFC 6234). Compact, no dependencies, byte-identical to
-// crypto.subtle for ASCII/UTF-8 input.
-function pureSha256Hex(text) {
-  const K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ]
-  const bytes = new TextEncoder().encode(text)
-  const bitLen = bytes.length * 8
-  const padLen = (bytes.length + 9 + 63) & ~63
-  const padded = new Uint8Array(padLen)
-  padded.set(bytes)
-  padded[bytes.length] = 0x80
-  const view = new DataView(padded.buffer)
-  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000))
-  view.setUint32(padLen - 4, bitLen & 0xffffffff)
-  let H = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]
-  const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0
-  const W = new Array(64)
-  for (let offset = 0; offset < padLen; offset += 64) {
-    for (let i = 0; i < 16; i++) W[i] = view.getUint32(offset + i * 4)
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3)
-      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10)
-      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0
-    }
-    let [a, b, c, d, e, f, g, h] = H
-    for (let i = 0; i < 64; i++) {
-      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
-      const ch = (e & f) ^ (~e & g)
-      const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0
-      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
-      const maj = (a & b) ^ (a & c) ^ (b & c)
-      const temp2 = (S0 + maj) >>> 0
-      h = g; g = f; f = e; e = (d + temp1) >>> 0
-      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0
-    }
-    H = H.map((value, i) => (value + [a, b, c, d, e, f, g, h][i]) >>> 0)
-  }
-  return H.map(value => value.toString(16).padStart(8, '0')).join('')
 }

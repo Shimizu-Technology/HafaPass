@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import useOfflineCash from './useOfflineCash'
-import { offlineCashJournal } from '../utils/offlineCashJournal'
+import { buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
 
 vi.mock('../utils/offlineCashJournal', async importOriginal => ({
   ...await importOriginal(),
@@ -265,6 +265,44 @@ describe('offline cash sync', () => {
     expect(retryCall[2].journal_entries).toEqual(firstEntries)
     expect(result.current.journal.pack.handoff_confirmed_at).toBe('2026-12-05T01:00:00Z')
     expect(result.current.journal.handoffPending).toBeNull()
+  })
+
+  it('handoff: a stale seal from another pack is overwritten and does not block the current pack', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const resolved = { key: 'box-office-cccccccc-cccc-cccc-cccc-cccccccccccc', pack_id: 16,
+      occurred_at: '2026-12-02T01:30:00.123Z', total_cents: 1700, tendered_cents: 2000, change_cents: 300,
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }] }
+    let journal = { pack: { id: 16, token: 'signed-pack', device_id: 'dev', clockOffset: 0,
+      opens_at: new Date(Date.now() - 3_600_000).toISOString(), expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      items: [{ ticket_type_id: 31, remaining: 5, unit_price_cents: 1700 }], handoff_confirmed_at: null },
+    deviceId: 'dev', queue: [], attention: [], acknowledged: {}, resolved: [resolved],
+    handoffPending: { packId: 15, digest: 'f'.repeat(64), entries: [], sealed_at: '2026-12-01T00:00:00.000Z' } }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal); update?.(journal); return journal
+    })
+    vi.mocked(buildOfflineSale).mockReturnValue({ key: 'box-office-dddddddd-dddd-dddd-dddd-dddddddddddd', pack_id: 16,
+      occurred_at: '2026-12-02T01:31:00.000Z', total_cents: 1700, tendered_cents: 2000, change_cents: 300,
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }] })
+    const requestApi = vi.fn().mockImplementation(async (_, path) => {
+      if (path.endsWith('/handoff_offline_pack')) return { data: { handoff_confirmed_at: '2026-12-05T01:00:00Z' } }
+      return { data: { status: 'open' } }
+    })
+    const { result } = renderHook(() => useOfflineCash({ scope: 'op', eventId: 8, current: isCurrent, requestApi, onChange: vi.fn(), offlineOnly: true }))
+    await waitFor(() => expect(result.current.journal?.pack).toBeDefined())
+
+    // The seal for pack 15 must not freeze pack 16's sales.
+    let sale
+    await act(async () => { sale = await result.current.queueCash({ 31: 1 }, 2000, null) })
+    expect(result.current.error).toBe('')
+    expect(sale).toBeDefined()
+
+    await act(async () => { await result.current.handoff() })
+    const call = requestApi.mock.calls.find(c => c[1].endsWith('/handoff_offline_pack'))
+    // Entries are rebuilt from the current pack (resolved + the new sale), never the stale seal's [].
+    expect(call[2].journal_entries.map(entry => entry.uuid)).toEqual(['cccccccc-cccc-cccc-cccc-cccccccccccc', 'dddddddd-dddd-dddd-dddd-dddddddddddd'])
+    expect(call[2].journal_entries).toHaveLength(2)
+    expect(call[2].journal_digest).not.toBe('f'.repeat(64))
+    expect(result.current.journal.pack.handoff_confirmed_at).toBe('2026-12-05T01:00:00Z')
   })
 
   it('sync: a pack_voided response on an unconfirmed pack preserves the token for the handoff', async () => {

@@ -42,7 +42,8 @@ export default function OfflineCashPanel({
   const packTime = clock + (pack?.clockOffset ?? 0)
   // A sealed handoff (locally pending OR server-confirmed) also freezes
   // sales (design-p1.md:122).
-  const sealed = Boolean(pack?.handoff_confirmed_at) || Boolean(journal?.handoffPending)
+  const sealPending = Boolean(pack && journal?.handoffPending?.packId === pack.id)
+  const sealed = Boolean(pack?.handoff_confirmed_at) || sealPending
   const unavailable = !pack || pack.voided || pack.terminal || journal.closing || sealed ||
     packTime >= closeTime || packTime < Date.parse(pack.opens_at)
   const recoverable = pendingSale?.payload?.payment_method === 'door_cash' && pendingSale.payload.admit_now &&
@@ -129,7 +130,7 @@ export default function OfflineCashPanel({
               {t('offlineCash.handoffConfirmed', { defaultValue: 'Stopped and handed off.' })}
             </p>
           )}
-          {journal.handoffPending && !pack.handoff_confirmed_at && (
+          {sealPending && !pack.handoff_confirmed_at && (
             <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950">
               {t('offlineCash.handoffPending', { defaultValue: 'Stop queued. Sealing journal and handing off…' })}
             </p>
