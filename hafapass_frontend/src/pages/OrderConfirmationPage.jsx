@@ -8,6 +8,7 @@ import { useAuth } from '@clerk/clerk-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { AlertTriangle, Armchair, Clock3, Ticket, RotateCcw, XCircle, Loader2, Mail, RefreshCw, Send } from 'lucide-react'
 import apiClient from '../api/client'
+import { apiErrorMessage } from '../api/errors'
 import SupportLink from '../components/SupportLink'
 import ChipRow from '../components/ui/ChipRow'
 import { SUPPORT_FALLBACK_PATH } from '../utils/supportContact'
@@ -403,7 +404,7 @@ function OrderConfirmationContent() {
       await fetchOrder()
     } catch (err) {
       if (isPaidRefund) recordBuyerRefundOutcome(id, operation, err.response?.data)
-      setTicketActionError(err.response?.data?.error || t('buyerAccount.orderConfirmationPage.unableToCancelThisTicketPleaseRefreshBefore'))
+      setTicketActionError(apiErrorMessage(err, t('buyerAccount.orderConfirmationPage.unableToCancelThisTicketPleaseRefreshBefore'), t))
     } finally {
       refreshRefundAttempts(value => value + 1)
       setCancellingTicketId(null)
@@ -417,7 +418,7 @@ function OrderConfirmationContent() {
       await apiClient.post(`/orders/${id}/tickets/${ticket.id}/rotate_scan`, {}, { headers: orderHeaders() })
       await fetchOrder()
     } catch (err) {
-      setTicketActionError(err.response?.data?.error || t('buyerAccount.orderConfirmationPage.unableToReplaceTheQRPleaseRefreshBefore'))
+      setTicketActionError(apiErrorMessage(err, t('buyerAccount.orderConfirmationPage.unableToReplaceTheQRPleaseRefreshBefore'), t))
     } finally {
       setRotatingTicketId(null)
     }
@@ -437,7 +438,7 @@ function OrderConfirmationContent() {
       const response = await apiClient.get(`/events/${event.slug}/seating`)
       setExchangeMap(response.data)
     } catch (err) {
-      setTicketActionError(err.response?.data?.error || t('buyerAccount.orderConfirmationPage.unableToLoadAvailableSeats'))
+      setTicketActionError(apiErrorMessage(err, t('buyerAccount.orderConfirmationPage.unableToLoadAvailableSeats'), t))
       setExchangeTicketId(null)
     }
   }
@@ -454,7 +455,7 @@ function OrderConfirmationContent() {
       setExchangeMap(null)
       await fetchOrder()
     } catch (err) {
-      setTicketActionError(err.response?.data?.error || t('buyerAccount.orderConfirmationPage.theSeatCouldNotBeChanged'))
+      setTicketActionError(apiErrorMessage(err, t('buyerAccount.orderConfirmationPage.theSeatCouldNotBeChanged'), t))
     }
   }
 

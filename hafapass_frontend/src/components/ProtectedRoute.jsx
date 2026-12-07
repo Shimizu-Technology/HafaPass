@@ -28,6 +28,7 @@ function AuthGate({ children }) {
 
 export default function ProtectedRoute({ children }) {
   const location = useLocation()
+  const { t } = useTranslation()
   if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') {
     // Preview only: staff screens open with the fictional demo staff identity;
     // buyer account pages (my tickets, saved) keep the sign-in-is-off notice.
@@ -38,6 +39,6 @@ export default function ProtectedRoute({ children }) {
     return <>{children}</>
   }
 
-  if (!clerkPubKey) return <p className="mx-auto max-w-md px-4 py-12" role="alert">Sign-in is temporarily unavailable. Please try again later.</p>
+  if (!clerkPubKey) return <p translate="no" className="notranslate mx-auto max-w-md px-4 py-12" role="alert">{t('buyerDiscovery.signIn.signInIsTemporarilyUnavailablePleaseTry')}</p>
   return <AuthGate>{children}</AuthGate>
 }

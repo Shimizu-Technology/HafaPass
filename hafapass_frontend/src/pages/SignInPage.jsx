@@ -15,26 +15,27 @@ export default function SignInPage() {
   return <>
     <SEO title={t('buyerDiscovery.signIn.documentTitle')} noIndex />
     {!clerkPubKey ? (
-      <div className="min-h-[calc(100dvh-4rem)] flex items-center justify-center bg-neutral-50 px-4 py-8">
+      <section translate="no" aria-label={t('auth.signInRegion')} className="notranslate min-h-[calc(100dvh-4rem)] flex items-center justify-center bg-neutral-50 px-4 py-8">
         <div className="text-center p-8 bg-white rounded-xl shadow-soft max-w-md">
           <h1 className="text-2xl font-bold text-neutral-800 mb-2">{t('buyerDiscovery.signIn.signIn')}</h1>
           <p role="alert" className="text-neutral-600">{t('buyerDiscovery.signIn.signInIsTemporarilyUnavailablePleaseTry')}</p>
         </div>
-      </div>
+      </section>
     ) : <SignInJourney />}
   </>
 }
 
 function SignInJourney() {
+  const { t } = useTranslation()
   const returnTo = useAuthReturnPath('/sign-in')
   return (
-    <div className="min-h-[calc(100dvh-4rem)] flex flex-col items-center justify-center bg-surface px-4 py-8">
+    <section translate="no" aria-label={t('auth.signInRegion')} className="notranslate min-h-[calc(100dvh-4rem)] flex flex-col items-center justify-center bg-surface px-4 py-8">
       <SignIn
         routing="path"
         path="/sign-in"
         signUpUrl={`/sign-up?returnTo=${encodeURIComponent(returnTo)}`}
         forceRedirectUrl={returnTo}
       />
-    </div>
+    </section>
   )
 }

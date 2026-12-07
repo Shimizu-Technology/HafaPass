@@ -11,7 +11,10 @@ module Api
         if entry.ticket_type_id.present? &&
             (!@event.ticket_types.publicly_listed.exists?(id: entry.ticket_type_id) ||
               RosterEventConfiguration.exists?(ticket_type_id: entry.ticket_type_id))
-          return render json: { errors: ["Ticket type not found for this event"] }, status: :unprocessable_entity
+          return render json: {
+            errors: ["Ticket type not found for this event"],
+            code: "waitlist_ticket_type_not_found"
+          }, status: :unprocessable_entity
         end
         entry.quantity ||= 1
         entry.locale = request_locale
@@ -46,13 +49,24 @@ module Api
           if reactivated
             render json: entry_json(existing), status: :created
           else
-            render json: { errors: existing.errors.full_messages }, status: :unprocessable_entity
+            render json: {
+              errors: existing.errors.full_messages,
+              code: waitlist_validation_code(existing)
+            }, status: :unprocessable_entity
           end
         elsif entry.save
           render json: entry_json(entry), status: :created
         else
-          render json: { errors: entry.errors.full_messages }, status: :unprocessable_entity
+          render json: {
+            errors: entry.errors.full_messages,
+            code: waitlist_validation_code(entry)
+          }, status: :unprocessable_entity
         end
+      rescue ActiveRecord::RecordNotUnique
+        render json: {
+          errors: ["Email is already on the waitlist for this ticket type"],
+          code: "waitlist_already_joined"
+        }, status: :unprocessable_entity
       end
 
       # GET /api/v1/events/:slug/waitlist/status
@@ -68,7 +82,10 @@ module Api
         entry = managed_entry
         return unless entry
         unless entry.active?
-          return render json: { error: "No active waitlist entry found" }, status: :not_found
+          return render json: {
+            error: "No active waitlist entry found",
+            code: "waitlist_entry_inactive"
+          }, status: :not_found
         end
 
         WaitlistLocks.with(entry: entry) do
@@ -86,7 +103,7 @@ module Api
         @event = Event.find_by_public_slug!(params[:slug],
           scope: Event.publicly_visible.published)
       rescue ActiveRecord::RecordNotFound
-        render json: { error: "Event not found" }, status: :not_found
+        render json: { error: "Event not found", code: "event_not_found" }, status: :not_found
       end
 
       def waitlist_params
@@ -114,8 +131,23 @@ module Api
         entry = WaitlistCredential.find_management(params[:management_token])
         return entry if entry&.event_id == @event.id
 
-        render json: { error: "Waitlist entry not found" }, status: :not_found
+        render json: { error: "Waitlist entry not found", code: "waitlist_entry_not_found" }, status: :not_found
         nil
+      end
+
+      def waitlist_validation_code(record)
+        details = record.errors.details
+        return "waitlist_already_joined" if details[:email].any? { |error| error[:error] == :taken }
+
+        invalid_attributes = record.errors.attribute_names.uniq
+        if invalid_attributes == [:email] && details[:email].any? { |error| %i[blank invalid].include?(error[:error]) }
+          return "waitlist_invalid_email"
+        end
+        if invalid_attributes == [:quantity] && details[:quantity].any?
+          return "waitlist_invalid_quantity"
+        end
+
+        "waitlist_validation_failed"
       end
 
       # Limited response available only after verifying a signed entry credential.
