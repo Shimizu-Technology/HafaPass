@@ -30,6 +30,7 @@ module FinanceExports
     case order.source
     when "box_office" then "box_office"
     when "guest_list" then "guest_list"
+    when "sponsor_comp" then "sponsor_comp"
     else "online"
     end
   end

@@ -748,6 +748,7 @@ module Commerce
                 pricing_tier: item.pricing_tier,
                 event: order.event,
                 event_seat: hold.event_seat,
+                face_value_cents: item.face_value_cents,
                 **attendee_attributes(order, attendees[index])
               )
               ticket.issue_qr_code!
@@ -776,6 +777,7 @@ module Commerce
               qr_code: SecureRandom.uuid,
               inventory_allocation_id: allocation_ids[existing.length],
               pass_night_event_ids: pass_basis.presence,
+              face_value_cents: item.face_value_cents,
               **attendee_attributes(order, attendees[existing.length * admissions])
             )
           end

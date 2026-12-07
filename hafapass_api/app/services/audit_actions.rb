@@ -754,6 +754,12 @@ class AuditActions
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: false, snapshots: %w[],
+      metadata: %w[issued_order_count issued_ticket_count order_ids allocation_ids], actions: {
+        "sponsor_package.comps_issued" => "Issued named sponsor comps."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true, snapshots: %w[sponsor_package_id event_id ticket_type_id inventory_allocation_id per_type_cap],
       metadata: %w[], actions: {
         "sponsor_package_line.created" => "Linked a sponsor hold.",

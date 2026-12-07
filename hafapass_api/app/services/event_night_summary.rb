@@ -170,7 +170,7 @@ class EventNightSummary
     if order.source == "box_office"
       cash = order.payment_method == "door_cash" || order.payments.any? { |payment| payment.provider == "door_cash" }
       cash ? "door_cash" : "door_card"
-    elsif order.source == "guest_list"
+    elsif %w[guest_list sponsor_comp].include?(order.source)
       "comps"
     else
       order.total_cents.zero? ? "online_free" : "online"
@@ -257,7 +257,7 @@ class EventNightSummary
       .or(accepted.where(kind: :override, reason_code: "lead_override_admitted"))
     by_source = first.group("orders.source").distinct.count(:ticket_id)
     door = by_source.fetch("box_office", 0)
-    guest = by_source.fetch("guest_list", 0)
+    guest = by_source.fetch("guest_list", 0) + by_source.fetch("sponsor_comp", 0)
     total = by_source.values.sum
     {
       admitted_count: total,

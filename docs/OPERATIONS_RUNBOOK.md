@@ -278,6 +278,16 @@ Rollback: every reminder row has an `event_id`, so the prior build's model and o
 
 **Staging evidence pending.** Record the API and worker revisions. Use a standalone package and a two-night series package with the later night linked first, both due within 24 hours and with synthetic sponsor contacts. Run the job twice and confirm one delivery per package, the series `event_id` on the earlier night, and the stamp. Extend one deadline and confirm the old queued reminder is cancelled and a second run journals the new deadline once.
 
+### Named sponsor comps release (`p1.17`, `#305`)
+
+Organizers issue named, allocation-backed comps from a linked sponsor hold on the Sponsors page. Each recipient gets their own $0 order, tickets, sign-later waiver links and confirmation email. The sponsor `face_value_cents` snapshot on `order_items` and `tickets` stays out of settlement, payout, CPA and finance totals. New issuance requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true` and an open package before its deadline. `sponsor_public_claims` stays off; this slice does not use it. A completed request key still replays after the switch goes off.
+
+1. Deploy the API first. Pre-deploy runs `20261204050300`, which adds the nullable columns and unvalidated checks after taking `order_items` and `tickets` with `NOWAIT`, then `20261204050400`, which validates both checks. If live checkout holds a conflicting lock, the first migration fails fast; retry pre-deploy after that traffic clears. Confirm `/api/v1/health` reports the merged revision and `/api/v1/readiness` returns 200.
+2. Publish the frontend after the API. A frontend published first is still safe: the issue form appears only when the package report includes `comp_issuance_enabled: true`, and the old API never sends it.
+3. Rehearse on staging with a synthetic package: issue two recipients from one hold (one sharing a mailbox), replay the same request, and confirm one order per recipient, the issued counter, one `sponsor_package.comps_issued` audit, one confirmation per order and per-recipient waiver links. Exercise a 21+ event and check the order page, ticket PDF and email show `21+ · photo ID required`.
+
+Rollback keeps the schema. Once a comp order exists, roll the API back only to a build that keeps the p1.16 linked-hold guards; rows with `face_value_cents` stay readable by older builds because the column is nullable and unused by them. For a separately authorized schema reversal before any comp exists, drain API and workers, take a Neon branch snapshot and run `20261204050400` then `20261204050300` down as a one-off job.
+
 ### Private participant CSV preview release (`a1.01`, `#320` / `#323`)
 
 The Participant import workspace calls new organizer API routes under `/api/v1/organizer/events/:event_id/roster_import_previews`. Ship API-first (option A split PRs, or option B with Netlify auto-publishing locked through API readiness):

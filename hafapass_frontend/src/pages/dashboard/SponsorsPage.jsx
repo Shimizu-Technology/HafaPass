@@ -8,6 +8,7 @@ import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime, toEventLocalInput } from 
 const PAGE = '/dashboard/sponsors'
 const SPONSORS = '/organizer/sponsors'
 const PACKAGES = '/organizer/sponsor_packages'
+const MAX_COMP_RECIPIENTS = 50
 const STOCK_FIELDS = [
   ['Held', 'quantity'], ['Assigned', 'guest_quantity'], ['Unassigned', 'remaining_quantity'],
   ['Issued', 'issued_quantity'], ['Returned', 'returned_quantity'], ['Net issued', 'net_issued_quantity'],
@@ -113,9 +114,65 @@ function AssignmentEditor({ entry, available, busy, onSave, onCancel }) {
   </form>
 }
 
+function blankRecipient() {
+  return { name: '', email: '', quantity: '1' }
+}
+
+function CompIssuer({ line, packageData, busy, mutate, onDone }) {
+  const [rows, setRowsState] = useState([blankRecipient()])
+  // One key per payload: a lost response retries with it and the server replays
+  // the committed issue. Editing the rows or any final answer starts a new key.
+  const requestKey = useRef(null)
+  const setRows = next => {
+    requestKey.current = null
+    setRowsState(next)
+  }
+  const update = (index, field, value) => setRows(rows.map((row, current) => current === index ? { ...row, [field]: value } : row))
+  const total = rows.reduce((sum, row) => sum + (Number.parseInt(row.quantity, 10) || 0), 0)
+
+  return <form className="space-y-3 rounded-lg bg-neutral-50 p-3" onSubmit={event => {
+    event.preventDefault()
+    requestKey.current ||= crypto.randomUUID()
+    const recipients = rows.map(row => ({
+      name: row.name, email: row.email, lines: [{ allocation_id: line.id, quantity: row.quantity }],
+    }))
+    mutate('post', `${PACKAGES}/${packageData.id}/comps`, { recipients }, response => {
+      requestKey.current = null
+      setRowsState([blankRecipient()])
+      onDone(response.data)
+    }, {
+      headers: { 'Idempotency-Key': requestKey.current },
+      onError: error => {
+        if (error.response && error.response.status !== 409) requestKey.current = null
+      },
+    })
+  }}>
+    <p className="text-sm text-neutral-700">Each guest gets their own $0 order, tickets, waiver links and email after you issue.</p>
+    {rows.map((row, index) => <fieldset key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_auto] sm:items-end">
+      <legend className="sr-only">Guest {index + 1}</legend>
+      <Field label="Guest name"><input className="input" value={row.name} maxLength={160} required
+        onChange={event => update(index, 'name', event.target.value)} /></Field>
+      <Field label="Guest email"><input className="input" type="email" value={row.email} maxLength={255} required
+        onChange={event => update(index, 'email', event.target.value)} /></Field>
+      <Field label="Tickets"><input className="input" type="number" min="1" max={Math.min(10, line.remaining_quantity)}
+        value={row.quantity} required onChange={event => update(index, 'quantity', event.target.value)} /></Field>
+      {rows.length > 1 && <button type="button" className="btn-secondary" disabled={busy}
+        onClick={() => setRows(rows.filter((_row, current) => current !== index))}>Remove guest {index + 1}</button>}
+    </fieldset>)}
+    <div className="flex flex-wrap items-center gap-2">
+      {rows.length < MAX_COMP_RECIPIENTS && <button type="button" className="btn-secondary" disabled={busy}
+        onClick={() => setRows([...rows, blankRecipient()])}>Add another guest</button>}
+      <button type="submit" className="btn-primary" disabled={busy || total > line.remaining_quantity}>Issue comps</button>
+      <span className="text-sm text-neutral-600">{total} of {line.remaining_quantity} unassigned tickets</span>
+    </div>
+  </form>
+}
+
 function StockLine({ line, packageData, busy, mutate }) {
   const [editing, setEditing] = useState(null)
+  const [issued, setIssued] = useState(null)
   const path = `${PACKAGES}/${packageData.id}/lines/${line.id}`
+  const canIssueComps = packageData.comp_issuance_enabled === true && line.can_manage_assignments && line.remaining_quantity > 0
   const available = packageData.accepts_assignments ? line.remaining_quantity : 0
   const allowUnlink = !(packageData.state === 'open' && packageData.lines.length === 1) &&
     !(packageData.cutoff && line.quantity > line.issued_quantity + line.released_quantity)
@@ -164,6 +221,16 @@ function StockLine({ line, packageData, busy, mutate }) {
       {editing === 'new' && <AssignmentEditor available={available} busy={busy}
         onSave={data => mutate('post', `${path}/assignments`, data, () => setEditing(null))} />}
     </>}
+    {canIssueComps && <>
+      <button className="btn-secondary" type="button" disabled={busy} aria-expanded={editing === 'comps'}
+        onClick={() => setEditing(editing === 'comps' ? null : 'comps')}>Issue named comps</button>
+      {editing === 'comps' && <CompIssuer line={line} packageData={packageData} busy={busy} mutate={mutate}
+        onDone={data => { setIssued(data); setEditing(null) }} />}
+    </>}
+    {issued && <p role="status" className="text-sm text-neutral-800">
+      Issued {issued.orders.reduce((sum, order) => sum + order.ticket_count, 0)} comp tickets to{' '}
+      {issued.orders.map(order => order.recipient_name).join(', ')}. Each guest will get an email.
+    </p>}
   </section>
 }
 
@@ -258,7 +325,7 @@ function SponsorsSession({ identity }) {
     setSearch(id ? { package: id } : {})
   }
 
-  const mutate = useCallback(async (method, url, data, onDone) => {
+  const mutate = useCallback(async (method, url, data, onDone, options = {}) => {
     if (pending.current) return
     const request = beginRequest()
     if (!request) return
@@ -266,12 +333,15 @@ function SponsorsSession({ identity }) {
     setBusy(true)
     setError('')
     try {
-      const response = await apiClient.request({ ...request.config, method, url, data })
+      const config = { ...request.config, method, url, data }
+      if (options.headers) config.headers = { ...request.config.headers, ...options.headers }
+      const response = await apiClient.request(config)
       if (request.current()) {
         onDone?.(response)
         setRevision(value => value + 1)
       }
     } catch (error) {
+      options.onError?.(error)
       if (request.current()) setError(error.response?.data?.error || 'Could not save your changes.')
     } finally {
       if (request.current()) setBusy(false)

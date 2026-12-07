@@ -126,4 +126,86 @@ describe('Sponsors workspace', () => {
     })))
     expect(await screen.findByText('Demo Guest · 1 ticket')).toBeVisible()
   })
+  describe('named comps', () => {
+    const openLine = { ...line, guest_quantity: 0, remaining_quantity: 4, assignments: [] }
+
+    function openPackage(overrides = {}) {
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [openLine], ...overrides }
+    }
+
+    async function fillGuest(user, index, name, email, quantity) {
+      const guest = screen.getByRole('group', { name: `Guest ${index}` })
+      await user.type(within(guest).getByLabelText('Guest name'), name)
+      await user.type(within(guest).getByLabelText('Guest email'), email)
+      const tickets = within(guest).getByLabelText('Tickets')
+      await user.clear(tickets)
+      await user.type(tickets, quantity)
+    }
+
+    it('stays hidden when the API does not report comp issuance, as before an API deploy', async () => {
+      openPackage()
+      mount()
+      expect(await screen.findByRole('heading', { name: 'Opening night block' })).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Issue named comps' })).not.toBeInTheDocument()
+
+      cleanup()
+      openPackage({ comp_issuance_enabled: false })
+      mount()
+      expect(await screen.findByRole('heading', { name: 'Opening night block' })).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Issue named comps' })).not.toBeInTheDocument()
+    })
+
+    it('issues one request for several named guests with an idempotency key and reports the result', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      apiClient.request.mockImplementation(async () => {
+        detail = { ...detail, lines: [{ ...openLine, issued_quantity: 3, net_issued_quantity: 3, remaining_quantity: 1 }] }
+        return { data: { replayed: false, issued_order_count: 2, orders: [
+          { id: 1, recipient_name: 'Ana Cruz', ticket_count: 2 }, { id: 2, recipient_name: 'Ben Reyes', ticket_count: 1 },
+        ] } }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
+      await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '2')
+      await user.click(screen.getByRole('button', { name: 'Add another guest' }))
+      await fillGuest(user, 2, 'Ben Reyes', 'ben@example.test', '1')
+      expect(screen.getByText('3 of 4 unassigned tickets')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      const [config] = apiClient.request.mock.calls[0]
+      expect(config).toMatchObject({
+        url: `${path}/comps`, method: 'post', organizationId: '1',
+        data: { recipients: [
+          { name: 'Ana Cruz', email: 'ana@example.test', lines: [{ allocation_id: 7, quantity: '2' }] },
+          { name: 'Ben Reyes', email: 'ben@example.test', lines: [{ allocation_id: 7, quantity: '1' }] },
+        ] },
+      })
+      expect(config.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/)
+      expect(await screen.findByText(/Issued 3 comp tickets to Ana Cruz, Ben Reyes/)).toBeVisible()
+    })
+
+    it('reuses the key after a lost response and starts a new one after a refusal', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      apiClient.request
+        .mockRejectedValueOnce(new Error('Network Error'))
+        .mockRejectedValueOnce({ response: { status: 422, data: { error: 'There are not enough unassigned tickets in Opening night block.' } } })
+        .mockResolvedValueOnce({ data: { replayed: false, issued_order_count: 1, orders: [{ id: 1, recipient_name: 'Ana Cruz', ticket_count: 1 }] } })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
+      await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '1')
+      const submit = screen.getByRole('button', { name: 'Issue comps' })
+      await user.click(submit)
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your changes.')
+      await user.click(submit)
+      expect(await screen.findByText(/not enough unassigned tickets/)).toBeVisible()
+      await user.click(submit)
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(3))
+
+      const keys = apiClient.request.mock.calls.map(([config]) => config.headers['Idempotency-Key'])
+      expect(keys[1]).toBe(keys[0])
+      expect(keys[2]).not.toBe(keys[1])
+    })
+  })
 })
