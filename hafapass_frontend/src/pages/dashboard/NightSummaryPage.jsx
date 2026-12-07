@@ -242,6 +242,15 @@ function SummaryBody({ data, eventId, t, print = false }) {
       </dl>
     </Section>}
 
+    {data.id_checks && <Section title={t('doorKit.summary.idChecksTitle')} help={t('doorKit.summary.idChecksHelp')} print={print}>
+      <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Figure label={t('doorKit.summary.idPassed')} value={data.id_checks.passed_count ?? 0} />
+        <Figure label={t('doorKit.summary.idDenied')} value={data.id_checks.denied_count ?? 0} />
+        <Figure label={t('doorKit.summary.idNotRecorded')} value={data.id_checks.not_recorded_count ?? 0} />
+        <Figure label={t('doorKit.summary.idLegacy')} value={data.id_checks.legacy_count ?? 0} />
+      </dl>
+    </Section>}
+
     <Section title={t('doorKit.summary.refundsTitle')} print={print}>
       <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Figure label={t('doorKit.summary.refunds')} value={data.refunds?.refunds_count ?? 0}
