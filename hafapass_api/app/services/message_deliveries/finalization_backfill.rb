@@ -117,8 +117,9 @@ module MessageDeliveries
         next :skipped unless delivery.eligible_for_content_finalization?(now: @now)
 
         # A stamp is permanent, so an admin disabling retention mid-run stops
-        # the next write rather than counting as a row error.
-        DataRetention.ensure_destructive_enabled!
+        # the next write rather than counting as a row error. The read bypasses
+        # the query cache so a disable committed on another connection is seen.
+        ActiveRecord::Base.uncached { DataRetention.ensure_destructive_enabled! }
         delivery.update!(content_finalized_at: delivery.historical_finalization_timestamp(now: @now))
         :finalized
       end

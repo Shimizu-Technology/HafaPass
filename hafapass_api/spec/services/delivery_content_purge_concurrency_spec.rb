@@ -306,31 +306,34 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     stop_threads(purge_thread, job_thread)
   end
 
-  it "Order 2 (purge lock first): blocks support resend until purge commits, then resend rejects with 422 and never enqueues" do
+  it "Order 2 (purge lock first): blocks support resend of a retryable row until it settles and purges, then rejects with 422 and never enqueues" do
     order = create(:order, event: create(:event, :past))
     support = create(:user, role: :support)
     delivery, _payload, _wire, _digest = build_prepared_delivery(
       order: order,
-      status: :delivered,
-      provider_id: "re_purge_before_resend",
-      content_finalized_at: 40.days.ago,
+      status: :failed,
+      provider_id: nil,
+      content_finalized_at: nil,
       encrypted: true
     )
+    # Support's unlocked initial read sees a genuinely retryable row.
+    expect(delivery.retryable?).to be(true)
 
     purge_locked = Queue.new
     resend_pid = Queue.new
     blocked_locks = Queue.new
 
-    allow_any_instance_of(MessageDelivery).to receive(:with_content_redaction_bypass).and_wrap_original do |original, **kwargs, &block|
-      if original.receiver.id == delivery.id && kwargs[:reason] == "content_purged"
+    purge_thread = connected_thread do
+      LegalHold.with_retention_lock do
+        row = MessageDelivery.lock.find(delivery.id)
         purge_locked << true
         blocked_locks << wait_for_blocked_locks(pop(resend_pid))
+        # Under this one lock: the provider result settles the row, its
+        # finalization is stamped past the window, and its content is purged.
+        row.update_columns(status: "delivered", provider_id: "re_settled_before_resend",
+          delivered_at: 40.days.ago, content_finalized_at: 40.days.ago)
+        DataRetention.purge_delivery_content!(row)
       end
-      original.call(**kwargs, &block)
-    end
-
-    purge_thread = connected_thread do
-      DataRetention.purge_delivery_content!(MessageDelivery.find(delivery.id))
     end
 
     enqueued_before = enqueued_delivery_job_count(delivery)
@@ -350,11 +353,40 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     expect(enqueued_delivery_job_count(delivery)).to eq(enqueued_before)
 
     reloaded = MessageDelivery.find(delivery.id)
+    expect(reloaded.status).to eq("delivered")
+    expect(reloaded.replay_requested_at).to be_nil
     expect(reloaded.content_purged_at).to be_present
     expect(reloaded.content_replay_block_reason).to eq("content_purged")
     expect(reloaded.prepared_request?).to be(false)
   ensure
     stop_threads(purge_thread, resend_thread)
+  end
+
+  it "rechecks the destructive switch past the query cache so a disable committed on another connection stops the first backfill stamp" do
+    order = create(:order, event: create(:event, :past))
+    legacy, _payload, _wire, _digest = build_prepared_delivery(
+      order: order,
+      status: :sent,
+      provider_id: "re_bf_uncached_switch",
+      content_finalized_at: nil,
+      encrypted: true
+    )
+
+    ActiveRecord::Base.cache do
+      # The job's first read caches the enabled setting on this connection.
+      expect(DataRetention.dry_run?).to be(false)
+      disable_thread = connected_thread do
+        SiteSetting.instance.update_columns(retention_purge_enabled: false)
+        :disabled
+      end
+      expect(thread_result(disable_thread)).to eq(:disabled)
+
+      expect { MessageDeliveries::FinalizationBackfill.call(now: Time.current) }
+        .to raise_error(DataRetention::DestructiveDisabled)
+    end
+
+    expect(legacy.reload.content_finalized_at).to be_nil
+    expect(legacy.prepared_request?).to be(true)
   end
 
   it "serializes LegalHold.place! ahead of purge on the retention advisory lock so a newly placed hold stops purge" do

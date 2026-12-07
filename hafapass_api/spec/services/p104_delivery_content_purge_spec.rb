@@ -752,6 +752,94 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(held.prepared_request?).to be(true)
       end
     end
+
+    it "leaves rows due for seven-year anonymization out of the dry-run purge preview so it matches the live run" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        anonymizable = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_preview_seven_year", sent_at: 8.years.ago, created_at: 8.years.ago,
+          content_finalized_at: nil, **build_prepared_attrs(encrypted: true))
+        recent_legacy = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_preview_thirty_day", sent_at: 45.days.ago, content_finalized_at: nil,
+          **build_prepared_attrs(encrypted: false))
+
+        allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return(nil)
+        dry = DataRetentionPurgeJob.perform_now(at: now)
+        expect(dry["message_deliveries"]).to eq(1)
+        expect(dry["message_delivery_content_purges"]).to eq(1)
+        expect(anonymizable.reload.retention_anonymized_at).to be_nil
+        expect(anonymizable.content_finalized_at).to be_nil
+
+        allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
+        live = DataRetentionPurgeJob.perform_now(at: now)
+        expect(live["message_deliveries"]).to eq(1)
+        expect(live["message_delivery_content_purges"]).to eq(dry["message_delivery_content_purges"])
+        anonymizable.reload
+        expect(anonymizable.retention_anonymized_at).to be_within(1.second).of(now)
+        expect(anonymizable.content_finalized_at).to be_within(1.second).of(now)
+        expect(anonymizable.content_purged_at).to be_nil
+        expect(recent_legacy.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
+        expect(recent_legacy.content_purged_at).to be_present
+      end
+    end
+
+    it "stamps historical finalization from wall time so a past +at+ never backdates settlement or shortens the window" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      settled = nil
+      travel_to(now) do
+        settled = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_bf_past_at", sent_at: 1.day.ago, content_finalized_at: nil,
+          **build_prepared_attrs(encrypted: true))
+
+        historical = DataRetentionPurgeJob.perform_now(at: now - 40.days)
+        expect(historical["message_delivery_finalizations"]).to eq(1)
+        expect(settled.reload.content_finalized_at).to be_within(1.second).of(now - 1.day)
+
+        current = DataRetentionPurgeJob.perform_now
+        expect(current.fetch("message_delivery_content_purges", 0)).to eq(0)
+        expect(settled.reload.content_purged_at).to be_nil
+      end
+
+      travel_to(now + 29.days - 1.minute) do
+        expect(DataRetentionPurgeJob.perform_now.fetch("message_delivery_content_purges", 0)).to eq(0)
+        expect(settled.reload.prepared_request?).to be(true)
+      end
+
+      travel_to(now + 29.days + 1.minute) do
+        expect(DataRetentionPurgeJob.perform_now["message_delivery_content_purges"]).to eq(1)
+        expect(settled.reload.content_purged_at).to be_present
+      end
+    end
+
+    it "serializes scheduled runs and keeps an overlapping run's newer backfill cursor when this run ends its pass" do
+      expect(DataRetentionPurgeJob.concurrency_limit).to eq(1)
+      expect(DataRetentionPurgeJob.concurrency_group).to eq("DataRetentionPurgeJob")
+      expect(DataRetentionPurgeJob.new.concurrency_key).to eq(DataRetentionPurgeJob.new(at: 1.day.ago).concurrency_key)
+
+      cursor_store = Operations::PostgresThrottleStore.new
+      cursor_key = DataRetentionPurgeJob::FINALIZATION_BACKFILL_CURSOR
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        cursor_store.write(cursor_key, 5, expires_in: DataRetentionPurgeJob::FINALIZATION_BACKFILL_CURSOR_TTL)
+        calls = 0
+        allow(MessageDeliveries::FinalizationBackfill).to receive(:call).and_wrap_original do |original, **kwargs|
+          result = original.call(**kwargs)
+          # An overlapping run saves its progress after this run read the cursor.
+          if (calls += 1) == 1
+            cursor_store.write(cursor_key, 9, expires_in: DataRetentionPurgeJob::FINALIZATION_BACKFILL_CURSOR_TTL)
+          end
+          result
+        end
+
+        DataRetentionPurgeJob.perform_now(at: now)
+        expect(calls).to eq(1)
+        expect(cursor_store.read(cursor_key)).to eq(9)
+
+        # With no overlap, the cursor this run read is cleared at the end of its pass.
+        DataRetentionPurgeJob.perform_now(at: now)
+        expect(cursor_store.read(cursor_key)).to be_nil
+      end
+    end
   end
 
   describe "30-day content purge boundaries, dual formats, guards, and rollback-floor safety" do
@@ -1022,6 +1110,18 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
           expect(response).to have_http_status(:unprocessable_entity)
         end
 
+        # Schema rollback below p1.03 is refused once purged rows exist. This runs
+        # before any privacy-redacted fixture, so only content_purged rows can block it.
+        expect(MessageDelivery.where.not(content_replay_block_reason: [nil, "content_purged"])).not_to exist
+        expect(MessageDelivery.where.not(encrypted_outbound_payload: nil)
+          .or(MessageDelivery.where.not(encrypted_outbound_wire_body: nil))).not_to exist
+        expect(MessageDelivery.where(content_replay_block_reason: "content_purged").count).to eq(2)
+        down_migration = AddEncryptedDeliveryContentAndReplayBlock.new
+        expect(down_migration).not_to receive(:remove_check_constraint)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) { down_migration.down }
+        end.to raise_error(ActiveRecord::IrreversibleMigration, %r{encrypted/blocked})
+
         # Support bulk_resend skips purged failed rows under content_replay_blocked
         forced_failed_purged = create(:message_delivery, order: order, event: order.event, status: :failed,
           provider: "resend", provider_id: nil, failed_at: 40.days.ago, content_finalized_at: 40.days.ago,
@@ -1040,12 +1140,6 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(p103_retryable_scope.where(id: forced_failed_purged.id)).not_to exist
         expect(a9548f19_retryable.call(forced_failed_purged)).to be(true)
 
-        # Schema rollback below p1.03 is refused once purged (replay-blocked) rows exist.
-        down_migration = AddEncryptedDeliveryContentAndReplayBlock.new
-        expect(down_migration).not_to receive(:remove_check_constraint)
-        expect do
-          ActiveRecord::Base.transaction(requires_new: true) { down_migration.down }
-        end.to raise_error(ActiveRecord::IrreversibleMigration, %r{encrypted/blocked})
 
         # 7-year retention anonymization after 30-day content purge remains valid
         expect(DataRetention.anonymize_message_delivery!(sent_purged.reload, clear_digests: true)).to be(true)

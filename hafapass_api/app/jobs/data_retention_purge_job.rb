@@ -2,6 +2,7 @@
 
 class DataRetentionPurgeJob < ApplicationJob
   queue_as :low
+  limits_concurrency to: 1, key: ->(*_args) { "all" }, duration: 1.hour, group: name
 
   # Never log identifiers or record contents. Configuration is deliberately
   # conservative: only rules with safe, tested disposal paths run here.
@@ -111,7 +112,9 @@ class DataRetentionPurgeJob < ApplicationJob
           end
         end
       end
-    backfill_result = backfill_delivery_finalizations(now: [at, Time.current].min, counts: counts)
+    # Settlement evidence and its fallback use wall time. The caller's +at+ is
+    # only the purge cutoff, so a past +at+ never backdates a permanent stamp.
+    backfill_result = backfill_delivery_finalizations(now: Time.current, counts: counts)
     purge_finalized_delivery_content(at: at, counts: counts, projected: backfill_result.fetch(:projected, {}))
     Rails.logger.info("[DataRetention] dry_run=#{DataRetention.dry_run?} counts=#{counts.sort.to_h.to_json}")
     counts
@@ -122,16 +125,18 @@ class DataRetentionPurgeJob < ApplicationJob
   # Resumes from the persisted cursor so low-ID rows that are always skipped
   # cannot use up every run's scan allowance. A pass that reaches the end
   # clears the cursor, so the next run rescans rows skipped only temporarily.
+  # The clear applies only while the cursor still holds the value this run
+  # read, so an overlapping run's newer progress survives.
   def backfill_delivery_finalizations(now:, counts:)
     dry_run = DataRetention.dry_run?
     cursor_store = Operations::PostgresThrottleStore.new
+    after_id = cursor_store.read(FINALIZATION_BACKFILL_CURSOR)
     result = MessageDeliveries::FinalizationBackfill.call(
-      after_id: cursor_store.read(FINALIZATION_BACKFILL_CURSOR).to_i,
-      max_scan: FINALIZATION_BACKFILL_MAX_SCAN, now: now, dry_run: dry_run
+      after_id: after_id.to_i, max_scan: FINALIZATION_BACKFILL_MAX_SCAN, now: now, dry_run: dry_run
     )
     unless dry_run
       if result[:exhausted]
-        cursor_store.delete(FINALIZATION_BACKFILL_CURSOR)
+        cursor_store.expire_if_unchanged(FINALIZATION_BACKFILL_CURSOR, after_id) unless after_id.nil?
       else
         cursor_store.write(FINALIZATION_BACKFILL_CURSOR, result[:last_id], expires_in: FINALIZATION_BACKFILL_CURSOR_TTL)
       end
@@ -185,11 +190,20 @@ class DataRetentionPurgeJob < ApplicationJob
 
   # Dry run: a live run would stamp these backfill rows and could purge them
   # in the same run. Apply each projected stamp in memory only (never saved)
-  # and run the same purge guards, including legal holds.
+  # and run the same purge guards, including legal holds. A row due for the
+  # earlier seven-year anonymization pass is skipped: live, that pass stamps
+  # finalization at the current time, which keeps it out of this window.
   def preview_projected_delivery_content_purges(projected, at:, cutoff:, counts:)
+    rule = DataRetention.schedule.fetch("message_deliveries")
+    anonymization_cutoff = DataRetention.cutoff(rule.fetch("period"), at: at)
     projected.each_slice(DataRetention::BATCH_SIZE) do |slice|
       stamps = slice.to_h
       MessageDelivery.where(id: stamps.keys, content_finalized_at: nil).find_each do |delivery|
+        if anonymization_cutoff && delivery.retention_anonymized_at.nil? &&
+            delivery.public_send(rule.fetch("trigger")) < anonymization_cutoff
+          next
+        end
+
         delivery.content_finalized_at = stamps.fetch(delivery.id)
         if DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
           counts["message_delivery_content_purges"] += 1
