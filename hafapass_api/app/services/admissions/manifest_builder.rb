@@ -14,6 +14,10 @@ module Admissions
     # signed list so an offline phone refuses an old screenshot in red instead
     # of treating it as a possibly newer sale. Older clients ignore the field.
     PRIOR_CREDENTIAL_LIMIT = 4
+    # Bump when the shape/content of sponsor_comp_label in the signed manifest
+    # changes so a pre-upgrade confirmation key cannot certify a post-upgrade
+    # manifest. Included in source_digest only; schema_version stays at 2.
+    SPONSOR_MARKER_FORMAT = 1
 
     def self.call(**)
       new(**).call
@@ -95,9 +99,11 @@ module Admissions
       re_entry_enabled = event.re_entry_enabled?
       required_waivers_by_event = Waivers::TicketStatus.required_waivers_by_event_for_event(event)
       has_required_waivers = required_waivers_by_event.any?
-      parent_preloads = [:pending_refund_tickets, :inventory_retention]
+      parent_preloads = [:pending_refund_tickets, :inventory_retention,
+        { inventory_allocation: { sponsor_package: :sponsor } }]
       order_preloads = [:disputes, :refunds, :payments, { registration_responses: :registration_question }]
-      preloads = [:ticket_type, :inventory_retention, :pending_refund_tickets]
+      preloads = [:ticket_type, :inventory_retention, :pending_refund_tickets,
+        { inventory_allocation: { sponsor_package: :sponsor } }]
       if has_required_waivers
         preloads << :waiver_acceptances
         parent_preloads += [:waiver_acceptances, { order: :waiver_acceptances }]
@@ -225,7 +231,8 @@ module Admissions
     # The payment mode decides whether test-card tickets admit people, so a
     # mode switch yields a new manifest version and scanners re-download it.
     def source_payload(tickets)
-      { schema_version: SCHEMA_VERSION, **age_rule_markers, event: event_payload, payment_mode: payment_mode, tickets: tickets }
+      { schema_version: SCHEMA_VERSION, **age_rule_markers, sponsor_marker_format: SPONSOR_MARKER_FORMAT,
+        event: event_payload, payment_mode: payment_mode, tickets: tickets }
     end
 
     def age_rule_markers
