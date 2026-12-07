@@ -9,6 +9,8 @@ class SponsorPackage < ApplicationRecord
   belongs_to :event_series, optional: true
   has_many :lines, class_name: "SponsorPackageLine", dependent: :restrict_with_error, inverse_of: :sponsor_package
   has_many :message_deliveries, dependent: :restrict_with_error
+  has_many :sponsor_claim_links, dependent: :restrict_with_error
+  has_many :sponsor_claims, dependent: :restrict_with_error
 
   enum :state, { draft: 0, open: 1, closed: 2 }, validate: true
 
