@@ -192,6 +192,9 @@ describe('UndoLastSale', () => {
     const panel = await screen.findByTestId('undo-last-sale')
     expect(panel).toHaveTextContent('HP-77 · 2 × Adult · $34.00 · 2 admitted')
     expect(panel).toHaveTextContent('Undo available for 4:00')
+    // Only Owner and Finance hold refund permission; a Manager cannot, so the help never sends anyone to "a manager".
+    expect(panel).toHaveTextContent('An Owner or Finance user can refund other sales.')
+    expect(panel).not.toHaveTextContent(/Managers can refund/)
 
     await userEvent.click(screen.getByRole('button', { name: 'Undo last sale' }))
     // The confirmation never tells the cashier to hand back cash before the undo is saved.
@@ -283,7 +286,7 @@ describe('UndoLastSale', () => {
   })
 
   it('stops offering a sale that a check shows can no longer be undone', async () => {
-    const refused = { ...sale, can_undo: false, unavailable_reason: 'A ticket from this sale has been scanned since. Ask a manager to use Refunds.' }
+    const refused = { ...sale, can_undo: false, unavailable_reason: 'A ticket from this sale has been scanned since. Ask an Owner or Finance user to use Refunds.' }
     let checked = false
     const requestApi = vi.fn((method, url, payload) => {
       if (method === 'post') return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
@@ -301,7 +304,7 @@ describe('UndoLastSale', () => {
   it('shows the server’s reason when the undo is refused', async () => {
     const requestApi = vi.fn((method) => method === 'get'
       ? Promise.resolve({ data: { sale, checked_at: '2027-01-30T10:01:00Z' } })
-      : Promise.reject({ response: { data: { error: 'A ticket from this sale has been scanned since. Ask a manager to use Refunds.' } } }))
+      : Promise.reject({ response: { data: { error: 'A ticket from this sale has been scanned since. Ask an Owner or Finance user to use Refunds.' } } }))
     renderUndo(requestApi)
     await userEvent.click(await screen.findByRole('button', { name: 'Undo last sale' }))
     await userEvent.click(screen.getByRole('button', { name: 'Yes, undo sale' }))

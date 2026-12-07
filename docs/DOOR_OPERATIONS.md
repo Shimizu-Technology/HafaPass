@@ -26,18 +26,32 @@ Throughput per phone (sales per minute, scans per minute) and how many of each r
 ## When the signal drops
 
 - **Scanners keep working offline** for up to 24 hours on the list they last downloaded, and sync when they reconnect.
-- **Cash sales offline:** prepare the cash phone for offline sales before doors open, and end its offline shift after syncing (see the box office's offline cash panel).
+- **Cash sales offline:** prepare the cash phone for offline sales before doors open, and end its offline shift after syncing. Read the setup box below first: offline cash covers only some tickets.
 - Card links and keyed cards need a connection. Point card buyers to the **Buy here** sign when their own phone has signal.
+
+### Offline cash setup (read before event day)
+
+Full steps are in [Offline cash at the box office](BOX_OFFICE_OFFLINE_CASH.md). The limits that catch people out:
+
+| Rule | What it means at the door |
+| --- | --- |
+| **Fixed-price general admission only** | Not for passes, assigned seating, tiered (quantity) prices or ticket types that use door verification. The type must be on sale, and a type with a door allocation can't go above what's left of it. Sell those online. |
+| **A named hold first** | An Owner, Manager or Event manager creates a **Box office** hold for the location and each ticket type the phone will sell (**Ticket types**, **Holds**, **Create hold**). With no hold, **Prepare this device** says to ask your event manager to set one. The location must also have **Admits at door** on, and the event must be published. |
+| **Prepare while online, inside the 48-hour window** | The seller needs box office and scanner access for the event. A pack opens when the door admission window opens (or right away if that has passed) and ends when the window closes or 48 hours after the download, whichever is first. A pack can't be prepared if the door window opens more than 48 hours away. So prepare each phone at the venue on event day, shortly before doors. A pack prepared earlier can expire before the night is over. |
+| **Prepare each phone yourself** | In Box office, pick the location, tap **Prepare this device**, enter the quantities and tap **Download allotment**. Phones draw from the same location hold, so each download leaves less for the others. Up to 100 tickets per sale. |
+| **No undo for offline sales** | **Undo last sale** doesn't work on a sale recorded offline, or after **End offline shift**. A refund needs an Owner or Finance login, once the sale has synced. Check the order before you sell. |
+| **The waiver gap** | Online, **Sell and admit now** stays off for a ticket that needs a waiver that isn't signed yet: you sell, then scan the ticket to check the waiver at the door. An offline sale doesn't make that check, so the buyer is admitted without the waiver being verified. If a required waiver covers the ticket type, don't sell it from an offline pack. Send those buyers to a phone with signal. |
+| **Keep the phone and account** | Same browser, same signed-in seller. Clearing site data erases the saved sales. Reconnect, tap **Sync saved sales** and wait for zero unsynced sales, then tap **End offline shift** before handing over the drawer. |
 
 ## Fixing a mistake at the box office
 
-**Undo last sale** (Box office, under the sale buttons) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, once the seller's event assignment was removed, expired or changed after the sale, or after the seller ended their offline shift at that location. Then a manager refunds the sale under **Refunds**. Send any sale with a pass to a manager for refund.
+**Undo last sale** (Box office, in the **Last cash sale** panel above **Recent sales**; it shows for 5 minutes after your sale, and you confirm with **Yes, undo sale**) voids the seller's own most recent cash sale for 5 minutes, for example a wrong ticket type or count. It reverses the sale's admission, returns the tickets to sale and records the cash handed back in the drawer report. It isn't available after a ticket from the sale has been scanned again, after any refund, for an older sale, for a sale recorded offline, once the seller's event assignment was removed, expired or changed after the sale, or after the seller ended their offline shift at that location. Then an **Owner or Finance** login refunds the sale under **Refunds**. Managers, Event managers and Box office staff can't issue refunds, so name that login and its phone number before doors open. Send any sale with a pass to that login for refund.
 
 Only the phone whose undo went through says **Hand back $X**. If the phone loses signal while undoing, it keeps the sale on screen with **Check**. If **Check** (or a second tap) says the sale was already undone, by whom and when, confirm the cash was handed back before giving any more. An offline device that later uploads a sale that was undone puts it on its attention list instead of counting it.
 
 ## End-of-night closeout
 
-1. Each seller counts their drawer against **Cash expected** by seller in the drawer report (Box office) or the end-of-night summary.
+1. Each seller counts their drawer against **Cash** by seller in the **Drawer report** (bottom of Box office), or **Cash expected** by seller in the end-of-night summary.
 2. Count each location's cash against **Cash expected by location**.
 3. Open **End-of-night summary** (event → Reports). Check that it says it matches the drawer report and payout statement. If it doesn't, stop and contact HåfaPass support before closing out.
 4. Print it or download the CSV for the organizer's records. It shows tickets by channel and type, check-ins, refunds and undone sales, the money the organizer already holds (door cash and card sales on their own terminal), and the online and link card money HåfaPass holds until the payout.

@@ -179,12 +179,12 @@
           <td><strong>Hold guest.</strong> Stays until tapped. Tap to dismiss, read the reason below the camera, and send to the <strong>Door lead</strong>.</td>
         </tr>
         <tr>
-          <td><span class="pill amber">Amber · Can’t verify on this phone</span><br /><em>Not on this phone’s list; may be newer</em></td>
-          <td><strong>Do not admit yet.</strong> Stays until tapped. Try <strong>Find an attendee</strong>, else send to the <strong>help table</strong> (Manager Desk) or reconnect and rescan.</td>
+          <td><span class="pill amber">Amber · Can’t verify on this phone</span><br /><em>Not on this phone’s list; may be newer or wrong event/day</em></td>
+          <td><strong>Do not admit yet; don’t say it’s fake.</strong> Try <strong>Find an attendee</strong>, else send to the <strong>help table</strong> (Manager Desk) or reconnect and rescan.</td>
         </tr>
         <tr>
-          <td><span class="pill red">Red · Do not admit</span><br /><em>Invalid / Wrong event / Cap reached</em></td>
-          <td><strong>Do not admit.</strong> Stays until tapped. Tap to dismiss, try <strong>Find an attendee</strong>, or send to the <strong>Door lead</strong>.</td>
+          <td><span class="pill red">Red · Do not admit</span><br /><em>Invalid ticket / Cap reached</em></td>
+          <td><strong>Do not admit.</strong> Stays until tapped. Tap to dismiss, try <strong>Find an attendee</strong>, or send to the <strong>Door lead</strong>. <em>Red <strong>Invalid ticket</strong> shows only online after a fresh list check; offline it is amber.</em></td>
         </tr>
         <tr>
           <td><strong>No working QR</strong></td>
@@ -206,11 +206,11 @@
     </div>
 
     <div class="callout">
-      <strong>Override rule:</strong> <strong>Only the Door lead (signed in with a lead role) can override. Volunteers never override.</strong> Never override on a guest's word alone — the reason must record what the Door lead actually checked.
+      <strong>Volunteers never override or undo.</strong> <strong>Option B (Re-entry Off): no Lead override form.</strong> Door lead uses <strong>Find an attendee</strong> → <strong>Admit</strong>, <strong>Recent admissions</strong> → <strong>Undo</strong> (Owner, Manager, Event manager or Box office login), <strong>Door totals → Conflicts</strong>, and judgment. <strong>Option A:</strong> online lead taps <strong>Lead override</strong> + <strong>Reason for override</strong>; <strong>Flagged offline conflicts</strong> too.
     </div>
 
     <footer>
-      <span>Screens from the Nov 24 builds — refresh before printing.</span>
+      <span>Button names checked against the app code Dec 7, 2026 — re-check before printing.</span>
       <span>Full guide: docs/door-kit/VOLUNTEER_QUICK_GUIDE.md</span>
     </footer>
   </section>
@@ -259,7 +259,7 @@
     <h2>End-of-Night Checklist</h2>
     <ul class="checklist">
       <li>Confirm <strong>Online</strong>, tap <strong>Sync now</strong>, and wait until <strong>Waiting to sync: 0</strong>.</li>
-      <li>Door lead reviews <strong>Flagged offline conflicts</strong> and <strong>Recent admissions</strong> on Check-in.</li>
+      <li>Door lead reviews <strong>Door totals → Conflicts</strong> and <strong>Recent admissions</strong> on Check-in (plus <strong>Flagged offline conflicts</strong> under Option A).</li>
       <li>Return printed lists and numbered exception log to Door lead (organizer deletes backup CSV files from every device).</li>
       <li>Wait for Door lead all-clear before signing out; plug phone and battery pack in to charge.</li>
     </ul>
