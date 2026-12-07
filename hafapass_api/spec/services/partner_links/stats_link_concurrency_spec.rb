@@ -11,7 +11,7 @@ RSpec.describe "Partner stats link concurrency", :non_transactional do
 
   after do
     db = ActiveRecord::Base.connection_db_config.configuration_hash[:database]
-    raise "Refusing cleanup on #{db}" unless db.to_s.match?(/\Ahafapass_(?:p115\w*|api)_test\z/)
+    raise "Refusing cleanup on #{db}" unless Rails.env.test? && db.to_s.match?(/\Ahafapass_[a-z0-9_]+_test\z/)
 
     # Disable FK triggers for this connection so we can delete in bulk without
     # ordering every single child table (audit_logs is never touched here).
@@ -225,14 +225,16 @@ RSpec.describe "Partner stats link concurrency", :non_transactional do
       end
     end
 
-    c1_pid = c1_pid_q.pop
-    c2_pid = c2_pid_q.pop
-    signal = c1_holding_main.pop
-    raise "conn1 errored before holding locks" if signal == :error
-
-    # Poll until conn2 appears in pg_blocking_pids for conn1 (proves it's genuinely blocked)
+    c1_pid = nil
+    c2_pid = nil
     blocking_pids = []
     begin
+      Timeout.timeout(5) { c1_pid = c1_pid_q.pop }
+      Timeout.timeout(5) { c2_pid = c2_pid_q.pop }
+      signal = c1_holding_main.pop
+      raise "conn1 errored before holding locks" if signal == :error
+
+      # Poll until conn2 appears in pg_blocking_pids for conn1 (proves it's genuinely blocked)
       Timeout.timeout(5) do
         loop do
           blocking_pids = ActiveRecord::Base.connection

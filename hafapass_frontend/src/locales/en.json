@@ -2992,6 +2992,9 @@
     "confirmRotate": "Rotate this stats link? The old link will stop working immediately.",
     "visitsByDate": "Visits by Date",
     "salesByDate": "Sales by Completion Date",
-    "refundsByDate": "Refunds by Date"
+    "refundsByDate": "Refunds by Date",
+    "date": "Date",
+    "event": "Event",
+    "calculated": "Calculated"
   }
 }

@@ -17,6 +17,12 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
 
   def create
     with_partner_lock(params[:promoter_id]) do |_org, evt, promoter|
+      expires_at = evt.effective_ends_at + 90.days
+      if expires_at <= Time.current
+        render json: { error: "The partner stats sharing window for this event has ended." }, status: :unprocessable_entity
+        next
+      end
+
       existing = PartnerStatsLink.where(revoked_at: nil, promoter_id: promoter.id, event_id: evt.id).lock.first
       if existing
         if existing.active?
@@ -30,7 +36,7 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
         promoter: promoter,
         event: evt,
         created_by_user: current_user,
-        expires_at: evt.effective_ends_at + 90.days
+        expires_at: expires_at
       )
       if link.save
         AuditLogger.record!(action: "partner_stats_link.created", auditable: link,
@@ -55,6 +61,12 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
 
   def rotate
     with_partner_lock(params[:promoter_id]) do |_org, evt, promoter|
+      expires_at = evt.effective_ends_at + 90.days
+      if expires_at <= Time.current
+        render json: { error: "The partner stats sharing window for this event has ended." }, status: :unprocessable_entity
+        next
+      end
+
       old_link = PartnerStatsLink.where(revoked_at: nil, promoter_id: promoter.id, event_id: evt.id).lock.first
       old_link&.revoke!(user: current_user)
 
@@ -62,7 +74,7 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
         promoter: promoter,
         event: evt,
         created_by_user: current_user,
-        expires_at: evt.effective_ends_at + 90.days
+        expires_at: expires_at
       )
       AuditLogger.record!(action: "partner_stats_link.rotated", auditable: new_link,
         actor: current_user, organization: current_organization, event: evt,

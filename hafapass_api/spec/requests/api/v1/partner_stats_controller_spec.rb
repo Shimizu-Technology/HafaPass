@@ -118,6 +118,21 @@ RSpec.describe "Public partner stats lookup", type: :request do
     end
   end
 
+  describe "request validation" do
+    it "rejects credential passed as a query parameter (must be in JSON body only)" do
+      post "/api/v1/partner_stats/lookup?credential=#{link.raw_token}",
+        headers: { "Content-Type" => "application/json" }, params: "{}"
+      expect(response).to have_http_status(:bad_request)
+      expect(response.parsed_body["error"]).to eq("invalid_credential")
+    end
+
+    it "rejects request bodies larger than 16 KB" do
+      post "/api/v1/partner_stats/lookup",
+        params: { credential: "a" * 20_000 }, as: :json
+      expect(response).to have_http_status(:content_too_large)
+    end
+  end
+
   describe "uniform error body" do
     it "returns the same shape for all rejection reasons" do
       expired_link = create(:partner_stats_link, promoter: promoter, event: event, expires_at: 1.day.ago)

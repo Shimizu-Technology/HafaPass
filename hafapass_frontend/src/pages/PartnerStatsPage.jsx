@@ -1,5 +1,5 @@
 import { AlertCircle, BarChart3, Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 function formatMoney(cents) {
@@ -41,42 +41,59 @@ export default function PartnerStatsPage() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
-  const fetchedRef = useRef(false)
 
   useEffect(() => {
-    if (fetchedRef.current) return
-    fetchedRef.current = true
+    function fetchStats() {
+      const hash = window.location.hash.replace(/^#/, '')
+      setData(null)
+      setError(null)
+      setLoading(true)
 
-    const hash = window.location.hash.replace(/^#/, '')
-    if (!hash) {
-      setError('noCredential')
-      setLoading(false)
-      return
+      if (!hash) {
+        setError('noCredential')
+        setLoading(false)
+        return null
+      }
+
+      const controller = new AbortController()
+      const baseUrl = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1'
+      fetch(`${baseUrl}/partner_stats/lookup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        referrerPolicy: 'no-referrer',
+        body: JSON.stringify({ credential: hash }),
+        signal: controller.signal,
+      })
+        .then(async res => {
+          const body = await res.json()
+          if (res.ok) {
+            setData(body)
+          } else if (res.status === 503 || res.status === 429) {
+            setError('errorLoading')
+          } else {
+            setError('invalidLink')
+          }
+        })
+        .catch(err => {
+          if (err.name !== 'AbortError') setError('errorLoading')
+        })
+        .finally(() => setLoading(false))
+
+      return controller
     }
 
-    const controller = new AbortController()
-    const baseUrl = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1'
-    fetch(`${baseUrl}/partner_stats/lookup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      referrerPolicy: 'no-referrer',
-      body: JSON.stringify({ credential: hash }),
-      signal: controller.signal,
-    })
-      .then(async res => {
-        const body = await res.json()
-        if (!res.ok) {
-          setError('invalidLink')
-        } else {
-          setData(body)
-        }
-      })
-      .catch(err => {
-        if (err.name !== 'AbortError') setError('errorLoading')
-      })
-      .finally(() => setLoading(false))
+    let controller = fetchStats()
 
-    return () => controller.abort()
+    function handleHashChange() {
+      controller?.abort()
+      controller = fetchStats()
+    }
+
+    window.addEventListener('hashchange', handleHashChange)
+    return () => {
+      controller?.abort()
+      window.removeEventListener('hashchange', handleHashChange)
+    }
   }, [])
 
   if (loading) {
@@ -137,7 +154,7 @@ export default function PartnerStatsPage() {
         title={t('partnerStats.visitsByDate')}
         rows={data.visits_by_date}
         columns={[
-          { key: 'date', label: 'Date' },
+          { key: 'date', label: t('partnerStats.date') },
           { key: 'visits', label: t('partnerStats.visits') },
         ]}
       />
@@ -146,7 +163,7 @@ export default function PartnerStatsPage() {
         title={t('partnerStats.salesByDate')}
         rows={data.sales_by_completion_date}
         columns={[
-          { key: 'date', label: 'Date' },
+          { key: 'date', label: t('partnerStats.date') },
           { key: 'sales', label: t('partnerStats.sales') },
           { key: 'gross_charged_cents', label: t('partnerStats.grossCharged'), format: formatMoney },
         ]}
@@ -156,15 +173,15 @@ export default function PartnerStatsPage() {
         title={t('partnerStats.refundsByDate')}
         rows={data.refunds_by_refund_date}
         columns={[
-          { key: 'date', label: 'Date' },
+          { key: 'date', label: t('partnerStats.date') },
           { key: 'refunds', label: t('partnerStats.refunds') },
           { key: 'refunded_cents', label: t('partnerStats.refunded'), format: formatMoney },
         ]}
       />
 
       <div className="mt-8 text-xs text-neutral-400">
-        {event && <p>Event #{event.id} · {event.timezone}</p>}
-        {calculated_at && <p>Calculated {calculated_at}</p>}
+        {event && <p>{t('partnerStats.event')} #{event.id} · {event.timezone}</p>}
+        {calculated_at && <p>{t('partnerStats.calculated')} {calculated_at}</p>}
         {expires_at && <p>{t('partnerStats.expiresAt')} {new Date(expires_at).toLocaleDateString()}</p>}
       </div>
     </div>

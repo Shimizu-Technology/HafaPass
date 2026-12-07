@@ -256,8 +256,11 @@ function SalesToolsSession({ eventId, identity }) {
           .then(res => {
             const map = {}
             for (const link of (res.data?.links || [])) map[link.promoter_id] = link
-            for (const p of loadedPromoters) { if (!map[p.id]) map[p.id] = null }
-            setStatsLinks(map)
+            for (const p of loadedPromoters) { if (!Object.hasOwn(map, p.id)) map[p.id] = null }
+            // Merge fetched data under locally-known state: a create/rotate/revoke action
+            // that happened between the request start and this response must not be overwritten
+            // by the stale GET result.
+            setStatsLinks(prev => ({ ...map, ...prev }))
           })
           .catch(() => {})
       }

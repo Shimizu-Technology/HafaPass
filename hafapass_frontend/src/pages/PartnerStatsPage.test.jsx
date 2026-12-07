@@ -73,7 +73,7 @@ describe('PartnerStatsPage', () => {
     expect(screen.getByText('$100.00')).toBeInTheDocument()
   })
 
-  it('passes referrerPolicy no-referrer on the fetch call', async () => {
+  it('POSTs with JSON content-type, credential in body, no credential in URL', async () => {
     Object.defineProperty(window, 'location', {
       value: { ...window.location, hash: '#rp-token' },
       writable: true,
@@ -95,9 +95,42 @@ describe('PartnerStatsPage', () => {
     renderPage('#rp-token')
     await screen.findByRole('heading', { name: 'RP' })
     expect(fetchSpy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ referrerPolicy: 'no-referrer' }),
+      expect.not.stringContaining('#'),
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential: 'rp-token' }),
+        referrerPolicy: 'no-referrer',
+      }),
     )
+  })
+
+  it('shows errorLoading when server returns 503', async () => {
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, hash: '#some-token' },
+      writable: true,
+    })
+    fetchSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: 'service_unavailable' }),
+    })
+    renderPage('#some-token')
+    expect(await screen.findByText('partnerStats.errorLoading')).toBeInTheDocument()
+  })
+
+  it('shows errorLoading when server returns 429', async () => {
+    Object.defineProperty(window, 'location', {
+      value: { ...window.location, hash: '#some-token' },
+      writable: true,
+    })
+    fetchSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: async () => ({ error: 'rate_limited' }),
+    })
+    renderPage('#some-token')
+    expect(await screen.findByText('partnerStats.errorLoading')).toBeInTheDocument()
   })
 
   it('shows uniform invalid error for any rejected credential', async () => {

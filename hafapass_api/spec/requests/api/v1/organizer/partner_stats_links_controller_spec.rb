@@ -97,6 +97,15 @@ RSpec.describe "Organizer partner stats links", type: :request do
           params: { promoter_id: promoter.id }, headers: headers_for(finance_user)
       }.to change { AuditLog.where(action: "partner_stats_link.created").count }.by(1)
     end
+
+    it "rejects create when the 90-day sharing window has ended without mutating rows" do
+      allow_any_instance_of(Event).to receive(:effective_ends_at).and_return(91.days.ago)
+      post "/api/v1/organizer/events/#{event.id}/partner_stats_links",
+        params: { promoter_id: promoter.id }, headers: headers_for(finance_user)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("sharing window")
+      expect(PartnerStatsLink.where(promoter_id: promoter.id, event_id: event.id).count).to eq(0)
+    end
   end
 
   describe "GET show" do
@@ -185,6 +194,15 @@ RSpec.describe "Organizer partner stats links", type: :request do
       expect(response).to have_http_status(:ok)
       expect(original_link.reload.revoked_at).to be_present
       expect(PartnerStatsLink.active.where(promoter_id: promoter.id, event_id: event.id).count).to eq(1)
+    end
+
+    it "rejects rotate when the 90-day sharing window has ended without mutating rows" do
+      allow_any_instance_of(Event).to receive(:effective_ends_at).and_return(91.days.ago)
+      post "/api/v1/organizer/events/#{event.id}/partner_stats_links/rotate",
+        params: { promoter_id: promoter.id }, headers: headers_for(finance_user)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("sharing window")
+      expect(original_link.reload.revoked_at).to be_nil
     end
   end
 

@@ -55,6 +55,25 @@ Core runtime:
 - `SENTRY_DSN`
 - Render's authoritative `RENDER_GIT_COMMIT`, or `GIT_SHA`/`COMMIT_REF` on other platforms, containing the full commit digest for shared readiness, approval, job metadata and Sentry release correlation
 
+### PARTNER_STATS_LINK_SECRET
+
+Purpose-bound HMAC key for partner stats sharing links (p1.15). **Required at boot in production** — a missing value raises `PartnerStatsLink::MissingSecretError`, which the lookup and organizer endpoints catch and return as HTTP 503. Dev and test environments derive a key automatically from `Rails.application.key_generator` and do not need this variable.
+
+Provisioning:
+
+```bash
+openssl rand -base64 32
+```
+
+Set the value in the Render dashboard under **Environment > Secret Files / Env Vars** for the `hafapass-api` service. The key must be at least 32 bytes of entropy (the base64 output above satisfies this).
+
+**Key rotation:** `PARTNER_STATS_LINK_SECRET` is the current signing key (version selected at link-creation time, stored in `key_version` on the row). When rotating:
+
+1. Generate a new 32-byte secret.
+2. Store it under a new env var name (e.g. `PARTNER_STATS_LINK_SECRET_V2`) and update the model's `signing_key_for` mapping before deploying.
+3. Keep all previous version secrets configured; removing one makes active links using that version unrevealable.
+4. After all old links expire (90 days after the event ends), old version vars may be removed.
+
 Provider-specific configuration remains documented in the root README. Put secrets in the deployment platform's encrypted environment store. Never put values in source, CI YAML, command output, screenshots, or support tickets. The exact Gate C contract and evidence procedure are in [Gate C Production Environment](GATE_C_PRODUCTION_ENVIRONMENT.md).
 
 ## Monitoring and alert rules

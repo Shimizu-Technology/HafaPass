@@ -10,7 +10,22 @@ class Api::V1::PartnerStatsController < ApplicationController
   end
 
   def lookup
-    credential = params.dig(:credential).to_s.strip
+    # Credential must arrive in the JSON body only — never in the query string
+    # (leaks to Referrer headers and server logs).
+    if request.query_parameters.key?("credential")
+      render json: { error: "invalid_credential" }, status: :bad_request
+      return
+    end
+
+    # Reject oversized bodies before parsing (defence against memory/CPU abuse).
+    if request.content_length.to_i > 16_384
+      render json: { error: "invalid_credential" }, status: :content_too_large
+      return
+    end
+
+    # Read strictly from the parsed request body, never the merged params hash
+    # which would silently accept query-string values too.
+    credential = request.request_parameters["credential"].to_s.strip
     if credential.blank?
       render json: { error: "invalid_credential" }, status: :unauthorized
       return
