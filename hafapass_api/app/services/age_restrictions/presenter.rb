@@ -14,27 +14,26 @@ module AgeRestrictions
       end
 
       def copy_for(no_refund_disclosed:, locale: AppLocale::DEFAULT)
-        heading = I18nTargetFallback.translate(
-          "emails.age_disclosure.heading",
-          locale: AppLocale.enabled_i18n_locale(locale)
-        )
+        target_locale = AppLocale.enabled_i18n_locale(locale)
+        heading = I18nTargetFallback.translate("emails.age_disclosure.heading", locale: target_locale)
+        photo_id_notice = I18nTargetFallback.translate("emails.age_disclosure.photo_id_notice", locale: target_locale)
         if no_refund_disclosed
           {
             heading: heading,
-            photo_id_notice: PHOTO_ID_NOTICE,
-            no_refund_notice: NO_REFUND_NOTICE,
-            checkbox_label_18: "I confirm everyone on this order meets the 18+ age rule, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable.",
-            checkbox_label_21: "I confirm everyone on this order meets the 21+ age rule, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable.",
-            checkbox_label_mixed: "I confirm everyone on this order meets the age rule for each restricted night above, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable."
+            photo_id_notice: photo_id_notice,
+            no_refund_notice: I18nTargetFallback.translate("emails.age_disclosure.no_refund_notice", locale: target_locale),
+            checkbox_label_18: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_18_no_refund", locale: target_locale),
+            checkbox_label_21: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_21_no_refund", locale: target_locale),
+            checkbox_label_mixed: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_mixed_no_refund", locale: target_locale)
           }
         else
           {
             heading: heading,
-            photo_id_notice: PHOTO_ID_NOTICE,
+            photo_id_notice: photo_id_notice,
             no_refund_notice: nil,
-            checkbox_label_18: "I confirm everyone on this order meets the 18+ age rule and must bring valid photo ID.",
-            checkbox_label_21: "I confirm everyone on this order meets the 21+ age rule and must bring valid photo ID.",
-            checkbox_label_mixed: "I confirm everyone on this order meets the age rule for each restricted night above and must bring valid photo ID."
+            checkbox_label_18: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_18", locale: target_locale),
+            checkbox_label_21: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_21", locale: target_locale),
+            checkbox_label_mixed: I18nTargetFallback.translate("emails.age_disclosure.checkbox_label_mixed", locale: target_locale)
           }
         end
       end
