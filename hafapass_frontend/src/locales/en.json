@@ -2941,7 +2941,7 @@
       "waiting_room_network_limit": "Too many people on this network are waiting for this event right now. Wait a moment and try again.",
       "invalid_waiting_room_id": "Your waiting room session could not be verified. Refresh this page to rejoin.",
       "price_changed": "Ticket price changed. Review the updated total before paying.",
-      "sales_closed": "Ticket sales for this event have ended.",
+      "sales_closed": "These tickets are not currently on sale.",
       "attendee_grouping_changed": "Pass details changed. Review your attendees and try again.",
       "age_confirmation_refresh_required": "Please refresh to confirm age requirements before continuing.",
       "unsupported_pdf_text": "The PDF cannot display some text on this ticket. Your ticket and QR code on this page are still valid.",
