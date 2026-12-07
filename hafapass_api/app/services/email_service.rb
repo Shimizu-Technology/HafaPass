@@ -122,6 +122,8 @@ class EmailService
         send_event_reminder(reminder, delivery: delivery)
       when "ticket_reminder"
         send_ticket_reminder(delivery.order, event: delivery.event, delivery: delivery)
+      when Sponsors::DeadlineReminders::TEMPLATE
+        send_sponsor_deadline_reminder(delivery)
       when "verification_request"
         profile = OrganizerProfile.find(delivery.metadata.fetch("organizer_profile_id"))
         send_verification_request(profile, delivery.recipient, delivery: delivery)
@@ -738,6 +740,15 @@ class EmailService
       delivery
     end
 
+    # Journals the reminder inside the caller's package transaction. The caller
+    # enqueues it after commit; the deadline is frozen in the metadata.
+    def journal_sponsor_deadline_reminder(package, event:, recipient:, key:)
+      create_delivery(event: event, sponsor_package: package, template: Sponsors::DeadlineReminders::TEMPLATE,
+        recipient: recipient, idempotency_key: key,
+        metadata: { "claim_deadline_at" => Sponsors::DeadlineReminders.deadline_value(package.claim_deadline_at),
+                    "reminder_window" => "24h" })
+    end
+
     # Tells every platform administrator an organizer asked to be verified,
     # which is what lets their published events sell in production.
     # Attach the latest event when one exists; requests without events still notify admins.
@@ -1329,6 +1340,33 @@ class EmailService
       )
     end
 
+    # Organizer-run package slice: no claim link or token, only the deadline and
+    # the organizer to contact.
+    def send_sponsor_deadline_reminder(delivery)
+      return send_prepared_direct(delivery) if configured? && !delivery.preparing_outbound_payload
+
+      package = delivery.sponsor_package
+      organization = package.organization
+      event = delivery.event
+      deadline = Time.iso8601(delivery.metadata.fetch("claim_deadline_at"))
+      scope = package.event_series&.name || event&.title
+      greeting = package.sponsor.contact_name.presence || package.sponsor.name
+      html, subject = in_locale(AppLocale::DEFAULT) do
+        deadline_text = format_local_datetime(deadline, event&.timezone)
+        body = email_wrapper("Sponsor ticket deadline") do
+          <<~HTML
+            <h2 style="color:#1f2937">Your sponsor ticket deadline is tomorrow</h2>
+            <p style="color:#4b5563">Hi #{h(greeting)},</p>
+            <p style="color:#4b5563">#{h(organization.name)} needs the guest names for #{h(package.name)} (#{h(scope)}) by #{h(deadline_text)}.</p>
+            <p style="color:#4b5563">Send any remaining names to #{h(organization.name)} before then. Guests already named keep their tickets. Tickets without a name return to general sale at the deadline.</p>
+          HTML
+        end
+        [body, safe_subject("Reminder: #{package.name} guest names are due #{deadline_text}")]
+      end
+      deliver(to: delivery.recipient, subject: subject, html: html, tag: Sponsors::DeadlineReminders::TEMPLATE,
+        delivery: delivery, sender_name: organization.name)
+    end
+
     def send_organization_invitation(membership, delivery: nil)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
@@ -1411,11 +1449,13 @@ class EmailService
     end
 
     def create_delivery(order: nil, ticket: nil, event: nil, requested_by: nil, template:, recipient:, metadata: {},
-      idempotency_key: nil, organization_membership: nil, platform_invitation: nil, privacy_request: nil)
+      idempotency_key: nil, organization_membership: nil, platform_invitation: nil, privacy_request: nil,
+      sponsor_package: nil)
       digest_source = [template, recipient.to_s.downcase, order&.cache_key_with_version,
         ticket&.cache_key_with_version, event&.cache_key_with_version, metadata.to_json].join("|")
       invitation_subject = organization_membership || platform_invitation
       digest_source = "#{digest_source}|#{invitation_subject.class.name}/#{invitation_subject.id}" if invitation_subject
+      digest_source = "#{digest_source}|SponsorPackage/#{sponsor_package.id}" if sponsor_package
       suppressed = recipient.to_s.strip.downcase.end_with?("@boxoffice.local") ||
         (template != "privacy_request_confirmation" && PrivacyEmailSuppression.for?(recipient))
       now = Time.current if suppressed
@@ -1426,6 +1466,7 @@ class EmailService
         organization_membership: organization_membership,
         platform_invitation: platform_invitation,
         privacy_request: privacy_request,
+        sponsor_package: sponsor_package,
         requested_by: requested_by,
         channel: "email",
         template: template,

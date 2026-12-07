@@ -22,6 +22,7 @@ Reviewed on 2026-10-22 against `EmailService.prepare_delivery_payload`, its emai
 | `waiver_reminder` | Transactional | Reminds a participant or buyer before an event that a required ticket waiver is still unsigned. |
 | `event_reminder` | Transactional/relationship | Sends a reminder the user specifically requested. |
 | `ticket_reminder` | Transactional | Reminds a ticket buyer 24–48 hours before an upcoming event with ticket, Wallet, and venue directions access. |
+| `sponsor_deadline_reminder` | Transactional/relationship | Reminds a sponsor contact 24 hours before their package's guest-name deadline. Contains no claim link. |
 | `verification_request` | Transactional/relationship | Notifies staff of an organizer's verification request. |
 | `payout_method_decision` | Transactional/relationship | Notifies the owner of payout approval or a change request, including the admin note. |
 | `verification_decision` | Transactional/relationship | Tells the organizer when a review verifies, rejects, or suspends the account. |

@@ -2537,6 +2537,7 @@
       "content_purged_at": "system",
       "delivery_lane": "non-personal",
       "roster_participant_ticket_id": "system",
+      "sponsor_package_id": "system",
       "supersedes_message_delivery_id": "system",
       "release_reference": "pii",
       "correction_reference": "pii",
@@ -3614,6 +3615,7 @@
       "claim_deadline_at": "system",
       "per_claim_cap": "non-personal",
       "closed_at": "system",
+      "reminder_24h_sent_at": "system",
       "created_at": "system",
       "updated_at": "system"
     },

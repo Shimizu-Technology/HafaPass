@@ -142,6 +142,18 @@ Switching linking off preserves those paths for existing links. After the first
 linked write, retain the additive schema and roll back only to a linked-aware
 build.
 
+The hourly deadline reminder (`Sponsors::DeadlineReminders.journal!`) takes
+organization `FOR KEY SHARE` → the package's selling events in ascending ID with
+`FOR KEY SHARE` → package `FOR NO KEY UPDATE`. It skips ranks 3 to 5 and never
+locks inventory. It rereads state, deadline, created time, sponsor contact and
+`reminder_24h_sent_at` under the package lock, and retries the prefix if the
+linked events changed. The stamp, the `MessageDelivery` row (unique key
+`sponsor-deadline-reminder/<package>/<deadline>`) and the audit commit together.
+`MessageDeliveryJob` is enqueued after commit and sends outside every lock. A
+deadline extension clears the stamp under the package prefix, so the new
+deadline gets one reminder under a new key. The delivery gate cancels a queued
+reminder for an older deadline.
+
 ## Path order
 
 | Path | Lock order |
