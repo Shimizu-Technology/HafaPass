@@ -88,6 +88,8 @@ module PartnerLinks
     end
 
     def csv
+      # Build the report first so partners load inside its snapshot.
+      data = report
       tz = zone.tzinfo.identifier
       header = ["Row", "Partner", "Code", "Category", "Date (#{tz})", "Visits", "Sales", "Gross charged", "Refunds", "Refunded",
         "Net charged", "Units sold", "Units refunded or cancelled", "Net units", "Admission credentials", "Admitted",
@@ -95,16 +97,16 @@ module PartnerLinks
         "Commission earned", "Commission reversed", "Booked commission (earned less reversed)", "Commission paid out (separate)",
         "Calculated at (#{tz})"]
       names = partners.index_by(&:id)
-      rows = report[:partners].map { |row| csv_total("Partner total", row, names[row[:partner_id]]) }
-      rows << csv_total("All partners", report[:totals], nil)
-      report[:visits_by_date].each { |row| rows << csv_dated("Visit date", row, names, visits: row[:visits]) }
-      report[:sales_by_completion_date].each do |row|
+      rows = data[:partners].map { |row| csv_total("Partner total", row, names[row[:partner_id]]) }
+      rows << csv_total("All partners", data[:totals], nil)
+      data[:visits_by_date].each { |row| rows << csv_dated("Visit date", row, names, visits: row[:visits]) }
+      data[:sales_by_completion_date].each do |row|
         rows << csv_dated("Completion date", row, names, sales: row[:sales], gross: money(row[:gross_charged_cents]))
       end
-      report[:refunds_by_refund_date].each do |row|
+      data[:refunds_by_refund_date].each do |row|
         rows << csv_dated("Refund date", row, names, refunds: row[:refunds], refunded: money(row[:refunded_cents]))
       end
-      rows.each { |row| row << report[:calculated_at] }
+      rows.each { |row| row << data[:calculated_at] }
       [header, rows]
     end
 
@@ -181,13 +183,13 @@ module PartnerLinks
     end
 
     # completed_at first. A legacy settled order without it is dated by its
-    # recorded fulfilling payment, else its first capture in the report's
-    # payment mode, else its creation.
+    # recorded fulfilling payment, else its first capture, else its creation;
+    # both payments must be in the report's payment mode.
     def completed_at_sql
       captured_at = "COALESCE(capture.succeeded_at, capture.created_at)"
       mode = self.class.live_only? ? " AND capture.id NOT IN (#{Payment.nonlive_stripe.select(:id).to_sql})" : ""
       "COALESCE(orders.completed_at, " \
-        "(SELECT #{captured_at} FROM payments capture WHERE capture.id = orders.fulfilled_by_payment_id), " \
+        "(SELECT #{captured_at} FROM payments capture WHERE capture.id = orders.fulfilled_by_payment_id#{mode}), " \
         "(SELECT MIN(#{captured_at}) FROM payments capture WHERE capture.order_id = orders.id " \
         "AND capture.status IN (#{CAPTURED_STATUS_VALUES.join(', ')})#{mode}), orders.created_at)"
     end

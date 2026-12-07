@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require "csv"
+require "timeout"
 
 RSpec.describe "Organizer partner sales report", type: :request do
   include ActiveSupport::Testing::TimeHelpers
@@ -308,6 +309,16 @@ RSpec.describe "Organizer partner sales report", type: :request do
       .to eq([["2026-12-02", 2625], ["2026-12-07", 3500]])
   end
 
+  it "skips a test-mode fulfilling payment when dating a legacy live sale in production" do
+    legacy_test_fulfilled = sale(beta, completed_at: nil, subtotal: 3500, created_at: utc("2026-12-04T00:00"))
+    test_capture = live_payment(legacy_test_fulfilled, at: utc("2026-12-04T16:00"), environment: "test")
+    live_payment(legacy_test_fulfilled, at: utc("2026-12-06T16:00"))
+    legacy_test_fulfilled.update!(fulfilled_by_payment_id: test_capture.id)
+
+    expect(report_json["sales_by_completion_date"].select { |item| item["partner_id"] == beta.id }.pluck("date", "gross_charged_cents"))
+      .to eq([["2026-12-02", 2625], ["2026-12-07", 3500]])
+  end
+
   it "leaves a legacy never-fulfilled order out before it is classified" do
     legacy_late = sale(alpha, status: :refunded, completed_at: nil, subtotal: 5000)
     capture = live_payment(legacy_late, at: utc("2026-12-01T06:00"))
@@ -468,6 +479,16 @@ RSpec.describe PartnerLinks::ReportService, "snapshot isolation" do
   let!(:general) { create(:ticket_type, event: event, price_cents: 2500, quantity_available: 10) }
   let!(:partner) { create(:promoter, event: event, code: "SNAP", commission_bps: 0) }
 
+  # Committed rows include append-only audit logs, which cannot be deleted
+  # row by row and restrict their organization, so clean up with the
+  # guarded truncate that spec/support/non_transactional_cleanup.rb also runs.
+  after do
+    raise "Test database required" unless Rails.env.test? &&
+      ActiveRecord::Base.connection.select_value("SELECT current_database()").end_with?("_test")
+
+    NonTransactionalCleanup.truncate_all!
+  end
+
   def settings
     ActiveRecord::Base.connection.select_rows(
       "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')"
@@ -482,14 +503,16 @@ RSpec.describe PartnerLinks::ReportService, "snapshot isolation" do
 
       observed << settings
       # A sale commits on another connection after sales were read but before units.
-      Thread.new do
+      worker = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           order = create(:order, event: event, completed_at: Time.current, subtotal_cents: 2500, service_fee_cents: 0, total_cents: 2500)
           ReferralAttribution.create!(order: order, promoter: partner, code_snapshot: partner.code, attributed_at: Time.current)
           item = create(:order_item, order: order, ticket_type: general, unit_price_cents: 2500, fee_cents: 0)
           create(:ticket, order: order, order_item: item, ticket_type: general, event: event)
         end
-      end.join
+      end
+      # value re-raises anything the writer thread raised.
+      Timeout.timeout(10) { worker.value }
       method.call
     end
 
@@ -498,6 +521,20 @@ RSpec.describe PartnerLinks::ReportService, "snapshot isolation" do
     expect(observed).to eq([["repeatable read", "on"]])
     expect(row.values_at(:sales, :units_sold)).to eq([0, 0])
     expect(described_class.new(event: event).report[:partners].first.values_at(:sales, :units_sold)).to eq([1, 1])
+  end
+
+  it "loads partners for the CSV inside the same snapshot" do
+    report = described_class.new(event: event)
+    observed = []
+    allow(report).to receive(:partners).and_wrap_original do |method|
+      observed << settings if observed.empty?
+      method.call
+    end
+
+    expect(ActiveRecord::Base.connection.open_transactions).to eq(0)
+    _header, rows = report.csv
+    expect(observed).to eq([["repeatable read", "on"]])
+    expect(rows.first.values_at(0, 2)).to eq(["Partner total", "SNAP"])
   end
 
   it "inherits the caller's transaction instead of opening its own" do
