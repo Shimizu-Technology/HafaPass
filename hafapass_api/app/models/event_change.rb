@@ -10,7 +10,7 @@ class EventChange < ApplicationRecord
 
   # venue_changed notifies buyers without a self-serve refund; the policy
   # asks them to contact HåfaPass about other material changes.
-  TYPES = %w[postponed rescheduled cancelled venue_changed].freeze
+  TYPES = %w[postponed rescheduled cancelled venue_changed age_restriction_changed].freeze
 
   # Organizers often fix a change with a second edit. Non-cancellation notices
   # wait this long, and a notice is replaced when a newer change for the same
@@ -35,7 +35,7 @@ class EventChange < ApplicationRecord
   end
 
   def immediate_notice?
-    urgent? || change_type == "cancelled"
+    urgent? || change_type == "cancelled" || change_type == "age_restriction_changed"
   end
 
   NOTICE_TIME_KEYS = %w[starts_at doors_open_at ends_at].freeze
@@ -93,16 +93,17 @@ class EventChange < ApplicationRecord
   def superseded_notice?
     return false if immediate_notice?
 
-    later_changes.where(occurred_at: ...(occurred_at + NOTICE_COALESCE_WINDOW)).exists?
+    later_changes.where.not(change_type: "age_restriction_changed")
+      .where(occurred_at: ...(occurred_at + NOTICE_COALESCE_WINDOW)).exists?
   end
 
   # This change and the earlier changes whose notices it replaced, oldest
   # first. A cancellation is never folded into a schedule or venue notice.
   def notice_burst
     burst = [self]
-    return burst if change_type == "cancelled"
+    return burst if change_type == "cancelled" || change_type == "age_restriction_changed"
 
-    earlier_changes.where.not(change_type: "cancelled").order(occurred_at: :desc, id: :desc).each do |previous|
+    earlier_changes.where.not(change_type: %w[cancelled age_restriction_changed]).order(occurred_at: :desc, id: :desc).each do |previous|
       break if previous.immediate_notice?
       break unless burst.last.occurred_at - previous.occurred_at < NOTICE_COALESCE_WINDOW
 

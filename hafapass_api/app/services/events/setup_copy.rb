@@ -8,7 +8,7 @@ module Events
       organizer_profile_id organization_id supported_locales translations localized_content localized_content_sources].freeze
     TICKET_FIELDS = %w[name description price_cents quantity_available door_allocation max_per_order max_per_buyer
       attendee_info_mode door_check_mode door_alert_label door_instructions scanner_show_buyer sort_order is_pass admissions_per_night pass_transfer_cap translations
-      visibility].freeze
+      visibility age_restriction_override].freeze
     PROMO_FIELDS = %w[code kind discount_type discount_value discount_scope max_uses usage_unit max_per_buyer].freeze
 
     attr_reader :warnings

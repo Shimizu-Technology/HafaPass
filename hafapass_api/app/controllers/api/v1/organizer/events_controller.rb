@@ -1252,6 +1252,7 @@ module Api
                 max_per_buyer: tt.max_per_buyer,
                 visibility: tt.visibility,
                 attendee_info_mode: tt.attendee_info_mode,
+                age_restriction_override: tt.age_restriction_override,
                 admissions_per_night: tt.admissions_for_pass,
                 pass_transfer_cap: tt.pass_transfer_cap,
                 door_check_mode: tt.door_check_mode,

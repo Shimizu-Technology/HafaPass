@@ -64,6 +64,9 @@ class TicketType < ApplicationRecord
   validates :pass_transfer_cap, numericality: { only_integer: true, in: 0..2_147_483_647 }
   validate :admissions_per_night_unchanged_with_commitments, on: :update
 
+  AGE_RESTRICTION_OVERRIDES = { nil => nil, 1 => 18, 2 => 21 }.freeze
+
+  validates :age_restriction_override, inclusion: { in: [nil, 1, 2] }, allow_nil: true
   validates :attendee_info_mode, inclusion: { in: ATTENDEE_INFO_MODES }
   validates :door_check_mode, inclusion: { in: DOOR_CHECK_MODES }
   validates :visibility, inclusion: { in: VISIBILITIES }
