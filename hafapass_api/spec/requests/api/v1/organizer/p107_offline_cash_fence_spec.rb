@@ -1,0 +1,175 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :request do
+  let(:organizer) { create(:organizer_profile) }
+  let(:organization) { organizer.organization }
+  let(:actor) { organizer.user }
+  let(:headers) { auth_headers(actor).merge("X-Organization-Id" => organization.id.to_s) }
+
+  def restricted_event(min_age: :all_ages)
+    create(:event, :published, organizer_profile: organizer,
+      age_restriction: min_age, starts_at: 30.minutes.from_now,
+      ends_at: 5.hours.from_now,
+      box_office_locations: [{ "name" => "Door", "admits_at_door" => true }])
+  end
+
+  def door_hold(event, ticket_type, quantity)
+    hold = ticket_type.inventory_allocations.build
+    InventoryAllocationManager.new(hold).save!(name: "Door", purpose: "box_office",
+      sales_location: "Door", quantity: quantity)
+    hold
+  end
+
+  describe "PUT /api/v1/organizer/events/:id — age-restriction tightening fence" do
+    it "refuses with 422 and lists blocking pack IDs when a pack is open" do
+      event = restricted_event(min_age: :all_ages)
+      type = create(:ticket_type, event: event, quantity_available: 5)
+      door_hold(event, type, 5)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 2 }])
+
+      put "/api/v1/organizer/events/#{event.id}",
+        params: { age_restriction: "eighteen_plus" }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      body = response.parsed_body
+      expect(body["code"]).to eq("offline_cash_pack_blocking")
+      expect(body["blocking_pack_ids"]).to include(pack.id)
+    end
+
+    it "allows the tightening after the device handoff and writes cutoff rows for every affected pair" do
+      event = restricted_event(min_age: :all_ages)
+      type = create(:ticket_type, event: event, quantity_available: 5)
+      door_hold(event, type, 5)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      Commerce::OfflineCash::Handoff.call(pack: pack, actor: actor, device_id: pack.device_id,
+        journal_digest: "a" * 64, journal_entries: [])
+      previous_revision = event.age_rule_version
+
+      put "/api/v1/organizer/events/#{event.id}",
+        params: { age_restriction: "eighteen_plus" }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(event.reload.age_restriction).to eq("eighteen_plus")
+      expect(event.age_rule_version).to be > previous_revision
+      row = AgeRuleCutoff.find_by!(admission_event_id: event.id, selling_ticket_type_id: type.id)
+      expect(row.previous_min_age).to eq(0)
+      expect(row.current_min_age).to eq(18)
+      expect(row.provenance).to eq("locked_edit")
+      expect(row.effective_at).to be_present
+    end
+
+    it "writes cutoff rows for direct and referencing pass ticket types" do
+      event = restricted_event(min_age: :all_ages)
+      direct_type = create(:ticket_type, event: event, quantity_available: 3)
+      selling_event = restricted_event(min_age: :all_ages)
+      pass_type = create(:ticket_type, event: selling_event, is_pass: true)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: event)
+
+      put "/api/v1/organizer/events/#{event.id}",
+        params: { age_restriction: "twenty_one_plus" }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      pairs = AgeRuleCutoff.where(admission_event_id: event.id).pluck(:selling_ticket_type_id)
+      expect(pairs).to contain_exactly(direct_type.id, pass_type.id)
+    end
+  end
+
+  describe "POST /box_office/handoff_offline_pack" do
+    it "returns the pack's handoff state" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+
+      post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
+        params: { pack_token: pack.signed_token, device_id: pack.device_id,
+          journal_digest: "a" * 64, journal_entries: [] },
+        headers: auth_headers(actor), as: :json
+
+      expect(response).to have_http_status(:created), response.body
+      body = response.parsed_body
+      expect(body["handoff_confirmed_at"]).to be_present
+      expect(body["handoff_journal_digest"]).to eq("a" * 64)
+      expect(body["after_void"]).to be(false)
+    end
+
+    it "replays idempotently with the same digest (200 OK) without re-releasing stock" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      hold = door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 2 }])
+
+      post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
+        params: { pack_token: pack.signed_token, device_id: pack.device_id,
+          journal_digest: "a" * 64, journal_entries: [] },
+        headers: auth_headers(actor), as: :json
+      reserved_after_first = hold.reload.offline_reserved_quantity
+
+      post "/api/v1/organizer/events/#{event.id}/box_office/handoff_offline_pack",
+        params: { pack_token: pack.reload.signed_token, device_id: pack.device_id,
+          journal_digest: "a" * 64, journal_entries: [] },
+        headers: auth_headers(actor), as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["replayed"]).to be(true)
+      expect(hold.reload.offline_reserved_quantity).to eq(reserved_after_first)
+    end
+  end
+
+  describe "GET /box_office/offline_packs/blocking" do
+    it "requires manage_inventory and lists blocking pack IDs" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_packs/blocking",
+        headers: headers
+
+      expect(response).to have_http_status(:ok), response.body
+      ids = response.parsed_body["packs"].map { |p| p["id"] }
+      expect(ids).to include(pack.id)
+    end
+
+    it "returns 403 for a user without manage_inventory in the organization" do
+      event = restricted_event
+      stranger = create(:user)
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_packs/blocking",
+        headers: auth_headers(stranger).merge("X-Organization-Id" => organization.id.to_s)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "isolates cross-org visibility (other org's packs are not returned)" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+      Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+
+      other_profile = create(:organizer_profile)
+      other_org = other_profile.organization
+      intruder = other_profile.user
+
+      # Event belongs to the first org; this intruder's selected org is a
+      # different one and cannot see it.
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_packs/blocking",
+        headers: auth_headers(intruder).merge("X-Organization-Id" => other_org.id.to_s)
+
+      expect([401, 403, 404]).to include(response.status)
+    end
+  end
+end

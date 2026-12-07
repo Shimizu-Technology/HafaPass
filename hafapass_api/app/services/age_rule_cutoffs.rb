@@ -20,12 +20,24 @@ module AgeRuleCutoffs
 
   TIGHTENING_NONE = 0
 
+  # `Event#age_restriction` is an enum (0/1/2); the cutoff rows store the
+  # actual minimum age (0/18/21). Translate explicitly so the single source
+  # of truth for the mapping lives beside the recorder.
+  MIN_AGE_BY_ENUM = { 0 => 0, 1 => 18, 2 => 21 }.freeze
+
+  def self.min_age_for_enum(enum_value)
+    MIN_AGE_BY_ENUM.fetch(Integer(enum_value))
+  end
+
   module Recorder
     module_function
 
     # Records a cutoff row for each affected (admission_event, selling_ticket_type)
     # pair in the same transaction as the age-restriction write. Callers must
     # already hold the rank-1 → rank-2 → rank-5 lock prefix from the fence.
+    # `previous_min_age` and `current_min_age` are the `age_restriction` enum
+    # values from the event before/after the edit (0/1/2). The translation to
+    # the stored minimum age (0/18/21) lives in AgeRuleCutoffs::min_age_for_enum.
     def record_locked_edit!(event:, previous_min_age:, current_min_age:, selling_ticket_type_ids:, effective_at: Time.current, observed_at: Time.current)
       return [] if Array(selling_ticket_type_ids).empty?
 
@@ -35,8 +47,8 @@ module AgeRuleCutoffs
           admission_event_id: event.id,
           selling_ticket_type_id: ticket_type_id,
           revision: event.age_rule_version,
-          previous_min_age: previous_min_age.to_i,
-          current_min_age: current_min_age.to_i,
+          previous_min_age: AgeRuleCutoffs.min_age_for_enum(previous_min_age),
+          current_min_age: AgeRuleCutoffs.min_age_for_enum(current_min_age),
           provenance: "locked_edit",
           effective_at: effective_at,
           observed_at: observed_at
@@ -44,13 +56,14 @@ module AgeRuleCutoffs
       end
     end
 
-    def record_preexisting_unknown!(event:, selling_ticket_type_id:, current_min_age:, observed_at: Time.current)
+    def record_preexisting_unknown!(event:, selling_ticket_type_id:, observed_at: Time.current)
+      current = AgeRuleCutoffs.min_age_for_enum(event.age_restriction_before_type_cast)
       AgeRuleCutoff.create!(
         admission_event_id: event.id,
         selling_ticket_type_id: selling_ticket_type_id,
         revision: event.age_rule_version,
-        previous_min_age: current_min_age.to_i,
-        current_min_age: current_min_age.to_i,
+        previous_min_age: current,
+        current_min_age: current,
         provenance: "preexisting_unknown",
         effective_at: nil,
         observed_at: observed_at

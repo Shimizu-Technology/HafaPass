@@ -64,15 +64,24 @@ module Commerce
           allocations = InventoryAllocation.where(id: allocation_ids).order(:id).lock.index_by(&:id)
           coverage = consume_pack!(lines, allocations, original_online_order: existing)
           extensions = existing ? {} : record_type_overflow!(types, coverage)
+          # Only a genuinely new journal sale runs through the classifier.
+          # An exact online-sale recovery (`existing`) already has the admitted
+          # record attached under its own age evidence and must not be re-routed.
+          decisions = existing ? [] : classify_lines(types)
+          cart_result = Classifier.cart_decision(decisions)
+          manager_review = cart_result != :eligible && existing.nil?
           details = { capacity_extensions: extensions, capacity_extended_quantity: extensions.values.sum,
             after_void: @pack.voided_at.present?, after_cancellation: @event.cancelled?, pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
             occurred_at: @occurred_at.iso8601(6), over_allotment_quantity: coverage.values.sum(&:last),
-            recovered_online: existing.present? }
+            recovered_online: existing.present?,
+            pack_version: @pack.pack_version, cart_decision: cart_result.to_s,
+            per_line_decisions: decisions.map { |d| { ticket_type_id: d.ticket_type_id, result: d.result.to_s, reason: d.reason } },
+            manager_review: manager_review }
           order = if existing
             existing.update!(offline_cash_details: details)
             existing
           else
-            record_sale!(types, lines, coverage, details, total)
+            record_sale!(types, lines, coverage, details, total, admit: !manager_review)
           end
           audit!(order, details)
           CashSaleCreator::Result.new(order: order, replayed: existing.present?)
@@ -189,7 +198,30 @@ module Commerce
         end
       end
 
-      def record_sale!(types, lines, coverage, details, total)
+      # Classifier bounds for a fresh journal upload:
+      #   upper bound = the moment the server proves it holds this record (now).
+      #   lower bound = the later of the pack's server issue time and its
+      #     signed opening instant. For v1 packs with a `preexisting_unknown`
+      #     baseline the classifier intentionally returns :ambiguous unless
+      #     historical evidence has been seeded.
+      def classify_lines(types)
+        lower_bound = [@pack.opens_at, @pack.created_at].compact.max
+        types.keys.map do |ticket_type_id|
+          result = AgeRuleCutoffs::Classifier.classify(
+            admission_event_id: @event.id,
+            selling_ticket_type_id: ticket_type_id,
+            upper_bound_at: Time.current,
+            lower_bound_at: lower_bound
+          )
+          Classifier::Decision.new(
+            ticket_type_id: ticket_type_id,
+            result: result,
+            reason: Classifier.reason_for(result)
+          )
+        end
+      end
+
+      def record_sale!(types, lines, coverage, details, total, admit: true)
         age_scope = AgeRestrictions::Resolver.resolve_scope(
           event: @event,
           ticket_types: types.values,
@@ -230,8 +262,10 @@ module Commerce
           offline_cash_at: @occurred_at)
         raise Invalid unless result == :completed
 
-        Admissions::BoxOfficeAdmitter.call(order: order, actor: @seller, request: @request,
-          occurred_at: @occurred_at, offline_pack: @pack)
+        if admit
+          Admissions::BoxOfficeAdmitter.call(order: order, actor: @seller, request: @request,
+            occurred_at: @occurred_at, offline_pack: @pack)
+        end
         order
       end
 

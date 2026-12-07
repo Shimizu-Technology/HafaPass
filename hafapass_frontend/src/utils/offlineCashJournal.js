@@ -4,6 +4,20 @@ const STORE = 'journals'
 export const offlineCashScope = (owner, organizationId, eventId) =>
   `hafapass:pending-box-office:v2:${owner}:${organizationId ?? 'default'}:${eventId}`
 
+// Canonical digest of a stop-and-handoff journal. Each queued or resolved
+// record contributes its key (UUID) plus occurred_at in hex-sorted order.
+// Returns the 64-hex SHA-256 digest the server expects in handoff_journal_digest.
+export async function offlineJournalDigest(queue = [], resolved = []) {
+  const entries = [...(queue || []), ...(resolved || [])]
+    .map(record => `${record?.key ?? ''}|${record?.occurred_at ?? ''}`)
+    .filter(Boolean)
+    .sort()
+  const encoder = new TextEncoder()
+  const data = encoder.encode(entries.join('\n'))
+  const buffer = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 let databasePromise
 
 function database() {

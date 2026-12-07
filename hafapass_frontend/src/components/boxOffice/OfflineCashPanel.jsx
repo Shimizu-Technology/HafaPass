@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Minus, Plus } from 'lucide-react'
 import { formatMoneyCents } from '../../utils/money'
 import { parseDollarInput } from '../../utils/cashTender'
-import { packSaleTime } from '../../utils/offlineCashJournal'
+import { offlineJournalDigest, packSaleTime } from '../../utils/offlineCashJournal'
 import { saveBlob } from '../../utils/download'
 import QuickTenderPanel from './QuickTenderPanel'
 
@@ -19,7 +19,7 @@ export default function OfflineCashPanel({
   const [exported, setExported] = useState({})
   const [confirming, setConfirming] = useState(null)
   const [clock, setClock] = useState(Date.now)
-  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone } = offline
+  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone } = offline
   const pack = journal?.pack
   const prepareTypes = event?.ticket_types?.flatMap(type => {
     const holds = event.box_office_held_inventory?.[type.id] ?? []
@@ -114,8 +114,21 @@ export default function OfflineCashPanel({
       {pack && (
         <div className="space-y-2">
           <p role="status" className="text-sm font-medium">{t('offlineCash.pending', { count: pendingCount, total: formatMoneyCents(pendingTotal) })}</p>
+          {pack.handoff_confirmed_at && (
+            <p role="status" className="rounded-lg bg-emerald-50 p-2 text-sm text-emerald-950">
+              {t('offlineCash.handoffConfirmed', { defaultValue: 'Stopped and handed off.' })}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {journal.queue.length > 0 && <button type="button" className="btn-secondary min-h-11" disabled={!online || busy} onClick={sync}>{t('offlineCash.sync')}</button>}
+            {online && pendingCount === 0 && !pack.handoff_confirmed_at && (
+              <button type="button" className="btn-secondary min-h-11" data-testid="handoff-offline-pack" disabled={busy || saving}
+                onClick={async () => {
+                  setPreparing(false); setAllotments({})
+                  const digest = await offlineJournalDigest(journal.queue, journal.resolved)
+                  await handoff(digest, [])
+                }}>{t('offlineCash.handoff', { defaultValue: 'Stop and hand off' })}</button>
+            )}
             {online && pendingCount === 0 && <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
               onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>}
           </div>

@@ -242,5 +242,28 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     }
   })
 
-  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone }
+  // p1.07 stop-and-handoff. Submits the sealed journal digest (an empty
+  // journal uses the agreed empty-digest) and marks the pack handed off.
+  // A replay with the same digest returns the prior ack from the server;
+  // the device stays idempotent either way.
+  const handoff = (journalDigest, journalEntries = []) => run('handoffError', async () => {
+    const row = await store(latest => { if (!latest.pack) throw new Error('pending') })
+    const { data } = await requestApi('post', `${path}/handoff_offline_pack`, {
+      pack_token: row.pack.token,
+      device_id: row.deviceId,
+      journal_digest: journalDigest,
+      journal_entries: journalEntries,
+    }, { timeout: 8000 })
+    // Netlify-before-API safety: older API builds omit handoff_confirmed_at
+    // entirely. Treat an echoed body without that field as a soft success.
+    const confirmedAt = data?.handoff_confirmed_at ?? null
+    await store(latest => {
+      if (latest.pack?.id !== row.pack.id) return
+      latest.pack.handoff_confirmed_at = confirmedAt
+      latest.pack.handoff_journal_digest = data?.handoff_journal_digest ?? journalDigest
+    })
+    return { confirmedAt, replayed: Boolean(data?.replayed) }
+  })
+
+  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone }
 }

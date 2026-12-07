@@ -211,7 +211,14 @@ module Api
               previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
 
               previous_min_age = @event.age_restriction_before_type_cast.to_i
-              requested_min_age = attributes["age_restriction"].to_i if age_edit
+              requested_min_age = if age_edit
+                requested_value = attributes["age_restriction"]
+                if requested_value.is_a?(Integer) || requested_value =~ /\A\d+\z/
+                  requested_value.to_i
+                else
+                  Event.age_restrictions.fetch(requested_value.to_s, previous_min_age)
+                end
+              end
               is_tightening = age_edit && requested_min_age > previous_min_age
               if is_tightening
                 affected_ticket_type_ids = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
@@ -230,7 +237,7 @@ module Api
                 AgeRuleCutoffs::Recorder.record_locked_edit!(
                   event: @event,
                   previous_min_age: previous_min_age,
-                  current_min_age: @event.age_restriction_before_type_cast.to_i,
+                  current_min_age: @event.age_restriction_before_type_cast,
                   selling_ticket_type_ids: AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
                 )
               end
