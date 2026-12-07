@@ -2,13 +2,15 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import Dialog from './Dialog'
+import { buyerApiErrorMessage } from '../api/errors'
 import { formatEventDateTime } from '../utils/eventTime'
 
 // A sent-but-unaccepted transfer on the holder's ticket, with a confirmed
 // cancel. `onCancel` performs the request; `onSettled` refreshes the list
 // whether the cancel succeeded or the transfer had already ended.
 export default function PendingTransfer({ transfer, onCancel, onSettled, portalDialog = false }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -29,7 +31,7 @@ export default function PendingTransfer({ transfer, onCancel, onSettled, portalD
         setConfirming(false)
         onSettled?.({ status: 'ended', message: t('buyerAccount.pendingTransfer.thisTransferAlreadyEndedSoThereWasNothing') })
       } else {
-        setError(err.response?.data?.error || t('buyerAccount.pendingTransfer.weCouldNotCancelTheTransferCheckYour'))
+        setError(buyerApiErrorMessage(err, t('buyerAccount.pendingTransfer.weCouldNotCancelTheTransferCheckYour'), t, { language }))
       }
     } finally {
       setBusy(false)
@@ -38,7 +40,7 @@ export default function PendingTransfer({ transfer, onCancel, onSettled, portalD
 
   // Masked ticket stock clips fixed descendants. Opt in at that caller so
   // confirmation can cover the viewport without changing other page layouts.
-  const confirmation = <Dialog labelledBy={`cancel-transfer-${transfer.id}`} onClose={() => setConfirming(false)} busy={busy} className="max-w-md">
+  const confirmation = <Dialog labelledBy={`cancel-transfer-${transfer.id}`} onClose={() => setConfirming(false)} busy={busy} className="max-w-md" noTranslate>
       <h2 id={`cancel-transfer-${transfer.id}`} className="text-lg font-semibold text-neutral-900">{t('buyerAccount.pendingTransfer.cancelThisTransfer')}</h2>
       <p className="mt-2 text-sm text-neutral-600"><Trans t={t} i18nKey="buyerAccount.pendingTransfer.cancelMessage" values={{ email: transfer.recipient_email }} components={{ recipient: <strong className="break-all text-neutral-900" /> }} /></p>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}

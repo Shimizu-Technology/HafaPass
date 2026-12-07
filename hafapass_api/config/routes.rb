@@ -367,6 +367,8 @@ Rails.application.routes.draw do
           post "attendees/:ticket_id/resend_waiver", to: "waiver_acceptances#resend", as: :resend_attendee_waiver
           get "reports", to: "reports#show"
           get "reports/export", to: "reports#export", defaults: { format: :csv }
+          get "partner_sales_report", to: "partner_sales_reports#show"
+          get "partner_sales_report/export", to: "partner_sales_reports#export", defaults: { format: :csv }
           post "sales_exports", to: "sales_exports#create"
           get "sales_exports", to: "sales_exports#index"
           get "sales_exports/door_list", to: "sales_exports#door_list"

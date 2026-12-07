@@ -21,6 +21,11 @@ class EmailService
   # the challenge inactive, marks the request blocked and the delivery failed
   # (non-replayable), and answers with the retryable 503.
   GUEST_CHALLENGE_SEND_DEADLINE = 15.seconds
+  # Standard age-policy notices and their email copy keys; see age_policy_notice.
+  AGE_POLICY_NOTICE_KEYS = {
+    AgeRestrictions::Presenter::PHOTO_ID_NOTICE => "age_disclosure.photo_id_notice",
+    AgeRestrictions::Presenter::NO_REFUND_NOTICE => "age_disclosure.no_refund_notice"
+  }.freeze
 
   class << self
     def configured?
@@ -110,9 +115,12 @@ class EmailService
         offer = WaitlistOffer.find(delivery.metadata.fetch("waitlist_offer_id"))
         send_waitlist_offer(offer, delivery: delivery)
       when "platform_confirmation"
-        link = "#{frontend_url}/email-confirm/#{ERB::Util.url_encode(delivery.metadata.fetch('token'))}"
-        html = email_wrapper(t("alerts.confirm_title")) { %(<p>#{ht("alerts.confirm_intro")}</p><p><a href="#{h(link)}">#{ht("alerts.confirm_title")}</a></p><p>#{ht("alerts.confirm_expiry")}</p>) }
-        deliver(to: delivery.recipient, subject: t("alerts.confirm_subject"), html: html, delivery: delivery)
+        html, subject = in_locale(AppLocale::DEFAULT) do
+          link = "#{frontend_url}/email-confirm/#{ERB::Util.url_encode(delivery.metadata.fetch('token'))}"
+          body = email_wrapper(t("alerts.confirm_title")) { %(<p>#{ht("alerts.confirm_intro")}</p><p><a href="#{h(link)}">#{ht("alerts.confirm_title")}</a></p><p>#{ht("alerts.confirm_expiry")}</p>) }
+          [body, safe_subject(t("alerts.confirm_subject"))]
+        end
+        deliver(to: delivery.recipient, subject: subject, html: html, delivery: delivery)
       when "audience_mailing", "audience_test"
         send_audience_mailing(delivery)
       when "communication_campaign"
@@ -383,11 +391,22 @@ class EmailService
     private :verify_guest_challenge_recipient!
 
     def send_guest_privacy_challenge(privacy_request, code:, delivery:)
-      html = email_wrapper("Verify your HåfaPass privacy request") do
-        "<p>Your verification code is <strong>#{ERB::Util.html_escape(code)}</strong>. It is valid for up to 15 minutes.</p>"
+      html, subject = in_locale(privacy_request_locale(privacy_request)) do
+        subject = safe_subject(t("privacy.challenge_subject"))
+        body = email_wrapper(subject) do
+          "<p>#{ht('privacy.challenge_body', links: { code: "<strong>#{h(code)}</strong>" })}</p>"
+        end
+        [body, subject]
       end
-      deliver(to: privacy_request.requester_email, subject: "Verify your HåfaPass privacy request",
+      deliver(to: privacy_request.requester_email, subject: subject,
         html: html, tag: "privacy_request", delivery: delivery)
+    end
+
+    # A privacy request names an order only when the requester proved it is
+    # theirs; its locale applies while the requester is still that order's
+    # buyer. Account and anonymized requests have no recorded language: English.
+    def privacy_request_locale(privacy_request)
+      buyer_order_locale(privacy_request.order, privacy_request.requester_email)
     end
 
     def send_privacy_request_confirmation_async(privacy_request)
@@ -400,17 +419,17 @@ class EmailService
     def send_privacy_request_confirmation(privacy_request, delivery: nil)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
-      subject = "Your HåfaPass privacy request is complete"
-      text = privacy_request.kind == "access" ?
-        "Your data export is ready. Use the secure link below within seven days." :
-        "We have processed your deletion request. Some financial records remain as explained in your request result."
-      if privacy_confirmation_partial?(privacy_request)
-        subject = "Update on your HåfaPass privacy request"
-        text += " Some information still needs to be removed from connected services. HåfaPass support will follow up."
+      html, subject = in_locale(privacy_request_locale(privacy_request)) do
+        subject = safe_subject(t("privacy.complete_subject"))
+        text = privacy_request.kind == "access" ? t("privacy.access_ready") : t("privacy.deletion_done")
+        if privacy_confirmation_partial?(privacy_request)
+          subject = safe_subject(t("privacy.partial_subject"))
+          text += " #{t('privacy.partial_note')}"
+        end
+        link = privacy_request.kind == "access" ?
+          "<p><a href=\"#{ERB::Util.html_escape(PrivacyRequestAccess.url(privacy_request))}\">#{ht('privacy.download_export')}</a></p>" : ""
+        [email_wrapper(subject) { "<p>#{ERB::Util.html_escape(text)}</p>#{link}" }, subject]
       end
-      link = privacy_request.kind == "access" ?
-        "<p><a href=\"#{ERB::Util.html_escape(PrivacyRequestAccess.url(privacy_request))}\">Download your JSON export</a></p>" : ""
-      html = email_wrapper(subject) { "<p>#{ERB::Util.html_escape(text)}</p>#{link}" }
       deliver(to: privacy_request.requester_email, subject: subject, html: html,
         tag: "privacy_request", delivery: delivery)
     end
@@ -969,10 +988,12 @@ class EmailService
       return nil if order.nil? || order.roster_generic_recovery_blocked?
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
-      html = build_order_recovery_html(order)
+      html, subject = in_locale(order.locale) do
+        [build_order_recovery_html(order), safe_subject(t("order_recovery.subject", reference: order.reference))]
+      end
       deliver(
         to: order.buyer_email,
-        subject: "Access your HåfaPass order #{order.reference}",
+        subject: subject,
         html: html,
         tag: "order_recovery",
         delivery: delivery, order_id: order.id
@@ -1003,8 +1024,14 @@ class EmailService
       return if orders.empty?
       return send_order_recovery(orders.first, delivery: delivery) if orders.size == 1 && !truncated
 
-      html = build_order_recovery_list_html(orders, truncated: truncated)
-      subject = orders.size == 1 ? "Access your HåfaPass order #{orders.first.reference}" : "Access your HåfaPass orders (#{orders.size})"
+      html, subject = in_locale(shared_order_locale(orders)) do
+        subject = if orders.size == 1
+          t("order_recovery.subject", reference: orders.first.reference)
+        else
+          t("order_recovery.list_subject", count: orders.size)
+        end
+        [build_order_recovery_list_html(orders, truncated: truncated), safe_subject(subject)]
+      end
       deliver(
         to: normalized_recipient,
         subject: subject,
@@ -1051,13 +1078,15 @@ class EmailService
 
     def send_event_update(delivery)
       update = EventUpdate.find(delivery.metadata.fetch("event_update_id"))
-      in_locale(AppLocale::DEFAULT) do
-        subject = safe_subject(t("event_update.subject", event: update.event.title))
+      # Only the envelope follows the buyer's language. The organizer's message
+      # is sent exactly as written, never translated.
+      in_locale(buyer_order_locale(delivery.order, delivery.recipient)) do
+        subject = safe_subject(t("event_update.subject", event: event_title(update.event)))
         html = email_wrapper(subject) do
           <<~HTML
             <h2>#{h(subject)}</h2>
             <p>#{ht("event_update.from", organizer: update.organizer_name)}</p>
-            <p>#{h(update.body).gsub("\n", "<br>")}</p>
+            <p lang="#{AppLocale::DEFAULT}">#{h(update.body).gsub("\n", "<br>")}</p>
             <p><a href="#{h(PublicSiteUrl.event(update.event))}">#{ht("event_update.view_event")}</a></p>
           HTML
         end
@@ -1119,9 +1148,10 @@ class EmailService
       return unless waitlist_entry.email.present?
 
       event = waitlist_entry.event
-      details = commercial_details(delivery)
       event_url = "#{frontend_url}/events/#{event.slug}"
+      details = nil
       html, subject = in_locale(waitlist_entry.locale) do
+        details = commercial_details(delivery)
         [build_waitlist_notification_html(waitlist_entry, event, event_url, details[:footer]),
           safe_subject(t("waitlist.subject", event: event_title(event)))]
       end
@@ -1225,8 +1255,9 @@ class EmailService
 
       url = "#{frontend_url}/events/#{offer.event.slug}?waitlist_offer=#{ERB::Util.url_encode(WaitlistCredential.offer(offer))}"
       event = offer.event
-      details = commercial_details(delivery)
+      details = nil
       html, subject = in_locale(offer.waitlist_entry.locale) do
+        details = commercial_details(delivery)
         body = email_wrapper(t("waitlist_offer.title")) do
           <<~HTML
             <h2 style="color:#1f2937">#{ht('waitlist_offer.heading')}</h2>
@@ -1257,8 +1288,10 @@ class EmailService
         "#{api}/api/v1/platform_subscriptions/unsubscribe/#{ERB::Util.url_encode(token)}"
       visible = mailing.organization ? "#{frontend_url}/unsubscribe/#{ERB::Util.url_encode(token)}" :
         "#{frontend_url}/email-preferences/#{ERB::Util.url_encode(EmailPreferences.token(delivery.recipient))}"
-      html = email_wrapper(delivery.metadata.fetch("subject")) do
-        %(<h2>#{h(delivery.metadata.fetch('subject'))}</h2><div style="white-space:pre-wrap">#{h(delivery.metadata.fetch('body'))}</div><p>#{ht("alerts.sender", name: delivery.metadata.fetch("organizer_name"))}</p><p>#{h(delivery.metadata.fetch('mailing_address'))}</p><p><a href="#{h(visible)}">#{ht("alerts.unsubscribe")}</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">#{ht("alerts.preferences")}</a></p>)
+      html = in_locale(AppLocale::DEFAULT) do
+        email_wrapper(delivery.metadata.fetch("subject")) do
+          %(<h2>#{h(delivery.metadata.fetch('subject'))}</h2><div style="white-space:pre-wrap">#{h(delivery.metadata.fetch('body'))}</div><p>#{ht("alerts.sender", name: delivery.metadata.fetch("organizer_name"))}</p><p>#{h(delivery.metadata.fetch('mailing_address'))}</p><p><a href="#{h(visible)}">#{ht("alerts.unsubscribe")}</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">#{ht("alerts.preferences")}</a></p>)
+        end
       end
       deliver(to: delivery.recipient, subject: delivery.metadata.fetch("subject"), html: html, delivery: delivery,
         tag: delivery.template, unsubscribe_url: one_click, sender_name: delivery.metadata.fetch("organizer_name"))
@@ -1295,16 +1328,22 @@ class EmailService
       elsif order
         order_access_url(order, delivery: delivery)
       end
-      venue_line = [event.venue_name, format_event_date(event)].compact_blank.join(" · ")
-      html = email_wrapper("Event reminder") do
-        <<~HTML
-          <h2 style="color:#1f2937">#{h(event.title)} is coming up</h2>
-          <p style="color:#6b7280">#{h(venue_line)}</p>
-          #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{order && !event.publicly_visible? ? 'View your order' : 'View event'}</a></p>) : '<p>Contact the organizer for event details.</p>'}
-          #{event_venue_directions_html(event, include_address: true)}
-        HTML
+      # Reminders belong to an account, which has no saved language; the
+      # account's own latest order for this event is the buyer's recorded one.
+      html, subject = in_locale(order&.locale) do
+        venue_line = [event.venue_name, format_event_date(event)].compact_blank.join(" · ")
+        cta = order && !event.publicly_visible? ? ht("event_reminder.view_order") : ht("event_reminder.view_event")
+        body = email_wrapper(t("event_reminder.title")) do
+          <<~HTML
+            <h2 style="color:#1f2937">#{ht('event_reminder.heading', event: event_title(event))}</h2>
+            <p style="color:#6b7280">#{h(venue_line)}</p>
+            #{url ? %(<p><a href="#{h(url)}" style="display:inline-block;background:#0e7c7b;color:white;padding:14px 28px;border-radius:10px;text-decoration:none">#{cta}</a></p>) : "<p>#{ht('event_reminder.no_link')}</p>"}
+            #{event_venue_directions_html(event, include_address: true)}
+          HTML
+        end
+        [body, safe_subject(t("event_reminder.subject", event: event_title(event)))]
       end
-      deliver(to: reminder.user.email, subject: safe_subject("Reminder: #{event.title}"), html: html,
+      deliver(to: reminder.user.email, subject: subject, html: html,
         tag: "event_reminder", delivery: delivery, reminder_id: reminder.id)
     end
 
@@ -1417,8 +1456,11 @@ class EmailService
       return unless guest_entry.guest_email.present?
 
       event = guest_entry.event
-      html = build_guest_list_html(guest_entry, event)
-      subject = safe_subject("You're on the Guest List - #{event.title}")
+      # Organizer staff add guest-list entries; the guest never chose a
+      # language, so these stay English like other staff-created orders.
+      html, subject = in_locale(AppLocale::DEFAULT) do
+        [build_guest_list_html(guest_entry, event), safe_subject(t("guest_list.subject", event: event_title(event)))]
+      end
 
       deliver(to: guest_entry.guest_email, subject: subject, html: html, tag: "guest_list", delivery: delivery,
         entry_id: guest_entry.id)
@@ -1444,9 +1486,9 @@ class EmailService
       name = delivery.metadata.fetch("organizer_name")
       address = delivery.metadata.fetch("mailing_address")
       footer = <<~HTML
-        <p style="color:#6b7280;font-size:13px">Sent by #{h(name)} through HåfaPass.</p>
+        <p style="color:#6b7280;font-size:13px">#{ht('alerts.sender', name: name)}</p>
         <p style="color:#6b7280;font-size:13px">#{h(address)}</p>
-        <p><a href="#{h("#{frontend_url}/unsubscribe/#{encoded_token}")}">Stop alerts for this event</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">Email preferences</a></p>
+        <p><a href="#{h("#{frontend_url}/unsubscribe/#{encoded_token}")}">#{ht('alerts.stop_event')}</a> · <a href="#{h(EmailPreferences.url(delivery.recipient))}">#{ht('alerts.preferences')}</a></p>
       HTML
       { footer: footer, organizer_name: name,
         one_click_url: "#{PublicSiteUrl.api || 'http://localhost:3000'}/api/v1/marketing/unsubscribe/#{encoded_token}" }
@@ -2237,14 +2279,14 @@ class EmailService
 
     def build_order_recovery_html(order)
       link = order_recovery_access_url(order)
-      email_wrapper("Order access") do
+      email_wrapper(t("order_recovery.title")) do
         <<~HTML
-          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass order</h2>
-          <p style="color: #6b7280; margin: 0 0 24px;">Use the secure link below to view the latest payment and ticket status for order #{ERB::Util.html_escape(order.reference)}.</p>
+          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{ht('order_recovery.heading')}</h2>
+          <p style="color: #6b7280; margin: 0 0 24px;">#{ht('order_recovery.intro', reference: order.reference)}</p>
           <p style="margin: 0 0 20px;">
-            <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600;">View Order</a>
+            <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600;">#{ht('order_recovery.cta')}</a>
           </p>
-          <p style="color: #6b7280; font-size: 13px; margin: 0;">This link works for at least 30 days. Request a new one if it stops working.</p>
+          <p style="color: #6b7280; font-size: 13px; margin: 0;">#{ht('order_recovery.link_note')}</p>
         HTML
       end
     end
@@ -2254,13 +2296,12 @@ class EmailService
       # revocation simply makes any emailed link invalid when opened (fails closed).
       items_html = orders.map do |order|
         link = order_recovery_access_url(order)
-        title = ERB::Util.html_escape(order.event&.title.presence || "Event")
-        reference = ERB::Util.html_escape(order.reference)
+        title = h((order.event && event_title(order.event)).presence || t("order_recovery.list_event_fallback"))
         <<~ITEM
           <div style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; margin-bottom: 12px;">
             <p style="color: #1f2937; font-weight: 600; margin: 0 0 4px;">#{title}</p>
-            <p style="color: #6b7280; font-size: 13px; margin: 0 0 12px;">Order #{reference}</p>
-            <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px;">View Order</a>
+            <p style="color: #6b7280; font-size: 13px; margin: 0 0 12px;">#{ht('order_recovery.list_order', reference: order.reference)}</p>
+            <a href="#{link}" style="display: inline-block; background: #0e7c7b; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px;">#{ht('order_recovery.cta')}</a>
           </div>
         ITEM
       end.join("\n")
@@ -2268,19 +2309,20 @@ class EmailService
       recovery_url = ERB::Util.html_escape("#{frontend_url}/orders/recover")
       cap_notice = if truncated
         <<~NOTE
-          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Showing your #{orders.size} most recent guest orders. To recover an older order, enter your email and its order reference at <a href="#{recovery_url}" style="color: #0e7c7b; font-weight: 600;">Find your tickets</a>.</p>
+          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">#{ht('order_recovery.list_truncated', count: orders.size,
+            links: { recover_link: %(<a href="#{recovery_url}" style="color: #0e7c7b; font-weight: 600;">#{ht('order_recovery.recover_link')}</a>) })}</p>
         NOTE
       else
         ""
       end
 
-      email_wrapper("Order access") do
+      email_wrapper(t("order_recovery.title")) do
         <<~HTML
-          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">Access your HåfaPass orders</h2>
-          <p style="color: #6b7280; margin: 0 0 20px;">Use the secure links below to view the latest payment and ticket status for your most recent orders.</p>
+          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{ht('order_recovery.list_heading')}</h2>
+          <p style="color: #6b7280; margin: 0 0 20px;">#{ht('order_recovery.list_intro')}</p>
           #{items_html}
           #{cap_notice}
-          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">Each link works for at least 30 days. Request new links if they stop working.</p>
+          <p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">#{ht('order_recovery.list_link_note')}</p>
         HTML
       end
     end
@@ -2377,26 +2419,27 @@ class EmailService
         AgeRestrictions::Presenter.for_ticket_type(
           event: event,
           ticket_type: guest_entry.ticket_type,
+          locale: I18n.locale,
           redact_non_public_pass_nights: true
         )
       )
-      email_wrapper("Guest List") do
+      email_wrapper(t("guest_list.title")) do
         <<~HTML
           <div style="text-align: center;">
-            <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">You're on the Guest List!</h2>
-            <p style="color: #6b7280; margin: 0 0 28px;">#{ERB::Util.html_escape(guest_entry.guest_name)}, you've been added to the guest list for:</p>
+            <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{ht('guest_list.heading')}</h2>
+            <p style="color: #6b7280; margin: 0 0 28px;">#{ht('guest_list.intro', name: guest_entry.guest_name)}</p>
 
             <div style="background: #f3f4f6; border-radius: 10px; padding: 28px; margin-bottom: 28px;">
-              <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event.title)}</h3>
-              <p style="color: #6b7280; margin: 0 0 4px;">#{format_event_date(event)}</p>
+              <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
+              <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
               <p style="color: #6b7280; margin: 0;">#{h(event.venue_name)}</p>
-              <p style="color: #1f2937; font-weight: 600; margin: 12px 0 0;">#{h(guest_entry.ticket_type.name)} x #{guest_entry.quantity}</p>
+              <p style="color: #1f2937; font-weight: 600; margin: 12px 0 0;">#{ht('guest_list.quantity', ticket_type: ticket_type_name(guest_entry.ticket_type), quantity: guest_entry.quantity)}</p>
               #{age_notice}
             </div>
 
             #{guest_entry.notes.present? ? "<p style=\"color: #6b7280; margin: 0 0 20px;\"><em>#{ERB::Util.html_escape(guest_entry.notes)}</em></p>" : ""}
 
-            <p style="color: #6b7280; font-size: 14px; margin: 0;">Present your name at the door for entry. No ticket purchase required.</p>
+            <p style="color: #6b7280; font-size: 14px; margin: 0;">#{ht('guest_list.entry')}</p>
           </div>
         HTML
       end
@@ -2496,11 +2539,11 @@ class EmailService
       return nil unless time
 
       local = time.in_time_zone(zone.presence || "Pacific/Guam")
-      text = I18n.t("emails.formats.event_datetime",
-        month_name: Array(I18n.t("emails.formats.month_names"))[local.month - 1], day: local.day,
+      text = t("formats.event_datetime",
+        month_name: Array(t("formats.month_names"))[local.month - 1], day: local.day,
         year: local.year, hour: local.strftime("%-I"), minute: local.strftime("%M"),
-        meridiem: I18n.t(local.hour < 12 ? "emails.formats.am" : "emails.formats.pm"),
-        zone: local.time_zone.tzinfo.identifier == "Pacific/Guam" ? "Guam time" : local.strftime("%Z"))
+        meridiem: t(local.hour < 12 ? "formats.am" : "formats.pm"),
+        zone: local.time_zone.tzinfo.identifier == "Pacific/Guam" ? t("formats.guam_time") : local.strftime("%Z"))
       text.strip
     end
 
@@ -2510,8 +2553,36 @@ class EmailService
       I18n.with_locale(AppLocale.enabled?(locale.to_s) ? AppLocale.i18n_locale(locale) : :en, &)
     end
 
+    # One buyer locale for several orders: the locale they all share, else
+    # English, so a single email never mixes languages.
+    def shared_order_locale(orders)
+      locales = orders.map { |order| order.locale.presence || AppLocale::DEFAULT }.uniq
+      locales.one? ? locales.first : AppLocale::DEFAULT
+    end
+
+    # The order's locale only when the email goes to that order's buyer; anyone
+    # else (a ticket holder, a different requester) gets English.
+    def buyer_order_locale(order, recipient)
+      return AppLocale::DEFAULT unless order && recipient.present?
+      return AppLocale::DEFAULT unless order.buyer_email.to_s.strip.casecmp?(recipient.to_s.strip)
+
+      order.locale
+    end
+
+    # A translation that is missing, blank (including Unicode whitespace) or
+    # does not keep the English placeholders renders in English instead.
     def t(key, **values)
-      I18n.t("emails.#{key}", **values)
+      full_key = "emails.#{key}"
+      return I18n.t(full_key, **values) if I18n.locale == :en
+
+      english = I18n.t(full_key, locale: :en)
+      return I18n.t(full_key, **values) unless english.is_a?(String) || english.is_a?(Array)
+
+      localized = I18nTargetFallback.compatible_tree(english, I18n.t(full_key, fallback: false, default: nil))
+      text = localized.nil? ? english : localized
+      text.is_a?(String) && values.any? ? I18n.interpolate(text, values) : text
+    rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+      I18n.t(full_key, locale: :en, **values)
     end
 
     # Escaped copy; `links` fills %{placeholders} with trusted HTML after escaping.
@@ -2554,14 +2625,14 @@ class EmailService
       if (current = presentation[:current])
         items_html = current[:entries].map do |item|
           entry_no_refund_html = if item[:no_refund_notice].present?
-            %(<div style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(item[:no_refund_notice])}</div>)
+            %(<div style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(age_policy_notice(item[:no_refund_notice]))}</div>)
           else
             ""
           end
           %(<li style="margin: 0 0 6px;">#{h(item[:label])}#{entry_no_refund_html}</li>)
         end.join
-        photo_id_html = current[:photo_id_notice].present? ? %(<p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(current[:photo_id_notice])}</p>) : ""
-        no_refund_html = current[:no_refund_notice].present? ? %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(current[:no_refund_notice])}</p>) : ""
+        photo_id_html = current[:photo_id_notice].present? ? %(<p style="color: #7c2d12; margin: 8px 0 0; font-size: 13px;">#{h(age_policy_notice(current[:photo_id_notice]))}</p>) : ""
+        no_refund_html = current[:no_refund_notice].present? ? %(<p style="color: #9a3412; margin: 8px 0 0; font-size: 13px;">#{h(age_policy_notice(current[:no_refund_notice]))}</p>) : ""
         sections << <<~HTML
           <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 16px; margin-bottom: 24px;">
             <p style="color: #9a3412; font-weight: 700; margin: 0 0 8px; font-size: 14px;">#{h(current[:heading])}</p>
@@ -2610,7 +2681,7 @@ class EmailService
 
           html = %(<p style="color: #9a3412; font-weight: 600; margin: 8px 0 0; font-size: 14px;">#{h(label)}</p>)
           if entry_no_refund.present?
-            html += %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(entry_no_refund)}</p>)
+            html += %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(age_policy_notice(entry_no_refund))}</p>)
           end
           html
         end
@@ -2621,9 +2692,16 @@ class EmailService
       return "" if blocks.empty?
 
       if all_no_refund
-        blocks << %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(disclosure[:no_refund_notice])}</p>)
+        blocks << %(<p style="color: #9a3412; margin: 4px 0 0; font-size: 12px;">#{h(age_policy_notice(disclosure[:no_refund_notice]))}</p>)
       end
       blocks.join
+    end
+
+    # The standard photo ID and no-refund notices read in the email language.
+    # Any other stored notice is shown exactly as recorded.
+    def age_policy_notice(text)
+      key = AGE_POLICY_NOTICE_KEYS[text]
+      key ? t(key) : text
     end
 
     def h(value)

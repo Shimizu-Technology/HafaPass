@@ -1,8 +1,11 @@
 import { AlertCircle, CheckCircle2, FileSignature, Loader2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import apiClient from '../api/client'
+import { buyerApiErrorMessage } from '../api/errors'
+import PolicyLanguageNotice from '../components/PolicyLanguageNotice'
+import { activeIntlLocale } from '../utils/locale'
 import {
   clearWaiverToken,
   extractWaiverTokenFromLocation,
@@ -13,7 +16,7 @@ import {
 function formatEventDate(iso, timeZone) {
   if (!iso) return ''
   try {
-    return new Date(iso).toLocaleString('en-US', {
+    return new Date(iso).toLocaleString(activeIntlLocale(), {
       timeZone: timeZone || 'Pacific/Guam',
       weekday: 'short',
       month: 'short',
@@ -42,7 +45,8 @@ function emptyDraft(defaultName) {
 }
 
 export default function WaiverSignPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const { token: urlToken, fromQuery, fromHash } = extractWaiverTokenFromLocation(location)
@@ -136,13 +140,19 @@ export default function WaiverSignPage() {
       })
       .catch(error => {
         if (!active) return
-        setLookupError(error.response?.data?.error || t('waivers.signPage.unavailableTitle'))
+        const notFound = error?.response?.status === 404
+        setLookupError(buyerApiErrorMessage(
+          error,
+          t(notFound ? 'waivers.signPage.linkInvalidOrUnavailable' : 'waivers.signPage.unavailableTitle'),
+          t,
+          { language, preferFallback: notFound },
+        ))
       })
       .finally(() => {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [token, t])
+  }, [token, t, language])
 
   const updateDraft = (waiverId, patch) => {
     setDrafts(prev => ({
@@ -222,14 +232,28 @@ export default function WaiverSignPage() {
           } : {}),
         }
       })
+      const requiredWaiverIds = Array.isArray(data?.waivers)
+        && data.waivers.every(waiver => typeof waiver.required === 'boolean')
+        ? data.waivers
+            .filter(waiver => waiver.required)
+            .map(waiver => waiver.id)
+            .filter(id => Number.isInteger(id) && id > 0)
+        : null
       const response = await apiClient.post('/waiver_signing_links/sign', {
         token,
         waivers: waiversPayload,
+        ...(requiredWaiverIds ? { required_waiver_ids: requiredWaiverIds } : {}),
       })
       if (activeIntentRef.current) clearWaiverToken(activeIntentRef.current)
       setData(response.data)
     } catch (error) {
-      setSubmitError(error.response?.data?.error || t('waivers.signPage.submitFallbackError'))
+      const notFound = error?.response?.status === 404
+      setSubmitError(buyerApiErrorMessage(
+        error,
+        t(notFound ? 'waivers.signPage.linkInvalidOrUnavailable' : 'waivers.signPage.submitFallbackError'),
+        t,
+        { language, preferFallback: notFound },
+      ))
     } finally {
       setSubmitting(false)
     }
@@ -246,7 +270,7 @@ export default function WaiverSignPage() {
   const blockedMessage = unavailableMessage()
 
   return (
-    <main className="mx-auto max-w-lg px-4 py-6 sm:py-10">
+    <main translate="no" className="notranslate mx-auto max-w-lg px-4 py-6 sm:py-10">
       <div className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-7">
         {loading && (
           <div className="py-10 text-center" role="status">
@@ -261,6 +285,19 @@ export default function WaiverSignPage() {
             <h1 className="mt-3 text-xl font-bold text-neutral-950">{t('waivers.signPage.unavailableTitle')}</h1>
             <p role="alert" className="mt-2 text-sm text-neutral-700">{blockedMessage}</p>
             <p className="mt-3 text-sm text-neutral-600">{t('waivers.signPage.contactOrganizer')}</p>
+            <nav aria-label={t('waivers.signPage.navigationLabel')} className="mt-5 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm">
+              {data?.event?.slug && (
+                <Link to={`/events/${data.event.slug}`} className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                  {t('waivers.signPage.backToEvent')}
+                </Link>
+              )}
+              <Link to="/orders/recover" className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                {t('waivers.signPage.findYourOrder')}
+              </Link>
+              <Link to="/events" className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                {t('waivers.signPage.browseEvents')}
+              </Link>
+            </nav>
           </div>
         )}
 
@@ -300,7 +337,7 @@ export default function WaiverSignPage() {
                   {(data.waivers || []).filter(w => w.signed && w.acceptance).map(waiver => (
                     <div key={waiver.id} className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-semibold text-neutral-900">{waiver.title}</p>
+                        <p translate="no" className="notranslate font-semibold text-neutral-900">{waiver.title}</p>
                         <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
                           {t('waivers.versionBadge', { version: waiver.acceptance.version })}
                         </span>
@@ -324,10 +361,26 @@ export default function WaiverSignPage() {
                     </div>
                   ))}
                 </div>
+                <nav aria-label={t('waivers.signPage.navigationLabel')} className="mt-6 flex flex-wrap justify-center gap-x-4 gap-y-2 border-t border-neutral-200 pt-4 text-sm">
+                  {data.event?.slug && (
+                    <Link to={`/events/${data.event.slug}`} className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                      {t('waivers.signPage.backToEvent')}
+                    </Link>
+                  )}
+                  <Link to="/orders/recover" className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                    {t('waivers.signPage.findYourOrder')}
+                  </Link>
+                  <Link to="/events" className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                    {t('waivers.signPage.browseEvents')}
+                  </Link>
+                </nav>
               </section>
             ) : (
               <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-6">
-                <p className="text-sm text-neutral-600">{t('waivers.signPage.noAccountNote')}</p>
+                <div className="space-y-2 text-sm text-neutral-600">
+                  <p>{t('waivers.signPage.instructions')}</p>
+                  <p>{t('waivers.signPage.noAccountNote')}</p>
+                </div>
 
                 {submitError && (
                   <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-800">
@@ -342,13 +395,19 @@ export default function WaiverSignPage() {
                   return (
                     <section key={waiver.id} className="space-y-4 rounded-xl border border-neutral-200 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="text-base font-semibold text-neutral-950">{waiver.title}</h2>
+                        <h2 translate="no" className="notranslate text-base font-semibold text-neutral-950">{waiver.title}</h2>
                         <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-700">
                           {t('waivers.versionBadge', { version: waiver.version })}
                         </span>
                       </div>
 
-                      <div className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm leading-relaxed text-neutral-800">
+                      <PolicyLanguageNotice kind="waiver" />
+
+                      <div
+                        translate="no"
+                        data-testid={`authoritative-waiver-body-${waiver.id}`}
+                        className="notranslate max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm leading-relaxed text-neutral-800"
+                      >
                         {waiver.body}
                       </div>
 
@@ -548,6 +607,16 @@ export default function WaiverSignPage() {
                       ? t('waivers.signPage.submitMultiple')
                       : t('waivers.signPage.submitSingle')}
                 </button>
+                <nav aria-label={t('waivers.signPage.navigationLabel')} className="flex flex-wrap justify-center gap-x-4 gap-y-2 border-t border-neutral-200 pt-4 text-sm">
+                  {data.event?.slug && (
+                    <Link to={`/events/${data.event.slug}`} className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                      {t('waivers.signPage.backToEvent')}
+                    </Link>
+                  )}
+                  <Link to="/orders/recover" className="inline-flex min-h-11 items-center font-semibold text-brand-800 underline">
+                    {t('waivers.signPage.findYourOrder')}
+                  </Link>
+                </nav>
               </form>
             )}
           </>

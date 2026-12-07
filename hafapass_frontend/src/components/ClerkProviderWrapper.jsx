@@ -2,9 +2,9 @@ import { ClerkProvider, useAuth, useUser } from '@clerk/clerk-react'
 import { useTranslation } from 'react-i18next'
 import PageLoading from './PageLoading'
 import { Sentry } from '../monitoring'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { setAuthTokenGetter } from '../api/client'
-import { clerkAppearance, clerkLocalization } from '../config/clerkAppearance'
+import { buildClerkLocalization, clerkAppearance } from '../config/clerkAppearance'
 import { clearAllAdmissionData } from '../utils/admissionStore'
 import { clearUploadRecovery } from '../utils/uploadRecovery'
 import { clearAllVenueDirections } from '../utils/venueDirectionsCache'
@@ -13,6 +13,88 @@ import { captureScannerBindingContext, completeScannerBinding, currentScannerOwn
 import { clerkPublishableKey } from '../utils/demoMode'
 
 const clerkPubKey = clerkPublishableKey()
+
+const CLERK_PORTAL_SELECTOR = [
+  '[data-clerk-component]',
+  '[data-clerk-portal]',
+  '#clerk-components',
+  '[class*="cl-userButton"]',
+  '[class*="cl-userProfile"]',
+  '[class*="cl-modalBackdrop"]',
+  '[class*="cl-modalContent"]',
+  '[class*="cl-popoverBox"]',
+  '[class*="cl-rootBox"]',
+].join(', ')
+
+const IGNORED_BODY_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
+
+function markClerkNoTranslate(element) {
+  if (!element || element.nodeType !== 1) return
+  if (element === document.body || element === document.documentElement || element.id === 'root') return
+  if (element.getAttribute('translate') !== 'no') element.setAttribute('translate', 'no')
+  if (!element.classList.contains('notranslate')) element.classList.add('notranslate')
+}
+
+function protectClerkSubtree(node) {
+  if (!node || node.nodeType !== 1 || node.id === 'root') return
+  if (node.matches?.(CLERK_PORTAL_SELECTOR)) markClerkNoTranslate(node)
+  node.querySelectorAll?.(CLERK_PORTAL_SELECTOR).forEach(markClerkNoTranslate)
+}
+
+function useProtectClerkPortals(enabled) {
+  useEffect(() => {
+    if (!enabled || typeof document === 'undefined' || !document.body || typeof MutationObserver !== 'function') {
+      return undefined
+    }
+    const portalObservers = new Map()
+
+    const watchPortalContainer = (node) => {
+      if (!node || node.nodeType !== 1 || node.id === 'root' || IGNORED_BODY_TAGS.has(node.tagName)) return
+      protectClerkSubtree(node)
+      if (portalObservers.has(node)) return
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          if (record.type === 'attributes') {
+            protectClerkSubtree(record.target)
+          } else {
+            record.addedNodes.forEach(protectClerkSubtree)
+          }
+        }
+      })
+      observer.observe(node, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'data-clerk-component', 'data-clerk-portal'],
+      })
+      portalObservers.set(node, observer)
+    }
+
+    const unwatchPortalContainer = (node) => {
+      const observer = portalObservers.get(node)
+      if (observer) {
+        observer.disconnect()
+        portalObservers.delete(node)
+      }
+    }
+
+    Array.from(document.body.children).forEach(watchPortalContainer)
+
+    const bodyObserver = new MutationObserver(records => {
+      for (const record of records) {
+        record.addedNodes.forEach(watchPortalContainer)
+        record.removedNodes.forEach(unwatchPortalContainer)
+      }
+    })
+    bodyObserver.observe(document.body, { childList: true })
+
+    return () => {
+      bodyObserver.disconnect()
+      portalObservers.forEach(observer => observer.disconnect())
+      portalObservers.clear()
+    }
+  }, [enabled])
+}
 
 function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
   useSyncExternalStore(subscribeScannerBinding, scannerBindingRevision)
@@ -89,9 +171,9 @@ function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
 
   // Only the account-bound, verified door cache can operate before Clerk loads.
   // A definitive sign-out or account switch still purges that cache before routes mount.
-  if (bindingFailed) return <div className="mx-auto max-w-md px-4 py-12" role="alert">
-    <p>We could not clear this device’s saved event access. Your account is still locked for privacy. Please try again.</p>
-    <button className="btn-primary mt-4" onClick={() => setBindingAttempt(attempt => attempt + 1)}>Retry account preparation</button>
+  if (bindingFailed) return <div translate="no" className="notranslate mx-auto max-w-md px-4 py-12" role="alert">
+    <p>{t('auth.accountPreparationFailed')}</p>
+    <button className="btn-primary mt-4" onClick={() => setBindingAttempt(attempt => attempt + 1)}>{t('auth.retryAccountPreparation')}</button>
   </div>
   const currentVerification = verifiedWithdrawal.current === scannerWithdrawalRevision()
   // Clerk resolving is not an account change. Decide this during render so
@@ -111,12 +193,20 @@ function AuthTokenSync({ children, loadingFallback, loadingFallbackOwner }) {
 }
 
 export default function ClerkProviderWrapper({ children, loadingFallback, loadingFallbackOwner }) {
+  const { t, i18n } = useTranslation()
+  const activeLanguage = i18n.language || i18n.resolvedLanguage || 'en'
+  const localization = useMemo(
+    () => buildClerkLocalization(t, activeLanguage),
+    [t, activeLanguage],
+  )
+  useProtectClerkPortals(Boolean(clerkPubKey))
+
   if (!clerkPubKey) {
     return <>{typeof children === 'function' ? children({ scannerOwner: currentScannerOwner() }) : children}</>
   }
 
   return (
-    <ClerkProvider publishableKey={clerkPubKey} afterSignOutUrl="/" appearance={clerkAppearance} localization={clerkLocalization}>
+    <ClerkProvider publishableKey={clerkPubKey} afterSignOutUrl="/" appearance={clerkAppearance} localization={localization}>
       <AuthTokenSync loadingFallback={loadingFallback} loadingFallbackOwner={loadingFallbackOwner}>{children}</AuthTokenSync>
     </ClerkProvider>
   )

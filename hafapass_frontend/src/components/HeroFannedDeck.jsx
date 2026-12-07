@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { ArrowRight, Calendar, ChevronLeft, ChevronRight, MapPin, Pause, Play } from 'lucide-react'
 import BrandTicketCover from './BrandTicketCover'
 import { TicketTop, TicketStub } from './Ticket'
@@ -161,7 +161,7 @@ function EventDeckTicketFace({ event, isFront, showFace }) {
             </p>
             <p className="flex items-start gap-2">
               <MapPin aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
-              <span className="min-w-0 truncate">{place || 'Guam'}</span>
+              <span className="min-w-0 truncate">{place || t('home.guam')}</span>
             </p>
           </div>
           <div className="mt-auto flex items-center justify-between gap-3 pt-1">
@@ -176,10 +176,8 @@ function EventDeckTicketFace({ event, isFront, showFace }) {
                     {summary.kind === 'free' ? (
                       <span>{t('events.free')}</span>
                     ) : (
-                      <>
-                        <span className="text-xs font-semibold text-neutral-700 sm:text-sm">{t('events.from')}</span>{' '}
-                        <span>{formatTicketPrice(summary.cents)}</span>
-                      </>
+                      <Trans t={t} i18nKey="events.fromPriceLabel" values={{ price: formatTicketPrice(summary.cents) }}
+                        components={{ label: <span className="text-xs font-semibold text-neutral-700 sm:text-sm" /> }} />
                     )}
                   </p>
                   {summary.kind === 'from' && summary.hasFree && (
@@ -742,7 +740,7 @@ export default function HeroFannedDeck({ events = [], loading = false }) {
       ref={rootRef}
       className="hero-deck-root mx-auto w-full max-w-[26.5rem]"
       role="region"
-      aria-roledescription={count > 1 ? 'carousel' : undefined}
+      aria-roledescription={count > 1 ? t('pass.home.carousel') : undefined}
       aria-label={t('pass.home.deckLabel')}
       data-testid="hero-fanned-deck"
       data-active-index={safeIndex}

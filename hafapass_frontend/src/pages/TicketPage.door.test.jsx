@@ -27,13 +27,25 @@ describe('ticket at the door', () => {
 
   it('explains offline loading on the dark ticket background and points to the wallet', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    api.get.mockRejectedValue(new Error('Network Error'))
+    api.get.mockRejectedValue(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
     showTicket()
     const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("We couldn't load this ticket.")
     expect(alert).toHaveTextContent(offlineMessage)
+    expect(alert).not.toHaveTextContent('You appear to be offline')
     expect(alert).not.toHaveTextContent('Apple Wallet')
     expect(alert.closest('.bg-brand-950')).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+  })
+
+  it('keeps the neutral ticket load error on online ERR_NETWORK without claiming offline', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    api.get.mockRejectedValue(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+    showTicket()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("We couldn't load this ticket.")
+    expect(alert).not.toHaveTextContent(offlineMessage)
+    expect(alert).not.toHaveTextContent('You appear to be offline')
   })
 
   it('adds the offline explanation under the load error as connectivity changes', async () => {
