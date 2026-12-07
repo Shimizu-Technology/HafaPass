@@ -902,7 +902,14 @@ class PrivacyRequestProcessor
           current_result = current_result.except("redacted_confirmation_delivery_ids")
         end
       end
-      @request.update!(status: "partially_completed", result: current_result)
+      # Clearing the confirmation handoff ends the initial worker's ownership, so also invalidate
+      # a stalled initial external cleanup lease. An operator's manual retry lease is left running.
+      manual_step_attrs = { status: "partially_completed", result: current_result }
+      if @request.initial_external_cleanup_lease?
+        manual_step_attrs[:external_cleanup_lease_token] = nil
+        manual_step_attrs[:external_cleanup_lease_expires_at] = nil
+      end
+      @request.update!(manual_step_attrs)
     end
     outcome
   end

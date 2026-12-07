@@ -358,4 +358,31 @@ describe('admin privacy execution', () => {
     expect(within(previewRegion).getByText(/access #32/)).toBeInTheDocument()
     expect(within(previewRegion).queryByText(/deletion #31/)).not.toBeInTheDocument()
   })
+
+  it('does not show a preview error for an earlier case after a newer case was selected', async () => {
+    const user = userEvent.setup()
+    const caseA = { id: 41, kind: 'access', status: 'verified', requester_email: 'a@example.test', user_id: 2, verified_at: 'now', result: {} }
+    const caseB = { id: 42, kind: 'access', status: 'verified', requester_email: 'b@example.test', user_id: 3, verified_at: 'now', result: {} }
+    const preview = { blockers: [], dry_run: false, deletion_disabled: false, retained: [], deleted: [] }
+    let rejectCaseA
+    apiClient.get.mockImplementation(path => {
+      if (path.endsWith('/legal_holds')) return Promise.resolve({ data: { holds: [] } })
+      if (path.endsWith('/privacy_requests')) return Promise.resolve({ data: { requests: [caseA, caseB] } })
+      if (path.endsWith(`/${caseA.id}`)) return new Promise((_resolve, reject) => { rejectCaseA = reject })
+      return Promise.resolve({ data: { request: caseB, preview } })
+    })
+
+    render(<AdminPrivacyPage />)
+    await user.click(await screen.findByRole('button', { name: /access #41/ }))
+    await waitFor(() => expect(rejectCaseA).toBeDefined())
+    await user.click(screen.getByRole('button', { name: /access #42/ }))
+    const previewRegion = screen.getByRole('region', { name: 'Request preview' })
+    await waitFor(() => expect(within(previewRegion).getByText(/access #42/)).toBeInTheDocument())
+
+    rejectCaseA({ response: { status: 500 } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(screen.queryByText('Preview could not be loaded.')).not.toBeInTheDocument()
+    expect(within(previewRegion).getByText(/access #42/)).toBeInTheDocument()
+  })
 })

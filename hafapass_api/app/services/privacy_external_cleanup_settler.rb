@@ -102,7 +102,9 @@ class PrivacyExternalCleanupSettler
         active_target_id = target_id
         prep = prepare_target_attempt!(target_id: target_id, lease_token: lease_token, deadline: deadline)
         case prep[:action]
-        when :lease_lost
+        when :lease_lost, :handoff_lost
+          # A lost initial handoff finalizes like a lost lease: the lease is released and the
+          # unresolved targets stay with the operator's manual retry.
           lease_lost = true
           break
         when :budget_exhausted
@@ -115,7 +117,7 @@ class PrivacyExternalCleanupSettler
           attempted_summaries << prep[:summary] if prep[:summary]
           next
         when :execute
-          outcome = execute_provider_io!(prep.fetch(:work_item), deadline: deadline)
+          outcome = execute_provider_io!(prep.fetch(:work_item), lease_token: lease_token, deadline: deadline)
           settlement = settle_target_outcome!(
             target_id: target_id,
             lease_token: lease_token,
@@ -125,7 +127,7 @@ class PrivacyExternalCleanupSettler
             final_target: index == target_ids.size - 1
           )
           case settlement[:action]
-          when :lease_lost
+          when :lease_lost, :handoff_lost
             lease_lost = true
             break
           when :aborted
@@ -293,6 +295,10 @@ class PrivacyExternalCleanupSettler
           prep = { action: :lease_lost }
           next
         end
+        if initial_mode? && !initial_handoff_owned?
+          prep = { action: :handoff_lost }
+          next
+        end
 
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         if remaining <= MIN_PROVIDER_BUDGET_SECONDS
@@ -371,12 +377,12 @@ class PrivacyExternalCleanupSettler
     raise PrivacyRequestProcessor::Blocked, "Encrypted cleanup references are currently unavailable"
   end
 
-  def execute_provider_io!(work_item, deadline:)
+  def execute_provider_io!(work_item, lease_token:, deadline:)
     case work_item[:target_kind]
     when "clerk_user"
       execute_clerk_deletion(work_item[:ref], deadline: deadline)
     when "s3_upload"
-      execute_s3_deletion(work_item[:ref], scope: work_item[:scope], deadline: deadline)
+      execute_s3_deletion(work_item[:ref], scope: work_item[:scope], lease_token: lease_token, deadline: deadline)
     else
       { status: :failed, outcome_code: "provider_rejected" }
     end
@@ -459,7 +465,7 @@ class PrivacyExternalCleanupSettler
     blocked
   end
 
-  def execute_s3_deletion(ref, scope:, deadline:)
+  def execute_s3_deletion(ref, scope:, lease_token:, deadline:)
     keys = [ref["final_key"], ref["source_key"]].compact.map(&:to_s).reject(&:blank?).uniq
     return { status: :failed, outcome_code: "storage_error" } if keys.empty?
 
@@ -472,11 +478,15 @@ class PrivacyExternalCleanupSettler
 
     absent_seen = false
     keys.each do |key|
-      budget = provider_timeout_budget(deadline: deadline, max_total: MAX_PROVIDER_TIMEOUT_SECONDS)
-      return { status: :uncertain, outcome_code: "transport_timeout" } if budget.nil?
-
       blocked = s3_key_dispatch_blocked(ref: ref, scope: scope)
       return blocked if blocked
+
+      # Check the lease and size the budget after the dispatch check: waiting on the retention lock
+      # can outlast the lease, and no DELETE may start once the lease is gone or could have expired.
+      return { status: :uncertain, outcome_code: "transport_timeout" } unless persisted_lease_valid?(lease_token: lease_token)
+
+      budget = provider_timeout_budget(deadline: deadline, max_total: MAX_PROVIDER_TIMEOUT_SECONDS)
+      return { status: :uncertain, outcome_code: "transport_timeout" } if budget.nil?
 
       with_provider_deadline(budget) do
         S3Service.with_deletion_context(
@@ -533,6 +543,12 @@ class PrivacyExternalCleanupSettler
           settlement = { action: :lease_lost }
           next
         end
+        # Confirmation recovery took over the initial handoff while provider I/O was in flight.
+        # Keep the reference so the operator's manual retry verifies and settles this target.
+        if initial_mode? && !initial_handoff_owned?
+          settlement = { action: :handoff_lost }
+          next
+        end
 
         # Lock every target up front (ascending ID) so the final settlement can reconcile the
         # request in this same transaction without taking target locks after receipt locks.
@@ -577,8 +593,7 @@ class PrivacyExternalCleanupSettler
             if locked_event && cover_url.present? &&
                 locked_event.cover_image_url == cover_url &&
                 !RetentionGuard.protected?(locked_event)
-              Event.where(id: locked_event.id, cover_image_url: cover_url)
-                .update_all(cover_image_url: nil, updated_at: now)
+              Event.where(id: locked_event.id).update_all(cover_image_url: nil, updated_at: now)
             end
             if upload_matches && !RetentionGuard.protected?(locked_upload)
               locked_upload.destroy!
@@ -941,10 +956,18 @@ class PrivacyExternalCleanupSettler
     )
   end
 
-  def lease_valid?(lease_token:, now:)
-    @request.external_cleanup_lease_token == lease_token &&
-      @request.external_cleanup_lease_expires_at.present? &&
-      @request.external_cleanup_lease_expires_at > now
+  def lease_valid?(lease_token:, now:, current_token: @request.external_cleanup_lease_token,
+    current_expires_at: @request.external_cleanup_lease_expires_at)
+    current_token == lease_token && current_expires_at.present? && current_expires_at > now
+  end
+
+  # Reads the committed lease outside the request lock, bypassing the query cache, so a takeover
+  # or expiry during provider I/O is seen before the next provider call starts.
+  def persisted_lease_valid?(lease_token:)
+    token, expires_at = ActiveRecord::Base.uncached do
+      PrivacyRequest.where(id: @request.id).pick(:external_cleanup_lease_token, :external_cleanup_lease_expires_at)
+    end
+    lease_valid?(lease_token: lease_token, now: Time.current, current_token: token, current_expires_at: expires_at)
   end
 
   def handoff_actively_leased?(now:)
@@ -1049,9 +1072,12 @@ class PrivacyExternalCleanupSettler
     return false if ref["public_url"].present? || upload.public_url.blank?
 
     bound_bucket = ref["bucket"].to_s.strip.presence
+    uri = URI.parse(upload.public_url)
     bound_bucket.present? &&
       S3Service.bucket_from_public_url(upload.public_url) == bound_bucket &&
-      URI.parse(upload.public_url).path == "/#{upload.final_key}"
+      uri.path == "/#{upload.final_key}" &&
+      uri.query.nil? && uri.fragment.nil? && uri.userinfo.nil? &&
+      [nil, 443].include?(uri.port)
   rescue URI::InvalidURIError
     false
   end

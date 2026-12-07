@@ -3,6 +3,7 @@
 class S3Service
   CONTENT_TYPES = { "image/jpeg" => "jpg", "image/png" => "png", "image/webp" => "webp" }.freeze
   MAX_BYTES = 5.megabytes
+  MAX_VERSION_LISTING_PAGES = 10
   class UploadError < StandardError; end
   class UploadUnavailable < UploadError; end
   class BucketMismatchError < UploadError; end
@@ -139,8 +140,10 @@ class S3Service
       end
       response = client.delete_object(bucket: bucket_name, key: key)
       # A versioned bucket answers an unversioned DELETE with a delete marker and keeps the object
-      # versions. Privacy cleanup only holds DeleteObject, so report the object as still stored.
-      if response.respond_to?(:delete_marker) && response.delete_marker
+      # versions. Report the object as still stored unless S3 lists no data version for the key,
+      # for example after an operator purged the retained versions.
+      if response.respond_to?(:delete_marker) && response.delete_marker &&
+          !only_delete_markers_remain?(client, key, marker_version_id: response.version_id)
         ctx[:outcome_code] = "storage_error" if ctx
         raise VersionRetainedError, "Image storage kept prior object versions behind a delete marker"
       end
@@ -168,6 +171,42 @@ class S3Service
     end
 
     private
+
+    # True only when S3 lists no data version of the exact key. Delete markers are then removed
+    # best effort, since they hold no image data. Any listing failure (including AccessDenied when
+    # the credentials lack ListBucketVersions) fails closed so the cleanup reference is kept.
+    def only_delete_markers_remain?(client, key, marker_version_id:)
+      listing = exact_key_versions(client, key)
+      return false if listing.nil? || listing[:versions].any?
+
+      (listing[:delete_markers] | [marker_version_id]).compact.each do |version_id|
+        client.delete_object(bucket: bucket_name, key: key, version_id: version_id)
+      rescue Aws::S3::Errors::ServiceError => error
+        Rails.logger.warn("Delete marker cleanup skipped (#{error.class})")
+      end
+
+      relisted = exact_key_versions(client, key)
+      !relisted.nil? && relisted[:versions].empty?
+    rescue StandardError => error
+      Rails.logger.warn("Object version check failed after delete marker (#{error.class})")
+      false
+    end
+
+    # Returns nil when the listing does not finish within MAX_VERSION_LISTING_PAGES pages.
+    def exact_key_versions(client, key)
+      versions = []
+      delete_markers = []
+      params = { bucket: bucket_name, prefix: key }
+      MAX_VERSION_LISTING_PAGES.times do
+        page = client.list_object_versions(**params)
+        versions.concat(Array(page.versions).select { |v| v.key == key }.map(&:version_id))
+        delete_markers.concat(Array(page.delete_markers).select { |m| m.key == key }.map(&:version_id))
+        return { versions: versions, delete_markers: delete_markers.compact.uniq } unless page.is_truncated
+
+        params = params.merge(key_marker: page.next_key_marker, version_id_marker: page.next_version_id_marker)
+      end
+      nil
+    end
 
     def validate_upload!(filename, content_type, byte_size)
       raise UploadError, "Choose an image file" if filename.blank?

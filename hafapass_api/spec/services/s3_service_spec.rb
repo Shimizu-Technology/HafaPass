@@ -113,10 +113,10 @@ RSpec.describe S3Service do
       allow(ENV).to receive(:[]).with("AWS_SESSION_TOKEN").and_return(nil)
     end
 
-    def stub_deletion_s3_responses(delete_response)
+    def stub_deletion_s3_responses(delete_response, **other_responses)
       allow(Aws::S3::Client).to receive(:new).and_wrap_original do |orig, **kwargs|
         captured_client_options << kwargs
-        stubbed = orig.call(**kwargs, stub_responses: { delete_object: delete_response })
+        stubbed = orig.call(**kwargs, stub_responses: { delete_object: delete_response, **other_responses })
         captured_clients << stubbed
         stubbed
       end
@@ -152,8 +152,15 @@ RSpec.describe S3Service do
       expect(Thread.current[:s3_deletion_context]).to be_nil
     end
 
-    it "raises VersionRetainedError instead of reporting verified_deleted when S3 answers with a delete marker" do
-      stub_deletion_s3_responses({ delete_marker: true, version_id: "marker-version" })
+    it "raises VersionRetainedError instead of reporting verified_deleted when a delete marker hides a retained version" do
+      stub_deletion_s3_responses(
+        { delete_marker: true, version_id: "marker-version" },
+        list_object_versions: {
+          versions: [{ key: valid_key, version_id: "data-version" }],
+          delete_markers: [{ key: valid_key, version_id: "marker-version" }],
+          is_truncated: false
+        }
+      )
       outcome_code = nil
 
       expect do
@@ -167,8 +174,54 @@ RSpec.describe S3Service do
       end.to raise_error(described_class::VersionRetainedError, /delete marker/i)
 
       expect(outcome_code).to eq("storage_error")
-      expect(captured_clients.first.api_requests.last[:params]).to include(bucket: "fixture-bucket", key: valid_key)
+      requests = captured_clients.first.api_requests
+      expect(requests.map { |r| r[:operation_name] }).to eq([:delete_object, :list_object_versions])
+      expect(requests.first[:params]).to include(bucket: "fixture-bucket", key: valid_key)
       expect(Thread.current[:s3_deletion_context]).to be_nil
+    end
+
+    it "fails closed with VersionRetainedError when listing object versions after a delete marker is denied" do
+      stub_deletion_s3_responses({ delete_marker: true, version_id: "marker-version" }, list_object_versions: "AccessDenied")
+      outcome_code = nil
+
+      expect do
+        described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do |ctx|
+          begin
+            described_class.delete_upload!(valid_key)
+          ensure
+            outcome_code = ctx[:outcome_code]
+          end
+        end
+      end.to raise_error(described_class::VersionRetainedError)
+
+      expect(outcome_code).to eq("storage_error")
+      expect(captured_clients.first.api_requests.map { |r| r[:operation_name] }).to eq([:delete_object, :list_object_versions])
+    end
+
+    it "settles a delete marker once no data version of the exact key remains and removes the markers" do
+      stub_deletion_s3_responses(
+        { delete_marker: true, version_id: "marker-version" },
+        list_object_versions: {
+          versions: [{ key: "#{valid_key}.bak", version_id: "other-key-version" }],
+          delete_markers: [{ key: valid_key, version_id: "older-marker" }],
+          is_truncated: false
+        }
+      )
+      outcome_code = nil
+
+      described_class.with_deletion_context(timeout: 4.0, expected_bucket: "fixture-bucket") do |ctx|
+        described_class.delete_upload!(valid_key)
+        outcome_code = ctx[:outcome_code]
+      end
+
+      expect(outcome_code).to eq("verified_deleted")
+      requests = captured_clients.first.api_requests
+      marker_deletes = requests.select { |r| r[:operation_name] == :delete_object && r[:params][:version_id] }
+      expect(marker_deletes.map { |r| r[:params] }).to contain_exactly(
+        { bucket: "fixture-bucket", key: valid_key, version_id: "older-marker" },
+        { bucket: "fixture-bucket", key: valid_key, version_id: "marker-version" }
+      )
+      expect(requests.last[:operation_name]).to eq(:list_object_versions)
     end
 
     it "maps NoSuchKey and NotFound (404) responses to verified_absent when bucket matches" do

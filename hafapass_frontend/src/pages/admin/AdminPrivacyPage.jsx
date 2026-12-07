@@ -96,7 +96,7 @@ function AdminPrivacySession({ identity, resourcePath }) {
       const response = await apiClient.get(`/admin/privacy_requests/${id}`, request.config)
       if (request.current() && selectionRef.current === id) setSelected(response.data)
     } catch (failure) {
-      if (request.current() && !request.handleError(failure)) setError('Preview could not be loaded.')
+      if (request.current() && !request.handleError(failure) && selectionRef.current === id) setError('Preview could not be loaded.')
     } finally { request.release() }
   }
   const refreshSelection = async id => {

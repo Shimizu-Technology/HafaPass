@@ -48,7 +48,7 @@ RSpec.describe "Deletion path inventory" do
       [/locked_upload\.destroy!/, 1, "guarded under LegalHold.with_retention_lock, case, target, event, and upload locks with hold, switch, lease, and exact-match rechecks"]
     ],
     "services/s3_service.rb" => [
-      [/\.delete_object\b/, 3, "storage primitive: callers own guard; pending upload has lifecycle TTL"]
+      [/\.delete_object\b/, 4, "storage primitive: callers own guard; pending upload has lifecycle TTL; delete markers are removed by version only after S3 lists no data version of the exact key"]
     ],
     "services/inventory_allocation_manager.rb" => [
       [/@allocation\.destroy\b/, 1, "exempt: unused organizer hold after locked checks for issues, draws, and guest assignments, with deletion audit"]

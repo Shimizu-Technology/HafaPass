@@ -733,6 +733,68 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       expect(second[:open_timeout] + second[:read_timeout]).to be <= 2.0
       expect(privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload").status).to eq("settled")
     end
+
+    it "launches no S3 DELETE when waiting on the retention lock for the dispatch check uses up the lease" do
+      create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      monotonic_now = 1000.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_now }
+      # The first organization-scoped retention lock is the first key's dispatch check; a LegalHold
+      # writer holds it for 29.5s of the 30s lease.
+      lock_waited = false
+      allow(LegalHold).to receive(:with_retention_lock).and_wrap_original do |orig, **kwargs, &block|
+        if kwargs[:organization_id] && !lock_waited
+          lock_waited = true
+          monotonic_now += 29.5
+        end
+        orig.call(**kwargs, &block)
+      end
+      s3_calls = 0
+      allow(S3Service).to receive(:delete_upload!) { s3_calls += 1 }
+
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+
+      expect(lock_waited).to be(true)
+      expect(s3_calls).to eq(0)
+      s3_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload")
+      expect(s3_target.status).to eq("uncertain")
+      expect(s3_target.last_outcome_code).to eq("transport_timeout")
+      expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+    end
+
+    it "launches no S3 DELETE when the persisted lease expired while the dispatch check waited on the retention lock" do
+      create_upload_for_buyer!
+      allow(ClerkIdentity).to receive(:delete_user).and_return(true)
+      allow(S3Service).to receive(:delete_upload!).and_raise(S3Service::UploadError, "initial outage")
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      lock_waited = false
+      allow(LegalHold).to receive(:with_retention_lock).and_wrap_original do |orig, **kwargs, &block|
+        if kwargs[:organization_id] && !lock_waited
+          lock_waited = true
+          # The wall-clock lease runs out during the wait even though the monotonic budget remains.
+          PrivacyRequest.where(id: privacy_request.id).update_all(external_cleanup_lease_expires_at: 1.second.ago)
+        end
+        orig.call(**kwargs, &block)
+      end
+      s3_calls = 0
+      allow(S3Service).to receive(:delete_upload!) { s3_calls += 1 }
+
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:conflict)
+
+      expect(lock_waited).to be(true)
+      expect(s3_calls).to eq(0)
+      s3_target = privacy_request.external_cleanup_targets.find_by!(target_kind: "s3_upload")
+      expect(s3_target.status).to eq("uncertain")
+      expect(s3_target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      expect(privacy_request.reload.external_cleanup_lease_token).to be_nil
+    end
   end
 
   describe "provider deadlines, retry rotation, handoff ownership, and recoverable finalization" do
@@ -900,6 +962,86 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       expect(privacy_request.external_cleanup_lease_token).to be_nil
     end
 
+    it "clears a stalled initial lease when recovery records a failed confirmation email, so the initial worker cannot settle" do
+      lease_after_recovery = :unset
+      initial_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) do |_id|
+        initial_calls += 1
+        # The initial worker's provider call is in flight when its handoff lease expires. Recovery
+        # takes over, and creating the confirmation email fails.
+        stalled = PrivacyRequest.find(privacy_request.id)
+        stalled.update_columns(result: stalled.result.merge("confirmation_handoff_lease_expires_at" => 1.minute.ago.iso8601))
+        allow(EmailService).to receive(:send_privacy_request_confirmation_async).and_raise(RuntimeError, "mail outage")
+        PrivacyRequestProcessor.new(stalled).finish_confirmation_cleanup!
+        lease_after_recovery = PrivacyRequest.find(privacy_request.id).external_cleanup_lease_token
+        true
+      end
+
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+
+      expect(initial_calls).to eq(1)
+      expect(lease_after_recovery).to be_nil
+      target = privacy_request.external_cleanup_targets.sole
+      expect(target.reload.status).to eq("uncertain")
+      expect(target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+      privacy_request.reload
+      expect(privacy_request.status).to eq("partially_completed")
+      expect(privacy_request.result["confirmation_handoff_pending"]).to be_nil
+      expect(privacy_request.result["manual_steps"]).to include("Confirmation email", PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP)
+      expect(privacy_request.external_cleanup_lease_token).to be_nil
+
+      retry_calls = 0
+      allow(ClerkIdentity).to receive(:delete_user) { retry_calls += 1; true }
+      post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      expect(retry_calls).to eq(1)
+      expect(target.reload.status).to eq("settled")
+      expect(privacy_request.reload.result["manual_steps"]).not_to include(PrivacyRequest::EXTERNAL_CLEANUP_CLERK_STEP)
+    end
+
+    it "refuses to start or settle initial provider work once the handoff is gone, even under a live initial lease" do
+      allow(ClerkIdentity).to receive(:delete_user).and_return(false)
+      PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
+      target = privacy_request.external_cleanup_targets.sole
+      attempts_before = target.reload.attempt_count
+
+      lease_token = "#{PrivacyRequest::EXTERNAL_CLEANUP_INITIAL_LEASE_PREFIX}#{SecureRandom.hex(24)}"
+      privacy_request.reload.update_columns(
+        external_cleanup_lease_token: lease_token,
+        external_cleanup_lease_expires_at: 1.minute.from_now,
+        result: privacy_request.result.except("confirmation_handoff_pending", "confirmation_handoff_lease_expires_at")
+      )
+      settler = PrivacyExternalCleanupSettler.new(privacy_request, mode: :initial, actor: admin)
+
+      prep = settler.send(
+        :prepare_target_attempt!,
+        target_id: target.id,
+        lease_token: lease_token,
+        deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) + 25.0
+      )
+      expect(prep).to eq({ action: :handoff_lost })
+      expect(target.reload.attempt_count).to eq(attempts_before)
+
+      work_item = {
+        target_id: target.id,
+        target_kind: target.target_kind,
+        ref: target.decrypted_reference,
+        scope: target.decrypted_hold_scope,
+        dispatch_public_url: nil
+      }
+      settlement = settler.send(
+        :settle_target_outcome!,
+        target_id: target.id,
+        lease_token: lease_token,
+        work_item: work_item,
+        outcome: { status: :settled, outcome_code: "verified_deleted" },
+        final_target: true
+      )
+      expect(settlement).to eq({ action: :handoff_lost })
+      expect(target.reload.status).not_to eq("settled")
+      expect(target.raw_encrypted_column_present?(:encrypted_reference)).to be(true)
+    end
+
     it "commits the last target's settlement with the request status and retry audit so a failed finalization stays retryable" do
       allow(ClerkIdentity).to receive(:delete_user).and_return(false)
       PrivacyRequestProcessor.new(privacy_request).execute!(actor: admin)
@@ -974,7 +1116,7 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
       expect(privacy_request.reload.status).to eq("completed")
     end
 
-    it "still rejects a completed receipt URL outside the bound bucket or final key" do
+    it "still rejects a completed receipt URL outside the bound bucket or final key, or with extra URL parts" do
       upload = ImageUploadReceipt.create!(
         user: buyer,
         organization: event.organization,
@@ -991,7 +1133,11 @@ RSpec.describe "Phase 1 p1.03r external privacy cleanup retry", type: :request d
 
       [
         "https://other-bucket.s3.us-west-2.amazonaws.com/#{final_key}",
-        "https://bucket.s3.us-west-2.amazonaws.com/uploads/events/#{event.id}/#{SecureRandom.uuid}.jpg"
+        "https://bucket.s3.us-west-2.amazonaws.com/uploads/events/#{event.id}/#{SecureRandom.uuid}.jpg",
+        "https://bucket.s3.us-west-2.amazonaws.com/#{final_key}?versionId=abc",
+        "https://bucket.s3.us-west-2.amazonaws.com/#{final_key}#fragment",
+        "https://bucket.s3.us-west-2.amazonaws.com:8443/#{final_key}",
+        "https://user@bucket.s3.us-west-2.amazonaws.com/#{final_key}"
       ].each do |url|
         upload.update_columns(public_url: url, completed_at: Time.current)
         post "/api/v1/admin/privacy_requests/#{privacy_request.id}/retry_external_cleanup", headers: auth_headers(admin)
