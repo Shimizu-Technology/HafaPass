@@ -173,6 +173,27 @@ module Sponsors
       events
     end
 
+    # Named comp issuance (Sponsors::CompIssuer). The checkout attempt comes
+    # first, then the common prefix: organization FOR KEY SHARE → selling and
+    # pass events → ticket types → allocations → package. The issuer locks
+    # tiers next and issues every order inside this transaction.
+    def lock_comp_issuance!(attempt, lease_token, allocation_ids)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          attempt.lock!
+          attempt.verify_owner!(lease_token)
+          @package.organization.lock!("FOR KEY SHARE")
+          lock_context!(candidate: nil, entry: nil)
+          authorize_inventory!
+          holds = allocation_ids.map { |id| linked_hold!(id) }
+          holds.each { |hold| authorize!(:manage_attendees, event: @events.fetch(@types.fetch(hold.ticket_type_id).event_id)) }
+          raise Invalid, "This package is closed to new comps." unless @package.accepts_assignments?
+
+          yield @events, @types, holds.index_by(&:id)
+        end
+      end
+    end
+
     private
 
     def mutate(candidate: nil, entry: nil)

@@ -9,9 +9,16 @@ import PolicyLanguageNotice from './PolicyLanguageNotice'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import { configureEnabledLanguages } from '../utils/locale'
 
-async function setup(lng = 'en') {
+async function setup(lng = 'en', extraResources = {}) {
   const i18n = i18next.createInstance()
-  await i18n.init({ lng, fallbackLng: 'en', resources: { en: { translation: en } } })
+  await i18n.init({
+    lng,
+    fallbackLng: 'en',
+    resources: {
+      en: { translation: en },
+      ...extraResources,
+    },
+  })
   return i18n
 }
 
@@ -43,12 +50,43 @@ it('shows no translation control for original text', async () => {
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
 })
 
-it('says the English policy governs only when the app is in another language', async () => {
+it('resolves localized policy and waiver governing notices in non-English locales and omits them in English', async () => {
+  expect(en.waivers.originalGoverns).toContain("The organizer's original version governs")
+  expect(en.waivers.originalGoverns).not.toMatch(/written in English/i)
+
   const { unmount } = render(<I18nextProvider i18n={await setup('en')}><PolicyLanguageNotice /></I18nextProvider>)
   expect(screen.queryByRole('note')).not.toBeInTheDocument()
   unmount()
+  const { unmount: unmountWaiverEn } = render(<I18nextProvider i18n={await setup('en')}><PolicyLanguageNotice kind="waiver" /></I18nextProvider>)
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  unmountWaiverEn()
+
+  const jaResources = {
+    ja: {
+      translation: {
+        policy: {
+          englishGoverns: 'この規約は英語原文が優先されます。',
+        },
+        waivers: {
+          originalGoverns: 'この同意書は主催者が作成した原文が優先されます。',
+        },
+      },
+    },
+  }
   configureEnabledLanguages('ja')
-  render(<I18nextProvider i18n={await setup('ja')}><PolicyLanguageNotice /></I18nextProvider>)
-  expect(screen.getByRole('note')).toHaveTextContent('The English version governs')
-  configureEnabledLanguages('en')
+  try {
+    const { unmount: unmountPolicyJa } = render(
+      <I18nextProvider i18n={await setup('ja', jaResources)}><PolicyLanguageNotice /></I18nextProvider>,
+    )
+    expect(screen.getByRole('note')).toHaveTextContent('この規約は英語原文が優先されます。')
+    expect(screen.getByRole('note')).not.toHaveTextContent('The English version governs')
+    unmountPolicyJa()
+
+    render(<I18nextProvider i18n={await setup('ja', jaResources)}><PolicyLanguageNotice kind="waiver" /></I18nextProvider>)
+    const waiverNotice = screen.getByRole('note')
+    expect(waiverNotice).toHaveTextContent('この同意書は主催者が作成した原文が優先されます。')
+    expect(waiverNotice).not.toHaveTextContent("The organizer's original version governs")
+  } finally {
+    configureEnabledLanguages('en')
+  }
 })

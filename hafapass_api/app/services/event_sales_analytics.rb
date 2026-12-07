@@ -79,7 +79,11 @@ class EventSalesAnalytics
   def sales_by_channel
     totals = CHANNELS.index_with { { orders: 0, tickets: 0, amount_cents: 0 } }
     order_rows.each do |id, _completed_at, _created_at, total_cents, source, payment_method|
-      channel = CHANNELS.include?(source) ? source : "online"
+      channel = if Order::COMP_SOURCES.include?(source)
+        "guest_list"
+      else
+        CHANNELS.include?(source) ? source : "online"
+      end
       channel = payment_method if source == "box_office" && Order::ONLINE_DOOR_CARD_METHODS.include?(payment_method)
       totals[channel] ||= { orders: 0, tickets: 0, amount_cents: 0 }
       totals[channel][:orders] += 1

@@ -2,6 +2,8 @@ class Order < ApplicationRecord
   ONLINE_DOOR_CARD_METHODS = %w[door_card_link door_card_keyed].freeze
   AGE_ACKNOWLEDGEMENT_STATUSES = %w[acknowledged not_collected exempt].freeze
   ROSTER_SOURCES = %w[roster_import roster_manual].freeze
+  # Reports show both in the one "Comp / guest list" channel, keyed guest_list.
+  COMP_SOURCES = %w[guest_list sponsor_comp].freeze
 
   def online_door_card?
     ONLINE_DOOR_CARD_METHODS.include?(payment_method)

@@ -34,20 +34,17 @@ export default function PassTicketCard({
   const spotlightStatus = spotlight ? getChildNightStatus(spotlight, currentTime) : null
   const spotlightHref = spotlight ? childTicketHref(spotlight, orderId) : null
 
-  const spotlightHeading = kind === 'tonight'
-    ? "Tonight's Ticket"
-    : kind === 'next'
-      ? 'Next Included Night'
-      : 'Latest Included Night'
+  const spotlightHeading = t(`passTicket.card.spotlight.${kind === 'tonight' || kind === 'next' ? kind : 'latest'}`)
+  const typeName = ticket.ticket_type?.name || t('passTicket.card.multiNightPass')
 
   return (
     <article
       className="rounded-2xl border border-neutral-200 bg-white shadow-soft overflow-hidden tabular-nums"
-      aria-label={`${ticket.ticket_type?.name || 'Multi-Night Pass'} pass card`}
+      aria-label={t('passTicket.card.label', { name: typeName })}
     >
       {showSummaryBanner && (
         <div role="status" className="border-b border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-950 sm:px-5">
-          This is your Multi-Night Pass summary. Open an individual night&apos;s ticket below to scan at the door.
+          {t('passTicket.card.summaryBanner')}
         </div>
       )}
 
@@ -56,17 +53,17 @@ export default function PassTicketCard({
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-900">
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
-            Multi-Night Pass · {nightsCount} {nightsCount === 1 ? 'night' : 'nights'}
+            {t('passTicket.card.nights', { count: nightsCount })}
           </span>
           {admissions > 1 && <span className="text-xs font-semibold text-neutral-700">{t('familyPass.admissionsPerNight', { count: admissions })}</span>}
           {ticket.status === 'cancelled'  && (
             <span className="inline-flex items-center rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
-              Cancelled
+              {t('passTicket.nightStatus.cancelled')}
             </span>
           )}
           {ticket.admission_block_reason && ticket.status !== 'cancelled' && (
             <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
-              {ticket.admission_block_reason.toLowerCase().includes('refund') ? 'Refund Pending' : 'Access Paused'}
+              {t(`passTicket.nightStatus.${ticket.admission_block_reason.toLowerCase().includes('refund') ? 'refund_pending' : 'access_paused'}`)}
             </span>
           )}
         </div>
@@ -82,7 +79,7 @@ export default function PassTicketCard({
             </Heading>
           )}
           <p className="mt-0.5 text-sm font-semibold text-brand-800 [overflow-wrap:anywhere]">
-            {ticket.ticket_type?.name || 'Multi-Night Pass'}
+            {typeName}
           </p>
           {ticket.attendee_name && (
             <p className="mt-0.5 text-xs text-neutral-600 [overflow-wrap:anywhere]">{ticket.attendee_name}</p>
@@ -167,12 +164,12 @@ export default function PassTicketCard({
                   className="btn-primary min-h-11 w-full justify-center gap-2 text-sm sm:w-auto"
                 >
                   <Ticket aria-hidden="true" className="h-4 w-4 shrink-0" />
-                  Open Door QR / Ticket
+                  {t('passTicket.card.openDoorTicket')}
                   <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
                 </Link>
               ) : (
                 <p className="text-xs text-neutral-600">
-                  This night&apos;s ticket link is unavailable (cancelled, transferred, or pending review). Check your confirmation email or contact the organizer.
+                  {t('passTicket.card.nightLinkUnavailable')}
                 </p>
               )}
 
@@ -182,17 +179,17 @@ export default function PassTicketCard({
                   className="btn-secondary min-h-11 gap-1.5 text-xs"
                 >
                   <Download aria-hidden="true" className="h-3.5 w-3.5" />
-                  PDF
+                  {t('passTicket.card.pdf')}
                 </a>
               )}
               {spotlight.apple_wallet_url && (
                 <a href={spotlight.apple_wallet_url} className="btn-secondary min-h-11 text-xs">
-                  Apple Wallet
+                  {t('passTicket.card.appleWallet')}
                 </a>
               )}
               {spotlight.google_wallet_url && (
                 <a href={spotlight.google_wallet_url} className="btn-secondary min-h-11 text-xs">
-                  Google Wallet
+                  {t('passTicket.card.googleWallet')}
                 </a>
               )}
             </div>
@@ -201,8 +198,8 @@ export default function PassTicketCard({
       ) : (
         <div className="bg-surface px-4 py-4 text-sm text-neutral-600 sm:px-5">
           {ticket.status === 'cancelled' || ticket.refund_pending || (ticket.admission_block_reason || '').toLowerCase().includes('refund')
-            ? 'This pass has been cancelled and its included nights are no longer valid.'
-            : 'Included night tickets will appear here once issued.'}
+            ? t('passTicket.card.passCancelled')
+            : t('passTicket.card.nightsPending')}
         </div>
       )}
 
@@ -264,10 +261,10 @@ export default function PassTicketCard({
                         to={href}
                         aria-label={admissions > 1
                           ? t('familyPass.viewAdmission', { number: child.pass_admission_number, event: child.event?.title })
-                          : `View Ticket for ${child.event?.title || `night #${child.id}`}`}
+                          : t('passTicket.card.viewTicketFor', { event: child.event?.title || t('passTicket.card.nightNumber', { id: child.id }) })}
                         className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-semibold text-brand-800 hover:bg-brand-50"
                       >
-                        View Ticket
+                        {t('passTicket.card.viewTicket')}
                         <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
                       </Link>
                     )}
