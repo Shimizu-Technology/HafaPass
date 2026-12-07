@@ -4,6 +4,8 @@ require "rails_helper"
 require "csv"
 
 RSpec.describe "Organizer partner sales report", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:profile) { create(:organizer_profile) }
   let(:organization) { profile.organization }
   let(:owner) { profile.user }
@@ -258,6 +260,54 @@ RSpec.describe "Organizer partner sales report", type: :request do
       .to eq(%w[0 0.00 0 0 1])
   end
 
+  it "counts only live refunds and disputes on a legacy order paid in both modes" do
+    baseline = report_json["partners"].find { |row| row["code"] == "BETA" }
+    mixed = sale(beta, completed_at: utc("2026-12-02T16:00"), subtotal: 5250)
+    live = live_payment(mixed, at: utc("2026-12-02T16:00"))
+    test_capture = live_payment(mixed, at: utc("2026-12-02T16:10"), amount: 500, environment: "test")
+    ticket(mixed, line(mixed, general, quantity: 1, unit: 5250))
+    refund(mixed, 500, at: utc("2026-12-03T02:00"), payment: test_capture)
+    refund(mixed, 5250, at: utc("2026-12-03T03:00"), payment: live)
+    dispute(mixed, 500, status: :lost, payment: test_capture)
+    dispute(mixed, 5250, status: :open, payment: live)
+
+    body = report_json
+    row = body["partners"].find { |item| item["code"] == "BETA" }
+    expect(row).to include("sales" => 2, "gross_charged_cents" => 7875, "refunds" => 1, "refunded_cents" => 5250,
+      "net_charged_cents" => 2625)
+    expect(row["disputes"]).to eq(baseline["disputes"].merge("open" => { "count" => 1, "amount_cents" => 5250 }))
+    expect(body["refunds_by_refund_date"].select { |item| item["partner_id"] == beta.id })
+      .to eq([{ "partner_id" => beta.id, "date" => "2026-12-03", "refunds" => 1, "refunded_cents" => 5250 }])
+    total = report_csv.find { |item| item["Row"] == "Partner total" && item["Code"] == "BETA" }
+    expect(total.to_h.values_at("Refunds", "Refunded", "Net charged", "Open disputes", "Lost disputes"))
+      .to eq(%w[1 52.50 26.25 1 0])
+  end
+
+  it "dates a legacy live sale by its live capture, not an earlier test capture" do
+    legacy_mixed = sale(beta, completed_at: nil, subtotal: 4000, created_at: utc("2026-12-04T00:00"))
+    live_payment(legacy_mixed, at: utc("2026-12-04T16:00"), amount: 4000, environment: "test")
+    live_payment(legacy_mixed, at: utc("2026-12-05T16:00"))
+
+    body = report_json
+    expect(body["sales_by_completion_date"].select { |item| item["partner_id"] == beta.id }).to eq([
+      { "partner_id" => beta.id, "date" => "2026-12-02", "sales" => 1, "gross_charged_cents" => 2625 },
+      { "partner_id" => beta.id, "date" => "2026-12-06", "sales" => 1, "gross_charged_cents" => 4000 }
+    ])
+    dated = report_csv.select { |item| item["Row"] == "Completion date" && item["Code"] == "BETA" }
+    expect(dated.map { |item| item.to_h.values_at("Date (Pacific/Guam)", "Sales", "Gross charged") })
+      .to eq([%w[2026-12-02 1 26.25], %w[2026-12-06 1 40.00]])
+  end
+
+  it "dates a legacy sale without completed_at by its recorded fulfilling payment first" do
+    legacy_fulfilled = sale(beta, completed_at: nil, subtotal: 3500, created_at: utc("2026-12-04T00:00"))
+    live_payment(legacy_fulfilled, at: utc("2026-12-04T16:00"))
+    fulfilling = live_payment(legacy_fulfilled, at: utc("2026-12-06T16:00"))
+    legacy_fulfilled.update!(fulfilled_by_payment_id: fulfilling.id)
+
+    expect(report_json["sales_by_completion_date"].select { |item| item["partner_id"] == beta.id }.pluck("date", "gross_charged_cents"))
+      .to eq([["2026-12-02", 2625], ["2026-12-07", 3500]])
+  end
+
   it "leaves a legacy never-fulfilled order out before it is classified" do
     legacy_late = sale(alpha, status: :refunded, completed_at: nil, subtotal: 5000)
     capture = live_payment(legacy_late, at: utc("2026-12-01T06:00"))
@@ -294,8 +344,8 @@ RSpec.describe "Organizer partner sales report", type: :request do
   end
 
   it "exports a CSV with exactly the report's quantities and cents" do
-    body = report_json
-    csv = report_csv
+    # Both requests stamp calculated_at; freeze time so they share one second.
+    body, csv = freeze_time { [report_json, report_csv] }
     expect(response.headers["Content-Disposition"]).to include("#{event.slug}-partner-sales.csv")
     expect(csv.headers).to include("Date (Pacific/Guam)", "Late win disputes", "Booked commission (earned less reversed)",
       "Commission paid out (separate)", "Calculated at (Pacific/Guam)")
@@ -307,14 +357,14 @@ RSpec.describe "Organizer partner sales report", type: :request do
     expect(totals.map { |row| row["Code"] }).to eq(%w[ALPHA BETA IDLE])
     [*body["partners"].zip(totals), [body["totals"], csv.find { |row| row["Row"] == "All partners" }]].each do |json, row|
       expect([row["Visits"], row["Sales"], row["Refunds"], row["Units sold"], row["Units refunded or cancelled"], row["Net units"],
-        row["Admission credentials"], row["Admitted"]].map(&:to_i)).to eq(json.values_at("visits", "sales", "refunds",
-          "units_sold", "units_returned", "net_units", "admission_credentials", "admitted"))
+        row["Admission credentials"], row["Admitted"]]).to eq(json.values_at("visits", "sales", "refunds",
+          "units_sold", "units_returned", "net_units", "admission_credentials", "admitted").map(&:to_s))
       expect([row["Gross charged"], row["Refunded"], row["Net charged"]].map { |value| cents(value) })
         .to eq(json.values_at("gross_charged_cents", "refunded_cents", "net_charged_cents"))
       %w[open won lost late_win].each do |bucket|
         label = bucket.humanize
-        expect([row["#{label} disputes"].to_i, cents(row["#{label} dispute amount"])])
-          .to eq(json["disputes"][bucket].values_at("count", "amount_cents"))
+        expect([row["#{label} disputes"], cents(row["#{label} dispute amount"])])
+          .to eq([json["disputes"][bucket]["count"].to_s, json["disputes"][bucket]["amount_cents"]])
       end
       expect([row["Commission earned"], row["Commission reversed"], row["Booked commission (earned less reversed)"],
         row["Commission paid out (separate)"]]
@@ -323,12 +373,12 @@ RSpec.describe "Organizer partner sales report", type: :request do
 
     codes = body["partners"].to_h { |row| [row["partner_id"], row["code"]] }
     dated = ->(label) { csv.select { |row| row["Row"] == label } }
-    expect(dated.call("Visit date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Visits"].to_i] })
-      .to eq(body["visits_by_date"].map { |row| [codes[row["partner_id"]], row["date"], row["visits"]] })
-    expect(dated.call("Completion date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Sales"].to_i, cents(row["Gross charged"])] })
-      .to eq(body["sales_by_completion_date"].map { |row| [codes[row["partner_id"]], row["date"], row["sales"], row["gross_charged_cents"]] })
-    expect(dated.call("Refund date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Refunds"].to_i, cents(row["Refunded"])] })
-      .to eq(body["refunds_by_refund_date"].map { |row| [codes[row["partner_id"]], row["date"], row["refunds"], row["refunded_cents"]] })
+    expect(dated.call("Visit date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Visits"]] })
+      .to eq(body["visits_by_date"].map { |row| [codes[row["partner_id"]], row["date"], row["visits"].to_s] })
+    expect(dated.call("Completion date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Sales"], cents(row["Gross charged"])] })
+      .to eq(body["sales_by_completion_date"].map { |row| [codes[row["partner_id"]], row["date"], row["sales"].to_s, row["gross_charged_cents"]] })
+    expect(dated.call("Refund date").map { |row| [row["Code"], row["Date (Pacific/Guam)"], row["Refunds"], cents(row["Refunded"])] })
+      .to eq(body["refunds_by_refund_date"].map { |row| [codes[row["partner_id"]], row["date"], row["refunds"].to_s, row["refunded_cents"]] })
     expect(AuditLog.where(action: "sales.exported", auditable: event).last.metadata).to include("view" => "partner_sales")
   end
 
@@ -405,5 +455,60 @@ RSpec.describe "Organizer partner sales report", type: :request do
       get "/api/v1/organizer/events/#{other.id}/partner_sales_report", headers: headers_for(user)
       expect(response).to have_http_status(:forbidden)
     end
+  end
+end
+
+# One read-only REPEATABLE READ snapshot per report, so a sale committed on
+# another connection mid-report cannot appear in units but not in sales.
+RSpec.describe PartnerLinks::ReportService, "snapshot isolation" do
+  self.use_transactional_tests = false
+
+  let(:profile) { create(:organizer_profile) }
+  let(:event) { create(:event, :published, organizer_profile: profile, timezone: "Pacific/Guam") }
+  let!(:general) { create(:ticket_type, event: event, price_cents: 2500, quantity_available: 10) }
+  let!(:partner) { create(:promoter, event: event, code: "SNAP", commission_bps: 0) }
+
+  def settings
+    ActiveRecord::Base.connection.select_rows(
+      "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')"
+    ).first
+  end
+
+  it "reads every fact from one read-only REPEATABLE READ snapshot when no transaction is open" do
+    report = described_class.new(event: event)
+    observed = []
+    allow(report).to receive(:refunds_by_date).and_wrap_original do |method|
+      next method.call if observed.any?
+
+      observed << settings
+      # A sale commits on another connection after sales were read but before units.
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          order = create(:order, event: event, completed_at: Time.current, subtotal_cents: 2500, service_fee_cents: 0, total_cents: 2500)
+          ReferralAttribution.create!(order: order, promoter: partner, code_snapshot: partner.code, attributed_at: Time.current)
+          item = create(:order_item, order: order, ticket_type: general, unit_price_cents: 2500, fee_cents: 0)
+          create(:ticket, order: order, order_item: item, ticket_type: general, event: event)
+        end
+      end.join
+      method.call
+    end
+
+    expect(ActiveRecord::Base.connection.open_transactions).to eq(0)
+    row = report.report[:partners].first
+    expect(observed).to eq([["repeatable read", "on"]])
+    expect(row.values_at(:sales, :units_sold)).to eq([0, 0])
+    expect(described_class.new(event: event).report[:partners].first.values_at(:sales, :units_sold)).to eq([1, 1])
+  end
+
+  it "inherits the caller's transaction instead of opening its own" do
+    report = described_class.new(event: event)
+    observed = []
+    allow(report).to receive(:refunds_by_date).and_wrap_original do |method|
+      observed << settings if observed.empty?
+      method.call
+    end
+
+    ActiveRecord::Base.transaction { report.report }
+    expect(observed).to eq([["read committed", "off"]])
   end
 end

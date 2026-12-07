@@ -25,11 +25,6 @@ module PartnerLinks
     UNFULFILLED_STATUSES = %w[pending expired].freeze
     DISPUTE_BUCKETS = %w[open won lost late_win].freeze
     CAPTURED_STATUS_VALUES = Payment::CAPTURED_STATUSES.map { |status| Payment.statuses.fetch(status) }.freeze
-    # Legacy settled orders can lack completed_at; their first capture (or the
-    # order itself) dates the sale.
-    COMPLETED_AT_SQL = "COALESCE(orders.completed_at, (SELECT MIN(COALESCE(capture.succeeded_at, capture.created_at)) " \
-      "FROM payments capture WHERE capture.order_id = orders.id AND capture.status IN (#{CAPTURED_STATUS_VALUES.join(', ')})), " \
-      "orders.created_at)"
     # An accepted admit that no accepted reversal undid, or a legacy check-in
     # recorded before admission actions existed.
     ACCEPTED_ACTION = AdmissionAction.results.fetch("accepted")
@@ -51,6 +46,12 @@ module PartnerLinks
     ROW_FIELDS = %i[visits sales gross_charged_cents refunds refunded_cents net_charged_cents units_sold units_returned net_units
       admission_credentials admitted].freeze
 
+    # Production leaves Stripe test-mode money out (Order.excluding_test_payments).
+    # Outside production test-mode sales and their effects stay, for QA.
+    def self.live_only?
+      Rails.env.production?
+    end
+
     def self.sales(event)
       orders = Order.excluding_test_payments.where(event_id: event.id, never_fulfilled_at: nil).where.not(status: UNFULFILLED_STATUSES)
         .where("orders.completed_at IS NOT NULL OR orders.status IN (?)", SETTLED_STATUSES.map { |status| Order.statuses.fetch(status) })
@@ -71,7 +72,7 @@ module PartnerLinks
     end
 
     def report
-      @report ||= begin
+      @report ||= with_consistent_snapshot do
         rows = partners.map { |partner| partner_row(partner) }
         {
           event: { id: event.id, timezone: zone.tzinfo.identifier, currency: "usd" },
@@ -108,6 +109,20 @@ module PartnerLinks
     end
 
     private
+
+    # Every fact reads one snapshot, so a sale completing mid-report cannot
+    # show up in units but not in sales. Inside a caller's transaction the
+    # report inherits that transaction's isolation.
+    def with_consistent_snapshot
+      if ActiveRecord::Base.connection.open_transactions.zero?
+        ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+          ActiveRecord::Base.connection.execute("SET TRANSACTION READ ONLY")
+          yield
+        end
+      else
+        yield
+      end
+    end
 
     def partners
       @partners ||= event.promoters.order(:name, :id).to_a
@@ -157,11 +172,32 @@ module PartnerLinks
 
     # One fulfilled sale per attribution, dated by completion in the event's zone.
     def sales_by_date
-      @sales_by_date ||= attributions.joins(:order)
-        .group("referral_attributions.promoter_id", Arel.sql(local_date(COMPLETED_AT_SQL)))
-        .pluck("referral_attributions.promoter_id", Arel.sql(local_date(COMPLETED_AT_SQL)), Arel.sql("COUNT(*)"),
-          Arel.sql("COALESCE(SUM(orders.total_cents), 0)"))
-        .to_h { |promoter_id, date, count, cents| [[promoter_id, date], { sales: count, gross_charged_cents: cents.to_i }] }
+      @sales_by_date ||= begin
+        date = local_date(completed_at_sql)
+        attributions.joins(:order).group("referral_attributions.promoter_id", Arel.sql(date))
+          .pluck("referral_attributions.promoter_id", Arel.sql(date), Arel.sql("COUNT(*)"), Arel.sql("COALESCE(SUM(orders.total_cents), 0)"))
+          .to_h { |promoter_id, day, count, cents| [[promoter_id, day], { sales: count, gross_charged_cents: cents.to_i }] }
+      end
+    end
+
+    # completed_at first. A legacy settled order without it is dated by its
+    # recorded fulfilling payment, else its first capture in the report's
+    # payment mode, else its creation.
+    def completed_at_sql
+      captured_at = "COALESCE(capture.succeeded_at, capture.created_at)"
+      mode = self.class.live_only? ? " AND capture.id NOT IN (#{Payment.nonlive_stripe.select(:id).to_sql})" : ""
+      "COALESCE(orders.completed_at, " \
+        "(SELECT #{captured_at} FROM payments capture WHERE capture.id = orders.fulfilled_by_payment_id), " \
+        "(SELECT MIN(#{captured_at}) FROM payments capture WHERE capture.order_id = orders.id " \
+        "AND capture.status IN (#{CAPTURED_STATUS_VALUES.join(', ')})#{mode}), orders.created_at)"
+    end
+
+    # A legacy order with captures in both modes can own one refund or
+    # dispute per mode; production keeps only the live ones (and paymentless ones).
+    def in_payment_mode(relation)
+      return relation unless self.class.live_only?
+
+      relation.where(payment_id: nil).or(relation.where.not(payment_id: Payment.nonlive_stripe.select(:id)))
     end
 
     # Succeeded refunds owned by the sale, each counted once on its own date.
@@ -192,8 +228,9 @@ module PartnerLinks
     # Succeeded refunds the sale owns. A ticket is returned when it was
     # cancelled or one of these refunds selected it.
     def sale_refunds
-      Refund.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced.where(format(HELD_SQL, table: "refunds", type: "Refund"))
-        .where(order_id: attributions.select(:order_id))
+      refunds = Refund.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced
+        .where(format(HELD_SQL, table: "refunds", type: "Refund")).where(order_id: attributions.select(:order_id))
+      in_payment_mode(refunds)
     end
 
     def returned_ticket_sql
@@ -205,17 +242,17 @@ module PartnerLinks
       Ticket.where(order_id: attributions.select(:order_id)).joins(format(ATTRIBUTION_JOIN, "tickets.order_id"))
     end
 
-    # Disputes on the sale's own payment, outside the repayment fence. Kept
-    # apart from buyer charge and refunds.
+    # Disputes on the sale's own payment in the report's payment mode, outside
+    # the repayment fence. Kept apart from buyer charge and refunds.
     def dispute_totals
       @dispute_totals ||= begin
         # A loss reversed by a late win stays lost with loss_reversed_at set.
         bucket = "CASE WHEN disputes.status = #{Dispute.statuses.fetch('open')} THEN 'open' " \
           "WHEN disputes.status = #{Dispute.statuses.fetch('won')} THEN 'won' " \
           "WHEN disputes.loss_reversed_at IS NOT NULL THEN 'late_win' ELSE 'lost' END"
-        Dispute.on_sale.owned_by_sale.excluding_repayment_fenced.where(format(HELD_SQL, table: "disputes", type: "Dispute"))
-          .where(order_id: attributions.select(:order_id))
-          .joins(format(ATTRIBUTION_JOIN, "disputes.order_id"))
+        disputes = Dispute.on_sale.owned_by_sale.excluding_repayment_fenced
+          .where(format(HELD_SQL, table: "disputes", type: "Dispute")).where(order_id: attributions.select(:order_id))
+        in_payment_mode(disputes).joins(format(ATTRIBUTION_JOIN, "disputes.order_id"))
           .group("referral_attributions.promoter_id", Arel.sql(bucket))
           .pluck("referral_attributions.promoter_id", Arel.sql(bucket), Arel.sql("COUNT(*)"), Arel.sql("SUM(disputes.amount_cents)"))
           .to_h { |promoter_id, name, count, cents| [[promoter_id, name], { count: count, amount_cents: cents.to_i }] }
