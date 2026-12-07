@@ -4,9 +4,13 @@ require "rails_helper"
 require "timeout"
 
 RSpec.describe Sponsors::CompIssuer, :non_transactional do
+  include ActiveJob::TestHelper
+
   self.use_transactional_tests = false
 
   before do
+    # Jobs left by earlier examples in this process must not count as ours.
+    clear_enqueued_jobs
     @event = create(:event, :published, max_capacity: 10)
     @type = create(:ticket_type, :free, event: @event, quantity_available: 10)
     @actor = create(:user)

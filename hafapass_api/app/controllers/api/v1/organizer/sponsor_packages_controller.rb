@@ -138,7 +138,18 @@ module Api
           params.permit(:guest_name, :guest_email, :guest_phone, :notes, :quantity).to_h.symbolize_keys
         end
 
+        # permit drops array elements that are not objects, which would issue the
+        # remaining entries with a 201. Check the raw arrays first so any
+        # malformed element refuses the whole request.
         def comp_recipients
+          recipients = params[:recipients]
+          return nil unless recipients.is_a?(Array)
+
+          unless recipients.all? { |entry| entry.is_a?(ActionController::Parameters) } &&
+              recipients.all? { |entry| entry[:lines].is_a?(Array) && entry[:lines].all?(ActionController::Parameters) }
+            raise Sponsors::PackageManager::Invalid, "Each recipient and ticket line must be an object."
+          end
+
           params.permit(recipients: [:name, :email, :phone, { lines: %i[allocation_id quantity] }]).to_h["recipients"]
         end
 

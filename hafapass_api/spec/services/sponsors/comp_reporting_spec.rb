@@ -44,6 +44,30 @@ RSpec.describe "Sponsor comp reporting" do
     expect(summary[:channel_totals]).to include(gross_cents: 0, net_cents: 0)
   end
 
+  it "reports a sponsor comp admission with comps, apart from an online admission" do
+    scanner = create(:user)
+    create(:organization_membership, organization: organization, user: scanner, role: :scanner)
+    create(:event_staff_assignment, event: event, user: scanner, role: :scanner)
+    online, online_item, = record_card_sale!(event, ticket_type: type, quantity: 1)
+    online_ticket = create(:ticket, order: online, ticket_type: type, order_item: online_item)
+    device = Admissions::DeviceRegistrar.call(event: event, user: scanner, identifier: "gate-1", name: "Gate")
+    manifest = Admissions::ManifestBuilder.call(event: event, actor: scanner)
+    admit = lambda do |ticket, sequence|
+      Admissions::Reconciler.call(device: device, actor: scanner, actions: [{
+        action_uuid: SecureRandom.uuid, sequence: sequence, kind: "admit", source: "online", ticket_id: ticket.id,
+        credential_hash: Digest::SHA256.hexdigest(ticket.scan_credential), manifest_version: manifest.version,
+        occurred_at: Time.current.iso8601
+      }]).sole.action
+    end
+    expect(admit.call(order.tickets.order(:id).first, 1)).to be_result_accepted
+    expect(admit.call(online_ticket, 2)).to be_result_accepted
+
+    check_ins = EventNightSummary.call(event: event, amounts: true, counts: true)[:check_ins]
+
+    expect(check_ins).to include(admitted_count: 2, guest_list_admitted_count: 1, online_admitted_count: 1,
+      door_sold_admitted_count: 0)
+  end
+
   it "exports it in the comp channel with no money" do
     row = FinanceExports.each_order_row([event]).to_a.sole
 

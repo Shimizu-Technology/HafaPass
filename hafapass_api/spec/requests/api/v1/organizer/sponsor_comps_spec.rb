@@ -99,6 +99,19 @@ RSpec.describe "Organizer named sponsor comps (p1.17)", type: :request, webmock:
     expect(response.parsed_body).to include("recovery_required" => true)
   end
 
+  it "refuses a request with a non-object recipient or ticket line instead of issuing the rest" do
+    valid = recipient("Ana Cruz", "ana@example.test")
+    mixed_lines = valid.merge(lines: [{ allocation_id: hold.id, quantity: 1 }, "invalid"])
+
+    { "recipients" => [valid, "invalid"], "lines" => [mixed_lines], "string lines" => [valid.merge(lines: "invalid")],
+      "recipients object" => valid }.each do |label, recipients|
+      expect { comps(recipients, key: "mixed-#{label}") }.not_to have_enqueued_job(MessageDeliveryJob)
+      expect(response).to have_http_status(:unprocessable_entity), label
+    end
+    expect(Order.where(source: "sponsor_comp").count).to eq(0)
+    expect(hold.reload.issued_quantity).to eq(0)
+  end
+
   it "hides another organization's package and refuses roles without inventory and attendee authority" do
     other = create(:event, :published)
     foreign = other.organization.sponsor_packages.create!(sponsor: other.organization.sponsors.create!(name: "Outside"),
