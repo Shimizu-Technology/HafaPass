@@ -205,4 +205,20 @@ describe('Partner links builder and PNG QR on SalesToolsPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Donations require a minimum amount of at least $0.50.')
     expect(apiClient.post).not.toHaveBeenCalled()
   })
+
+  it('shows net commission when the API includes it and leaves money out for marketing-only staff', async () => {
+    const view = renderSalesTools()
+    expect(await screen.findByText(/3 orders · \$0\.00 net/)).toBeInTheDocument()
+    view.unmount()
+
+    const original = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation(path => path.endsWith('/promoters')
+      ? Promise.resolve({ data: { promoters: [{ id: 5, name: 'Maria Cruz', category: 'bar', code: 'MARIA10', commission_bps: 0, attributed_orders: 3 }] } })
+      : original(path))
+    renderSalesTools()
+    expect(await screen.findByRole('button', { name: 'Copy link for Maria Cruz' })).toBeInTheDocument()
+    expect(screen.getByText(/0% commission · 3 orders/)).toBeInTheDocument()
+    expect(screen.queryByText(/net/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
+  })
 })

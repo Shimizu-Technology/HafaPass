@@ -754,6 +754,12 @@ class AuditActions
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: false, snapshots: %w[],
+      metadata: %w[issued_order_count issued_ticket_count order_ids allocation_ids], actions: {
+        "sponsor_package.comps_issued" => "Issued named sponsor comps."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true, snapshots: %w[sponsor_package_id event_id ticket_type_id inventory_allocation_id per_type_cap],
       metadata: %w[], actions: {
         "sponsor_package_line.created" => "Linked a sponsor hold.",
@@ -875,6 +881,23 @@ class AuditActions
         "promoter.created" => "Created a promoter.",
         "promoter.updated" => "Updated a promoter.",
         "promoter.deleted" => "Deleted a promoter."
+      }
+
+    # p1.14. Finance-authorized commission reversal credit (scoped `:manage_finance`).
+    define registry, area: "refunds", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[authorized_credit_cents credit_cents], metadata: %w[order_id promoter_id dispute_id request_key], actions: {
+        "commission_credit.approved" => "Approved a finance credit against an over-reversed commission balance."
+      }
+
+    # p1.15. Partner stats link lifecycle (scoped `:view_finance`).
+    define registry, area: "promotions", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[promoter_id expires_at old_link_id], metadata: %w[promoter_id old_link_id], actions: {
+        "partner_stats_link.created" => "Created a shareable partner stats link.",
+        "partner_stats_link.revealed" => "Revealed a partner stats link credential.",
+        "partner_stats_link.rotated" => "Rotated a partner stats link credential.",
+        "partner_stats_link.revoked" => "Revoked a partner stats link."
       }
 
     define registry, area: "marketing_partners", audience: %w[org_owner org_manager],

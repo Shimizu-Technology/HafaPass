@@ -278,6 +278,13 @@ module Commerce
             completion_attrs[:guest_access_expires_at] = GuestOrderAccess.default_expires_at(order)
           end
           order.update!(completion_attrs)
+          # p1.14. Catch up any sale-owned lost dispute that arrived BEFORE
+          # this order was fulfilled. `CommissionReversal#ready_to_evaluate_
+          # dispute?` skips a dispute whose order has no earned commission or
+          # is not yet fulfilled; now that both are true the dispute is safe
+          # to apply. This guards against a provider that never redelivers
+          # the `charge.dispute.closed` webhook after the order completes.
+          catch_up_pre_fulfillment_disputes!(order)
           # A night cancelled while this pass checkout was in flight was issued
           # no ticket; add the order's share to that night's refund run.
           Passes::NightRefunds.cover_missed_nights!(order) if issued_tickets.any?(&:pass_nights_missed)
@@ -748,6 +755,7 @@ module Commerce
                 pricing_tier: item.pricing_tier,
                 event: order.event,
                 event_seat: hold.event_seat,
+                face_value_cents: item.face_value_cents,
                 **attendee_attributes(order, attendees[index])
               )
               ticket.issue_qr_code!
@@ -776,6 +784,7 @@ module Commerce
               qr_code: SecureRandom.uuid,
               inventory_allocation_id: allocation_ids[existing.length],
               pass_night_event_ids: pass_basis.presence,
+              face_value_cents: item.face_value_cents,
               **attendee_attributes(order, attendees[existing.length * admissions])
             )
           end
@@ -975,7 +984,11 @@ module Commerce
 
         # Donations are excluded from promoter commission; tickets and merch/extras still earn it.
         commissionable_cents = order.order_items.where.not(item_kind: OrderItem.item_kinds[:donation]).sum(:organizer_proceeds_cents)
-        amount = attribution.promoter.commission_for(commissionable_cents)
+        # p1.14: earn at the locked snapshot with exact integer half-up
+        # arithmetic, matching `CommissionReversal`. A legacy attribution
+        # with a NULL snapshot keeps the old "current rate" behaviour.
+        bps = attribution.commission_bps_snapshot || attribution.promoter.commission_bps
+        amount = ((commissionable_cents.to_i * bps.to_i) + 5_000) / 10_000
         return unless amount.positive?
 
         PromoterCommissionEntry.find_or_create_by!(idempotency_key: "commission:order:#{order.id}") do |entry|
@@ -985,6 +998,34 @@ module Commerce
           entry.amount_cents = amount
           entry.currency = order.currency
           entry.occurred_at = Time.current
+        end
+      end
+
+      # p1.14. Called inside the completion transaction after the order is
+      # marked fulfilled and `fulfilled_by_payment_id` is bound. Any lost
+      # sale-owned dispute whose closed webhook arrived pre-fulfillment was
+      # skipped by `CommissionReversal#ready_to_evaluate_dispute?`; reapply
+      # each one here so the kind-3 deduction is booked even if the provider
+      # never redelivers the webhook. Mirrors `RefundCreator`'s excess
+      # handling so the `commission_over_reversed` finance exception reflects
+      # the post-catch-up live state.
+      def catch_up_pre_fulfillment_disputes!(order)
+        return unless order.referral_attribution
+
+        lost_disputes = order.disputes.lost.on_sale.owned_by_sale
+          .where(loss_reversed_at: nil)
+          .where.not(payment_id: nil)
+        return if lost_disputes.empty?
+
+        lost_disputes.find_each do |dispute|
+          result = Commerce::CommissionReversal.call(order: order, source: dispute)
+          next if result.replayed? || !result.applied?
+
+          if result.excess?
+            Commerce::CommissionReversalException.record_excess!(order, result, source: dispute)
+          else
+            Commerce::CommissionReversalException.resolve_if_excess_cleared!(order, source: dispute)
+          end
         end
       end
 

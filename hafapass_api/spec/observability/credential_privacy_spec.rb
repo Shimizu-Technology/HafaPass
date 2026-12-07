@@ -66,6 +66,25 @@ RSpec.describe "Backend credential observability privacy" do
     expect(request.params).to include(body)
   end
 
+  it "filters named sponsor comp recipients from logged parameters and Sentry" do
+    body = { "recipients" => [{ "name" => "Sample Recipient", "email" => "recipient@example.test", "phone" => "5550100",
+      "lines" => [{ "allocation_id" => 2, "quantity" => 1 }] }] }
+    env = Rack::MockRequest.env_for("/api/v1/organizer/sponsor_packages/1/comps", method: "POST",
+      input: body.to_json, "CONTENT_TYPE" => "application/json",
+      "action_dispatch.parameter_filter" => Rails.application.config.filter_parameters)
+    request = ActionDispatch::Request.new(env)
+
+    expect(request.filtered_parameters).to include("recipients" => "[FILTERED]")
+    expect(request.filtered_parameters.to_json).not_to include("Sample Recipient", "recipient@example.test", "5550100")
+    expect(request.params).to include(body)
+
+    event = Sentry::ErrorEvent.new(configuration: Sentry.configuration, message: "Comp issuance failed")
+    event.rack_env = env
+    event.request.data = body
+    sanitized = Sentry.configuration.before_send.call(event, {})
+    expect(JSON.generate(sanitized.to_hash)).not_to include("Sample Recipient", "recipient@example.test", "5550100")
+  end
+
   it "sanitizes Rails' logged request views while leaving routing and authentication input intact" do
     %w[tickets check_in].each do |route|
       request = ActionDispatch::Request.new(env_for("/api/v1/#{route}/#{credential}?campaign=#{query_secret}"))

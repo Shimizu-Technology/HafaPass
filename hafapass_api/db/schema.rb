@@ -1693,12 +1693,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.integer "unit_price_cents", null: false
     t.datetime "updated_at", null: false
     t.jsonb "metadata", default: {}, null: false
+    t.integer "face_value_cents"
     t.index ["catalog_item_id"], name: "index_order_items_on_catalog_item_id"
     t.index ["order_id"], name: "index_order_items_on_order_id"
     t.index ["pricing_tier_id"], name: "index_order_items_on_pricing_tier_id"
     t.index ["ticket_type_id"], name: "index_order_items_on_ticket_type_id"
     t.check_constraint "char_length(currency::text) = 3", name: "order_items_currency_length"
     t.check_constraint "discount_cents >= 0", name: "order_items_discount_nonnegative"
+    t.check_constraint "face_value_cents IS NULL OR face_value_cents >= 0", name: "order_items_face_value_nonnegative"
     t.check_constraint "fee_cents >= 0", name: "order_items_fee_nonnegative"
     t.check_constraint "item_kind = 0 AND ticket_type_id IS NOT NULL AND catalog_item_id IS NULL OR item_kind <> 0 AND ticket_type_id IS NULL AND catalog_item_id IS NOT NULL", name: "order_items_catalog_or_ticket"
     t.check_constraint "item_kind = ANY (ARRAY[0, 1, 2, 3, 4])", name: "order_items_kind_valid"
@@ -1968,6 +1970,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["retention_anonymized_at"], name: "index_organizer_tax_informations_on_retention_anonymized_at"
     t.index ["tin_digest"], name: "index_organizer_tax_informations_on_tin_digest"
     t.check_constraint "tin_match_status::text = ANY (ARRAY['unverified'::character varying::text, 'matched'::character varying::text, 'missing_or_invalid'::character varying::text, 'not_issued'::character varying::text, 'mismatch'::character varying::text, 'invalid_request'::character varying::text, 'duplicate'::character varying::text, 'matched_ssn'::character varying::text, 'matched_ein'::character varying::text, 'matched_both'::character varying::text])", name: "tax_information_tin_match_status_valid"
+  end
+
+  create_table "partner_stats_links", force: :cascade do |t|
+    t.bigint "promoter_id", null: false
+    t.bigint "event_id", null: false
+    t.string "token_digest", limit: 64, null: false
+    t.string "salt", limit: 64, null: false
+    t.integer "key_version", null: false
+    t.bigint "created_by_user_id"
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_user_id"], name: "index_partner_stats_links_on_created_by_user_id"
+    t.index ["event_id", "promoter_id"], name: "index_partner_stats_links_unique_active", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["event_id"], name: "index_partner_stats_links_on_event_id"
+    t.index ["promoter_id"], name: "index_partner_stats_links_on_promoter_id"
+    t.index ["revoked_by_user_id"], name: "index_partner_stats_links_on_revoked_by_user_id"
+    t.index ["token_digest"], name: "index_partner_stats_links_on_token_digest", unique: true
+    t.check_constraint "key_version > 0", name: "partner_stats_links_key_version_positive"
   end
 
   create_table "payment_events", force: :cascade do |t|
@@ -2429,6 +2452,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "units > 0", name: "promo_redemptions_units_positive"
   end
 
+  create_table "promoter_commission_adjustments", force: :cascade do |t|
+    t.bigint "order_id", null: false
+    t.bigint "referral_attribution_id", null: false
+    t.bigint "authorized_by_user_id", null: false
+    t.bigint "reconciliation_exception_id", null: false
+    t.bigint "dispute_id"
+    t.string "request_key", limit: 128, null: false
+    t.string "request_digest", limit: 128, null: false
+    t.string "approved_reason", limit: 500, null: false
+    t.integer "authorized_credit_cents", null: false
+    t.datetime "approved_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["authorized_by_user_id"], name: "index_promoter_commission_adjustments_on_authorizer"
+    t.index ["dispute_id"], name: "index_promoter_commission_adjustments_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
+    t.index ["order_id", "request_key"], name: "index_promoter_commission_adjustments_on_order_request_key", unique: true
+    t.index ["order_id"], name: "index_promoter_commission_adjustments_on_order_id"
+    t.index ["reconciliation_exception_id"], name: "index_promoter_commission_adjustments_on_exception_id"
+    t.index ["referral_attribution_id"], name: "index_promoter_commission_adjustments_on_attribution_id"
+    t.check_constraint "authorized_credit_cents >= 0", name: "promoter_commission_adjustments_authorized_credit_nonnegative"
+  end
+
   create_table "promoter_commission_entries", force: :cascade do |t|
     t.integer "amount_cents", null: false
     t.datetime "created_at", null: false
@@ -2440,12 +2485,40 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "promoter_id", null: false
     t.bigint "refund_id"
     t.datetime "updated_at", null: false
+    t.bigint "dispute_id"
+    t.bigint "commission_adjustment_id"
+    t.bigint "authorized_by_user_id"
+    t.string "authorization_reason", limit: 500
+    t.index ["authorized_by_user_id"], name: "index_promoter_commission_entries_on_authorizer_id", where: "(authorized_by_user_id IS NOT NULL)"
+    t.index ["commission_adjustment_id"], name: "index_promoter_commission_entries_on_adjustment_id", where: "(commission_adjustment_id IS NOT NULL)"
+    t.index ["dispute_id"], name: "index_promoter_commission_entries_on_dispute_id", where: "(dispute_id IS NOT NULL)"
+    t.index ["dispute_id"], name: "index_promoter_commission_entries_one_dispute_reversal", unique: true, where: "((dispute_id IS NOT NULL) AND (kind = 3))"
     t.index ["idempotency_key"], name: "index_promoter_commission_entries_idempotency", unique: true
     t.index ["order_id"], name: "index_promoter_commission_entries_on_order_id"
     t.index ["promoter_id"], name: "index_promoter_commission_entries_on_promoter_id"
     t.index ["refund_id"], name: "index_promoter_commission_entries_on_refund_id"
     t.check_constraint "amount_cents <> 0", name: "promoter_commission_entries_amount_nonzero"
-    t.check_constraint "kind = ANY (ARRAY[0, 1, 2])", name: "promoter_commission_entries_kind_valid"
+    t.check_constraint "kind = ANY (ARRAY[0, 1, 2, 3, 4])", name: "promoter_commission_entries_kind_valid_v2"
+  end
+
+  create_table "promoter_commission_sale_effects", force: :cascade do |t|
+    t.bigint "order_id", null: false
+    t.bigint "referral_attribution_id", null: false
+    t.bigint "promoter_id", null: false
+    t.bigint "refund_id"
+    t.bigint "dispute_id"
+    t.integer "reversed_cents", null: false
+    t.datetime "applied_at", null: false
+    t.bigint "covered_dispute_ids", array: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["dispute_id"], name: "index_promoter_commission_sale_effects_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
+    t.index ["order_id"], name: "index_promoter_commission_sale_effects_on_order_id"
+    t.index ["promoter_id"], name: "index_promoter_commission_sale_effects_on_promoter_id"
+    t.index ["referral_attribution_id"], name: "index_promoter_commission_sale_effects_on_attribution_id"
+    t.index ["refund_id"], name: "index_promoter_commission_sale_effects_on_refund_id", unique: true, where: "(refund_id IS NOT NULL)"
+    t.check_constraint "((refund_id IS NOT NULL)::integer + (dispute_id IS NOT NULL)::integer) = 1", name: "promoter_commission_sale_effects_source_exclusive"
+    t.check_constraint "reversed_cents >= 0", name: "promoter_commission_sale_effects_reversed_nonnegative"
   end
 
   create_table "promoters", force: :cascade do |t|
@@ -2507,8 +2580,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "promoter_id", null: false
     t.string "source"
     t.datetime "updated_at", null: false
+    t.integer "commission_bps_snapshot"
     t.index ["order_id"], name: "index_referral_attributions_on_order_id", unique: true
     t.index ["promoter_id"], name: "index_referral_attributions_on_promoter_id"
+    t.check_constraint "commission_bps_snapshot IS NULL OR commission_bps_snapshot >= 0 AND commission_bps_snapshot <= 10000", name: "referral_attributions_commission_bps_snapshot_range"
   end
 
   create_table "refund_items", force: :cascade do |t|
@@ -3575,6 +3650,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "pass_night_event_ids", array: true
     t.integer "pass_admission_number", default: 1, null: false
     t.integer "waiver_generation", default: 0, null: false
+    t.integer "face_value_cents"
     t.index "lower((holder_email)::text)", name: "index_tickets_on_lower_holder_email"
     t.index ["event_id", "occupancy_state"], name: "index_tickets_on_event_id_and_occupancy_state"
     t.index ["event_id"], name: "index_tickets_on_event_id"
@@ -3592,6 +3668,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["retention_anonymized_at"], name: "index_tickets_on_retention_anonymized_at"
     t.index ["ticket_type_id"], name: "index_tickets_on_ticket_type_id"
     t.check_constraint "display_credential_version > 0", name: "tickets_display_version_positive"
+    t.check_constraint "face_value_cents IS NULL OR face_value_cents >= 0", name: "tickets_face_value_nonnegative"
     t.check_constraint "occupancy_state::text = ANY (ARRAY['outside'::character varying::text, 'inside'::character varying::text])", name: "tickets_occupancy_state_valid"
     t.check_constraint "parent_ticket_id IS NULL OR order_item_id IS NULL", name: "chk_tickets_pass_child_no_order_item"
     t.check_constraint "re_entry_count >= 0", name: "tickets_re_entry_count_non_negative"
@@ -4127,6 +4204,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "organizer_sales_export_requests", "users", column: "actor_user_id"
   add_foreign_key "organizer_tax_informations", "organizations"
   add_foreign_key "organizer_tax_informations", "users", column: "irs_validation_admin_id"
+  add_foreign_key "partner_stats_links", "events"
+  add_foreign_key "partner_stats_links", "promoters"
+  add_foreign_key "partner_stats_links", "users", column: "created_by_user_id"
+  add_foreign_key "partner_stats_links", "users", column: "revoked_by_user_id"
   add_foreign_key "payment_events", "payments", on_delete: :restrict
   add_foreign_key "payment_events", "webhook_events", on_delete: :restrict
   add_foreign_key "payment_readiness_reviews", "connected_accounts", on_delete: :restrict
@@ -4167,9 +4248,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "promo_codes", "events"
   add_foreign_key "promo_redemptions", "orders", on_delete: :restrict
   add_foreign_key "promo_redemptions", "promo_codes", on_delete: :restrict
+  add_foreign_key "promoter_commission_adjustments", "disputes", on_delete: :restrict
+  add_foreign_key "promoter_commission_adjustments", "orders", on_delete: :restrict
+  add_foreign_key "promoter_commission_adjustments", "reconciliation_exceptions", on_delete: :restrict
+  add_foreign_key "promoter_commission_adjustments", "referral_attributions", on_delete: :restrict
+  add_foreign_key "promoter_commission_adjustments", "users", column: "authorized_by_user_id", on_delete: :restrict
+  add_foreign_key "promoter_commission_entries", "disputes", on_delete: :restrict
   add_foreign_key "promoter_commission_entries", "orders", on_delete: :restrict
+  add_foreign_key "promoter_commission_entries", "promoter_commission_adjustments", column: "commission_adjustment_id", on_delete: :restrict
   add_foreign_key "promoter_commission_entries", "promoters", on_delete: :restrict
   add_foreign_key "promoter_commission_entries", "refunds", on_delete: :restrict
+  add_foreign_key "promoter_commission_entries", "users", column: "authorized_by_user_id", on_delete: :restrict
+  add_foreign_key "promoter_commission_sale_effects", "disputes", on_delete: :restrict
+  add_foreign_key "promoter_commission_sale_effects", "orders", on_delete: :restrict
+  add_foreign_key "promoter_commission_sale_effects", "promoters", on_delete: :restrict
+  add_foreign_key "promoter_commission_sale_effects", "referral_attributions", on_delete: :restrict
+  add_foreign_key "promoter_commission_sale_effects", "refunds", on_delete: :restrict
   add_foreign_key "promoters", "events", on_delete: :restrict
   add_foreign_key "reconciliation_exceptions", "orders", on_delete: :restrict
   add_foreign_key "reconciliation_exceptions", "payments", on_delete: :restrict
@@ -5483,6 +5577,286 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
       RETURN NEW;
     END;
     $$;
+    CREATE OR REPLACE FUNCTION hafapass_commission_entry_v2_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      ref refunds%ROWTYPE;
+      dis disputes%ROWTYPE;
+      ord orders%ROWTYPE;
+      adj promoter_commission_adjustments%ROWTYPE;
+      atr referral_attributions%ROWTYPE;
+      total_credit bigint;
+    BEGIN
+      -- Earn (0) and payout (2): never carry direct FKs or finance authorization.
+      IF NEW.kind = 0 OR NEW.kind = 2 THEN
+        IF NEW.refund_id IS NOT NULL OR NEW.dispute_id IS NOT NULL
+            OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: kind % must not carry source or authorization fields', NEW.kind
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      -- Refund reversal (1): compatible with legacy no-payment refunds; must
+      -- belong to the sale; must be a negative deduction (design-p1 line 185).
+      IF NEW.kind = 1 THEN
+        IF NEW.refund_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal needs its refund' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.amount_cents >= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal must be a negative deduction'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.dispute_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal does not carry finance authorization fields'
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO ref FROM refunds WHERE id = NEW.refund_id;
+        IF NOT FOUND OR ref.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: refund % does not belong to order %', NEW.refund_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF ref.payment_id IS NOT NULL AND NOT hafapass_sale_owner_payment(ref.payment_id) THEN
+          RAISE EXCEPTION 'Sale ownership: refund %''s payment does not own this sale (commission guard)', NEW.refund_id
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      -- Dispute reversal (3): a lost dispute on a payment that owns the sale,
+      -- fulfilled sale, not late-won, no open sale-effects hold for this
+      -- order at all - the held-release path resolves the hold in the same
+      -- transaction before inserting the deduction (design-p1 line 187).
+      IF NEW.kind = 3 THEN
+        IF NEW.amount_cents >= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal must be a negative deduction' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.refund_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal uses only its dispute source'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.dispute_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal needs its dispute' USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO dis FROM disputes WHERE id = NEW.dispute_id;
+        IF NOT FOUND OR dis.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: dispute % does not belong to order %', NEW.dispute_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.payment_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a new dispute reversal needs a non-null owning payment'
+            USING ERRCODE = '23514';
+        END IF;
+        -- Bind the dispute's owning payment to THIS order AND require the
+        -- payment to be captured/partially-refunded/refunded (never pending
+        -- or failed). Defense in depth: `Dispute#payment_id` is also readonly
+        -- in the Rails model.
+        IF NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = dis.payment_id
+            AND p.order_id = NEW.order_id
+            AND p.status IN (1, 4, 5)) THEN
+          RAISE EXCEPTION 'Commission guard: dispute %''s payment is not a captured payment on this order', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF NOT hafapass_sale_owner_payment(dis.payment_id) THEN
+          RAISE EXCEPTION 'Commission guard: dispute %''s payment does not own this sale', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        -- Verify the write's promoter matches the attribution on this order
+        -- (same check kind-4 performs). A kind-3 row for a wrong promoter
+        -- on the same order cannot post.
+        SELECT * INTO atr FROM referral_attributions WHERE order_id = NEW.order_id;
+        IF NOT FOUND OR atr.promoter_id <> NEW.promoter_id THEN
+          RAISE EXCEPTION 'Commission guard: dispute reversal promoter does not match this order''s attribution'
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.status <> 2 THEN
+          RAISE EXCEPTION 'Commission guard: dispute % is not in lost state', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.loss_reversed_at IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: dispute % was late-won; use an approved credit', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO ord FROM orders WHERE id = NEW.order_id;
+        IF NOT FOUND OR ord.never_fulfilled_at IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: dispute % cannot land on a never-fulfilled order', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        -- A fulfilled sale is one with a recorded completion time OR a legacy
+        -- settled status (completed/refunded/partially_refunded).
+        IF ord.completed_at IS NULL AND ord.status NOT IN (1, 2, 4) THEN
+          RAISE EXCEPTION 'Commission guard: dispute % needs a fulfilled sale', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (SELECT 1 FROM promoter_commission_entries e
+            WHERE e.dispute_id = NEW.dispute_id AND e.kind = 3) THEN
+          RAISE EXCEPTION 'Commission guard: dispute % already has a reversal', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        -- Only an open sale-effects hold for THIS dispute refuses the
+        -- write. `SaleEffectHold.release_one!` resolves this dispute's own
+        -- hold before appending the deduction, so by the time the insert
+        -- runs the matching hold is closed. Unrelated holds on the order
+        -- (e.g., a held refund on a second payment while a webhook posts a
+        -- loss on the owning payment) do not block the deduction. Compared
+        -- with text so a non-numeric `source_id` cannot raise a cast error.
+        IF EXISTS (SELECT 1 FROM reconciliation_exceptions held
+            WHERE held.order_id = NEW.order_id AND held.status = 0
+              AND held.code = 'never_fulfilled_sale_effects_held'
+              AND held.details->>'source_type' = 'Dispute'
+              AND held.details->>'source_id' = NEW.dispute_id::text) THEN
+          RAISE EXCEPTION 'Commission guard: dispute % has an unresolved sale-effects hold', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      -- Reversal credit (4): positive, NULL direct FKs, authorized adjustment
+      -- with matching attribution promoter, cumulative kind-4 credits bounded
+      -- by the adjustment's authorized budget, late-win adjustment's dispute
+      -- (if any) owned by this order and late-won.
+      IF NEW.kind = 4 THEN
+        IF NEW.amount_cents <= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit must be positive' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.refund_id IS NOT NULL OR NEW.dispute_id IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit has NULL direct refund and dispute FKs'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.commission_adjustment_id IS NULL OR NEW.authorized_by_user_id IS NULL
+            OR NEW.authorization_reason IS NULL OR btrim(NEW.authorization_reason) = '' THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit needs its adjustment, authorizer and reason'
+            USING ERRCODE = '23514';
+        END IF;
+        -- Lock the adjustment row so a concurrent direct-SQL kind-4 insert
+        -- against the same adjustment serializes on this row and both
+        -- inserts see the same `total_credit` baseline. The service writer
+        -- (`CommissionCreditAuthorization`) already holds the order lock and
+        -- created the adjustment in the same transaction, so FOR UPDATE on
+        -- this row is deadlock-free for the normal path. A raw-SQL writer
+        -- reaches the same lock.
+        SELECT * INTO adj FROM promoter_commission_adjustments
+          WHERE id = NEW.commission_adjustment_id FOR UPDATE;
+        IF NOT FOUND OR adj.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: adjustment % does not belong to order %', NEW.commission_adjustment_id,
+            NEW.order_id USING ERRCODE = '23514';
+        END IF;
+        IF adj.authorized_by_user_id <> NEW.authorized_by_user_id THEN
+          RAISE EXCEPTION 'Commission guard: credit authorizer does not match adjustment' USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO atr FROM referral_attributions WHERE id = adj.referral_attribution_id;
+        IF NOT FOUND OR atr.order_id <> NEW.order_id OR atr.promoter_id <> NEW.promoter_id THEN
+          RAISE EXCEPTION 'Commission guard: credit promoter does not match adjustment''s attribution'
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT COALESCE(SUM(amount_cents), 0) INTO total_credit FROM promoter_commission_entries
+          WHERE commission_adjustment_id = adj.id AND kind = 4;
+        IF total_credit + NEW.amount_cents > adj.authorized_credit_cents THEN
+          RAISE EXCEPTION 'Commission guard: adjustment % credit exceeds authorized budget', adj.id
+            USING ERRCODE = '23514';
+        END IF;
+        IF adj.dispute_id IS NOT NULL THEN
+          SELECT * INTO dis FROM disputes WHERE id = adj.dispute_id;
+          IF NOT FOUND OR dis.order_id <> NEW.order_id OR dis.loss_reversed_at IS NULL THEN
+            RAISE EXCEPTION 'Commission guard: adjustment %''s late-win dispute is not resolved on this order', adj.id
+              USING ERRCODE = '23514';
+          END IF;
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      RAISE EXCEPTION 'Commission guard: unknown kind %', NEW.kind USING ERRCODE = '23514';
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_entries_sale_ownership ON promoter_commission_entries;
+    DROP TRIGGER IF EXISTS promoter_commission_entries_v2_guard ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_v2_guard BEFORE INSERT ON promoter_commission_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_entry_v2_guard();
+    -- p1.14 same-order integrity: refuse a sale-effect journal row whose
+    -- refund/dispute/attribution/promoter crosses orders.
+    CREATE OR REPLACE FUNCTION hafapass_commission_sale_effect_same_order_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      atr referral_attributions%ROWTYPE;
+      ref_order bigint;
+      dis_order bigint;
+    BEGIN
+      IF NEW.refund_id IS NOT NULL THEN
+        SELECT order_id INTO ref_order FROM refunds WHERE id = NEW.refund_id;
+        IF ref_order IS NULL OR ref_order <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission sale-effect: refund % does not belong to order %', NEW.refund_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      IF NEW.dispute_id IS NOT NULL THEN
+        SELECT order_id INTO dis_order FROM disputes WHERE id = NEW.dispute_id;
+        IF dis_order IS NULL OR dis_order <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission sale-effect: dispute % does not belong to order %', NEW.dispute_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      SELECT * INTO atr FROM referral_attributions WHERE id = NEW.referral_attribution_id;
+      IF NOT FOUND OR atr.order_id <> NEW.order_id OR atr.promoter_id <> NEW.promoter_id THEN
+        RAISE EXCEPTION 'Commission sale-effect: attribution/promoter does not match this order'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_same_order ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_same_order BEFORE INSERT ON promoter_commission_sale_effects
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_sale_effect_same_order_guard();
+    -- p1.14 same-order integrity on adjustments: the scoped
+    -- `reconciliation_exception_id` must belong to the same order (when
+    -- carrying an order link).
+    CREATE OR REPLACE FUNCTION hafapass_commission_adjustment_same_order_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      excp_order bigint;
+    BEGIN
+      IF NEW.reconciliation_exception_id IS NOT NULL THEN
+        SELECT order_id INTO excp_order FROM reconciliation_exceptions WHERE id = NEW.reconciliation_exception_id;
+        -- `IS DISTINCT FROM` treats NULL as a distinct value: a direct writer
+        -- cannot attach an exception whose `order_id` is NULL (or whose row is
+        -- missing) to a `promoter_commission_adjustment` either.
+        IF excp_order IS DISTINCT FROM NEW.order_id THEN
+          RAISE EXCEPTION 'Commission adjustment: exception % does not belong to order %', NEW.reconciliation_exception_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_same_order ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_same_order BEFORE INSERT ON promoter_commission_adjustments
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_adjustment_same_order_guard();
+    -- p1.14 append-only enforcement at the database level. The AppendOnlyRecord
+    -- mixin only covers Rails callbacks; these triggers refuse every UPDATE
+    -- and DELETE for every writer, including raw SQL and `update_all`.
+    DROP TRIGGER IF EXISTS promoter_commission_entries_append_only ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_append_only BEFORE UPDATE OR DELETE ON promoter_commission_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_append_only ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_append_only BEFORE UPDATE OR DELETE ON promoter_commission_sale_effects
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_append_only ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_append_only BEFORE UPDATE OR DELETE ON promoter_commission_adjustments
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    -- Only the confirmed synthetic-data purge may TRUNCATE these tables; it
+    -- sets the same transaction-scoped `hafapass.audit_truncate` opt-in used
+    -- by audit_logs/never_fulfilled_captures.
+    DROP TRIGGER IF EXISTS promoter_commission_entries_no_truncate ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_no_truncate BEFORE TRUNCATE ON promoter_commission_entries
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_no_truncate ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_no_truncate BEFORE TRUNCATE ON promoter_commission_sale_effects
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_no_truncate ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_no_truncate BEFORE TRUNCATE ON promoter_commission_adjustments
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
   SQL
 
 end

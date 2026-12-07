@@ -22,7 +22,7 @@ export default function EventCard({ event }) {
   const lowestTicket = summary?.ticket || null
   const priceLabel = !summary ? ''
     : summary.kind === 'free' ? t('events.free')
-    : `${t('events.from')} ${formatTicketPrice(summary.cents)}`
+    : t('events.fromPrice', { price: formatTicketPrice(summary.cents) })
   const saleTypes = event.ticket_types?.filter(ticket => !isTicketSaleUnavailable(ticket))
   const hasAvailability = !saleTypes || saleTypes.some(isTicketPurchasable)
   const hasInventory = saleTypes?.some(ticket => {

@@ -43,10 +43,22 @@ module Admissions
         buyer = @ticket.order.buyer_name.to_s.strip.presence
         payload[:buyer_name] = buyer if buyer && !buyer.casecmp?(attendee)
       end
+      label = sponsor_comp_label
+      payload[:sponsor_comp_label] = label if label
       payload
     end
 
     private
+
+    def sponsor_comp_label
+      # Pass children have no allocation of their own; resolve through the
+      # parent ticket. Contact fields (email, phone) are never included here.
+      allocation = @ticket.inventory_allocation || @ticket.parent_ticket&.inventory_allocation
+      return unless allocation&.sponsor_package_id
+      name = allocation.sponsor_package&.sponsor&.name.to_s.strip.presence
+      return unless name
+      "Sponsor comp · #{name}"
+    end
 
     def door_fields
       @ticket.effective_registration_responses

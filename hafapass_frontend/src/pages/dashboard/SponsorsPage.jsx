@@ -8,6 +8,9 @@ import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime, toEventLocalInput } from 
 const PAGE = '/dashboard/sponsors'
 const SPONSORS = '/organizer/sponsors'
 const PACKAGES = '/organizer/sponsor_packages'
+const MAX_COMP_RECIPIENTS = 50
+// Definitive refusals: the server issued nothing and this key is spent.
+const FINAL_REFUSAL_STATUSES = [400, 403, 404, 422]
 const STOCK_FIELDS = [
   ['Held', 'quantity'], ['Assigned', 'guest_quantity'], ['Unassigned', 'remaining_quantity'],
   ['Issued', 'issued_quantity'], ['Returned', 'returned_quantity'], ['Net issued', 'net_issued_quantity'],
@@ -113,9 +116,110 @@ function AssignmentEditor({ entry, available, busy, onSave, onCancel }) {
   </form>
 }
 
-function StockLine({ line, packageData, busy, mutate }) {
+function blankRecipient() {
+  return { name: '', email: '', quantity: '1' }
+}
+
+// A whole number above zero, in plain decimal or exponent form ("1e1" is 10).
+// Blank, fractional, negative and non-numeric entries count as no tickets.
+function ticketCount(value) {
+  const trimmed = String(value ?? '').trim()
+  if (!trimmed) return 0
+  const count = Number(trimmed)
+  return Number.isInteger(count) && count > 0 ? count : 0
+}
+
+// Any outcome that might have committed (no response, timeout, rate limit,
+// 5xx or a 409 still in progress) keeps the key so a retry replays it.
+function keyIsSpent(error) {
+  const status = error.response?.status
+  if (FINAL_REFUSAL_STATUSES.includes(status)) return true
+  return status === 409 && error.response.data?.recovery_required === false
+}
+
+// `unresolved` is the { key, rows } of an earlier attempt whose outcome is
+// unknown. The page keeps it per hold, so closing and reopening this form
+// retries with the same key and rows instead of issuing a second time.
+function CompIssuer({ line, packageData, busy, mutate, onDone, unresolved, onUnresolved }) {
+  const [rows, setRowsState] = useState(unresolved?.rows ?? [blankRecipient()])
+  const [retrying, setRetrying] = useState(Boolean(unresolved))
+  // One key per payload: an uncertain outcome retries with it and the server
+  // replays the committed issue. Editing the rows or a definitive refusal
+  // starts a new key.
+  const requestKey = useRef(unresolved?.key ?? null)
+  const forgetAttempt = () => {
+    requestKey.current = null
+    setRetrying(false)
+    onUnresolved(null)
+  }
+  const setRows = next => {
+    forgetAttempt()
+    setRowsState(next)
+  }
+  const update = (index, field, value) => setRows(rows.map((row, current) => current === index ? { ...row, [field]: value } : row))
+  const total = rows.reduce((sum, row) => sum + ticketCount(row.quantity), 0)
+
+  return <form className="space-y-3 rounded-lg bg-neutral-50 p-3" onSubmit={event => {
+    event.preventDefault()
+    requestKey.current ||= crypto.randomUUID()
+    const sentKey = requestKey.current
+    const recipients = rows.map(row => ({
+      name: row.name, email: row.email, lines: [{ allocation_id: line.id, quantity: ticketCount(row.quantity) }],
+    }))
+    mutate('post', `${PACKAGES}/${packageData.id}/comps`, { recipients }, response => {
+      forgetAttempt()
+      setRowsState([blankRecipient()])
+      onDone(response.data)
+    }, {
+      headers: { 'Idempotency-Key': sentKey },
+      onError: error => {
+        if (keyIsSpent(error)) return forgetAttempt()
+        // Only an attempt the organizer has not edited since is still retryable.
+        if (requestKey.current === sentKey) {
+          setRetrying(true)
+          onUnresolved({ key: sentKey, rows })
+        }
+      },
+    })
+  }}>
+    <p className="text-sm text-neutral-700">Each guest gets their own $0 order, tickets, waiver links and email after you issue.</p>
+    {retrying && <p role="note" className="rounded bg-amber-50 p-2 text-sm text-amber-900">
+      The last attempt may not have finished. Issue comps again to retry it safely: the same request is sent, so no guest
+      gets a second order. Edit the guests to start a new request instead.
+    </p>}
+    {rows.map((row, index) => <fieldset key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_auto] sm:items-end">
+      <legend className="sr-only">Guest {index + 1}</legend>
+      <Field label="Guest name"><input className="input" value={row.name} maxLength={160} required
+        onChange={event => update(index, 'name', event.target.value)} /></Field>
+      <Field label="Guest email"><input className="input" type="email" value={row.email} maxLength={255} required
+        onChange={event => update(index, 'email', event.target.value)} /></Field>
+      <Field label="Tickets"><input className="input" type="number" min="1" max={Math.min(10, line.remaining_quantity)}
+        value={row.quantity} required onChange={event => update(index, 'quantity', event.target.value)} /></Field>
+      {rows.length > 1 && <button type="button" className="btn-secondary" disabled={busy}
+        onClick={() => setRows(rows.filter((_row, current) => current !== index))}>Remove guest {index + 1}</button>}
+    </fieldset>)}
+    <div className="flex flex-wrap items-center gap-2">
+      {rows.length < MAX_COMP_RECIPIENTS && <button type="button" className="btn-secondary" disabled={busy}
+        onClick={() => setRows([...rows, blankRecipient()])}>Add another guest</button>}
+      <button type="submit" className="btn-primary" disabled={busy || total <= 0 || total > line.remaining_quantity}>Issue comps</button>
+      <span className="text-sm text-neutral-600">{total} of {line.remaining_quantity} unassigned tickets</span>
+    </div>
+  </form>
+}
+
+function IssuedComps({ orders }) {
+  const tickets = orders.reduce((sum, order) => sum + order.ticket_count, 0)
+  return <p role="status" className="text-sm text-neutral-800">
+    Issued {tickets} comp {tickets === 1 ? 'ticket' : 'tickets'} to {orders.map(order => order.recipient_name).join(', ')}.
+    {' '}Each guest will get an email.
+  </p>
+}
+
+function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresolvedComps }) {
   const [editing, setEditing] = useState(null)
+  const [issued, setIssued] = useState(null)
   const path = `${PACKAGES}/${packageData.id}/lines/${line.id}`
+  const canIssueComps = packageData.comp_issuance_enabled === true && line.can_manage_assignments && line.remaining_quantity > 0
   const available = packageData.accepts_assignments ? line.remaining_quantity : 0
   const allowUnlink = !(packageData.state === 'open' && packageData.lines.length === 1) &&
     !(packageData.cutoff && line.quantity > line.issued_quantity + line.released_quantity)
@@ -164,10 +268,19 @@ function StockLine({ line, packageData, busy, mutate }) {
       {editing === 'new' && <AssignmentEditor available={available} busy={busy}
         onSave={data => mutate('post', `${path}/assignments`, data, () => setEditing(null))} />}
     </>}
+    {canIssueComps && <>
+      <button className="btn-secondary" type="button" disabled={busy} aria-expanded={editing === 'comps'}
+        onClick={() => setEditing(editing === 'comps' ? null : 'comps')}>Issue named comps</button>
+      {editing === 'comps' && <CompIssuer line={line} packageData={packageData} busy={busy} mutate={mutate}
+        unresolved={unresolvedComps[`${packageData.id}:${line.id}`]}
+        onUnresolved={attempt => onUnresolvedComps(`${packageData.id}:${line.id}`, attempt)}
+        onDone={data => { setIssued(data); setEditing(null) }} />}
+    </>}
+    {issued && <IssuedComps orders={issued.orders} />}
   </section>
 }
 
-function PackageDetails({ item, dashboard, busy, mutate }) {
+function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnresolvedComps }) {
   const path = `${PACKAGES}/${item.id}`
   const sponsor = dashboard.sponsors.find(sponsor => sponsor.id === item.sponsor_id)
   const scope = (item.event_id ? dashboard.events : dashboard.series)
@@ -213,7 +326,8 @@ function PackageDetails({ item, dashboard, busy, mutate }) {
         <p className="text-sm text-neutral-600">Create a sponsor hold under the selling event’s ticket types, then link it here.</p>}
       {!item.cutoff && !item.linking_enabled && <p className="text-sm text-neutral-600">New sponsor hold linking is currently unavailable.</p>}
     </section>
-    {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate} />)}
+    {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate}
+      unresolvedComps={unresolvedComps} onUnresolvedComps={onUnresolvedComps} />)}
   </div>
 }
 
@@ -228,6 +342,17 @@ function SponsorsSession({ identity }) {
   const [busy, setBusy] = useState(false)
   const [revision, setRevision] = useState(0)
   const pending = useRef(false)
+  // Comp requests with an unknown outcome, by `${packageId}:${holdId}`. They live
+  // here so they outlast the form, a package switch and a data refresh.
+  const [unresolvedComps, setUnresolvedComps] = useState({})
+  const rememberUnresolvedComps = useCallback((id, attempt) => setUnresolvedComps(current => {
+    if (!attempt) {
+      if (!(id in current)) return current
+      const { [id]: _dropped, ...rest } = current
+      return rest
+    }
+    return { ...current, [id]: attempt }
+  }), [])
 
   useEffect(() => {
     const request = beginRequest()
@@ -258,7 +383,7 @@ function SponsorsSession({ identity }) {
     setSearch(id ? { package: id } : {})
   }
 
-  const mutate = useCallback(async (method, url, data, onDone) => {
+  const mutate = useCallback(async (method, url, data, onDone, options = {}) => {
     if (pending.current) return
     const request = beginRequest()
     if (!request) return
@@ -266,12 +391,15 @@ function SponsorsSession({ identity }) {
     setBusy(true)
     setError('')
     try {
-      const response = await apiClient.request({ ...request.config, method, url, data })
+      const config = { ...request.config, method, url, data }
+      if (options.headers) config.headers = { ...request.config.headers, ...options.headers }
+      const response = await apiClient.request(config)
       if (request.current()) {
         onDone?.(response)
         setRevision(value => value + 1)
       }
     } catch (error) {
+      options.onError?.(error)
       if (request.current()) setError(error.response?.data?.error || 'Could not save your changes.')
     } finally {
       if (request.current()) setBusy(false)
@@ -333,7 +461,8 @@ function SponsorsSession({ identity }) {
         </Field>
       )}
       {packageId && !current && !error && <p role="status">Loading package…</p>}
-      {current && <PackageDetails key={current.id} item={current} dashboard={dashboard} busy={busy} mutate={mutate} />}
+      {current && <PackageDetails key={current.id} item={current} dashboard={dashboard} busy={busy} mutate={mutate}
+        unresolvedComps={unresolvedComps} onUnresolvedComps={rememberUnresolvedComps} />}
     </div>}
   </WorkspacePage>
 }

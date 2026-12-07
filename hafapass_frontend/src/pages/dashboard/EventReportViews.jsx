@@ -1,4 +1,8 @@
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { BarChart3, Check, Link2, Loader2 } from 'lucide-react'
+import apiClient from '../../api/client'
 import { formatRegistrationAnswer } from '../../utils/eventToolFormat'
 import { serviceDayString } from '../../utils/reEntryRules'
 
@@ -314,4 +318,203 @@ export function PayoutsReport({ series, eventId }) {
       </li>)}</ul> : <p className="text-neutral-700">There are no series splits to show for this event.</p>}
     </section>
   </div>
+}
+
+const DISPUTE_LABELS = { open: 'open', won: 'won', lost: 'lost', late_win: 'late win' }
+
+function disputeSummary(disputes = {}) {
+  const parts = Object.entries(DISPUTE_LABELS).filter(([key]) => disputes[key]?.count > 0)
+    .map(([key, label]) => `${number(disputes[key].count)} ${label} (${money(disputes[key].amount_cents)})`)
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+function DatedTable({ label, rows, names, columns }) {
+  if (!rows?.length) return null
+  return <section className="space-y-2">
+    <h4 className="text-lg font-bold">{label}</h4>
+    <Table label={label}>
+      <thead className="bg-neutral-100"><tr>
+        <th scope="col" className={cell}>Date</th><th scope="col" className={cell}>Partner</th>
+        {columns.map(([key, heading]) => <th scope="col" key={key} className={numeric}>{heading}</th>)}
+      </tr></thead>
+      <tbody className="divide-y divide-neutral-200">{rows.map(row => <tr key={`${row.date}-${row.partner_id}`}>
+        <th scope="row" className={`${cell} whitespace-nowrap`}>{row.date}</th>
+        <td className={`${cell} min-w-28 break-words`}>{names[row.partner_id] || '—'}</td>
+        {columns.map(([key]) => <td key={key} className={numeric}>{key.endsWith('_cents') ? money(row[key]) : number(row[key])}</td>)}
+      </tr>)}</tbody>
+    </Table>
+  </section>
+}
+
+function calculatedAt(value, timezone) {
+  if (!value) return null
+  try {
+    return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone || undefined }).format(new Date(value))
+  } catch {
+    return value
+  }
+}
+
+function StatsLinkRow({ eventId, promoterId, link, onUpdate }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [actionError, setActionError] = useState(null)
+
+  const create = useCallback(async () => {
+    setBusy(true); setActionError(null)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links`, { promoter_id: promoterId })
+      onUpdate(promoterId, res.data)
+    } catch { setActionError(t('partnerStats.errorLoading')) }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate, t])
+
+  const revealAndCopy = useCallback(async () => {
+    setBusy(true); setActionError(null)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/reveal`, { promoter_id: promoterId })
+      const url = `${window.location.origin}/partner-stats#${res.data.fragment_url}`
+      try { await navigator.clipboard.writeText(url) } catch { window.prompt(t('partnerStats.copyStatsLink'), url) }
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch { setActionError(t('partnerStats.errorLoading')) }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, t])
+
+  const rotate = useCallback(async () => {
+    if (!window.confirm(t('partnerStats.confirmRotate'))) return
+    setBusy(true); setActionError(null)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/rotate`, { promoter_id: promoterId })
+      onUpdate(promoterId, res.data)
+    } catch { setActionError(t('partnerStats.errorLoading')) }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate, t])
+
+  const revoke = useCallback(async () => {
+    if (!window.confirm(t('partnerStats.confirmRevoke'))) return
+    setBusy(true); setActionError(null)
+    try {
+      await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/revoke`, { promoter_id: promoterId })
+      onUpdate(promoterId, null)
+    } catch { setActionError(t('partnerStats.errorLoading')) }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate, t])
+
+  if (busy) return <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />
+
+  return <span className="flex flex-wrap items-center gap-2">
+    {actionError && <span role="alert" className="text-xs text-red-600">{actionError}</span>}
+    {link?.active
+      ? <>
+        <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={revealAndCopy}>
+          {copied ? <><Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600" /> {t('partnerStats.linkCopied')}</> : <><Link2 aria-hidden="true" className="h-3.5 w-3.5" /> {t('partnerStats.copyStatsLink')}</>}
+        </button>
+        <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={rotate}>{t('partnerStats.rotateLink')}</button>
+        <button type="button" className="inline-flex min-h-9 items-center gap-1.5 px-3 text-xs text-red-600 hover:bg-red-50 rounded-lg" onClick={revoke}>{t('partnerStats.revokeLink')}</button>
+      </>
+      : <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={create}>
+          <BarChart3 aria-hidden="true" className="h-3.5 w-3.5" /> {t('partnerStats.shareStats')}
+        </button>
+    }
+  </span>
+}
+
+function StatsLinkSection({ eventId, partners }) {
+  const { t } = useTranslation()
+  const [links, setLinks] = useState({})
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+
+  useEffect(() => {
+    if (!eventId) return
+    setLoadError(false)
+    apiClient.get(`/organizer/events/${eventId}/partner_stats_links`)
+      .then(res => {
+        const map = {}
+        for (const link of (res.data?.links || [])) map[link.promoter_id] = link
+        setLinks(map)
+      })
+      .catch(err => {
+        if (err.response?.status === 404) {
+          setUnavailable(true)
+        } else {
+          setLoadError(true)
+        }
+      })
+      .finally(() => setLoaded(true))
+  }, [eventId, retryCount])
+
+  const handleUpdate = useCallback((promoterId, linkData) => {
+    setLinks(prev => ({ ...prev, [promoterId]: linkData }))
+  }, [])
+
+  if (!loaded || partners.length === 0 || unavailable) return null
+
+  if (loadError) {
+    return <section className="mt-6 space-y-2">
+      <p role="alert" className="text-sm text-red-600">{t('partnerStats.errorLoading')}</p>
+      <button type="button" className="btn-secondary text-xs" onClick={() => { setLoadError(false); setLoaded(false); setRetryCount(c => c + 1) }}>
+        {t('common.retry')}
+      </button>
+    </section>
+  }
+
+  return <section className="mt-6 space-y-3">
+    <h4 className="text-lg font-bold">{t('partnerStats.title')}</h4>
+    <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white">
+      {partners.map(p => <div key={p.partner_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <span className="text-sm font-medium">{p.name} <span className="font-normal text-neutral-500">({p.code})</span></span>
+        <StatsLinkRow eventId={eventId} promoterId={p.partner_id} link={links[p.partner_id]} onUpdate={handleUpdate} />
+      </div>)}
+    </div>
+  </section>
+}
+
+export function PartnerSalesReport({ data, eventId }) {
+  const partners = data.partners || []
+  const totals = data.totals
+  const names = Object.fromEntries(partners.map(row => [row.partner_id, row.name]))
+  const columns = [
+    ['visits', 'Visits'], ['sales', 'Sales'], ['gross_charged_cents', 'Gross charged'], ['refunded_cents', 'Refunded'],
+    ['net_charged_cents', 'Net charged'], ['net_units', 'Net units'], ['admitted', 'Admitted'],
+  ]
+  return <>
+    {totals && <Metrics items={[
+      ['Visits', number(totals.visits)], ['Sales', number(totals.sales)],
+      ['Net charged', money(totals.net_charged_cents)], ['Booked commission', money(totals.commission?.booked_cents || 0)],
+    ]} />}
+    <p className="text-neutral-700">
+      Visits count each visitor once per day. Charged amounts include buyer fees and tax, and net charged subtracts refunds.
+      Disputes are listed separately. Dates use the event&apos;s time zone{data.event?.timezone ? ` (${data.event.timezone})` : ''}.
+    </p>
+    <p className="text-neutral-700">
+      {data.calculated_at && <>Calculated {calculatedAt(data.calculated_at, data.event?.timezone)}. </>}
+      Booked commission: {data.commission_base || 'earned commission less refund and dispute reversals plus approved finance credits. Payouts are shown separately.'}
+    </p>
+    {partners.length === 0 ? <p>No partner links yet. Add them in Sales Tools.</p>
+      : <Table label="Sales by partner">
+        <thead className="bg-neutral-100"><tr>
+          <th scope="col" className={cell}>Partner</th>
+          {columns.map(([key, label]) => <th scope="col" key={key} className={numeric}>{label}</th>)}
+          <th scope="col" className={cell}>Disputes</th>
+          <th scope="col" className={numeric}>Booked commission</th>
+        </tr></thead>
+        <tbody className="divide-y divide-neutral-200">{partners.map(row => <tr key={row.partner_id}>
+          <th scope="row" className={`${cell} min-w-28 break-words`}>{row.name}<span className="block font-normal text-neutral-700">{row.code}{row.active === false ? ' · inactive' : ''}</span></th>
+          {columns.map(([key]) => <td key={key} className={numeric}>{key.endsWith('_cents') ? money(row[key]) : number(row[key])}</td>)}
+          <td className={`${cell} min-w-32`}>{disputeSummary(row.disputes)}</td>
+          <td className={numeric}>{money(row.commission?.booked_cents || 0)}</td>
+        </tr>)}</tbody>
+      </Table>}
+    <DatedTable label="Visits by visit date" rows={data.visits_by_date} names={names} columns={[['visits', 'Visits']]} />
+    <DatedTable label="Sales by completion date" rows={data.sales_by_completion_date} names={names}
+      columns={[['sales', 'Sales'], ['gross_charged_cents', 'Gross charged']]} />
+    <DatedTable label="Refunds by refund date" rows={data.refunds_by_refund_date} names={names}
+      columns={[['refunds', 'Refunds'], ['refunded_cents', 'Refunded']]} />
+    {eventId && <StatsLinkSection eventId={eventId} partners={partners} />}
+  </>
 }

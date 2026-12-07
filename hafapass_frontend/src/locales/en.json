@@ -308,7 +308,8 @@
     "discover": "Discover",
     "saved": "Saved",
     "signUp": "Sign up",
-    "findMyTickets": "Find my tickets"
+    "findMyTickets": "Find my tickets",
+    "sponsors": "Sponsors"
   },
   "home": {
     "hero": "Your Pass to Every Event on Guam",
@@ -353,7 +354,9 @@
     "free": "Free",
     "freeTicketsAvailable": "Free tickets available",
     "from": "From",
-    "salesUnavailable": "Sales unavailable"
+    "salesUnavailable": "Sales unavailable",
+    "fromPrice": "From {{price}}",
+    "fromPriceLabel": "<label>From</label> {{price}}"
   },
   "eventDetail": {
     "paidSalesOpenSoon": "Paid ticket sales open soon",
@@ -368,7 +371,8 @@
     "noTickets": "No tickets available",
     "buyTickets": "Buy tickets",
     "joinWaitlist": "Join Waitlist",
-    "browseEvents": "Browse Events"
+    "browseEvents": "Browse Events",
+    "eventActions": "Event actions"
   },
   "pricing": {
     "earlyBird": "Early Bird",
@@ -478,7 +482,8 @@
     "close": "Close",
     "view": "View",
     "slowConnection": "Your connection is slow, and this is taking too long. Check your signal and try again.",
-    "imageTooLargeToPrepare": "This image is too large to prepare here. Choose one under 25 MB and 50 megapixels, or save a smaller copy first."
+    "imageTooLargeToPrepare": "This image is too large to prepare here. Choose one under 25 MB and 50 megapixels, or save a smaller copy first.",
+    "labelValue": "{{label}}: {{value}}"
   },
   "footer": {
     "tagline": "Find events on Guam, buy tickets, and keep them ready on your phone.",
@@ -598,7 +603,9 @@
       "remainingCount": "{{count}} left",
       "soldOutItem": "Sold out",
       "increaseItemQuantity": "Add one {{name}}",
-      "decreaseItemQuantity": "Remove one {{name}}"
+      "decreaseItemQuantity": "Remove one {{name}}",
+      "offerWithdrawn": "This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available",
+      "demoSavedNotice": "Saved for this demo visit. Sign-in and email notifications are off in this preview."
     },
     "Events": {
       "browseEvents": "Browse events",
@@ -807,7 +814,16 @@
       },
       "checkFailed": "We couldn't check some saved waitlist entries. Try again.",
       "savedEntriesUnavailable": "Some saved waitlist entries are no longer available. Their access links may have expired or been removed.",
-      "notificationRequested": "Availability notification requested"
+      "notificationRequested": "Availability notification requested",
+      "validationFailed": "We couldn't add you to the waitlist. Check your details and try again, or see if you're already on this waitlist.",
+      "errors": {
+        "ticketTypeNotFound": "That ticket type is not available for this event's waitlist.",
+        "alreadyJoined": "This email address is already on the waitlist for this ticket type.",
+        "invalidEmail": "Enter a valid email address.",
+        "invalidQuantity": "Choose a ticket quantity between 1 and 10.",
+        "entryNotFound": "We couldn't find an active waitlist entry for this link.",
+        "entryInactive": "This waitlist entry is no longer active."
+      }
     },
     "WhosGoing": {
       "whosGoing": "Who's going",
@@ -1379,7 +1395,8 @@
         "pending": "Fulfillment pending",
         "fulfilled": "Fulfilled",
         "cancelled": "Cancelled"
-      }
+      },
+      "orderLinks": "Order links"
     },
     "ticketPage": {
       "addToHomeScreen": "Add to Home Screen",
@@ -1448,7 +1465,8 @@
       "previousTicket": "Previous ticket",
       "nextTicket": "Next ticket",
       "brightnessTip": "Tip: turn your screen brightness up at the door.",
-      "loadingTicket": "Loading this ticket…"
+      "loadingTicket": "Loading this ticket…",
+      "demoPdfUnavailable": "PDF download is off in this demo preview. The sample ticket stays available here; real purchases include a downloadable PDF."
     },
     "myTicketsPage": {
       "testOrderNoRealCharge": "Test order — no real charge",
@@ -1609,7 +1627,10 @@
       "codeInvalid": "The code is invalid or expired. Submit a new request to try again.",
       "openSecureLink": "Open the secure link in your order email to make a request.",
       "verificationCode": "Email verification code",
-      "verifyEmail": "Verify email"
+      "verifyEmail": "Verify email",
+      "invalidKind": "Choose either a data copy or a deletion request.",
+      "verifiedEmailRequired": "Verify an email address in your account before submitting a privacy request.",
+      "codeSendRetryable": "We couldn't send your code right now. Try again in a minute."
     }
   },
   "publicPhotos": {
@@ -1680,7 +1701,8 @@
       "resumeRotation": "Resume event rotation",
       "storyKicker": "How HåfaPass works",
       "storyDigitalPass": "HåfaPass · Digital Pass",
-      "examplePass": "Example pass · HP-0001"
+      "examplePass": "Example pass · HP-0001",
+      "carousel": "carousel"
     },
     "host": {
       "madeForGuam": "Made for events on Guam.",
@@ -2697,7 +2719,16 @@
       "guardianSignedBy": "Guardian signature: {{guardian}} ({{relationship}}) for {{participant}}",
       "ticketLabel": "{{type}} · {{code}}",
       "alreadySignedBadge": "Already signed",
-      "submitFallbackError": "Could not save your signature. Check the fields and try again."
+      "submitFallbackError": "Could not save your signature. Check the fields and try again.",
+      "linkInvalidOrUnavailable": "This waiver link is invalid or no longer available.",
+      "alreadySignedError": "This waiver has already been signed. Reload the page to confirm or check your order.",
+      "versionMismatchError": "This waiver was updated. Reload the page to review and sign the current version.",
+      "passUpdatedError": "This pass was updated while signing. Please try again.",
+      "navigationLabel": "Waiver navigation",
+      "backToEvent": "Back to event",
+      "browseEvents": "Browse events",
+      "findYourOrder": "Find your order",
+      "instructions": "Review the organizer's original waiver text below, then complete your details and typed signature to continue."
     },
     "scanner": {
       "waiverMissingVerify": "Waiver missing: verify",
@@ -2727,7 +2758,8 @@
       "minorAgeModeNone": "Guardian details only (no age/DOB)",
       "minorAgeModeAge": "Ask minor's age (0–17)",
       "minorAgeModeDob": "Ask minor's date of birth"
-    }
+    },
+    "originalGoverns": "This waiver is shown in the original text written by the event organizer. The organizer's original version governs if a translation differs."
   },
   "ageDisclosure": {
     "heading": "Age requirement & photo ID",
@@ -2759,7 +2791,8 @@
     "mapPreviewAlt": "Map of {{venue}}. Get directions",
     "mapPreviewAltGeneric": "Venue location map. Get directions",
     "mapPreviewBadge": "Open directions",
-    "mapPreviewAttribution": "© OpenStreetMap contributors · Powered by Geoapify"
+    "mapPreviewAttribution": "© OpenStreetMap contributors · Powered by Geoapify",
+    "gettingThereLabel": "Getting there:"
   },
   "buyerRedirect": {
     "linkUnavailable": "This partner link is unavailable or has expired.",
@@ -2796,6 +2829,178 @@
       "tonight": "Tonight",
       "upcoming": "Upcoming",
       "past": "Past"
+    },
+    "card": {
+      "label": "{{name}} pass card",
+      "multiNightPass": "Multi-Night Pass",
+      "summaryBanner": "This is your Multi-Night Pass summary. Open an individual night's ticket below to scan at the door.",
+      "nights_one": "Multi-Night Pass · {{count}} night",
+      "nights_other": "Multi-Night Pass · {{count}} nights",
+      "spotlight": {
+        "tonight": "Tonight's Ticket",
+        "next": "Next Included Night",
+        "latest": "Latest Included Night"
+      },
+      "openDoorTicket": "Open Door QR / Ticket",
+      "nightLinkUnavailable": "This night's ticket link is unavailable (cancelled, transferred, or pending review). Check your confirmation email or contact the organizer.",
+      "pdf": "PDF",
+      "appleWallet": "Apple Wallet",
+      "googleWallet": "Google Wallet",
+      "passCancelled": "This pass has been cancelled and its included nights are no longer valid.",
+      "nightsPending": "Included night tickets will appear here once issued.",
+      "viewTicketFor": "View Ticket for {{event}}",
+      "nightNumber": "night #{{id}}",
+      "viewTicket": "View Ticket"
     }
+  },
+  "auth": {
+    "accountPreparationFailed": "We could not clear this device’s saved event access. Your account is still locked for privacy. Please try again.",
+    "retryAccountPreparation": "Retry account preparation",
+    "signInRegion": "Sign in",
+    "signUpRegion": "Create account",
+    "clerk": {
+      "dividerText": "or",
+      "continue": "Continue",
+      "verify": "Verify",
+      "back": "Back",
+      "emailAddress": "Email address",
+      "emailPlaceholder": "Enter your email address",
+      "password": "Password",
+      "passwordPlaceholder": "Enter your password",
+      "newPassword": "New password",
+      "confirmPassword": "Confirm password",
+      "signOutOfOtherSessions": "Sign out of all other devices",
+      "firstName": "First name",
+      "firstNamePlaceholder": "First name",
+      "lastName": "Last name",
+      "lastNamePlaceholder": "Last name",
+      "forgotPassword": "Forgot password?",
+      "resetPassword": "Reset password",
+      "optional": "Optional",
+      "useAnotherMethod": "Use another method",
+      "continueWithProvider": "Continue with {{provider}}",
+      "enterPasswordTitle": "Enter your password",
+      "enterPasswordSubtitle": "Enter the password associated with your account",
+      "checkYourEmail": "Check your email",
+      "toContinueToHafaPass": "to continue to HåfaPass",
+      "verifyYourEmail": "Verify your email",
+      "enterVerificationCode": "Enter the verification code sent to your email",
+      "verificationCode": "Verification code",
+      "resendCode": "Didn't receive a code? Resend",
+      "signIn": {
+        "title": "Sign in to HåfaPass",
+        "subtitle": "Use the account you bought tickets or host events with.",
+        "actionText": "Don’t have an account?",
+        "actionLink": "Sign up"
+      },
+      "signUp": {
+        "title": "Create your HåfaPass account",
+        "subtitle": "Save your tickets and events in one place. You don't need an account to buy tickets.",
+        "actionText": "Already have an account?",
+        "actionLink": "Sign in"
+      },
+      "userButton": {
+        "manageAccount": "Manage account",
+        "signOut": "Sign out",
+        "signOutAll": "Sign out of all accounts",
+        "addAccount": "Add account",
+        "openUserMenu": "Open user menu",
+        "closeUserMenu": "Close user menu"
+      },
+      "errors": {
+        "notMatchingPasswords": "Passwords don't match.",
+        "matchingPasswords": "Passwords match.",
+        "verificationLinkExpired": "The verification link has expired. Request a new one to continue.",
+        "identifierNotFound": "Couldn't find your account.",
+        "identifierExists": "That value is already in use. Please try another.",
+        "emailAddressExists": "That email address is already in use. Please try another.",
+        "paramNil": "Enter a value to continue.",
+        "paramFormatInvalid": "Enter a valid value.",
+        "emailFormatInvalid": "Enter a valid email address.",
+        "paramValueInvalid": "Enter a valid value.",
+        "paramMaxLengthExceeded": "This value is too long.",
+        "emailAddressBlocked": "This email address is not allowed. Please try another.",
+        "codeIncorrect": "Incorrect verification code. Check the code and try again.",
+        "passwordIncorrect": "Password is incorrect. Try again, or use another method.",
+        "passwordOrIdentifierIncorrect": "Incorrect email address or password. Try again, or use another method.",
+        "passwordLengthTooShort": "Passwords must be 8 characters or more.",
+        "passwordNotStrongEnough": "Your password isn't strong enough. Please choose a stronger password.",
+        "passwordPwned": "This password has been found in a data breach. Please choose a different password.",
+        "passwordPwnedSignIn": "Your password was found in a data breach. Please reset your password to continue.",
+        "passwordValidationFailed": "Password validation failed. Please try a different password.",
+        "newPasswordMatchesCurrent": "Your new password must be different from your current password.",
+        "passwordSizeExceeded": "Your password is too long. Please choose a shorter password.",
+        "notAllowedAccess": "Access is not allowed for this account.",
+        "sessionExists": "You are already signed in.",
+        "captchaInvalid": "Security verification failed. Please try again.",
+        "captchaUnavailable": "Security verification is temporarily unavailable. Please try again."
+      }
+    }
+  },
+  "buyerErrors": {
+    "offlineConnection": "You appear to be offline. Reconnect and try again.",
+    "networkConnection": "We couldn't connect to HåfaPass right now. Please try again.",
+    "tooManyRequests": "Too many attempts. Please wait a moment and try again.",
+    "codes": {
+      "checkout_busy": "Checkout is busy. Please try again.",
+      "waiting_room_required": "Please join the waiting room before continuing to checkout.",
+      "waiting_room_network_limit": "Too many people on this network are waiting for this event right now. Wait a moment and try again.",
+      "invalid_waiting_room_id": "Your waiting room session could not be verified. Refresh this page to rejoin.",
+      "price_changed": "Ticket price changed. Review the updated total before paying.",
+      "sales_closed": "These tickets are not currently on sale.",
+      "attendee_grouping_changed": "Pass details changed. Review your attendees and try again.",
+      "age_confirmation_refresh_required": "Please refresh to confirm age requirements before continuing.",
+      "unsupported_pdf_text": "The PDF cannot display some text on this ticket. Your ticket and QR code on this page are still valid.",
+      "offer_withdrawn": "This waitlist offer is no longer available.",
+      "upload_temporarily_unavailable": "File uploads are temporarily unavailable. Please try again in a moment.",
+      "no_change": "This event has no change that offers a refund.",
+      "wrong_event": "This event change does not belong to this order.",
+      "change_not_refundable": "Self-serve refunds are offered when an event is postponed or its start time changes. Contact the organizer or HåfaPass support about other changes.",
+      "ordered_after_change": "This order was placed after the event changed, so it is not eligible for a change refund.",
+      "accepted_later_change": "You kept your tickets after a later change to this event, so this earlier change no longer offers a refund.",
+      "event_cancelled": "Cancelled events are refunded automatically.",
+      "event_closed": "Change refunds are closed for this event.",
+      "event_not_found": "This event could not be found.",
+      "deadline_passed": "Change refunds closed when the event started.",
+      "no_tickets": "No active tickets on this order can be refunded."
+    }
+  },
+  "partnerStats": {
+    "title": "Partner Stats",
+    "loadingStats": "Loading partner stats...",
+    "invalidLink": "This link is invalid or has expired.",
+    "expiredLink": "This link has expired.",
+    "revokedLink": "This link has been revoked.",
+    "errorLoading": "Unable to load stats. Please try again.",
+    "visits": "Visits",
+    "sales": "Sales",
+    "grossCharged": "Gross Charged",
+    "refunds": "Refunds",
+    "refunded": "Refunded",
+    "netCharged": "Net Charged",
+    "unitsSold": "Units Sold",
+    "unitsReturned": "Units Returned",
+    "netUnits": "Net Units",
+    "admissionCredentials": "Admission Credentials",
+    "admitted": "Admitted",
+    "bookedCommission": "Booked Commission",
+    "expiresAt": "Link expires",
+    "noCredential": "No credential found in the URL.",
+    "shareStats": "Share Stats",
+    "copyStatsLink": "Copy Stats Link",
+    "rotateLink": "Rotate Link",
+    "revokeLink": "Revoke Link",
+    "linkCopied": "Link copied!",
+    "linkCreated": "Stats link created",
+    "linkRotated": "Stats link rotated",
+    "linkRevoked": "Stats link revoked",
+    "confirmRevoke": "Revoke this stats link? The partner will no longer be able to view their stats.",
+    "confirmRotate": "Rotate this stats link? The old link will stop working immediately.",
+    "visitsByDate": "Visits by Date",
+    "salesByDate": "Sales by Completion Date",
+    "refundsByDate": "Refunds by Date",
+    "date": "Date",
+    "event": "Event",
+    "calculated": "Calculated"
   }
 }

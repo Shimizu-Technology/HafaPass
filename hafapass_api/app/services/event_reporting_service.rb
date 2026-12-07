@@ -38,7 +38,8 @@ class EventReportingService
   def self.filter_channel(orders, channel)
     case channel
     when nil then orders
-    when "online" then orders.where("orders.source IS NULL OR orders.source NOT IN (?)", %w[box_office guest_list])
+    when "online" then orders.where("orders.source IS NULL OR orders.source NOT IN (?)", ["box_office", *Order::COMP_SOURCES])
+    when "guest_list" then orders.where(source: Order::COMP_SOURCES)
     else orders.where(source: channel)
     end
   end

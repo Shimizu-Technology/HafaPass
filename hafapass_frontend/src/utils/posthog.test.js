@@ -97,6 +97,27 @@ describe('PostHog configuration and gating', () => {
     expect(options.api_host).toBe('https://eu.i.posthog.com')
   })
 
+  it('strips the entire hash fragment on /partner-stats to prevent credential leak', () => {
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/partner-stats#secret-token')).toBe(
+      'https://hafapass.app/partner-stats',
+    )
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/partner-stats#abc123xyz')).toBe(
+      'https://hafapass.app/partner-stats',
+    )
+    // Case-insensitive: React Router matches /Partner-Stats too
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/Partner-Stats#secret-token')).toBe(
+      'https://hafapass.app/Partner-Stats',
+    )
+    // Percent-encoded path: /%70artner-stats decodes to /partner-stats
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/%70artner-stats#secret-token')).toBe(
+      'https://hafapass.app/%70artner-stats',
+    )
+    // Other pages with bare fragments should NOT have them stripped
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/events/guam-fest#tickets')).toBe(
+      'https://hafapass.app/events/guam-fest#tickets',
+    )
+  })
+
   it('redacts sensitive query params, hash params, and credential path segments', () => {
     const raw = 'https://hafapass.app/checkout/guam-fest?event=123&token=secret_tok&session_id=cs_live_123&payment_intent=pi_123&payment_intent_client_secret=pi_123_secret_abc&code=oauth_code&state=oauth_state&email=buyer%40example.com&utm_source=ig#token=hash_tok&section=summary'
     const sanitized = sanitizeUrlForAnalytics(raw)

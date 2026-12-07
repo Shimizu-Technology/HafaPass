@@ -145,6 +145,43 @@ class Rack::Attack
     waiver_signing_token_digest.call(req)
   end
 
+  # ─── Partner Stats Lookup ─────────────────────────────────────────────────
+  # Public partner stats lookup (no account required). Credential arrives in
+  # JSON body, never in query params. Rate-limit by both IP and token digest.
+  partner_stats_lookup_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).downcase.match?(
+      %r{\A/+api/+v1/+partner_stats/+lookup(?:\.[^/]+)?/*\z}
+    )
+  end
+  partner_stats_token_digest = lambda do |req|
+    next unless partner_stats_lookup_request.call(req)
+    next req.env["hafapass.partner_stats_token_digest"] if req.env.key?("hafapass.partner_stats_token_digest")
+
+    credential = begin
+      if req.media_type == "application/json"
+        raw = req.body.read(16_385)
+        req.body.rewind
+        body = raw && raw.bytesize <= 16_384 ? JSON.parse(raw) : {}
+        body.is_a?(Hash) ? body["credential"].to_s.strip : ""
+      else
+        ""
+      end
+    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError
+      ""
+    end
+    req.env["hafapass.partner_stats_token_digest"] = credential.present? ? Digest::SHA256.hexdigest(credential) : nil
+  end
+  throttle("partner-stats-lookup/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_PARTNER_STATS_PER_IP_10M", 60) },
+    period: 10.minutes) do |req|
+    req.ip if partner_stats_lookup_request.call(req)
+  end
+  throttle("partner-stats-lookup/token",
+    limit: proc { |_req| env_limit("RACK_ATTACK_PARTNER_STATS_PER_TOKEN_10M", 20) },
+    period: 10.minutes) do |req|
+    partner_stats_token_digest.call(req)
+  end
+
   # ─── General Throttles ────────────────────────────────────────────────────
 
   throttle("box-office-card-status/user-order", limit: 6, period: 1.minute) do |req|

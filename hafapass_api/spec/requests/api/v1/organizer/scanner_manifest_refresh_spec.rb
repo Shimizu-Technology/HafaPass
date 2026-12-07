@@ -208,4 +208,121 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
     expect(response).to have_http_status(:forbidden)
   end
+
+  context "sponsor label cache invalidation (p1.20)" do
+    around do |ex|
+      keys = %w[HAFAPASS_ENCRYPTED_DELIVERY_WRITES HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT]
+      original = ENV.to_h.slice(*keys)
+      keys.each { |key| ENV.delete(key) }
+      ex.run
+    ensure
+      keys.each { |key| original.key?(key) ? ENV[key] = original[key] : ENV.delete(key) }
+    end
+
+    let(:sponsor) { organization.sponsors.create!(name: "Neon Sponsor", contact_email: "neon@example.test") }
+    let(:package) do
+      organization.sponsor_packages.create!(name: "Neon pkg", sponsor: sponsor, event: event,
+        claim_deadline_at: 2.days.from_now.change(usec: 0))
+    end
+    let(:allocation) do
+      a = ticket_type.inventory_allocations.build
+      InventoryAllocationManager.new(a).save!(name: "Neon hold", purpose: "sponsor", quantity: 4)
+      a
+    end
+
+    before do
+      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+      Sponsors::PackageManager.new(package, actor: owner).link!(allocation)
+      Sponsors::PackageManager.new(package.reload, actor: owner).open!
+      ticket.update!(inventory_allocation: allocation.reload)
+    end
+
+    it "invalidates a warm manifest for a direct-ticket event when the sponsor display name changes" do
+      device_id = register("sponsor-rename-direct")
+      get manifest_path(device_id), headers: headers
+      digest = response.parsed_body.fetch("digest")
+      expect(response.parsed_body.dig("payload", "tickets", 0, "sponsor_comp_label")).to eq("Sponsor comp · Neon Sponsor")
+      gen_before = event.reload.admission_manifest_generation
+
+      patch "/api/v1/organizer/sponsors/#{sponsor.id}",
+        headers: headers, params: { name: "Renamed Sponsor" }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(event.reload.admission_manifest_generation).to eq(gen_before + 1)
+
+      expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+      expect(response.parsed_body).not_to include("unchanged" => true)
+      expect(response.parsed_body.dig("payload", "tickets", 0, "sponsor_comp_label")).to eq("Sponsor comp · Renamed Sponsor")
+    end
+
+    it "invalidates a warm manifest for a pass-child event when the sponsor display name changes" do
+      sale_event = create(:event, :published, organizer_profile: profile)
+      pass_type = create(:ticket_type, event: sale_event, admissions_per_night: 1, price_cents: 0)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: event, position: 0)
+      pass_hold = pass_type.inventory_allocations.build
+      InventoryAllocationManager.new(pass_hold).save!(name: "Pass hold", purpose: "sponsor", quantity: 4)
+      pass_pkg = organization.sponsor_packages.create!(name: "Pass pkg", sponsor: sponsor, event: sale_event,
+        claim_deadline_at: 2.days.from_now.change(usec: 0))
+      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+      Sponsors::PackageManager.new(pass_pkg, actor: owner).link!(pass_hold)
+
+      device_id = register("sponsor-pass-child")
+      get manifest_path(device_id), headers: headers
+      digest = response.parsed_body.fetch("digest")
+      gen_before = event.reload.admission_manifest_generation
+
+      patch "/api/v1/organizer/sponsors/#{sponsor.id}",
+        headers: headers, params: { name: "New Pass Name" }, as: :json
+      expect(response).to have_http_status(:ok)
+      # pass_type is linked via TicketTypeIncludedEvent to event; the bump covers event
+      expect(event.reload.admission_manifest_generation).to be >= gen_before + 1
+
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+      expect(response.parsed_body).not_to include("unchanged" => true)
+    end
+
+    it "invalidates warm reuse when a hold is unlinked" do
+      device_id = register("link-unlink")
+      get manifest_path(device_id), headers: headers
+      digest = response.parsed_body.fetch("digest")
+      gen_before = event.reload.admission_manifest_generation
+
+      # close, release all unreserved stock, then unlink
+      mgr = Sponsors::PackageManager.new(package.reload, actor: owner)
+      mgr.close!
+      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+      Sponsors::PackageManager.new(package.reload, actor: owner).release!(allocation.reload,
+        quantity: allocation.reload.quantity)
+      Sponsors::PackageManager.new(package.reload, actor: owner).unlink!(allocation.reload)
+      expect(event.reload.admission_manifest_generation).to eq(gen_before + 1)
+
+      expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+      expect(response.parsed_body).not_to include("unchanged" => true)
+    end
+
+    it "rejects a warm pre-p1.20 confirmation cache key lacking the /sponsor-N segment" do
+      device_id = register("pre-p120")
+      get manifest_path(device_id), headers: headers
+      digest = response.parsed_body.fetch("digest")
+      rev = event.age_rule_version
+      gen = event.reload.admission_manifest_generation
+
+      # Add a walk-up ticket so the rebuilt manifest has a different digest,
+      # then clear the warm cache and write only the stale (pre-p1.20) key.
+      # The controller reads the NEW key (with /sponsor-N); the stale key should
+      # not certify → builder runs → content changed → response is not unchanged.
+      walk_up = create(:ticket, event: event, order: create(:order, event: event), ticket_type: ticket_type)
+      cache.clear
+      stale_key = "admissions/manifest_confirmed/#{event.id}/#{gen}/age-#{Admissions::IdEvidence::FORMAT}-#{rev}"
+      cache.write(stale_key, { "digest" => digest, "version" => 1,
+        "age_rule_format" => Admissions::IdEvidence::FORMAT, "age_rule_revision" => rev,
+        "service_day_ends_at" => 1.day.from_now.iso8601(6) })
+
+      expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
+      get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
+      expect(response.parsed_body).not_to include("unchanged" => true)
+      expect(response.parsed_body.dig("payload", "tickets").pluck("ticket_id")).to include(walk_up.id)
+    end
+  end
 end
