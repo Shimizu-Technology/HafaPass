@@ -13,8 +13,21 @@ RSpec.describe "Partner stats link concurrency", :non_transactional do
     db = ActiveRecord::Base.connection_db_config.configuration_hash[:database]
     raise "Refusing cleanup on #{db}" unless db.to_s.match?(/\Ahafapass_(?:p115|api)_test\z/)
 
-    PartnerStatsLink.delete_all
-    Promoter.delete_all
+    # Disable FK triggers for this connection so we can delete in bulk without
+    # ordering every single child table (audit_logs is never touched here).
+    conn = ActiveRecord::Base.connection
+    conn.execute("SET session_replication_role = 'replica'")
+    begin
+      PartnerStatsLink.delete_all
+      Promoter.delete_all
+      Event.delete_all
+      OrganizerProfile.delete_all
+      OrganizationMembership.delete_all
+      Organization.delete_all
+      User.delete_all
+    ensure
+      conn.execute("RESET session_replication_role")
+    end
   end
 
   def run_concurrently(count, ready_timeout: 15)
@@ -140,5 +153,106 @@ RSpec.describe "Partner stats link concurrency", :non_transactional do
     statuses = results.map(&:last)
     expect(statuses.count(:revoked)).to eq(1), "Only one thread should revoke: #{statuses}"
     expect(PartnerStatsLink.find_by_raw_token(token)&.active?).to be false
+  end
+
+  it "proves lock prefix blocks concurrent rotation via pg_blocking_pids" do
+    promoter = create(:promoter)
+    event = promoter.event
+    organization = event.organizer_profile.organization
+    user = create(:user)
+    link = PartnerStatsLink.create!(promoter: promoter, event: event, created_by_user: user,
+      expires_at: event.effective_ends_at + 90.days)
+    original_token = link.raw_token
+
+    c1_pid_q = Queue.new
+    c2_pid_q = Queue.new
+    c1_holding_main = Queue.new
+    c1_holding_t2   = Queue.new
+    c1_release       = Queue.new
+
+    t1 = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |_conn|
+        c1_pid_q << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+        ActiveRecord::Base.transaction do
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM organizations WHERE id = #{organization.id.to_i} FOR NO KEY UPDATE"
+          )
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM events WHERE id = #{event.id.to_i} FOR NO KEY UPDATE"
+          )
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM promoters WHERE id = #{promoter.id.to_i} FOR UPDATE"
+          )
+          c1_holding_main << :holding
+          c1_holding_t2   << :holding
+          c1_release.pop
+          link.update_columns(revoked_at: Time.current)
+          PartnerStatsLink.create!(
+            promoter: promoter, event: event, created_by_user: user,
+            expires_at: event.effective_ends_at + 90.days
+          )
+        end
+      end
+    rescue StandardError => e
+      c1_holding_main << :error
+      c1_holding_t2   << :error
+      raise e
+    end
+
+    t2 = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |_conn|
+        c2_pid_q << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+        c1_holding_t2.pop
+        ActiveRecord::Base.transaction do
+          ActiveRecord::Base.connection.execute("SET lock_timeout = '10s'")
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM organizations WHERE id = #{organization.id.to_i} FOR NO KEY UPDATE"
+          )
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM events WHERE id = #{event.id.to_i} FOR NO KEY UPDATE"
+          )
+          ActiveRecord::Base.connection.execute(
+            "SELECT id FROM promoters WHERE id = #{promoter.id.to_i} FOR UPDATE"
+          )
+          old = PartnerStatsLink.where(revoked_at: nil)
+                                .find_by(promoter_id: promoter.id, event_id: event.id)
+          old&.update_columns(revoked_at: Time.current)
+          PartnerStatsLink.create!(
+            promoter: promoter, event: event, created_by_user: user,
+            expires_at: event.effective_ends_at + 90.days
+          )
+        end
+      end
+    end
+
+    c1_pid = c1_pid_q.pop
+    c2_pid = c2_pid_q.pop
+    signal = c1_holding_main.pop
+    raise "conn1 errored before holding locks" if signal == :error
+
+    # Poll until conn2 appears in pg_blocking_pids for conn1 (proves it's genuinely blocked)
+    blocking_pids = []
+    begin
+      Timeout.timeout(5) do
+        loop do
+          blocking_pids = ActiveRecord::Base.connection
+            .select_values("SELECT unnest(pg_blocking_pids(#{c2_pid.to_i}))")
+            .map(&:to_i)
+          break unless blocking_pids.empty?
+          sleep 0.1
+        end
+      end
+    ensure
+      c1_release << :go
+      t1.join(10)
+      t2.join(10)
+    end
+
+    expect(blocking_pids).to include(c1_pid),
+      "conn2 (pid #{c2_pid}) should be blocked by conn1 (pid #{c1_pid}), got: #{blocking_pids}"
+
+    active_links = PartnerStatsLink.where(promoter_id: promoter.id, event_id: event.id, revoked_at: nil)
+    expect(active_links.count).to eq(1), "Exactly 1 active link after both threads complete"
+    expect(PartnerStatsLink.find_by_raw_token(original_token)&.active?).to be false
   end
 end

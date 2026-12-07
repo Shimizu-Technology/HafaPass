@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient, { setAuthTokenGetter } from '../../api/client'
+import { PartnerSalesReport } from './EventReportViews'
 import SalesToolsPage from './SalesToolsPage'
 
 vi.mock('react-i18next', () => ({
@@ -94,9 +95,56 @@ describe('Partner stats link controls on SalesToolsPage', () => {
   })
 
   it('shows controls for finance-only user (view_finance: true, manage_marketing: false)', async () => {
-    setupApi({ view_finance: true, manage_marketing: false })
-    renderPage()
-    await waitFor(() => expect(screen.queryByText('partnerStats.shareStats')).not.toBeInTheDocument())
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(window, 'prompt').mockReturnValue(null)
+
+    // Batch GET for initial links (empty — no active link yet)
+    apiClient.get.mockResolvedValueOnce({ data: { links: [] } })
+
+    const data = {
+      partners: [{ partner_id: 7, name: 'Finance Partner', code: 'FIN1', visits: 0, sales: 0,
+        gross_charged_cents: 0, refunded_cents: 0, net_charged_cents: 0, net_units: 0, admitted: 0,
+        commission: { booked_cents: 0 }, disputes: {} }],
+      totals: null, calculated_at: null, commission_base: '',
+      visits_by_date: [], sales_by_completion_date: [], refunds_by_refund_date: [],
+    }
+    const user = userEvent.setup()
+    render(<PartnerSalesReport data={data} eventId={42} />)
+
+    // Finance-only: StatsLinkSection loads, Share stats button visible
+    expect(await screen.findByText('partnerStats.shareStats')).toBeInTheDocument()
+
+    // POST create
+    apiClient.post.mockResolvedValueOnce({
+      data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' },
+    })
+    await user.click(screen.getByText('partnerStats.shareStats'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links', { promoter_id: 7 },
+    ))
+
+    // POST reveal/copy
+    apiClient.post.mockResolvedValueOnce({ data: { fragment_url: 'test-token-xyz' } })
+    await user.click(await screen.findByText('partnerStats.copyStatsLink'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links/reveal', { promoter_id: 7 },
+    ))
+
+    // POST rotate (rotate button always visible alongside copy when active)
+    apiClient.post.mockResolvedValueOnce({
+      data: { id: 2, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' },
+    })
+    await user.click(await screen.findByText('partnerStats.rotateLink'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links/rotate', { promoter_id: 7 },
+    ))
+
+    // POST revoke
+    apiClient.post.mockResolvedValueOnce({ data: { id: 2, active: false, revoked_at: '2026-12-08T00:00:00Z' } })
+    await user.click(await screen.findByText('partnerStats.revokeLink'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/42/partner_stats_links/revoke', { promoter_id: 7 },
+    ))
   })
 
   it('hides controls for marketing-only user (view_finance: false, manage_marketing: true)', async () => {
