@@ -426,6 +426,7 @@ function StatsLinkSection({ eventId, partners }) {
   const [links, setLinks] = useState({})
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
     if (!eventId) return
@@ -440,7 +441,7 @@ function StatsLinkSection({ eventId, partners }) {
         if (err.response?.status !== 404) setLoadError(true)
       })
       .finally(() => setLoaded(true))
-  }, [eventId])
+  }, [eventId, retryCount])
 
   const handleUpdate = useCallback((promoterId, linkData) => {
     setLinks(prev => ({ ...prev, [promoterId]: linkData }))
@@ -451,8 +452,8 @@ function StatsLinkSection({ eventId, partners }) {
   if (loadError) {
     return <section className="mt-6 space-y-2">
       <p role="alert" className="text-sm text-red-600">{t('partnerStats.errorLoading')}</p>
-      <button type="button" className="btn-secondary text-xs" onClick={() => { setLoadError(false); setLoaded(false) }}>
-        Try again
+      <button type="button" className="btn-secondary text-xs" onClick={() => { setLoadError(false); setLoaded(false); setRetryCount(c => c + 1) }}>
+        {t('common.retry')}
       </button>
     </section>
   }

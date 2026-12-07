@@ -17,8 +17,15 @@ class Api::V1::PartnerStatsController < ApplicationController
       return
     end
 
+    # Require JSON content-type so form-encoded bodies cannot bypass throttling.
+    unless request.content_type&.start_with?("application/json")
+      render json: { error: "invalid_credential" }, status: :bad_request
+      return
+    end
+
     # Reject oversized bodies before parsing (defence against memory/CPU abuse).
-    if request.content_length.to_i > 16_384
+    # Check both Content-Length and actual body size (handles chunked transfer).
+    if request.content_length.to_i > 16_384 || request.raw_post.bytesize > 16_384
       render json: { error: "invalid_credential" }, status: :content_too_large
       return
     end

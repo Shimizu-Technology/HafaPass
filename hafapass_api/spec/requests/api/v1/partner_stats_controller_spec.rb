@@ -131,6 +131,14 @@ RSpec.describe "Public partner stats lookup", type: :request do
         params: { credential: "a" * 20_000 }, as: :json
       expect(response).to have_http_status(:content_too_large)
     end
+
+    it "rejects form-encoded body (must be JSON content-type)" do
+      post "/api/v1/partner_stats/lookup",
+        params: "credential=#{link.raw_token}",
+        headers: { "Content-Type" => "application/x-www-form-urlencoded" }
+      expect(response).to have_http_status(:bad_request)
+      expect(response.parsed_body["error"]).to eq("invalid_credential")
+    end
   end
 
   describe "uniform error body" do
