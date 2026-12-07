@@ -11,7 +11,7 @@ RSpec.describe "Partner stats link concurrency", :non_transactional do
 
   after do
     db = ActiveRecord::Base.connection_db_config.configuration_hash[:database]
-    raise "Refusing cleanup on #{db}" unless db.to_s.match?(/\Ahafapass_(?:p115|api)_test\z/)
+    raise "Refusing cleanup on #{db}" unless db.to_s.match?(/\Ahafapass_(?:p115\w*|api)_test\z/)
 
     # Disable FK triggers for this connection so we can delete in bulk without
     # ordering every single child table (audit_logs is never touched here).
