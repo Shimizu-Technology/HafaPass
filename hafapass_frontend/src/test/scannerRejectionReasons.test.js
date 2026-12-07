@@ -11,8 +11,9 @@ it('has localized guidance for every scanner denial code', () => {
     ...reconciler.matchAll(/reason_code: "([a-z_]+)"|return "([a-z_]+)"|return \[nil, (?:nil|entry|ticket), "([a-z_]+)"\]|return \[ticket, entry, "([a-z_]+)"\]/g),
     ...ticket.matchAll(/return "([a-z_]+)"/g),
   ].map(match => match.slice(1).find(Boolean))
-  const successful = new Set(['admitted', 'exited', 're_entered', 'admission_reversed'])
-  const denials = [...new Set(codes)].filter(code => !successful.has(code))
+  // The server accepts the ID denial as a recorded door action.
+  const accepted = new Set(['admitted', 'exited', 're_entered', 'admission_reversed', 'id_denied'])
+  const denials = [...new Set(codes)].filter(code => !accepted.has(code))
   expect(denials).toContain('device_authorization_expired')
   expect(denials).toContain('pass_container')
   for (const code of denials) {

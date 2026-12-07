@@ -5,9 +5,13 @@ export function journalExport(eventId, identity, actions) {
     schema: 'hafapass-admission-journal-v1', event_id: Number(eventId), device_id: identity.device_id,
     exported_at: new Date().toISOString(),
     actions: actions.map(({ action_uuid, kind, source, sequence, manifest_version, occurred_at,
-      ticket_id, credential_hash, client_status, reverses_action_uuid, confirmed }) => ({
+      ticket_id, credential_hash, client_status, reverses_action_uuid, confirmed, manifest_digest, id_check_capable, id_check_outcome, id_check }) => ({
       action_uuid, kind, source, sequence, manifest_version, occurred_at,
       ticket_id, credential_hash, client_status, reverses_action_uuid,
+      ...(manifest_digest !== undefined ? { manifest_digest } : {}),
+      ...(id_check_capable !== undefined ? { id_check_capable } : {}),
+      ...(id_check_outcome !== undefined ? { id_check_outcome } : {}),
+      ...(id_check !== undefined ? { id_check } : {}),
       ...(confirmed === true ? { confirmed: true } : {}),
     })),
   }

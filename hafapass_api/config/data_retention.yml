@@ -250,6 +250,15 @@
         "reason"
       ]
     },
+    "door_id_prompts": {
+      "category": "scanner/device data",
+      "period": "6_minutes_after_expiry",
+      "trigger": "expires_at",
+      "action": "delete",
+      "pii_columns": [
+        "credential_hash"
+      ]
+    },
     "event_day_rehearsal_reviews": {
       "category": "logs/audit",
       "period": "7_years_after_year_end",
@@ -1526,6 +1535,10 @@
       "created_at": "system",
       "credential_hash": "pii",
       "event_id": "system",
+      "id_check_min_age": "non-personal",
+      "id_check_outcome": "non-personal",
+      "id_check_rule_version": "system",
+      "id_check_service_day": "system",
       "kind": "system",
       "manifest_version": "system",
       "metadata": "pii",
@@ -1894,6 +1907,22 @@
       "reason": "pii",
       "updated_at": "system",
       "urgent": "non-personal"
+    },
+    "door_id_prompts": {
+      "id": "system",
+      "event_id": "system",
+      "scanner_device_id": "system",
+      "ticket_id": "system",
+      "admission_action_id": "system",
+      "credential_hash": "pii",
+      "rule_version": "system",
+      "min_age": "non-personal",
+      "service_day": "system",
+      "issued_at": "system",
+      "expires_at": "system",
+      "consumed_at": "system",
+      "retired_at": "system",
+      "previous_prompt_ended_at": "system"
     },
     "event_day_rehearsal_reviews": {
       "id": "system",

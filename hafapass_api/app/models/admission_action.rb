@@ -10,7 +10,7 @@ class AdmissionAction < ApplicationRecord
   has_one :reversal_action, -> { result_accepted }, class_name: "AdmissionAction", foreign_key: :reverses_action_id,
     dependent: :restrict_with_error, inverse_of: :reverses_action
 
-  enum :kind, { admit: 0, reverse: 1, exit: 2, override: 3 }, prefix: true
+  enum :kind, { admit: 0, reverse: 1, exit: 2, override: 3, id_denied: 4 }, prefix: true
   enum :source, { online: 0, offline: 1, manual: 2 }, prefix: true
   enum :result, { accepted: 0, rejected: 1, conflict: 2 }, prefix: true
 
@@ -27,10 +27,15 @@ class AdmissionAction < ApplicationRecord
 
   attr_readonly :organization_id, :event_id, :ticket_id, :scanner_device_id, :actor_user_id,
     :reverses_action_id, :action_uuid, :kind, :source, :result, :reason_code, :credential_hash,
-    :manifest_version, :sequence, :occurred_at, :received_at, :occupancy_day, :attendee_snapshot, :metadata
+    :manifest_version, :sequence, :occurred_at, :received_at, :occupancy_day, :attendee_snapshot, :metadata,
+    :id_check_outcome, :id_check_min_age, :id_check_rule_version, :id_check_service_day
 
   before_update :prevent_mutation
   before_destroy :prevent_mutation
+
+  def submitted_kind
+    metadata["submitted_kind"] || kind
+  end
 
   private
 

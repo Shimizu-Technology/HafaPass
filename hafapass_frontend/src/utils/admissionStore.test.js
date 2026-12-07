@@ -5,7 +5,7 @@ import { signedManifest } from '../test/manifestFixture'
 import { effectiveLocalTicketState, evaluateLocalReEntry } from './reEntryRules'
 import {
   acknowledgeScanRejections, unacknowledgedScanRejections, applySyncResults, captureAdmissionAccessContext, captureOrganizationAdmissionContexts, canonicalJson, clearEventAdmissionData, clearAllAdmissionData, loadAuthorizedScanner, loadDevice, loadPendingDeviceIdentity, loadUsableManifest, localScanState, queueAdmission, queueReversal,
-  queuedActions, purgeExpiredAdmissionAccess, purgeRefusedAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
+  queueExit, queuedActions, purgeExpiredAdmissionAccess, purgeRefusedAdmissionAccess, invalidateManifestAccess, saveDevice, saveVerifiedManifest, sha256Hex,
   verifyManifestCandidate,
 } from './admissionStore'
 
@@ -55,6 +55,33 @@ describe('admissionStore', () => {
     expect(effectiveLocalTicketState(ticket, legacyRejected, eventMeta)).toMatchObject({ occupancyState: 'outside', enteredToday: false })
     expect(evaluateLocalReEntry({ manifestTicket: ticket, localState: legacyRejected, eventMeta }))
       .toMatchObject({ allowed: true, isReEntry: false, reEntryNumber: 0 })
+  })
+
+  it('clears proof from a rejected admission while keeping a newer pending exit', async () => {
+    const eventId = 97803
+    const device = { id: 91, identifier: 'rejected-proof', effective: true,
+      authorization_expires_at: new Date(Date.now() + 600_000).toISOString() }
+    const ticket = { ticket_id: 17, state: 'valid' }
+    const credentialHash = 'a'.repeat(64)
+    const checkedScope = { credential_hash: credentialHash, min_age: 18, rule_version: 1, service_day: '2027-04-19' }
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    const input = { eventId, deviceId: device.id, manifestVersion: 1, ticket, credentialHash, source: 'offline',
+      scannedAt: Date.parse('2027-04-19T00:00:00Z') }
+    const admission = await queueAdmission({ ...input, reEntryMode: 'exit_scan', confirmed: true,
+      idEvidence: { id_check_outcome: 'ok', id_check: checkedScope } })
+    const exit = await queueExit({ ...input, scannedAt: input.scannedAt + 30_000 })
+    expect(await localScanState(eventId, ticket.ticket_id)).toMatchObject({
+      status: 'exited_pending', action_uuid: exit.action_uuid, id_check_coverage: { action_uuid: admission.action_uuid },
+    })
+
+    await applySyncResults(eventId, device, [{ ...admission, result: 'rejected', reason_code: 'verification_required' }])
+    expect(await localScanState(eventId, ticket.ticket_id)).toMatchObject({
+      status: 'exited_pending', action_uuid: exit.action_uuid, id_check_coverage: null,
+    })
+
+    await applySyncResults(eventId, device, [{ ...exit, result: 'rejected', reason_code: 'not_inside' }])
+    expect(await localScanState(eventId, ticket.ticket_id)).toMatchObject({ status: 'rejected', id_check_coverage: null })
   })
 
   it('rolls back acknowledgement if the scanner account changes during deletion', async () => {

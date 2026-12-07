@@ -4,9 +4,14 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
-import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
+import * as admissionStore from '../../utils/admissionStore'
+import { clearAllAdmissionData, clearEventAdmissionData, loadAuthorizedScanner, localScanState, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
 import { MANIFEST_REFRESH_INTERVAL_MS, MANIFEST_REFRESH_JITTER_MS, MANIFEST_STALE_AFTER_MS } from '../../utils/manifestRefresh'
+import { journalExport, parseJournal } from '../../utils/admissionJournal'
+import { completeScannerBinding, withdrawScannerBinding } from '../../utils/scannerAccountBinding'
+import * as reEntryRules from '../../utils/reEntryRules'
+import { offlineIdScope } from '../../utils/scannerAgeRules'
 import ScannerPage from './ScannerPage'
 
 const camera = vi.hoisted(() => ({ constraints: [], deviceCalls: [], callbacks: [], failConstraints: null }))
@@ -63,6 +68,7 @@ beforeEach(async () => {
   camera.callbacks = []
   camera.failConstraints = null
   window.localStorage.clear()
+  window.sessionStorage.clear()
   window.localStorage.setItem('hafapass_scanner_user_id', 'offline-clarity-staff')
   await clearAllAdmissionData()
   await clearEventAdmissionData(eventId)
@@ -74,6 +80,105 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   await clearAllAdmissionData()
   window.localStorage.clear()
+})
+
+describe('offline photo ID verification', () => {
+  const eventMeta = { id: eventId, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' }
+  const ageOptions = { schema_version: 2, age_rule_format: 1, age_rule_revision: 3, event: eventMeta }
+
+  it('uses the signed service day until its boundary and then derives the current day', () => {
+    const dayEndsAt = '2027-04-19T19:00:00.000Z'
+    const payload = { ...ageOptions, generated_at: '2027-04-19T18:59:00.000Z',
+      event: { ...eventMeta, service_day: '2027-04-19', service_day_ends_at: dayEndsAt } }
+    const entry = { credential_hash: 'a'.repeat(64), id_check: { min_age: 18, rule_version: 3 } }
+    const fallback = vi.spyOn(reEntryRules, 'serviceDayString')
+    const boundary = Date.parse(dayEndsAt)
+
+    expect(offlineIdScope(entry, payload, boundary - 1).service_day).toBe('2027-04-19')
+    expect(fallback).not.toHaveBeenCalled()
+    expect(offlineIdScope(entry, payload, boundary).service_day).toBe('2027-04-20')
+    expect(fallback).toHaveBeenCalledWith(boundary, payload.event)
+  })
+
+  it('keeps the denial and later admission in the exported journal without marking the denial inside', async () => {
+    const entry = await ticket(501, 'synthetic-id-qr', {
+      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'verify', stored_door_alert_label: 'Verify crew pass',
+      door_check_mode: 'verify', door_alert_label: 'CHECK ID · 18+ · Verify crew pass', waiver_signed: false,
+    })
+    await prepareOffline([entry], ageOptions)
+    expect(screen.queryByText('Age rules not loaded · check ID manually')).not.toBeInTheDocument()
+    const dateFormat = vi.spyOn(Intl, 'DateTimeFormat')
+    await enterCode('synthetic-id-qr')
+    const first = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
+    expect(within(first).getByText(/born on or before/)).toBeInTheDocument()
+    expect(dateFormat).toHaveBeenCalledWith('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+    expect(within(first).getByText('Verify crew pass')).toBeInTheDocument()
+    expect(within(first).getByText('Waiver missing: verify')).toBeInTheDocument()
+    fireEvent.click(within(first).getByRole('button', { name: 'Deny ID' }))
+    await waitFor(async () => expect(await queuedActions(eventId, device.id)).toHaveLength(1))
+    const denied = await localScanState(eventId, entry.ticket_id)
+    expect(denied.occupancy_state).toBeUndefined()
+    expect(denied.pending_id_denial).toHaveProperty('occurred_at')
+    await dismiss()
+
+    await enterCode('synthetic-id-qr')
+    const next = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
+    expect(within(next).getByText(/previous ID denial/i)).toBeInTheDocument()
+    fireEvent.click(within(next).getByRole('button', { name: 'ID OK & Admit' }))
+    await waitFor(async () => expect(await queuedActions(eventId, device.id)).toHaveLength(2))
+    const saved = await queuedActions(eventId, device.id)
+    const journal = parseJournal(JSON.stringify(journalExport(eventId, { device_id: device.id }, saved)), eventId)
+    expect(journal.actions.map(action => [action.kind, action.id_check_outcome])).toEqual([['id_denied', 'denied'], ['admit', 'ok']])
+    expect(journal.actions[0].id_check).toMatchObject({
+      credential_hash: entry.credential_hash, rule_version: 3, min_age: 18, service_day: reEntryRules.serviceDayString(Date.now(), eventMeta),
+    })
+    expect(journal.actions[0].manifest_digest).toEqual(journal.actions[1].manifest_digest)
+    expect(await localScanState(eventId, entry.ticket_id)).toMatchObject({ occupancy_state: 'inside', pending_id_denial: denied.pending_id_denial })
+  })
+
+  it.each([[18, 'Re-entry · check wristband'], [21, 'Re-entry · check ID']])(
+    'presents the appropriate re-entry check at age %s with an 18+ prior proof', async (minAge, label) => {
+      const entry = await ticket(502, 'synthetic-re-entry-qr', {
+        state: 'admitted', occupancy_state: 'outside', occupancy_day: reEntryRules.serviceDayString(Date.now(), eventMeta),
+        last_entry_at: new Date(Date.now() - 30_000).toISOString(),
+        id_check: { min_age: minAge, rule_version: 3, timezone: 'Pacific/Guam' },
+        stored_door_check_mode: 'instant', door_check_mode: 'verify',
+      })
+      entry.id_check_coverage = { outcome: 'ok', credential_hash: entry.credential_hash,
+        min_age: 18, rule_version: 2, service_day: entry.occupancy_day }
+      await prepareOffline([entry], ageOptions)
+      await enterCode('synthetic-re-entry-qr')
+      expect(await screen.findByRole('dialog', { name: label })).toBeInTheDocument()
+      expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+    },
+  )
+
+  it('shows the offline manual check and the clock hint when a known revision is newer', async () => {
+    window.sessionStorage.setItem(`hafapass:scanner-age:v2:offline-clarity-staff:${eventId}`, JSON.stringify({ revision: 4, skewMs: 6 * MINUTE }))
+    await prepareOffline([], ageOptions)
+    expect(screen.getByText('Age rules not loaded · check ID manually')).toBeInTheDocument()
+    expect(screen.getByText(/clock differed from the server by more than 5 minutes/)).toBeInTheDocument()
+  })
+
+  it('does not use another scanner owner’s saved revision or clock for the same event', async () => {
+    const previousOwner = 'offline-clarity-staff'
+    window.sessionStorage.setItem(`hafapass:scanner-age:v2:${previousOwner}:${eventId}`, JSON.stringify({ revision: 6, skewMs: 7 * MINUTE }))
+    await prepareOffline([], ageOptions)
+    expect(screen.getByText(/clock differed from the server by more than 5 minutes/)).toBeInTheDocument()
+    cleanup()
+    await clearEventAdmissionData(eventId)
+    completeScannerBinding('next-scanner-staff')
+    const entry = await ticket(504, 'other-scanner-credential', {
+      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'instant', door_check_mode: 'verify',
+    })
+    await prepareOffline([entry], ageOptions)
+    expect(screen.queryByText('Age rules not loaded · check ID manually')).not.toBeInTheDocument()
+    expect(screen.queryByText(/clock differed from the server by more than 5 minutes/)).not.toBeInTheDocument()
+    await enterCode('other-scanner-credential')
+    expect(await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })).toBeInTheDocument()
+  })
 })
 
 describe('offline scan results', () => {
@@ -224,12 +329,12 @@ describe('offline attendee search', () => {
 describe('connected scanner', () => {
   let serverManifest
   let manifestFailure
-  async function prepareOnline(tickets, options = {}) {
+  async function prepareOnline(tickets, options = {}, serverNow) {
     serverManifest = await signedManifest(eventId, tickets, options)
     manifestFailure = null
     apiClient.get.mockImplementation(url => {
       if (url === '/organizer/events') return Promise.resolve({ data: { events: [{ id: eventId, status: 'published', title: 'Clarity event' }] } })
-      if (url.endsWith('/manifest')) return manifestFailure ? Promise.reject(manifestFailure) : Promise.resolve({ data: serverManifest })
+      if (url.endsWith('/manifest')) return manifestFailure ? Promise.reject(manifestFailure) : Promise.resolve({ data: { ...serverManifest, server_now: serverNow } })
       if (url.endsWith('/search')) return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
       return Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } })
     })
@@ -381,7 +486,7 @@ describe('connected scanner', () => {
 
   it('asks for background lists by digest, and an unchanged reply only renews the list age', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
-    await prepareOnline([await ticket(581, 'same-qr')])
+    await prepareOnline([await ticket(581, 'same-qr')], { age_rule_format: 1, age_rule_revision: 1 })
     const atSetup = manifestCalls()
     const saved = serverManifest
     expect(manifestRequests().at(-1)[1]?.params).toBeUndefined()
@@ -390,16 +495,112 @@ describe('connected scanner', () => {
       : Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } }))
     await advanceToRefresh()
     await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
-    expect(manifestRequests().at(-1)[1].params).toEqual({ background: 1, known_digest: saved.digest })
+    expect(manifestRequests().at(-1)[1].params).toEqual({ background: 1, known_digest: saved.digest, id_check_capable: true, age_rule_format: 1, age_rule_revision: 1 })
     await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated just now'))
     openDetails()
     expect(screen.getByText(/Saved ticket list · version 1 · 1 ticket/)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it.each([{}, { age_rule_format: 1, age_rule_revision: 1 }])('requests a full list for missing or stale age markers %o', async markers => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
+    window.sessionStorage.setItem(`hafapass:scanner-age:v2:offline-clarity-staff:${eventId}`, JSON.stringify({ revision: 2 }))
+    await prepareOnline([], markers)
+    const atSetup = manifestCalls()
+    serverManifest = await signedManifest(eventId, [], { version: 2, age_rule_format: 1, age_rule_revision: 2 })
+    await advanceToRefresh()
+    await waitFor(() => expect(manifestCalls()).toBe(atSetup + 1))
+    expect(manifestRequests().at(-1)[1].params).toEqual({ id_check_capable: true })
+    openDetails()
+    expect(await screen.findByText(/Saved ticket list · version 2/)).toBeInTheDocument()
+  })
+
+  it('drops the previous account’s in-memory clock and revision on the same mounted scanner', async () => {
+    await prepareOnline([], { age_rule_format: 1, age_rule_revision: 6 }, new Date(Date.now() + 7 * MINUTE).toISOString())
+    expect(screen.getByText(/clock differed from the server by more than 5 minutes/)).toBeInTheDocument()
+    const next = await signedManifest(eventId, [], { age_rule_format: 1, age_rule_revision: 3 })
+    const previousGet = apiClient.get.getMockImplementation()
+    apiClient.get.mockImplementation((url, ...args) => url.endsWith('/manifest') ? Promise.resolve({ data: next }) : previousGet(url, ...args))
+    await act(async () => {
+      withdrawScannerBinding()
+      await clearAllAdmissionData()
+      completeScannerBinding('another-live-staff')
+    })
+    const retry = await screen.findByRole('button', { name: 'Retry event search' })
+    fireEvent.click(retry)
+    await waitFor(() => expect(window.sessionStorage.getItem(`hafapass:scanner-age:v2:another-live-staff:${eventId}`)).toBe(JSON.stringify({ revision: 3 })))
+    expect(screen.queryByText(/clock differed from the server by more than 5 minutes/)).not.toBeInTheDocument()
+  })
+
+  async function prepareOnlineDenial() {
+    const entry = await ticket(601, 'synthetic-peer-denial')
+    const scope = { credential_hash: entry.credential_hash, min_age: 18, rule_version: 1,
+      service_day: reEntryRules.serviceDayString(Date.now(), { timezone: 'Pacific/Guam' }) }
+    await prepareOnline([entry], { schema_version: 2, age_rule_format: 1, age_rule_revision: 1 })
+    const normalPost = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, ...args) => url.endsWith('/scan')
+      ? Promise.resolve({ data: { status: 'verification_required', verification_required: true,
+        ticket: { ...entry, door_check_mode: 'verify', id_check_scope: scope, id_check_required: true } } })
+      : normalPost(url, ...args))
+    return entry
+  }
+
+  it.each(['accepted', 'rejected'])('shows an exact %s denial ACK written by a peer before its own sync', async verdict => {
+    const entry = await prepareOnlineDenial()
+    const queue = admissionStore.queueAdmission
+    let denial
+    vi.spyOn(admissionStore, 'queueAdmission').mockImplementation(async input => {
+      denial = await queue(input)
+      await admissionStore.applySyncResults(eventId, device, [{
+        action_uuid: denial.action_uuid, kind: 'id_denied', result: verdict,
+        ticket_id: verdict === 'accepted' ? entry.ticket_id : null,
+        reason_code: verdict === 'accepted' ? 'id_denied' : 'verification_required',
+      }])
+      return denial
+    })
+    await enterCode('synthetic-peer-denial')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })).getByRole('button', { name: 'Deny ID' }))
+    expect(await screen.findByText(verdict === 'accepted' ? 'Denial recorded. Occupancy is unchanged.' : 'ID denial could not be recorded')).toBeInTheDocument()
+    expect(screen.queryByText('Sending the denial to the server.')).not.toBeInTheDocument()
+    expect((await localScanState(eventId, entry.ticket_id)).occupancy_state).toBeUndefined()
+    expect(await queuedActions(eventId, device.id)).toHaveLength(0)
+    const owner = 'offline-clarity-staff'
+    const receipt = admissionStore.localDenialReceipt
+    expect(await receipt(eventId, device.id, entry.ticket_id, denial.action_uuid, owner)).toMatchObject({ result: verdict })
+    expect(await receipt(eventId, device.id + 1, entry.ticket_id, denial.action_uuid, owner)).toBeNull()
+    expect(await receipt(eventId, device.id, entry.ticket_id, denial.action_uuid, 'another-staff')).toBeNull()
+    expect(await receipt(eventId + 1, device.id, entry.ticket_id, denial.action_uuid, owner)).toBeNull()
+    expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(false)
+  })
+
+  it('keeps the next scan visible when a peer acknowledges an earlier denial', async () => {
+    const entry = await prepareOnlineDenial()
+    let failSync
+    const pendingSync = new Promise((_resolve, reject) => { failSync = reject })
+    const normalPost = apiClient.post.getMockImplementation()
+    apiClient.post.mockImplementation((url, ...args) => url.endsWith('/sync') ? pendingSync : normalPost(url, ...args))
+    await enterCode('synthetic-peer-denial')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })).getByRole('button', { name: 'Deny ID' }))
+    await waitFor(() => expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(true))
+    await dismiss()
+    await enterCode('unknown-after-denial')
+    expect(await screen.findByText('Invalid ticket')).toBeInTheDocument()
+    const [denial] = await queuedActions(eventId, device.id)
+    await act(async () => {
+      await admissionStore.applySyncResults(eventId, device, [{
+        action_uuid: denial.action_uuid, ticket_id: entry.ticket_id, kind: 'id_denied', result: 'accepted', reason_code: 'id_denied',
+      }])
+      failSync(new Error('Synthetic sync timeout'))
+      await pendingSync.catch(() => {})
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled())
+    expect(screen.getByText('Invalid ticket')).toBeInTheDocument()
+    expect(screen.queryByText('Denial recorded. Occupancy is unchanged.')).not.toBeInTheDocument()
+  })
+
   it('cancels a background poll for Sync now and aborts downloads when the page closes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], shouldAdvanceTime: true })
-    await prepareOnline([await ticket(591, 'sync-qr')])
+    await prepareOnline([await ticket(591, 'sync-qr')], { age_rule_format: 1, age_rule_revision: 1 })
     const atSetup = manifestCalls()
     const synced = serverManifest
     const held = []

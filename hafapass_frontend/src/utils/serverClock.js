@@ -14,10 +14,10 @@ export function syncServerClock(serverNow) {
   clockSample = { timestamp, clientNow, monotonicNow: performance.now() }
 }
 
-export function getServerNow() {
+export function getServerNow(fallbackOffsetMs = 0) {
   return clockSample
     ? clockSample.clientNow + (performance.now() - clockSample.monotonicNow) + serverClockOffsetMs
-    : Date.now()
+    : Date.now() + fallbackOffsetMs
 }
 
 function translationLanguage(locale) {
