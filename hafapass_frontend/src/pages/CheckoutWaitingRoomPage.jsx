@@ -11,6 +11,13 @@ import {
   updateWaitingRoomProgress,
   waitingRoomVisitorId,
 } from '../utils/checkoutWaitingRoom'
+import {
+  confirmApiEventIdentity,
+  getConfirmedApiEventIdentity,
+  resolvePartnerNavigation,
+  waitingRoomCarrySearch,
+} from '../utils/marketplaceAttribution'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 
 function formatBandWaitEstimate(band, rate, beforeSalesOpen, t) {
   if (!band || !Number.isFinite(rate) || rate <= 0) return null
@@ -37,13 +44,53 @@ export default function CheckoutWaitingRoomPage() {
   const { t, i18n } = useTranslation()
   const retryNoticeId = useId()
   const selection = location.state
-  const [entry, setEntry] = useState(null)
+  const selectionMatchesSlug = Boolean(
+    selection?.event && (selection.event.slug === slug || selection.event.redirected_from === slug),
+  )
+  const [entryState, setEntryState] = useState(null)
+  const entry = entryState?.requestedSlug === slug ? entryState.data : null
   const [error, setError] = useState(null)
   const [placeLost, setPlaceLost] = useState(false)
   const [retryAt, setRetryAt] = useState(0)
   const [retrySeconds, setRetrySeconds] = useState(0)
   const refresh = useRef(null)
-  const eventTitle = selection?.event?.title || entry?.title
+  const eventTitle = (selectionMatchesSlug ? selection.event.title : null) || entry?.title
+  const confirmedForSlug = getConfirmedApiEventIdentity(slug)
+  const confirmedMatchesEntry = confirmedForSlug && (entry?.event_id == null || String(confirmedForSlug.eventId) === String(entry.event_id))
+    ? confirmedForSlug
+    : null
+  const resolvedEventId = entry?.event_id ?? confirmedMatchesEntry?.eventId ?? null
+  const resolvedSlug = entry?.slug || confirmedMatchesEntry?.slug || slug
+  const resolvedPreviousSlugs = entry?.previous_slugs ?? confirmedMatchesEntry?.previousSlugs ?? null
+  const resolvedRedirectedFrom = entry?.redirected_from
+    ?? (entry?.slug && entry.slug !== slug ? slug : null)
+    ?? confirmedMatchesEntry?.redirectedFrom
+    ?? null
+  const {
+    validation: activeValidation,
+    handoff: activeRefHandoff,
+    getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
+    awaitPendingValidation: awaitPendingRefValidation,
+  } = usePartnerRefValidation({
+    search: location.search,
+    routeSlug: slug,
+    eventSlug: resolvedSlug,
+    eventId: resolvedEventId,
+    previousSlugs: resolvedPreviousSlugs,
+    redirectedFrom: resolvedRedirectedFrom,
+    carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
+    apiClient,
+  })
+
+  useEffect(() => {
+    setEntryState(null)
+    setError(null)
+    setPlaceLost(false)
+    setRetryAt(0)
+    setRetrySeconds(0)
+  }, [slug])
   const salesOpenAt = entry?.sales_open_at && Date.parse(entry.sales_open_at)
   const salesOpenLabel = Number.isFinite(salesOpenAt) && new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -105,28 +152,79 @@ export default function CheckoutWaitingRoomPage() {
         if (abort.signal.aborted) return
         clearRetryWindow()
         setError(null)
+        if (data.event_id != null) {
+          confirmApiEventIdentity({
+            eventId: data.event_id,
+            slug: data.slug || slug,
+            previousSlugs: data.previous_slugs,
+            redirectedFrom: data.redirected_from || (data.slug && data.slug !== slug ? slug : null),
+          })
+        }
         if (data.status === 'admitted' || data.status === 'disabled') {
           const destination = data.slug || slug
+          const apiConfirmed = getConfirmedApiEventIdentity(destination) || getConfirmedApiEventIdentity(slug)
+          const destinationEventId = data.event_id ?? apiConfirmed?.eventId ?? null
+          const matchingConfirmed = apiConfirmed && (destinationEventId == null || String(apiConfirmed.eventId) === String(destinationEventId))
+            ? apiConfirmed
+            : null
+          const destinationTarget = {
+            slug: destination,
+            eventId: destinationEventId,
+            previousSlugs: data.previous_slugs ?? matchingConfirmed?.previousSlugs ?? null,
+            redirectedFrom: data.redirected_from ?? (destination !== slug ? slug : null) ?? matchingConfirmed?.redirectedFrom ?? null,
+          }
+          const latestRefValidation = (await awaitPendingRefValidation(destinationTarget)) || getLatestRefValidation()
+          if (abort.signal.aborted) return
           clearWaitingRoomBestPosition(slug)
           if (destination !== slug) clearWaitingRoomBestPosition(destination)
           if (data.status === 'admitted') saveWaitingRoomAdmission(destination, data)
           else clearWaitingRoomAdmission(destination)
 
+          const { ref: carryRef, dropInvalidRef, carry: nextCarry } = resolvePartnerNavigation(
+            location.search,
+            destinationTarget,
+            latestRefValidation,
+            { eventId: destinationEventId, carried: selection?.partnerRefCarry, handoff: selection?.partnerRefHandoff },
+          )
+          const nextHandoff = !nextCarry && !dropInvalidRef && carryRef
+            ? getActiveRefHandoff(destinationTarget, carryRef)
+            : null
+          const carrySearch = waitingRoomCarrySearch(location.search, {
+            ref: carryRef,
+            dropInvalidRef,
+          })
+
           const freshSeatHold = !selection?.seatHoldToken || Date.parse(selection.seatHoldExpiresAt) > Date.now()
-          const hasSelection = Boolean(selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0)))
+          const hasSelection = Boolean(selectionMatchesSlug && (selection?.lineItems?.length || (selection?.catalogSelections && Object.values(selection.catalogSelections).some(v => v?.quantity > 0))))
           if (destination === slug && hasSelection && freshSeatHold) {
-            const state = data.status === 'disabled' && selection.event
+            const baseState = data.status === 'disabled' && selection.event
               ? { ...selection, event: { ...selection.event, checkout_waiting_room_enabled: false } }
-              : selection
-            navigate(`/checkout/${slug}${location.search}`, { replace: true, state })
+              : { ...selection }
+            if (nextCarry) {
+              baseState.partnerRefCarry = nextCarry
+              delete baseState.partnerRefHandoff
+            } else {
+              delete baseState.partnerRefCarry
+              if (nextHandoff) baseState.partnerRefHandoff = nextHandoff
+              else delete baseState.partnerRefHandoff
+            }
+            navigate(`/checkout/${slug}${carrySearch}`, { replace: true, state: baseState })
           } else {
-            navigate(`/events/${destination}${location.search}#tickets`, { replace: true })
+            const destState = nextCarry
+              ? { partnerRefCarry: nextCarry }
+              : nextHandoff
+                ? { partnerRefHandoff: nextHandoff }
+                : undefined
+            navigate(`/events/${destination}${carrySearch}#tickets`, {
+              replace: true,
+              state: destState,
+            })
           }
           return
         }
         if (data.status === 'rejoin') {
           clearWaitingRoomBestPosition(slug)
-          setEntry(null)
+          setEntryState(null)
           setPlaceLost(true)
           needsRejoin = true
           // Keep checking whether the room has been turned off.
@@ -137,14 +235,14 @@ export default function CheckoutWaitingRoomPage() {
         needsRejoin = false
         setPlaceLost(false)
         const progress = updateWaitingRoomProgress(slug, data)
-        setEntry({ ...data, ...progress })
+        setEntryState({ requestedSlug: slug, data: { ...data, ...progress } })
         // An older API can omit the interval during a rolling deploy.
         const delay = typeof data.poll_after === 'number' ? data.poll_after : 2 + Math.random()
         timer = setTimeout(() => { void poll() }, delay * 1_000)
       } catch (failure) {
         if (abort.signal.aborted) return
         if (failure.response?.data?.code === TICKET_SELECTION_UNAVAILABLE) {
-          setEntry(null)
+          setEntryState(null)
           setPlaceLost(false)
           clearRetryWindow()
           setError('ticketSelectionUnavailable')
@@ -191,16 +289,10 @@ export default function CheckoutWaitingRoomPage() {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [slug, location.search, selection, navigate])
+  }, [slug, location.search, selection, selectionMatchesSlug, navigate, getLatestRefValidation, getActiveRefHandoff, awaitPendingRefValidation])
 
   const retryCoolingDown = retrySeconds > 0
   const selectionUnavailable = error === 'ticketSelectionUnavailable'
-  let backToEvent = `/events/${slug}${location.search}`
-  if (selectionUnavailable && selection?.waitlistOfferToken) {
-    const reselectParams = new URLSearchParams(location.search)
-    reselectParams.set('waitlist_offer', selection.waitlistOfferToken)
-    backToEvent = `/events/${slug}?${reselectParams}`
-  }
   const showAction = placeLost || error === 'pollError'
   const numberFormatter = new Intl.NumberFormat(i18n.resolvedLanguage)
   const statusText = (() => {
@@ -265,9 +357,42 @@ export default function CheckoutWaitingRoomPage() {
             {t(placeLost ? 'checkoutWaitingRoom.rejoin' : 'checkoutWaitingRoom.tryAgain')}
           </button>
         )}
-        <Link to={backToEvent} state={{ browseFrom: selection?.browseFrom }} className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">
-          {t('checkout.backToEvent')}
-        </Link>
+        {(() => {
+          const backOutcome = resolvePartnerNavigation(
+            location.search,
+            {
+              slug: resolvedSlug,
+              eventId: resolvedEventId,
+              previousSlugs: resolvedPreviousSlugs,
+              redirectedFrom: resolvedRedirectedFrom,
+            },
+            activeValidation,
+            { eventId: resolvedEventId, carried: selection?.partnerRefCarry, handoff: selection?.partnerRefHandoff },
+          )
+          const backHandoff = !backOutcome.carry && !backOutcome.dropInvalidRef && backOutcome.ref
+            ? activeRefHandoff
+            : null
+          const backState = backOutcome.carry
+            ? { partnerRefCarry: backOutcome.carry }
+            : backHandoff
+              ? { partnerRefHandoff: backHandoff }
+              : undefined
+          const backParams = new URLSearchParams(waitingRoomCarrySearch(location.search, {
+            ref: backOutcome.ref,
+            dropInvalidRef: backOutcome.dropInvalidRef,
+          }))
+          // A paused selection returns to the event with its waitlist offer reopened.
+          if (selectionUnavailable && selection?.waitlistOfferToken) backParams.set('waitlist_offer', selection.waitlistOfferToken)
+          return (
+            <Link
+              to={`/events/${slug}${backParams.size ? `?${backParams}` : ''}`}
+              state={{ ...backState, browseFrom: selection?.browseFrom }}
+              className="mt-4 inline-flex min-h-11 items-center font-semibold text-brand-700 underline"
+            >
+              {t('checkout.backToEvent')}
+            </Link>
+          )
+        })()}
       </div>
     </div>
   )

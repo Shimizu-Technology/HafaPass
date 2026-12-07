@@ -21,7 +21,21 @@ import PaymentModeBanner from '../components/PaymentModeBanner'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { CheckoutAttemptConflict, checkoutBuyerIdentity, checkoutBuyerMatches, checkoutAttemptCurrent, activeCheckoutBuyerBound, recordCheckoutOutcome, checkoutDefinitelyRejected, clearActiveCheckout, clearCheckoutAttempt, getCheckoutAttempt, prepareCheckoutAttempt, getActiveCheckout, orderAccessHeaders, saveActiveCheckout } from '../utils/orderAccess'
-import { MAX_LOOKUP_CODE_LENGTH, anonymousId, capturePromoterRef, checkoutCarrySearch, currentAttribution, promoterRefFor, trackFunnel } from '../utils/marketplaceAttribution'
+import {
+  MAX_LOOKUP_CODE_LENGTH,
+  anonymousId,
+  checkoutCarrySearch,
+  confirmApiEventIdentity,
+  currentAttribution,
+  getConfirmedApiEventIdentity,
+  hasAnyFreshPromoterRef,
+  parsePromoterRef,
+  resolvePartnerNavigation,
+  resolvePromoterRef,
+  trackFunnel,
+  waitingRoomCarrySearch,
+} from '../utils/marketplaceAttribution'
+import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import { parseFeeTerms } from '../utils/feeTerms'
 import { SellerLine } from '../components/PriceDisclosure'
 import { estimateCheckoutLine } from '../utils/checkoutEstimate'
@@ -34,6 +48,8 @@ import { isClerkEnabled } from '../utils/demoMode'
 import DemoCheckoutNotice from '../demo/DemoCheckoutNotice'
 import AgeDisclosureSection from '../components/checkout/AgeDisclosureSection'
 import { ageCheckboxLabel, ageScopeKey, buildAgeAcknowledgementPayload, isValidModernAgeDisclosure, selectedAgeEntries } from '../utils/ageDisclosure'
+
+export const PARTNER_REF_SUBMIT_WAIT_MS = 4000
 
 export default function CheckoutPage() {
   const { slug } = useParams()
@@ -314,6 +330,19 @@ function CheckoutContent({ buyerId }) {
   const initialClassified = rawInitialEvent ? classifyEventResponse(rawInitialEvent) : null
   const initialEvent = initialClassified && initialClassified.kind !== 'malformed' ? initialClassified.data : null
   const [event, setEvent] = useState(initialEvent)
+  const [confirmedPartnerEvent, setConfirmedPartnerEvent] = useState(() => getConfirmedApiEventIdentity(slug))
+  const confirmedPartnerEventRef = useRef(confirmedPartnerEvent)
+  confirmedPartnerEventRef.current = confirmedPartnerEvent
+  const [identitySettledForSlug, setIdentitySettledForSlug] = useState(() => (confirmedPartnerEvent ? slug : null))
+  const pendingIdentityRef = useRef(null)
+  const updateConfirmedPartnerEvent = useCallback(apiEvent => {
+    const confirmed = confirmApiEventIdentity(apiEvent)
+    if (!confirmed) return null
+    confirmedPartnerEventRef.current = confirmed
+    setConfirmedPartnerEvent(confirmed)
+    setIdentitySettledForSlug(slug)
+    return confirmed
+  }, [slug])
   const contentLanguage = useContentLanguage()
   const contentLanguageRef = useRef(contentLanguage)
   contentLanguageRef.current = contentLanguage
@@ -328,12 +357,6 @@ function CheckoutContent({ buyerId }) {
   const catalogSelectionsRef = useRef(catalogSelections)
   catalogSelectionsRef.current = catalogSelections
   const [hasInitialCatalogSelection] = useState(() => Boolean(navigationMatches && location.state?.catalogSelections && Object.values(location.state.catalogSelections).some(v => v?.quantity > 0)))
-  const returnToWaitingRoom = useCallback(selection => {
-    clearWaitingRoomAdmission(slug)
-    navigate(`${waitingRoomPath(slug)}${location.search}`, {
-      replace: true, state: { ...location.state, lineItems: selection, catalogSelections: catalogSelectionsRef.current },
-    })
-  }, [slug, location.search, location.state, navigate])
   const waitlistOfferToken = location.state?.waitlistOfferToken || null
   const waitlistOffer = waitlistOfferToken ? location.state?.waitlistOffer || null : null
   const seatHoldToken = location.state?.seatHoldToken || null
@@ -342,9 +365,8 @@ function CheckoutContent({ buyerId }) {
   const liveMoneyProof = location.state?.liveMoneyProof === true
   // A code from the event page link (?code=) is applied once the summary is
   // ready; it also loads hidden ticket types the code unlocked, so a reload
-  // keeps the selection. A promoter's ?ref= rides along the same way.
+  // keeps the selection. A partner's ?ref= rides along independently.
   const carriedCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().slice(0, MAX_LOOKUP_CODE_LENGTH)
-  const carriedRef = new URLSearchParams(location.search).get('ref') || promoterRefFor(slug)
   const lineItemsKey = selectionSignature(lineItems)
   currentRoute.current = {
     slug,
@@ -380,7 +402,80 @@ function CheckoutContent({ buyerId }) {
     && currentRoute.current.liveMoneyProof === context.liveMoneyProof
     && currentRoute.current.carriedCode === context.carriedCode
     && currentRoute.current.lineItemsKey === context.lineItemsKey, [])
-  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: new URLSearchParams(location.search).get('ref') })}`
+  const checkoutPartnerTarget = {
+    slug: confirmedPartnerEvent?.slug || slug,
+    eventId: confirmedPartnerEvent?.eventId ?? null,
+    previousSlugs: confirmedPartnerEvent?.previousSlugs ?? null,
+    redirectedFrom: confirmedPartnerEvent?.redirectedFrom ?? null,
+  }
+  const checkoutPartnerTargetRef = useRef(checkoutPartnerTarget)
+  checkoutPartnerTargetRef.current = checkoutPartnerTarget
+  const {
+    validation: activeRefValidation,
+    handoff: activeRefHandoff,
+    getLatestValidation: getLatestRefValidation,
+    getActiveHandoff: getActiveRefHandoff,
+    ensureValidation: ensureRefValidation,
+  } = usePartnerRefValidation({
+    search: location.search,
+    routeSlug: slug,
+    eventSlug: checkoutPartnerTarget.slug,
+    eventId: checkoutPartnerTarget.eventId,
+    previousSlugs: checkoutPartnerTarget.previousSlugs,
+    redirectedFrom: checkoutPartnerTarget.redirectedFrom,
+    carried: location.state?.partnerRefCarry,
+    handoff: location.state?.partnerRefHandoff,
+    enabled: Boolean(event) && identitySettledForSlug === slug,
+    apiClient,
+  })
+  const returnToWaitingRoom = useCallback(selection => {
+    clearWaitingRoomAdmission(slug)
+    const target = checkoutPartnerTargetRef.current
+    const { ref, dropInvalidRef, carry } = resolvePartnerNavigation(
+      location.search,
+      target,
+      getLatestRefValidation(),
+      { eventId: target.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
+    )
+    const nextHandoff = !carry && !dropInvalidRef && ref
+      ? getActiveRefHandoff(target, ref)
+      : null
+    const nextSearch = waitingRoomCarrySearch(location.search, { ref, dropInvalidRef })
+    const nextState = { ...location.state, lineItems: selection, catalogSelections: catalogSelectionsRef.current }
+    if (carry) {
+      nextState.partnerRefCarry = carry
+      delete nextState.partnerRefHandoff
+    } else {
+      delete nextState.partnerRefCarry
+      if (nextHandoff) nextState.partnerRefHandoff = nextHandoff
+      else delete nextState.partnerRefHandoff
+    }
+    navigate(`${waitingRoomPath(slug)}${nextSearch}`, {
+      replace: true, state: nextState,
+    })
+  }, [slug, location.search, location.state, navigate, getLatestRefValidation, getActiveRefHandoff])
+  const { ref: eventPathRef, dropInvalidRef: eventPathDropInvalidRef, carry: eventPathCarry } = resolvePartnerNavigation(
+    location.search,
+    checkoutPartnerTarget,
+    activeRefValidation,
+    { eventId: checkoutPartnerTarget.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
+  )
+  const eventPathHandoff = !eventPathCarry && !eventPathDropInvalidRef && eventPathRef
+    ? activeRefHandoff
+    : null
+  const eventPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: eventPathRef })}`
+  const eventPathState = {
+    ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
+    ...(eventPathCarry
+      ? { partnerRefCarry: eventPathCarry }
+      : eventPathHandoff
+        ? { partnerRefHandoff: eventPathHandoff }
+        : {}),
+  }
+  const eventPathNavOptionsRef = useRef({ replace: true })
+  eventPathNavOptionsRef.current = Object.keys(eventPathState).length > 0
+    ? { replace: true, state: eventPathState }
+    : { replace: true }
   const reselectPath = waitlistOfferToken
     ? `${eventPath}${eventPath.includes('?') ? '&' : '?'}waitlist_offer=${encodeURIComponent(waitlistOfferToken)}`
     : eventPath
@@ -580,7 +675,7 @@ function CheckoutContent({ buyerId }) {
         recordEventRequestFailure(requestToken)
         return { status: 'needs_reselection' }
       }
-      navigate(reselectPath, { replace: true })
+      navigate(reselectPath, eventPathNavOptionsRef.current)
       return { status: 'conflict' }
     }
 
@@ -697,10 +792,6 @@ function CheckoutContent({ buyerId }) {
   }, [hasEvent, contentLanguage, slug, liveMoneyProof, carriedCode, visitContextKey, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   useEffect(() => {
-    capturePromoterRef(location.search, slug)
-  }, [location.search, slug])
-
-  useEffect(() => {
     if (!autoCode.current || !validateCode.current || orderData || step !== 'info' || !lineItems?.length) return
     const code = autoCode.current
     autoCode.current = null
@@ -790,6 +881,7 @@ function CheckoutContent({ buyerId }) {
       expectedActiveId = String(id)
       paymentContext.current = { ...context, orderId: String(id) }
       invalidateEventSync({ clearVerified: false })
+      if (order.event) updateConfirmedPartnerEvent(order.event)
       setEvent(order.event)
       setOrderData(order)
       setCheckoutRecovered(true)
@@ -808,7 +900,7 @@ function CheckoutContent({ buyerId }) {
       }
     }).finally(() => { if (!cancelled && contextCurrent(context)) setRecovering(false) })
     return () => { cancelled = true }
-  }, [navigate, slug, location.pathname, location.search, location.key, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, invalidateEventSync])
+  }, [navigate, slug, location.pathname, location.search, location.key, recoveryVersion, captureContext, contextCurrent, returnToWaitingRoom, invalidateEventSync, updateConfirmedPartnerEvent])
 
   const retrySavedCheckout = () => {
     setError(null)
@@ -825,7 +917,7 @@ function CheckoutContent({ buyerId }) {
     setError(null)
     setSubmitError(null)
     // Re-select against current inventory and load fresh buyer terms/config.
-    navigate(eventPath, { replace: true })
+    navigate(eventPath, eventPathNavOptionsRef.current)
   }
 
   useEffect(() => {
@@ -844,6 +936,12 @@ function CheckoutContent({ buyerId }) {
     setConfigAttempt(attempt => attempt + 1)
   }
 
+  const confirmedEventIdMismatch = Boolean(
+    confirmedPartnerEvent?.eventId != null
+    && event?.id != null
+    && String(confirmedPartnerEvent.eventId) !== String(event.id),
+  )
+
   useEffect(() => {
     if (!location.pathname.startsWith('/checkout/') || cancelledCleanupRequired) return
     // Recovery owns any earlier outcome, even a legacy attempt created with a
@@ -852,11 +950,15 @@ function CheckoutContent({ buyerId }) {
       || canStartNewCheckout || checkoutNeedsRecovery) return
     if (!lineItems || (lineItems.length === 0 && !hasInitialCatalogSelection)) {
       const activeOrderId = getActiveCheckout(slug)
-      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, { replace: true })
+      if (checkoutBuyerMatches(slug) && !activeOrderId && !getCheckoutAttempt(slug) && !new URLSearchParams(location.search).has('resume')) navigate(eventPath, eventPathNavOptionsRef.current)
+      return
+    }
+    if (confirmedEventIdMismatch) {
+      navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     if (event && !selectionMatchesEvent(event, lineItems, slug, catalogSelections) && !(lineItems.length === 0 && hasInitialCatalogSelection)) {
-      navigate(eventPath, { replace: true })
+      navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     if (!event) {
@@ -891,7 +993,7 @@ function CheckoutContent({ buyerId }) {
         cancelEventRequest(requestToken)
       }
     }
-  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, location.pathname, location.search, location.key, recoveryVersion,
+  }, [slug, event, lineItems, hasInitialCatalogSelection, catalogSelections, navigate, liveMoneyProof, carriedCode, eventPath, reselectPath, confirmedEventIdMismatch, location.pathname, location.search, location.key, recoveryVersion,
     canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, captureContext, contextCurrent, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
 
   // Seeded carts recheck on arrival and after the server rejects stale age evidence.
@@ -922,6 +1024,50 @@ function CheckoutContent({ buyerId }) {
     }
   }, [slug, lineItems, liveMoneyProof, carriedCode, location.pathname, location.search, location.key, recoveryVersion, ageRefreshVersion,
     canStartNewCheckout, checkoutNeedsRecovery, cancelledCleanupRequired, waitlistOffer, selectedSeats, captureContext, beginEventRequest, applyValidatedEventResponse, recordEventRequestFailure, trackInFlightRequest, cancelEventRequest])
+
+  // Confirm API event identity and exact-case historical aliases before using
+  // partner attribution on direct checkout with staged route selection state.
+  useEffect(() => {
+    if (!location.pathname.startsWith('/checkout/')) return undefined
+    if (confirmedPartnerEventRef.current || !event || orderData || getActiveCheckout(slug) || getCheckoutAttempt(slug)) {
+      setIdentitySettledForSlug(slug)
+      return undefined
+    }
+    const needsLookup = Boolean(
+      parsePromoterRef(location.search)
+      || location.state?.partnerRefCarry
+      || location.state?.partnerRefHandoff
+      || hasAnyFreshPromoterRef(),
+    )
+    if (!needsLookup) {
+      setIdentitySettledForSlug(slug)
+      return undefined
+    }
+    let active = true
+    const context = captureContext()
+    const current = () => active && contextCurrent(context)
+    const promise = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
+      .then(res => {
+        const data = res?.data
+        if (!data || data.id == null || (data.slug !== slug && data.redirected_from !== slug)) return null
+        const confirmed = confirmApiEventIdentity(data)
+        if (current() && confirmed) {
+          confirmedPartnerEventRef.current = confirmed
+          setConfirmedPartnerEvent(confirmed)
+        }
+        return confirmed
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
+        if (current()) setIdentitySettledForSlug(slug)
+      })
+    pendingIdentityRef.current = { slug, promise }
+    return () => {
+      active = false
+      if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null
+    }
+  }, [slug, event, orderData, location.pathname, location.search, location.key, location.state?.partnerRefCarry, location.state?.partnerRefHandoff, liveMoneyProof, carriedCode, captureContext, contextCurrent])
 
   useEffect(() => {
     const expiresAt = orderData?.expires_at || seatHoldExpiresAt
@@ -1231,7 +1377,7 @@ function CheckoutContent({ buyerId }) {
         return
       }
       if (getActiveCheckout(slug) || getCheckoutAttempt(slug)) retrySavedCheckout()
-      else navigate(eventPath, { replace: true })
+      else navigate(eventPath, eventPathNavOptionsRef.current)
       return
     }
     const selectedCatalogEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
@@ -1265,7 +1411,7 @@ function CheckoutContent({ buyerId }) {
     const submitCurrent = () => contextCurrent(context) && activeSubmitRef.current === submitId
     const stopAfterRefreshConflict = result => {
       if (result?.status === 'needs_reselection') {
-        navigate(reselectPath, { replace: true })
+        navigate(reselectPath, eventPathNavOptionsRef.current)
         return true
       }
       return result?.status === 'conflict'
@@ -1345,7 +1491,7 @@ function CheckoutContent({ buyerId }) {
           setFormErrors({ catalog: t('buyer.Checkout.selectAtLeastOneItem') })
           return
         }
-        navigate(reselectPath, { replace: true })
+        navigate(reselectPath, eventPathNavOptionsRef.current)
         return
       }
 
@@ -1422,6 +1568,68 @@ function CheckoutContent({ buyerId }) {
         return
       }
 
+      let activeConfirmed = confirmedPartnerEventRef.current
+      if (!activeConfirmed && pendingIdentityRef.current?.slug === slug) {
+        activeConfirmed = await pendingIdentityRef.current.promise
+        if (!current()) return
+      }
+      if (activeConfirmed?.eventId != null && effectiveEvent?.id != null && String(activeConfirmed.eventId) !== String(effectiveEvent.id)) {
+        const resyncTarget = {
+          slug: activeConfirmed.slug || slug,
+          eventId: activeConfirmed.eventId,
+          previousSlugs: activeConfirmed.previousSlugs ?? null,
+          redirectedFrom: activeConfirmed.redirectedFrom ?? null,
+        }
+        const resyncNav = resolvePartnerNavigation(
+          location.search,
+          resyncTarget,
+          getLatestRefValidation(),
+          { eventId: activeConfirmed.eventId, carried: location.state?.partnerRefCarry, handoff: location.state?.partnerRefHandoff },
+        )
+        const resyncHandoff = !resyncNav.carry && !resyncNav.dropInvalidRef && resyncNav.ref
+          ? getActiveRefHandoff(resyncTarget, resyncNav.ref)
+          : null
+        const resyncPath = `/events/${slug}${checkoutCarrySearch({ code: carriedCode, ref: resyncNav.ref })}`
+        const resyncState = {
+          ...(location.state?.browseFrom ? { browseFrom: location.state.browseFrom } : {}),
+          ...(resyncNav.carry
+            ? { partnerRefCarry: resyncNav.carry }
+            : resyncHandoff
+              ? { partnerRefHandoff: resyncHandoff }
+              : {}),
+        }
+        navigate(resyncPath, Object.keys(resyncState).length > 0 ? { replace: true, state: resyncState } : { replace: true })
+        return
+      }
+      const partnerTarget = {
+        slug: activeConfirmed?.slug || slug,
+        eventId: activeConfirmed?.eventId ?? null,
+        previousSlugs: activeConfirmed?.previousSlugs ?? null,
+        redirectedFrom: activeConfirmed?.redirectedFrom ?? null,
+      }
+      const currentUrlRef = parsePromoterRef(location.search)
+      let latestRefValidation = null
+      if (currentUrlRef) {
+        let waitTimerId = null
+        try {
+          latestRefValidation = await Promise.race([
+            Promise.resolve(ensureRefValidation(partnerTarget, currentUrlRef)).catch(() => null),
+            new Promise(resolve => {
+              waitTimerId = window.setTimeout(() => resolve(null), PARTNER_REF_SUBMIT_WAIT_MS)
+            }),
+          ])
+        } finally {
+          if (waitTimerId != null) window.clearTimeout(waitTimerId)
+        }
+      }
+      if (!current()) return
+      const resolvedRefValidation = latestRefValidation || (currentUrlRef ? getLatestRefValidation() : null)
+      const effectiveReferralCode = resolvePromoterRef(
+        location.search,
+        partnerTarget,
+        partnerTarget.eventId,
+        resolvedRefValidation,
+      )
       trackFunnel(apiClient, effectiveEvent.id, 'checkout_started')
       const storedAttribution = currentAttribution()
       const payload = {
@@ -1490,7 +1698,7 @@ function CheckoutContent({ buyerId }) {
             })
           )
           : [],
-        referral_code: carriedRef,
+        referral_code: effectiveReferralCode,
         attribution: {
           source: new URLSearchParams(location.search).get('utm_source') || storedAttribution.source,
           medium: new URLSearchParams(location.search).get('utm_medium') || storedAttribution.medium,
@@ -1626,7 +1834,7 @@ function CheckoutContent({ buyerId }) {
           : canStartNewCheckout
           ? <button type="button" onClick={startNewCheckout} className="btn-primary mb-3">{t('buyer.Checkout.startANewCheckout')}</button>
           : <button type="button" onClick={retrySavedCheckout} className="btn-primary mb-3">{t('buyer.Checkout.retrySavedCheckout')}</button>}
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={eventPathState} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('buyer.Checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -1636,7 +1844,7 @@ function CheckoutContent({ buyerId }) {
     <div className="max-w-2xl mx-auto px-4 py-16">
       <div className="card p-8 text-center">
         <p role="alert" className="text-red-600 mb-4">{t('checkout.ticketSelectionUnavailable')}</p>
-        <Link to={reselectPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
+        <Link to={reselectPath} state={eventPathState} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -1687,7 +1895,7 @@ function CheckoutContent({ buyerId }) {
       <div className="card p-8 text-center" role="alert">
         <p className="text-red-600 mb-4">{t('checkout.feesUnavailable')}</p>
         <button type="button" onClick={retryFees} className="btn-primary mb-3">{t('checkout.retryFees')}</button>
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
+        <Link to={eventPath} state={eventPathState} className="mx-auto flex min-h-11 w-fit items-center font-semibold underline">{t('checkout.backToEvent')}</Link>
       </div>
     </div>
   )
@@ -1735,7 +1943,7 @@ function CheckoutContent({ buyerId }) {
       <SEO title={event ? t('buyer.Checkout.checkout', { value1: event.title }) : t('buyer.Checkout.checkout2')} noIndex />
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8">
         {/* Back link */}
-        <Link to={eventPath} state={{ browseFrom: location.state?.browseFrom }} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
+        <Link to={eventPath} state={eventPathState} className="inline-flex min-h-11 items-center gap-1.5 text-neutral-600 hover:text-neutral-900 mb-4 text-sm font-medium transition-colors">
           <ArrowLeft className="w-4 h-4" />
           {t('checkout.backToEvent')}
         </Link>
@@ -1804,7 +2012,7 @@ function CheckoutContent({ buyerId }) {
               )}
             </> : <>
               <p className="font-semibold">{t('buyer.Checkout.salesClosed')}</p>
-              <Link to={eventPath} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
+              <Link to={eventPath} state={eventPathState} className="mt-1 inline-flex min-h-11 items-center underline">{t('buyer.Checkout.returnToEvent')}</Link>
             </>}
           </div>
         )}
@@ -2420,7 +2628,7 @@ function CheckoutContent({ buyerId }) {
                   if (checkoutRecovered) {
                     // Recovery has the server order, not the original editable
                     // selection and buyer form. Re-select against fresh inventory.
-                    navigate(eventPath, { replace: true, state: { browseFrom: location.state?.browseFrom } })
+                    navigate(eventPath, eventPathNavOptionsRef.current)
                     return
                   }
                   invalidateEventSync()
@@ -2450,7 +2658,7 @@ function CheckoutContent({ buyerId }) {
               </div>
             )}
             {checkoutExpired && !submitting && (
-              <Link to={eventPath} replace className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
+              <Link to={eventPath} replace state={eventPathState} className="btn-primary mb-4 w-full">{t('buyer.Checkout.backToEvent')}</Link>
             )}
             <PaymentModeBanner mode={paymentMode} />
             <div className="relative z-[60]">

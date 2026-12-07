@@ -509,6 +509,8 @@ module Api
         json[:accepts_codes] = event.promo_codes.active_codes.exists?
         json[:checkout_waiting_room_enabled] = event.checkout_waiting_room_enabled? && !event.live_money_proof_candidate?
         json[:pricing_as_of] = at.utc.iso8601(3)
+        retired_slugs = event.slug_redirects.order(:id).pluck(:slug)
+        json[:previous_slugs] = retired_slugs if retired_slugs.any?
         json[:redirected_from] = params[:slug] if event.slug != params[:slug]
         json
       end

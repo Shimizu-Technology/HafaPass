@@ -484,8 +484,10 @@ class Rack::Attack
   end
 
   throttle("marketplace-landing/ip", limit: proc { |_req| env_limit("RACK_ATTACK_MARKETPLACE_LANDING_PER_IP_1M", 600) }, period: 1.minute) do |req|
-    marketplace_landing = req.path.start_with?("/api/v1/distribution_links/", "/api/v1/event_referrals/")
-    req.ip if marketplace_landing && req.get?
+    marketplace_landing =
+      (req.get? && req.path.start_with?("/api/v1/distribution_links/", "/api/v1/event_referrals/")) ||
+      (req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(%r{\A/+api/+v1/+partner_landings(?:\.[a-z0-9]+)?/*\z}))
+    req.ip if marketplace_landing
   end
 
   # Seat holds lock scarce, named inventory before checkout.

@@ -7,6 +7,7 @@ import EventDetailPage from './EventDetailPage'
 import CheckoutPage from './CheckoutPage'
 import OrderConfirmationPage from './OrderConfirmationPage'
 import apiClient from '../api/client'
+import { resetMemoryAttribution } from '../utils/marketplaceAttribution'
 
 vi.mock('../api/client', async importOriginal => ({
   ...(await importOriginal()),
@@ -104,6 +105,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '')
     window.sessionStorage.clear()
     window.localStorage.clear()
+    resetMemoryAttribution()
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
 
@@ -235,5 +237,47 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
 
     expect(await screen.findByText('Alumni Scholarship Fundraiser')).toBeInTheDocument()
     expect(screen.queryByText('Scholarship Fund Donation')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['old-API 404', 'CLASS98', 404, {}, 'CLASS98'],
+    ['explicit invalid ref', 'BOGUS98', 422, { valid: false }, null],
+  ])('submits the expected donation referral after %s', async (_scenario, ref, status, responseData, expectedRef) => {
+    const order = {
+      id: 778,
+      reference: 'HP-FUND-778',
+      status: 'completed',
+      event: fundraiserEvent,
+      order_items: [],
+      tickets: [],
+      confirmation_delivery: { status: 'delivered', simulated: true },
+    }
+    apiClient.get.mockImplementation(url => {
+      if (url === '/config') return Promise.resolve({ data: config })
+      if (url === '/orders/778') return Promise.resolve({ data: order })
+      return Promise.resolve({ data: fundraiserEvent })
+    })
+    apiClient.post.mockImplementation(url => {
+      if (url === '/partner_landings') return Promise.reject({ response: { status, data: responseData } })
+      if (url === '/orders') return Promise.resolve({ data: order })
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    renderApp(`/events/alumni-fundraiser?ref=${ref}`)
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/partner_landings', expect.objectContaining({ referral_code: ref })))
+    await user.click(await screen.findByRole('button', { name: '$25.00' }))
+    await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
+    const destination = '/checkout/alumni-fundraiser'
+    expect(screen.getByTestId('route').textContent).toBe(expectedRef ? `${destination}?ref=${expectedRef}` : destination)
+
+    await user.type(await screen.findByLabelText('Full name'), 'Demo Donor')
+    await user.type(screen.getByLabelText('Email address'), 'demo@example.invalid')
+    await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))
+    await user.click(screen.getByRole('button', { name: /Place Order.*\$25\.00/i }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/orders', expect.objectContaining({
+      referral_code: expectedRef,
+      catalog_items: [{ catalog_item_id: 101, quantity: 1, amount_cents: 2500 }],
+    })))
   })
 })

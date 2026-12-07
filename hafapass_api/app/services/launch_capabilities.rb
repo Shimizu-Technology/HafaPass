@@ -137,7 +137,7 @@ class LaunchCapabilities
 
       :recurring_events if action == "generate_recurrences" ||
         (%w[create update].include?(action) && params[:recurrence_rule].present?)
-    when "api/v1/organizer/catalog_items", "api/v1/organizer/promoters", "api/v1/organizer/communication_campaigns"
+    when "api/v1/organizer/catalog_items", "api/v1/organizer/communication_campaigns"
       :advanced_sales_tools unless %w[index show].include?(action)
     when "api/v1/ticket_transfers"
       :ticket_transfers unless action == "destroy"

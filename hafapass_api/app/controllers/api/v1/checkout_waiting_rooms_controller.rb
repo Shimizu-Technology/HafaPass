@@ -29,7 +29,9 @@ class Api::V1::CheckoutWaitingRoomsController < ApplicationController
 
     check_public_pass_selection!(event)
     ip_digest = Commerce::CheckoutIpDigest.call(ClientIp.bucket(request.env) || request.remote_ip)
-    render json: CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
+    payload = CheckoutWaitingRooms::Queue.new(event: event, visitor_id: visitor_id, ip_digest: ip_digest).status(join: join)
+    payload = payload.merge(redirected_from: params[:slug]) if event.slug != params[:slug]
+    render json: payload
   rescue Commerce::PublicPassAvailability::Unavailable => e
     render json: { code: Commerce::PublicPassAvailability::CODE, error: e.message }, status: :unprocessable_content
   rescue CheckoutWaitingRooms::Queue::NetworkLimit

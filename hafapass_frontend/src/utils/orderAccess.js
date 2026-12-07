@@ -26,8 +26,13 @@ export function bindOrderAccessOwner(owner, { withdraw = false } = {}) {
 }
 
 export function checkoutBuyerIdentity() {
-  // Written by ClerkProviderWrapper only after binding the authenticated user.
-  return window.localStorage.getItem('hafapass_scanner_user_id')
+  // Written by ClerkProviderWrapper only after binding the authenticated user,
+  // so blocked storage never holds one and the buyer checks out as a guest.
+  try {
+    return window.localStorage.getItem('hafapass_scanner_user_id')
+  } catch {
+    return null
+  }
 }
 
 export function saveOrderAccess(orderId, token) {
