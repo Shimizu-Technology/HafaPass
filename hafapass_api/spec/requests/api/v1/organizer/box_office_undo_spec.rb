@@ -124,7 +124,7 @@ RSpec.describe "Box office undo last sale", type: :request do
       actions_before = actions.order(:id).map(&:attributes)
       payments_before = order.payments.order(:id).map(&:attributes)
       expect(actions_before.size).to eq(1)
-      reason = "Pass sales can't be undone here. Ask a manager to refund."
+      reason = "Pass sales can't be undone here. Ask an Owner or Finance user to refund."
 
       get undo_path, headers: org_headers(seller_a)
       expect(response.parsed_body.fetch("sale")).to include("can_undo" => false, "unavailable_reason" => reason)
@@ -173,7 +173,7 @@ RSpec.describe "Box office undo last sale", type: :request do
 
     get undo_path, headers: org_headers(seller_a)
     expect(response.parsed_body.fetch("sale")).to include("can_undo" => false,
-      "unavailable_reason" => a_string_matching(/scanned since/))
+      "unavailable_reason" => a_string_matching(/scanned since.*Owner or Finance/))
   end
 
   it "refuses once the seller's shift on this event has ended" do
@@ -310,7 +310,7 @@ RSpec.describe "Box office undo last sale", type: :request do
 
     undo(seller_a, order)
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body.fetch("error")).to match(/scanned since/)
+    expect(response.parsed_body.fetch("error")).to match(/scanned since.*Owner or Finance/)
     expect(order.reload).to be_completed
     expect(order.refunds).to be_empty
   end
