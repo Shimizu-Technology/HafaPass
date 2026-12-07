@@ -308,7 +308,8 @@
     "discover": "Discover",
     "saved": "Saved",
     "signUp": "Sign up",
-    "findMyTickets": "Find my tickets"
+    "findMyTickets": "Find my tickets",
+    "sponsors": "Sponsors"
   },
   "home": {
     "hero": "Your Pass to Every Event on Guam",
@@ -353,7 +354,9 @@
     "free": "Free",
     "freeTicketsAvailable": "Free tickets available",
     "from": "From",
-    "salesUnavailable": "Sales unavailable"
+    "salesUnavailable": "Sales unavailable",
+    "fromPrice": "From {{price}}",
+    "fromPriceLabel": "<label>From</label> {{price}}"
   },
   "eventDetail": {
     "paidSalesOpenSoon": "Paid ticket sales open soon",
@@ -368,7 +371,8 @@
     "noTickets": "No tickets available",
     "buyTickets": "Buy tickets",
     "joinWaitlist": "Join Waitlist",
-    "browseEvents": "Browse Events"
+    "browseEvents": "Browse Events",
+    "eventActions": "Event actions"
   },
   "pricing": {
     "earlyBird": "Early Bird",
@@ -478,7 +482,8 @@
     "close": "Close",
     "view": "View",
     "slowConnection": "Your connection is slow, and this is taking too long. Check your signal and try again.",
-    "imageTooLargeToPrepare": "This image is too large to prepare here. Choose one under 25 MB and 50 megapixels, or save a smaller copy first."
+    "imageTooLargeToPrepare": "This image is too large to prepare here. Choose one under 25 MB and 50 megapixels, or save a smaller copy first.",
+    "labelValue": "{{label}}: {{value}}"
   },
   "footer": {
     "tagline": "Find events on Guam, buy tickets, and keep them ready on your phone.",
@@ -598,7 +603,9 @@
       "remainingCount": "{{count}} left",
       "soldOutItem": "Sold out",
       "increaseItemQuantity": "Add one {{name}}",
-      "decreaseItemQuantity": "Remove one {{name}}"
+      "decreaseItemQuantity": "Remove one {{name}}",
+      "offerWithdrawn": "This ticket offer was withdrawn — you're still on the waitlist and we'll email you if tickets become available",
+      "demoSavedNotice": "Saved for this demo visit. Sign-in and email notifications are off in this preview."
     },
     "Events": {
       "browseEvents": "Browse events",
@@ -1388,7 +1395,8 @@
         "pending": "Fulfillment pending",
         "fulfilled": "Fulfilled",
         "cancelled": "Cancelled"
-      }
+      },
+      "orderLinks": "Order links"
     },
     "ticketPage": {
       "addToHomeScreen": "Add to Home Screen",
@@ -1693,7 +1701,8 @@
       "resumeRotation": "Resume event rotation",
       "storyKicker": "How HåfaPass works",
       "storyDigitalPass": "HåfaPass · Digital Pass",
-      "examplePass": "Example pass · HP-0001"
+      "examplePass": "Example pass · HP-0001",
+      "carousel": "carousel"
     },
     "host": {
       "madeForGuam": "Made for events on Guam.",
@@ -2776,7 +2785,8 @@
     "mapPreviewAlt": "Map of {{venue}}. Get directions",
     "mapPreviewAltGeneric": "Venue location map. Get directions",
     "mapPreviewBadge": "Open directions",
-    "mapPreviewAttribution": "© OpenStreetMap contributors · Powered by Geoapify"
+    "mapPreviewAttribution": "© OpenStreetMap contributors · Powered by Geoapify",
+    "gettingThereLabel": "Getting there:"
   },
   "buyerRedirect": {
     "linkUnavailable": "This partner link is unavailable or has expired.",
@@ -2813,6 +2823,28 @@
       "tonight": "Tonight",
       "upcoming": "Upcoming",
       "past": "Past"
+    },
+    "card": {
+      "label": "{{name}} pass card",
+      "multiNightPass": "Multi-Night Pass",
+      "summaryBanner": "This is your Multi-Night Pass summary. Open an individual night's ticket below to scan at the door.",
+      "nights_one": "Multi-Night Pass · {{count}} night",
+      "nights_other": "Multi-Night Pass · {{count}} nights",
+      "spotlight": {
+        "tonight": "Tonight's Ticket",
+        "next": "Next Included Night",
+        "latest": "Latest Included Night"
+      },
+      "openDoorTicket": "Open Door QR / Ticket",
+      "nightLinkUnavailable": "This night's ticket link is unavailable (cancelled, transferred, or pending review). Check your confirmation email or contact the organizer.",
+      "pdf": "PDF",
+      "appleWallet": "Apple Wallet",
+      "googleWallet": "Google Wallet",
+      "passCancelled": "This pass has been cancelled and its included nights are no longer valid.",
+      "nightsPending": "Included night tickets will appear here once issued.",
+      "viewTicketFor": "View Ticket for {{event}}",
+      "nightNumber": "night #{{id}}",
+      "viewTicket": "View Ticket"
     }
   },
   "auth": {
@@ -2909,7 +2941,7 @@
       "waiting_room_network_limit": "Too many people on this network are waiting for this event right now. Wait a moment and try again.",
       "invalid_waiting_room_id": "Your waiting room session could not be verified. Refresh this page to rejoin.",
       "price_changed": "Ticket price changed. Review the updated total before paying.",
-      "sales_closed": "Ticket sales for this event have ended.",
+      "sales_closed": "These tickets are not currently on sale.",
       "attendee_grouping_changed": "Pass details changed. Review your attendees and try again.",
       "age_confirmation_refresh_required": "Please refresh to confirm age requirements before continuing.",
       "unsupported_pdf_text": "The PDF cannot display some text on this ticket. Your ticket and QR code on this page are still valid.",

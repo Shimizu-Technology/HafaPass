@@ -53,6 +53,12 @@ emails:
     badge: "%{age}+ · photo ID required"
     photo_id_notice: "Valid government-issued photo ID is required at the door."
     no_refund_notice: "Tickets denied entry for not meeting the age rule or without valid photo ID are non-refundable."
+    checkbox_label_18: "I confirm everyone on this order meets the 18+ age rule and must bring valid photo ID."
+    checkbox_label_21: "I confirm everyone on this order meets the 21+ age rule and must bring valid photo ID."
+    checkbox_label_mixed: "I confirm everyone on this order meets the age rule for each restricted night above and must bring valid photo ID."
+    checkbox_label_18_no_refund: "I confirm everyone on this order meets the 18+ age rule, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable."
+    checkbox_label_21_no_refund: "I confirm everyone on this order meets the 21+ age rule, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable."
+    checkbox_label_mixed_no_refund: "I confirm everyone on this order meets the age rule for each restricted night above, must bring valid photo ID, and understand tickets denied entry for age or missing photo ID are non-refundable."
   get_directions: "Get directions"
   getting_there: "Getting there:"
   formats:

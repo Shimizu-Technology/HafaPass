@@ -395,7 +395,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
     ...(showDashboard ? [{ to: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard,
       active: pathname === '/dashboard' || pathname.startsWith('/dashboard/events') }] : []),
     ...(showDashboard ? [{ to: role === 'admin' ? '/dashboard/email?scope=platform' : '/dashboard/email', label: t('emailBase.audiences'), icon: LayoutDashboard, active: pathname === '/dashboard/email' }] : []),
-    ...(canManageSponsors ? [{ to: '/dashboard/sponsors', label: 'Sponsors', icon: Users }] : []),
+    ...(canManageSponsors ? [{ to: '/dashboard/sponsors', label: t('nav.sponsors'), icon: Users }] : []),
     ...(canViewSeries ? [{ to: '/dashboard/series', label: t('nav.series'), icon: Layers }] : []),
     ...(!workspace || workspace.scanner === true ? [{ to: '/dashboard/scanner', label: t('nav.scanner'), icon: ScanLine }] : []),
     ...(canViewFinances ? [{ to: '/dashboard/finances', label: t('nav.finances'), icon: WalletCards }] : []),
@@ -420,7 +420,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
             <span className="hidden rounded-md border border-neutral-200 bg-neutral-50 px-2 py-0.5 text-xs font-semibold text-neutral-600 sm:inline">{t('nav.workspace')}</span>
           </Link>
 
-          <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
+          <nav aria-label={t('nav.primaryNavigation')} className="hidden items-center gap-1 lg:flex">
             {links.map(link => (
               <Link key={link.to} to={link.to} aria-current={link.active ? 'page' : undefined} className={linkClass(link.active)}>
                 {link.label}
@@ -438,7 +438,7 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
               ref={menuTrigger}
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="flex h-11 w-11 items-center justify-center rounded-xl text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900"
-              aria-label="Toggle menu"
+              aria-label={t('nav.toggleMenu')}
               aria-expanded={mobileMenuOpen}
               aria-controls="primary-mobile-navigation"
             >
@@ -450,13 +450,13 @@ function WorkspaceNav({ authContext, role, workspace, isSignedIn, clerkEnabled, 
 
       {roleAlert && (
         <div role="alert" className="flex flex-wrap items-center justify-end gap-2 px-4 py-2 text-sm text-neutral-700">
-          <span>Account access couldn’t load.</span>
-          <button className="rounded px-2 py-1 font-semibold underline underline-offset-2" onClick={onRetryRole}>Retry account access</button>
+          <span>{t('nav.accountAccessFailed')}</span>
+          <button className="rounded px-2 py-1 font-semibold underline underline-offset-2" onClick={onRetryRole}>{t('nav.retryAccountAccess')}</button>
         </div>
       )}
 
       {mobileMenuOpen && (
-        <nav onKeyDown={event => { if (event.key === 'Escape') { setMobileMenuOpen(false); menuTrigger.current?.focus() } }} id="primary-mobile-navigation" aria-label="Mobile navigation" className="mobile-nav overflow-y-auto border-t border-neutral-200 bg-white lg:hidden">
+        <nav onKeyDown={event => { if (event.key === 'Escape') { setMobileMenuOpen(false); menuTrigger.current?.focus() } }} id="primary-mobile-navigation" aria-label={t('nav.mobileNavigation')} className="mobile-nav overflow-y-auto border-t border-neutral-200 bg-white lg:hidden">
           <div className="space-y-1 px-4 py-3">
             {links.map(link => {
               const Icon = link.icon

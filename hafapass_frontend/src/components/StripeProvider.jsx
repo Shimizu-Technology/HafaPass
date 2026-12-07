@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RefreshCw } from 'lucide-react'
 import { StripeRetryContext } from './stripeRetry'
+import { stripeElementLocale } from '../utils/stripeLocale'
 import plusJakartaSans from '@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2'
 
 // Cache loaded Stripe instances by publishable key to avoid re-loading.
@@ -48,6 +49,7 @@ export function PaymentLoadFailure({ onRetry }) {
  * - clientSecret: from the PaymentIntent created by the backend
  */
 export default function StripeProvider({ publishableKey, clientSecret, stripeAccount, children }) {
+  const { i18n } = useTranslation()
   const [attempt, setAttempt] = useState(0)
   const [loadFailed, setLoadFailed] = useState(false)
   // `attempt` re-reads the cache after a failed load has been evicted.
@@ -74,6 +76,8 @@ export default function StripeProvider({ publishableKey, clientSecret, stripeAcc
 
   const options = {
     clientSecret,
+    // Elements update the locale in place when the buyer switches language.
+    locale: stripeElementLocale(i18n.resolvedLanguage || i18n.language),
     // Elements render in Stripe's iframe, so the font needs an absolute URL
     // (served with a CORS header) to match the rest of checkout.
     fonts: [{ family: 'Plus Jakarta Sans', src: `url(${new URL(plusJakartaSans, window.location.origin).href})`, weight: '200 800' }],

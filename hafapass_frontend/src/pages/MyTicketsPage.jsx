@@ -406,10 +406,13 @@ function MyTicketsContent({ refreshSession, signOut }) {
               </div>
               <ul className="mt-4 space-y-1 text-sm text-neutral-700">{purchase.order_items.map(item => <li key={item.id}>{item.name} × {item.quantity}</li>)}</ul>
               <div className="mt-4 grid grid-cols-2 gap-2 border-t border-neutral-200 pt-3 text-sm sm:grid-cols-3">
-                <span>{t('buyerAccount.myTicketsPage.subtotal')}: {formatMoneyCents(purchase.subtotal_cents)}</span>
-                <span>{t('buyerAccount.myTicketsPage.serviceFee')}: {formatMoneyCents(purchase.service_fee_cents)}</span>
-                {purchase.discount_cents > 0 && <span>{t('buyerAccount.myTicketsPage.discount')}: −{formatMoneyCents(purchase.discount_cents)}</span>}
-                <span className="font-semibold">{purchase.receipt_available === false ? t('buyerAccount.myTicketsPage.noCharge') : ['test', 'simulate', 'simulated'].includes(purchase.payment_environment) ? t('buyerAccount.myTicketsPage.testTotal') : purchase.total_cents === 0 ? t('buyerAccount.myTicketsPage.complimentary') : t('buyerAccount.myTicketsPage.totalPaid')}{purchase.receipt_available === false ? '' : `: ${formatMoneyCents(purchase.total_cents)}`}</span>
+                <span>{t('common.labelValue', { label: t('buyerAccount.myTicketsPage.subtotal'), value: formatMoneyCents(purchase.subtotal_cents) })}</span>
+                <span>{t('common.labelValue', { label: t('buyerAccount.myTicketsPage.serviceFee'), value: formatMoneyCents(purchase.service_fee_cents) })}</span>
+                {purchase.discount_cents > 0 && <span>{t('common.labelValue', { label: t('buyerAccount.myTicketsPage.discount'), value: `−${formatMoneyCents(purchase.discount_cents)}` })}</span>}
+                <span className="font-semibold">{purchase.receipt_available === false ? t('buyerAccount.myTicketsPage.noCharge') : t('common.labelValue', {
+                  label: ['test', 'simulate', 'simulated'].includes(purchase.payment_environment) ? t('buyerAccount.myTicketsPage.testTotal') : purchase.total_cents === 0 ? t('buyerAccount.myTicketsPage.complimentary') : t('buyerAccount.myTicketsPage.totalPaid'),
+                  value: formatMoneyCents(purchase.total_cents),
+                })}</span>
                 {purchase.refunded_cents > 0 && <span>{t('buyerAccount.myTicketsPage.refundedAmount', { amount: formatMoneyCents(purchase.refunded_cents) })}</span>}
               </div>
             </Link>)}
@@ -431,7 +434,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
                       {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                       {loc.getting_there_notes && (
                         <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                          <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                          <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                           {loc.getting_there_notes}
                         </p>
                       )}

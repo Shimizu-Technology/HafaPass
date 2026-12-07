@@ -139,6 +139,18 @@ emails:
       context: Door policy shown with an event's age requirement. Must say a government-issued photo ID is required; do not soften it.
     no_refund_notice:
       context: Refund policy shown with an event's age requirement. Keep the meaning exact. Tickets refused at the door for age or missing photo ID get no refund.
+    checkbox_label_18:
+      context: Required checkout confirmation checkbox for 18+ events. Keep legal meaning exact.
+    checkbox_label_21:
+      context: Required checkout confirmation checkbox for 21+ events. Keep legal meaning exact.
+    checkbox_label_mixed:
+      context: Required checkout confirmation checkbox for multi-night passes with different age rules per night. Keep legal meaning exact.
+    checkbox_label_18_no_refund:
+      context: Required checkout confirmation checkbox for 18+ events where age/ID denial is non-refundable. Keep legal meaning exact.
+    checkbox_label_21_no_refund:
+      context: Required checkout confirmation checkbox for 21+ events where age/ID denial is non-refundable. Keep legal meaning exact.
+    checkbox_label_mixed_no_refund:
+      context: Required checkout confirmation checkbox for multi-night passes where age/ID denial is non-refundable. Keep legal meaning exact.
   alerts:
     sender:
       context: "%{name} is the organizer's name, kept as written. HåfaPass is the product name."
